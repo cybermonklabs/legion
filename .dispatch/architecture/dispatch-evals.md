@@ -35,7 +35,6 @@ A release, a lost change cursor, no change cursor recorded, and delivery setting
 A process of an older build that starts after a flip rebuilds the rows back, and the newer build takes them back once no live server process serves the older one (`liveBuilds`, read from `server_processes`).
 The boot's rename pass rewrites a renamed repository in the owner keys and the published defaults (`store/repo_rename_pass.go`, `dispatch-store`).
 
-A caller can read several of them in one read-only snapshot, which `Store.BeginSnapshot` opens.
 `CurrentIn` reads each eval's current definition and series, `EvalIn` and `EvalVersionsIn` one eval's current definition and its versions, and `Store.Method` the method its section holds (`document.go`).
 `DayWindowIn` reads the day rows of each listed series over a window and a compare range, never the population, `FirstDaysIn` each series' first day, and `StoredRepos` the spellings the stored rows hold of each repository a read names.
 `BuiltIn` reads how far the stored rows of each family are whole through, `Built.Withhold` makes a range that holds a day before today that those rows are not whole through answer no value, and `ItemsIn` reads the rows behind a number.

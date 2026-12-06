@@ -1,5 +1,6 @@
-// Command evalfixture loads the histories the eval registry's checks read (k6, k12 and k15, and
-// the base whose first paint k8's and k13's negative controls read) into a
+// Command evalfixture loads the histories the eval registry's checks read (the Legion evals'
+// comparison with an independent reading, one pull request's merge, the attribution rule's case,
+// and the base whose first paint k8's and k13's negative controls read) into a
 // database that already holds Dispatch's schema, and prints, as JSON, what each mode wrote: the
 // project, the counts, the times a check reads its windows from, for -attribution each row with
 // the projects it counts for, and the seed where -delivery, the one seeded mode, ran.
@@ -23,10 +24,10 @@
 //	              partway through, and the project's legion_settings row (this head's schema)
 //	-base         the same history into a database of the base, main at the commit this head
 //	              merges (the base evalbench measures); alone
-//	-attribution  k15's case under -project, -project+"B" and -project+"C"; not with -delivery,
-//	              since both write the one delivery_settings row
+//	-attribution  the attribution rule's case under -project, -project+"B" and -project+"C";
+//	              not with -delivery, since both write the one delivery_settings row
 //	-delivery     -days days of deliveryseed's delivery history, seeded by -seed
-//	-merge-pr     <owner>/<repo>#<n>: that pull request merged at -now (k12's one change)
+//	-merge-pr     <owner>/<repo>#<n>: that pull request merged at -now, one merge's change to the history
 //
 // Every time is relative to -now, which defaults to this second: two loads with one -now hold
 // the same history at the same times.
@@ -77,7 +78,7 @@ func main() {
 	flag.StringVar(&o.project, "project", "", "the project every mode writes into; required by every mode but -merge-pr, which writes no project's rows")
 	flag.BoolVar(&o.legion, "legion", false, "write the Legion history and the project's legion_settings row")
 	flag.BoolVar(&o.base, "base", false, "write the Legion history into a database of the base: main at the commit this head merges (git merge-base <head> origin/main)")
-	flag.BoolVar(&o.attribution, "attribution", false, "write k15's attribution case")
+	flag.BoolVar(&o.attribution, "attribution", false, "write the attribution rule's case")
 	flag.BoolVar(&o.delivery, "delivery", false, "write -days days of delivery rows for the project")
 	flag.StringVar(&o.mergePR, "merge-pr", "", "merge the pull request <owner>/<repo>#<n> at -now")
 	flag.IntVar(&o.issues, "issues", evalfixture.DefaultIssues, "how many finished issues the Legion history holds at least")

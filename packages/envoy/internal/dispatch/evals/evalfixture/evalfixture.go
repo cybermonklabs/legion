@@ -1,5 +1,6 @@
-// Package evalfixture loads the histories the eval registry's checks read (k6, k12 and k15, and
-// the base whose first paint k8's and k13's negative controls read) into a
+// Package evalfixture loads the histories the eval registry's checks read (the Legion evals'
+// comparison with an independent reading, one pull request's merge, the attribution rule's case,
+// and the base whose first paint k8's and k13's negative controls read) into a
 // database that already holds Dispatch's schema: the local stack's, which migrates its database
 // when it starts, or the base's, main at the commit this head merges. cmd is the command a
 // checker types.
@@ -10,9 +11,9 @@
 //     with phase, slot and claim observations that start partway through it (LegionSpec), two
 //     drops and a child in design that legionseed's trees lack (observedCases), and the project's
 //     legion_settings row, which names the project's daemon.
-//     It answers the two day-aligned windows k6 reads (Windows): one that starts before the
-//     project's first observation and one that starts after its first slot and claim
-//     observations.
+//     It answers the two day-aligned windows used to compare the Legion evals with an independent
+//     reading of the same history (Windows): one that starts before the project's first
+//     observation and one that starts after its first slot and claim observations.
 //   - Base (-base): the same history into a database of the base, main at the commit this head
 //     merges (git merge-base <head> origin/main), for the base's first paint that evalbench
 //     measures. The Legion history is written into the same tables in both, since every table it
@@ -23,12 +24,12 @@
 //     (HeadTable), and never one that holds the day rows and only part of the rest (BaseMode). The
 //     project's setting is written as the database's own server writes one (PutLegionSettings), so
 //     a base older than main's Legion state intake takes it too.
-//   - Attribution (-attribution): k15's case of the attribution rule (attribution.go).
+//   - Attribution (-attribution): the attribution rule's case (attribution.go).
 //   - Delivery (-delivery): deliveryseed's delivery history of the project over the days its
 //     caller names (the command's -days, a week by default), or deliveryseed's own default of
 //     120 days (deliveryseed.DefaultDays) for a caller that names none.
-//   - MergePR (-merge-pr): one pull request of those rows merged at a given moment, k12's one
-//     change.
+//   - MergePR (-merge-pr): one pull request of those rows merged at a given moment, one merge's
+//     change to the history.
 //
 // Legion adds to one project and writes that project's row only where it has none, so it combines
 // with Attribution, Delivery and MergePR; Base writes the same history alone, into a database of
@@ -83,7 +84,7 @@ const StateURL = "http://legion-daemon.invalid:13370"
 const (
 	treeSpacing = 6 * time.Hour
 	// DefaultIssues is how many finished issues the Legion history holds when the caller asks
-	// for no number: above the 200 k6 counts.
+	// for no number: above the 200 finished issues the comparison with the independent reading counts.
 	DefaultIssues = 240
 )
 
@@ -147,8 +148,8 @@ func BaseMode(ctx context.Context, pool *store.Pool) (bool, []string, error) {
 // issues finished issues, ending at now, with the older half of the trees unobserved and every
 // observed root waiting for its slot (legionseed.Spec's Unobserved and Queued), finished issues
 // that waited in `icebox` and in `backlog`, a merged pull request for each issue the merger
-// closes and filings of all four classes (InBacklogOrIcebox, Merged and Filings, what k6 reads),
-// numbered after the offset issue numbers the project has already.
+// closes and filings of all four classes (InBacklogOrIcebox, Merged and Filings), for comparison
+// with the independent reading, numbered after the offset issue numbers the project has already.
 func LegionSpec(project string, issues int, now time.Time, offset int) legionseed.Spec {
 	if issues <= 0 {
 		issues = DefaultIssues
@@ -162,10 +163,10 @@ func LegionSpec(project string, issues int, now time.Time, offset int) legionsee
 }
 
 // observedCases writes into the Legion history legionseed wrote three cases its trees lack, which
-// the method texts of the Legion evals state and k6 compares. Two are drops: when the daemon stops
-// reporting an issue, the Legion state intake writes `null` for every field of the issue at one
-// moment, and the phase and the slot the issue held run on through it to the next observation that
-// names a phase.
+// the method texts of the Legion evals state and the comparison with the independent reading
+// covers. Two are drops: when the daemon stops reporting an issue, the Legion state intake writes
+// `null` for every field of the issue at one moment, and the phase and the slot the issue held run
+// on through it to the next observation that names a phase.
 // The newest tree's root is dropped from the second hour of its tree to the third, holding its
 // slot in `admitted` (design) with its architect's claim `working`, and the tree's first child from
 // the sixth hour to the eighth, holding its slot in `implementing` with its implementer's claim
@@ -283,12 +284,13 @@ func (w Window) Days() int {
 // maxWindow is the widest window the eval routes read (api/delivery.go's maxDeliveryWindow).
 const maxWindow = 84 * 24 * time.Hour
 
-// Windows is the two windows k6 reads over a Legion history. Before starts on the day of its first
-// finished issue, which is the first day a Legion measure has input, so it starts before the
-// project's first observation. After starts at the first UTC midnight at or after the project's
-// first slot and first claim observations, from which slot wait and idle time have input, so
-// every measure holds values over it, and ends at the midnight after the history's end. Before
-// ends where After starts, and each is at most the 84 days the routes read.
+// Windows is the two windows used to compare the Legion evals with an independent reading of the
+// same history. Before starts on the day of its first finished issue, which is the first day a
+// Legion measure has input, so it starts before the project's first observation. After starts at
+// the first UTC midnight at or after the project's first slot and first claim observations, from
+// which slot wait and idle time have input, so every measure holds values over it, and ends at the
+// midnight after the history's end. Before ends where After starts, and each is at most the 84 days
+// the routes read.
 type Windows struct {
 	Before Window `json:"before"`
 	After  Window `json:"after"`

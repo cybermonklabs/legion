@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The Attribution mode's rows (k15's case): one author of the population, the deploy workflow's
+// The Attribution mode's rows: one author of the population, the deploy workflow's
 // production job, a PR-checks job, and the run ids, which rise with creation as GitHub's do and
 // stand well clear of deliveryseed's.
 const (
@@ -124,7 +124,7 @@ func attributed(row string, day time.Time, reached counts) Attributed {
 	return Attributed{Row: row, Day: day.Format(time.DateOnly), CountsFor: projects, ViaRepository: via}
 }
 
-// WriteAttribution is the Attribution mode under project, k15's case: the projects project (the
+// WriteAttribution is the attribution rule's case under project: the projects project (the
 // first project), project+"B" (the other project) and project+"C" (the one with nothing); the
 // first project's default repository, which the delivery settings name as the deploy repository
 // with its production job, the other project's, which holds no row, and a third repository that
@@ -146,7 +146,7 @@ func WriteAttribution(ctx context.Context, pool *store.Pool, project string, now
 	}
 	exec := func(what, statement string, args ...any) error {
 		if _, err := pool.Exec(ctx, statement, args...); err != nil {
-			return fmt.Errorf("write the %s of k15's case: %w", what, err)
+			return fmt.Errorf("write the %s of the attribution case: %w", what, err)
 		}
 		return nil
 	}
@@ -163,7 +163,7 @@ func WriteAttribution(ctx context.Context, pool *store.Pool, project string, now
 	// The one delivery_settings row is replaced only once the projects are written, so a case
 	// whose projects the database refuses leaves the settings an earlier load wrote.
 	if _, err := delivery.PutSettings(ctx, pool, deliverySettingsOf(deployRepo), actor); err != nil {
-		return AttributionResult{}, fmt.Errorf("write the delivery settings of k15's case: %w", err)
+		return AttributionResult{}, fmt.Errorf("write the delivery settings of the attribution case: %w", err)
 	}
 	day := measures.Midnight(now).AddDate(0, 0, -1)
 	at := func(minutes int) time.Time { return day.Add(10*time.Hour + time.Duration(minutes)*time.Minute) }
@@ -205,7 +205,7 @@ func WriteAttribution(ctx context.Context, pool *store.Pool, project string, now
 			Attribution: &delivery.AttributionInputs{TitleKeys: titleKeys, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{}},
 		}
 		if err := delivery.UpsertPullRequest(ctx, pool, written); err != nil {
-			return AttributionResult{}, fmt.Errorf("write the pull request %s#%d of k15's case: %w", pr.repo, pr.number, err)
+			return AttributionResult{}, fmt.Errorf("write the pull request %s#%d of the attribution case: %w", pr.repo, pr.number, err)
 		}
 		named := "no issue"
 		if pr.issue != nil {
@@ -300,11 +300,11 @@ func WriteAttribution(ctx context.Context, pool *store.Pool, project string, now
 // writeRun stores one run and its one job, listed after the run ended.
 func writeRun(ctx context.Context, pool *store.Pool, run delivery.DeliveryRun, job delivery.DeliveryRunJob) error {
 	if err := delivery.UpsertRun(ctx, pool, run); err != nil {
-		return fmt.Errorf("write the run %s/%d of k15's case: %w", run.Repo, run.RunID, err)
+		return fmt.Errorf("write the run %s/%d of the attribution case: %w", run.Repo, run.RunID, err)
 	}
 	job.Repo, job.RunID = run.Repo, run.RunID
 	if err := delivery.UpsertRunJobs(ctx, pool, run.Repo, run.RunID, []delivery.DeliveryRunJob{job}, true); err != nil {
-		return fmt.Errorf("write the job of the run %s/%d of k15's case: %w", run.Repo, run.RunID, err)
+		return fmt.Errorf("write the job of the run %s/%d of the attribution case: %w", run.Repo, run.RunID, err)
 	}
 	return nil
 }

@@ -595,8 +595,8 @@ func scaled(one statement, share float64) statement {
 // writeStatement matches a statement that writes: an insert, update, delete or merge, at its head or
 // in a data-modifying `with`. A GET of the eval or delivery routes writes nothing, so such a
 // statement in a read's window is a background writer's that the catalogue's window did not catch,
-// such as a Legion facts pass whose wake fell inside the read (one such `insert into issue_facts`
-// counted 267 ms against a 28-day read), and it is reported among the background statements.
+// such as a Legion facts pass whose wake fell inside the read, and it is reported among the
+// background statements.
 var writeStatement = regexp.MustCompile(`(?is)^\s*(insert|update|delete|merge)\b|\b(insert\s+into|update\s+\w|delete\s+from)\b`)
 
 // writes reports whether query writes (writeStatement).

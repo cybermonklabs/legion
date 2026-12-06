@@ -7,7 +7,7 @@ body: |-
   `POST /api/v1/projects/{key}/evals/{slug}/readings`; and `PUT` and
   `DELETE /api/v1/projects/{key}/evals/{slug}/readings/{id}`, which answer
   `405 READING_APPEND_ONLY`, beside the items read `GET /api/v1/projects/{key}/evals/{slug}/items`.
-  The delivery socket (`/ws/delivery`) takes an `evals` live view, which names a project, its
+  The live socket (`GET /ws/live`) takes an `evals` live view, which names a project, its
   window and the rest of the list read's query, and sends the list read's answer as its snapshot
   and the answer's changes as deltas. The Legion board's cards, in
   `GET /api/v1/projects/{key}/legion/board` and the `legion` live view, carry `slot_since`, when

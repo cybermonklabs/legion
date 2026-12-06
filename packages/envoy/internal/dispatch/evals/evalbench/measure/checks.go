@@ -387,12 +387,11 @@ type k2Statement struct {
 }
 
 // k2 runs k2's statements over the readings of one logged eval and one row kind in a 28-day
-// window (the plan's "The checks"): the registry read, the window read, the items read, the two
-// statements of a compare read as the server sends them (compareStatements), and, with the index on
-// replaces dropped, the window read again and the same read written as an anti-join, which must
-// cost at least ten times the window read (k2: "the anti-join form of the same read costs at least
-// ten times the shipped read"); then the index list, the two refusals, each by its constraint, and
-// the two controls.
+// window: the registry read, the window read, the items read, the two statements of a compare read
+// as the server sends them (compareStatements), and, with the index on replaces dropped, the
+// window read again and the same read written as an anti-join, which must cost at least ten times
+// the window read; then the index list, the two refusals, each by its constraint, and the two
+// controls.
 func (c *headChecks) k2() {
 	ctx := context.Background()
 	slug := evalbench.LoggedSlugs()[0]
@@ -1386,11 +1385,10 @@ func (c *headChecks) restoreSettings(ctx context.Context, settings delivery.Deli
 // before they measure (awaitConsumers, here bound by moveWait: the consumers caught up on two polls
 // in a row), and makes each read again, named -held-ready. Once a cut's staged first paint is
 // merged the refresher goes on to refold the rest of its history and runs the passes that wakes,
-// beside any read, and a -held-ready read made while they run counts their statements: one counted
-// 143 to 379 ms of database time over 20 to 23 statements where its own server time was 33 to 90
-// ms over 12. After the wait the reads measure their stored-figures reads as reads after the
-// merge, with that refold done. The reads write nothing and wake no pass, so one wait serves them
-// all; it takes at least legionbench.LagPolls+2 polls, a minute. One RESULT line names the write,
+// beside any read, and a -held-ready read made while they run counts their statements. After the
+// wait the reads measure their stored-figures reads as reads after the merge, with that refold
+// done. The reads write nothing and wake no pass, so one wait serves them all; it takes at least
+// legionbench.LagPolls+2 polls, a minute. One RESULT line names the write,
 // how long its publication took, the cuts whose marks it pointed at a staging (cuts_staged), the
 // reads made while its merge was held and how long the merge took once let go (merged_ms); each
 // read is judged by judgeStaleReads, each -held read's items set beside its -held-ready read's. A

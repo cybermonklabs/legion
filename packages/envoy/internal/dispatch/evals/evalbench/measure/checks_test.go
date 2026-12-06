@@ -200,10 +200,10 @@ func judgedOne(t *testing.T, read, how string, lines, words []string) {
 // TestAtTenTimesAReadOfAMarkedCutHoldsItsServerTimeWithItsDatabaseTimeInside: at ten times the
 // stated rate a read of a marked cut's first paint, made before the fold or after it, holds the
 // first paint's 0.4 s of server time, with its database time counted inside it, and no bound of
-// its own on its database time. So t2's fallback read with every
-// eval marked, at 166.51 ms of database time and 334 ms of server time, passes there, its database
-// time printed on a RECORD line beside the 150 ms the stated rate holds it to, and the same read
-// at 401 ms of server time fails; at the stated rate the same read fails on its 150 ms.
+// its own on its database time. So a fallback read with every eval marked, at 166.51 ms of
+// database time and 334 ms of server time, passes there, its database time printed on a RECORD
+// line beside the 150 ms the stated rate holds it to, and the same read at 401 ms of server time
+// fails; at the stated rate the same read fails on its 150 ms.
 func TestAtTenTimesAReadOfAMarkedCutHoldsItsServerTimeWithItsDatabaseTimeInside(t *testing.T) {
 	t.Parallel()
 	read := func(serverMs float64, painted bool) staleRead {
@@ -241,10 +241,10 @@ func TestAtTenTimesAReadOfAMarkedCutHoldsItsServerTimeWithItsDatabaseTimeInside(
 // of every marked cut, those its rename pass marks naming every eval among them, but gives up after
 // cmd/dispatch's firstPaintBootTimeout and serves anyway, so a served read can meet a mark the
 // boot left. That read holds the bounds of any read before a first paint: only a read made before
-// Serve is not timed. The fallback's read under its mark naming
-// every eval, made before the fold, stands for it: at the stated rate g1's 170.64 ms of database
-// time fails its 150 ms; at ten times the stated rate it passes within 0.4 s of server time, its
-// database time a RECORD line, and fails over it.
+// Serve is not timed. The fallback's read under its mark naming every eval, made before the fold,
+// stands for it: at the stated rate 170.64 ms of database time fails its 150 ms; at ten times the
+// stated rate it passes within 0.4 s of server time, its database time a RECORD line, and fails
+// over it.
 func TestAServedReadThatMeetsAMarkTheBootLeftIsJudgedByTheSameBounds(t *testing.T) {
 	t.Parallel()
 	bootLeft := func(dbMs, serverMs float64) staleRead {
@@ -319,9 +319,9 @@ func TestAMarkedCutsReadThatCountedNoStatementOfItsOwnFails(t *testing.T) {
 
 // TestTheOpenP0ReadIsRecordedRatherThanGated: k13's open-P0 read, the unowned-P0 list, prints as a
 // RECORD line after its plan and fails nothing, in this head's arm and in head mode's main arm,
-// whatever its plan shows. g1's plan of main's read, which seeds from issues_open_p0 and
-// issues_done_p0 and descends the issue tree by a hash join over a sequential scan of issues, is
-// recorded with what it shows, in both arms; so is a plan through issues_open_p0 alone.
+// whatever its plan shows. A plan of main's read, which seeds from issues_open_p0 and issues_done_p0
+// and descends the issue tree by a hash join over a sequential scan of issues, is recorded with
+// what it shows, in both arms; so is a plan through issues_open_p0 alone.
 func TestTheOpenP0ReadIsRecordedRatherThanGated(t *testing.T) {
 	descent := `Sort  (cost=27811.67..27811.67 rows=1 width=68) (actual time=9.201..9.207 rows=20.00 loops=1)
   Sort Key: p0.number

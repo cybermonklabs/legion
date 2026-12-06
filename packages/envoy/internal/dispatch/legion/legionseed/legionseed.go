@@ -341,7 +341,7 @@ const (
 )
 
 // WriteOneTree writes the history the checks of main's pass and main's four reads of events run
-// over (dispatch://INFRA-7766: legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
+// over (legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
 // TestEachFactsReadAnswersMainsRows): Write's nine trees with every shape a Spec turns on, joined
 // into one tree of at least 54 issues, so that a pass after an event on any issue of it computes
 // every issue of it, and each read that pass sends answers all of them at once. The tests seed it
@@ -358,10 +358,10 @@ const (
 // root, its five children and the issue Spec.Filings files into it, so the one tree holds 63 issues;
 // the two issues Spec.Filings files of each tree outside any tree stay outside it.
 //
-// It uses only what Spec, Write and plain SQL already had at cybermonklabs/legion's 6fe28d84
-// (where they were legiontest's), so the checks can record main's answers over the same history in
-// a copy of that commit. It answers Write's Fixture, whose Roots are the nine trees' roots in tree
-// order: the first is the one tree's root, and every later one now hangs under it.
+// legionfacts' checks compare a pass over this history with main's recorded answers over the same
+// history (main_pass_oracle_test.go). WriteOneTree answers Write's Fixture, whose Roots are the
+// nine trees' roots in tree order: the first is the one tree's root, and every later one now hangs
+// under it.
 func WriteOneTree(ctx context.Context, pool *store.Pool, now time.Time) (Fixture, error) {
 	fixture, err := Write(ctx, pool, Spec{
 		Now: now, Trees: oneTreeTrees, Unobserved: oneTreeUnobserved,
@@ -416,9 +416,9 @@ type OneTreeCases struct {
 // main's pass sends answers, or a row it must not answer, of a shape the history does not hold.
 // Each goes in at its issue's next seq, with the fields Write gives an event of its kind
 // (eventPayload), through insertEvents, in one transaction that also moves each issue's last_seq
-// to its last event's seq. It uses only what this package and plain SQL had at
-// cybermonklabs/legion's 6fe28d84, as WriteOneTree does, and it answers what it wrote. The tests
-// write the cases through legiontest.WriteOneTreeCases.
+// to its last event's seq, and it answers what it wrote. The recording of main's pass that
+// legionfacts' checks compare with holds these cases too (WriteOneTree). The tests write the cases
+// through legiontest.WriteOneTreeCases.
 //
 // Each case is dated in hours of its tree's history, as Write's tree dates its events, from the
 // moment its root was created.
@@ -1335,28 +1335,35 @@ func (s *seeding) waiting(issue, kind string, since, answered time.Time) {
 }
 
 // write stores everything the trees built, one statement per table. Each statement takes its
-// table's columns as arrays and unnests them, so a history of thousands of rows costs nine round
-// trips (one read of the database's catalog, the project's row, four tables and the observations'
-// transaction of three) rather than thousands. Spec.PlannedTree's and
-// Spec.CheckedTree's plans, and Spec.CheckedTree's run, add one transaction of their own, since a
-// plan and a run are each a node with its tuples and only workflowstore.PutPlan and PutStep write
-// one. The project's row is kept where it exists already; one it makes names alice, the
+// table's columns as arrays and unnests them. Without plans or runs, a history of thousands of
+// rows costs ten round trips rather than thousands: the read of the database's catalog, the
+// project's row, the issues, the pull requests, insertEvents' read of whether the database has a
+// keyword fill and its insert of the events, the handoffs, and the observations' transaction of
+// three (its begin, one batch of the lock and the insert, and its commit). A history with no pull
+// request skips that insert and costs nine. Spec.PlannedTree's and Spec.CheckedTree's plans, and
+// Spec.CheckedTree's runs, add one transaction of their own: its begin and commit, five round
+// trips per plan and ten per run. Each workflowstore.PutPlan and each of a run's two PutStep calls
+// sends a node insert, a locking read, an attributes update, a tuples insert and a notification.
+// A plan and a run are each a node with its tuples and only PutPlan and PutStep write one. The
+// project's row is kept where it exists already; one it makes names alice, the
 // history's person, as its default assignee, the column every project fills (store migration
 // 20261111210103). Each issue's last_seq is the seq of
 // the last event written of it, 0 for one with none: an event the server writes takes the issue's
 // last_seq + 1, and events_issue_key_seq_key holds one event to each, so an issue left at 0 beside
 // events 1..n would refuse the next write the API makes to it.
 //
-// The catalog read answers, before anything is written, the one question of the database's schema
-// that changes a statement: whether delivery_pull_requests holds the two trailer-key columns store
-// migration 20261128154633 added, attribution_body_trailer_keys and
+// Two reads of the database's schema each change one statement. The catalog read, made before
+// anything is written, decides the pull requests' insert: whether delivery_pull_requests holds the
+// two trailer-key columns store migration 20261128154633 added, attribution_body_trailer_keys and
 // attribution_commit_trailer_keys. This head's schema holds both, and a base of main older than
 // that migration, such as the one evalbench's -base loads, neither, so there the pull requests'
 // insert leaves them out. A table holding one of the two is neither schema, and where the history
 // holds a pull request, write refuses it before it writes a row.
 //
-// The events go in through insertEvents, the one insert into events this package holds, which
-// also nulls a keyword fill's stored reach (its doc says why).
+// The events go in through insertEvents, the one insert into events this package holds. Its own
+// read, made after the project, the issues and the pull requests are written and just before the
+// events' insert, decides whether that insert also nulls a keyword fill's stored reach (its doc
+// says why).
 func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	exec := func(what, statement string, args ...any) error {
 		if _, err := pool.Exec(ctx, statement, args...); err != nil {

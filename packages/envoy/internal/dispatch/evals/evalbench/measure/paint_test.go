@@ -244,10 +244,10 @@ func TestTheTimelineBodyIsNoBoundOfTheFirstPaint(t *testing.T) {
 // /api/v1/delivery/timeline and /api/v1/delivery/measures reads, which no bound of the evals' first
 // paint bounds. So in each mode a head runs (head, and failure-day over the history with a failure
 // day added) and at either rate, a 28-day timeline at 73.11 ms against its 60 ms and an 84-day
-// timeline with its compare range's measures at 161.82 ms together against their 150 ms, the trial
-// run's times, print RECORD lines naming the bound and no FAIL line, in one paint and in one of
-// eight runs. The evals list's first paint keeps its bound: a 28-day list read at 73.11 ms in the
-// same paint fails at the stated rate.
+// timeline with its compare range's measures at 161.82 ms together against their 150 ms print
+// RECORD lines naming the bound and no FAIL line, in one paint and in one of eight runs. The evals
+// list's first paint keeps its bound: a 28-day list read at 73.11 ms in the same paint fails at the
+// stated rate.
 func TestTheDeliveryGroupIsRecordedRatherThanGated(t *testing.T) {
 	t.Parallel()
 	today := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
@@ -792,9 +792,8 @@ func TestTheStatementLogLeavesOutAnExecutionWithNoQueryIDOrNoTime(t *testing.T) 
 }
 
 // TestAWriteInAReadsWindowIsNoTimeOfTheRead: a background writer whose statement first runs while a
-// read is in flight (a Legion facts pass's insert, one of which counted 267 ms against a 28-day
-// read) is the server's background, not the read's own time, while every statement a read runs
-// stays its own.
+// read is in flight is the server's background, not the read's own time, while every statement a
+// read runs stays its own.
 func TestAWriteInAReadsWindowIsNoTimeOfTheRead(t *testing.T) {
 	t.Parallel()
 	for _, query := range []string{

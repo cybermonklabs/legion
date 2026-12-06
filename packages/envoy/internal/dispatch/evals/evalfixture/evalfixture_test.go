@@ -274,9 +274,9 @@ func TestWindowsOfRefusesAFirstFinishedDayThatStartsAtTheFirstObservationOrAfter
 // idle time have input only from the project's first slot and first claim observation, which
 // come an hour after its first observation, a queued root's admission. So the window after the
 // first observation starts at or after both, or slot wait and idle time read "no data" over both
-// windows and k6 compares no value of either. Two -now values put the first observation at 23:30
-// and at a midnight, where the first midnight at or after it falls before the first slot and claim
-// observations.
+// windows and the Legion evals and the independent reading have no value of either to compare.
+// Two -now values put the first observation at 23:30 and at a midnight, where the first midnight
+// at or after it falls before the first slot and claim observations.
 func TestTheWindowAfterTheFirstObservationStartsOnceSlotAndClaimObservationsHaveBegun(t *testing.T) {
 	for _, ending := range []time.Time{
 		time.Date(2026, 11, 13, 11, 30, 0, 0, time.UTC),
@@ -516,9 +516,9 @@ func TestTheLegionModeRefusesAPullRequestTableWithOneOfTheTwoTrailerKeys(t *test
 	}
 }
 
-// TestTheAttributionModeWritesK15sCase: -attribution writes k15's case: three projects, two of
-// them with a default repository, three pull requests, two deploys and two CI jobs, and the read
-// the eval routes fold (evals.DayWindowIn, over the rows the refresher builds,
+// TestTheAttributionModeWritesTheAttributionCase: -attribution writes the attribution rule's case:
+// three projects, two of them with a default repository, three pull requests, two deploys and two
+// CI jobs, and the read the eval routes fold (evals.DayWindowIn, over the rows the refresher builds,
 // evals.Store.RefreshThrough) counts each row for exactly the projects the case's oracle (r15)
 // names and through what it names: pr-open-to-merge counts the pull requests,
 // deploy-frequency the deploys and pr-ci the CI jobs, each day row carries how many of them came
@@ -526,12 +526,12 @@ func TestTheLegionModeRefusesAPullRequestTableWithOneOfTheTwoTrailerKeys(t *test
 // counts for none, and the third project reads no row of them, "no data". The read records how many
 // rows the case attributes, how many day rows it read and each one's repository count, and fails
 // where the case attributes no row.
-func TestTheAttributionModeWritesK15sCase(t *testing.T) {
+func TestTheAttributionModeWritesTheAttributionCase(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	written, err := evalfixture.WriteAttribution(ctx, database.Pool, "ATTR", now)
 	if err != nil {
-		t.Fatalf("write k15's case: %v", err)
+		t.Fatalf("write the attribution case: %v", err)
 	}
 	// The case's run ids rise with creation, as GitHub's do.
 	if falling := count(t, database, `
@@ -639,7 +639,7 @@ func TestARefusedAttributionLeavesTheDeliverySettingsAsTheyWere(t *testing.T) {
 		t.Fatalf("write the delivery settings: %v", err)
 	}
 	if _, err := evalfixture.WriteAttribution(ctx, database.Pool, "ATTRIBUTIO", now); err == nil {
-		t.Fatal("k15's case under ATTRIBUTIO was written, whose project ATTRIBUTIOB no project key holds; want a refusal")
+		t.Fatal("the attribution case under ATTRIBUTIO was written, whose project ATTRIBUTIOB no project key holds; want a refusal")
 	}
 	settings, err := delivery.GetSettings(ctx, database.Pool)
 	if err != nil {
