@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -478,6 +477,13 @@ func (u *uploader) meta(kind bucket.Kind, expire bool) bucket.Meta {
 	return bucket.Meta{Kind: kind, Run: u.o.run, Attempt: u.o.attempt, Expire: expire}
 }
 
+// These disk-read boundaries allow isolated tests of environment failures without damaging the
+// filesystem that holds the test's artifacts.
+var (
+	readArtifact     = bep.ReadArtifact
+	readInvocationID = os.ReadFile
+)
+
 // readResults downloads, validates and judges a pair's results artifact, whose origin must be the
 // selected run and attempt as GitHub's API names them, and removes it from the disk once judged.
 // It answers nil, with a problem, for one it cannot trust: one whose archive or files pass
@@ -494,19 +500,21 @@ func (u *uploader) readResults(ctx context.Context, p pair) (*facts, error) {
 	}
 	_, err := extract(archive, dir, extraction{maxBytes: maxResultsBytes, maxFiles: maxResultsFiles})
 	if rerr := os.Remove(archive); rerr != nil {
-		return nil, rerr
+		return nil, errors.Join(err, rerr)
 	}
 	defer os.RemoveAll(dir)
 	if err != nil {
-		var local localError
-		if errors.As(err, &local) {
+		if isLocal(err) {
 			return nil, err
 		}
 		u.problem("the results artifact %s (%d): %v: nothing of it is uploaded", p.results.Name, p.results.ID, err)
 		return nil, nil
 	}
-	a, err := bep.ReadArtifact(dir)
+	a, err := readArtifact(dir)
 	if err != nil {
+		if isLocal(err) {
+			return nil, err
+		}
 		u.problem("the results artifact %s (%d) does not validate: %v: nothing of it is uploaded", p.results.Name, p.results.ID, err)
 		return nil, nil
 	}
@@ -614,18 +622,7 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 			return err
 		}
 		n, over, err := payloadBytes(archive, maxRunBlobBytes-total)
-		if err != nil {
-			var local localError
-			if errors.As(err, &local) {
-				return err
-			}
-			u.problem("the cache artifact %s (%d): %v: no pass of it is uploaded", c.Name, c.ID, err)
-			if err := os.Remove(archive); err != nil {
-				return err
-			}
-			continue
-		}
-		if over {
+		if over && err == nil {
 			u.problem("the run's cache artifacts hold more than the %d bytes of entries and blobs a run may bring, %s passing it: no blob or pass of the run is uploaded", uint64(maxRunBlobBytes), c.Name)
 			for _, taken := range cached[:i] {
 				if err := os.RemoveAll(taken.payload.dir); err != nil {
@@ -635,15 +632,17 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 			}
 			return os.Remove(archive)
 		}
-		total += n
 		dir := filepath.Join(u.work, c.Name)
-		refusals, err := extract(archive, dir, extraction{skip: payloadSkip})
+		var refusals []string
+		if err == nil {
+			total += n
+			refusals, err = extract(archive, dir, extraction{skip: payloadSkip})
+		}
 		if rerr := os.Remove(archive); rerr != nil {
-			return rerr
+			return errors.Join(err, rerr)
 		}
 		if err != nil {
-			var local localError
-			if errors.As(err, &local) {
+			if isLocal(err) {
 				return err
 			}
 			u.problem("the cache artifact %s (%d): %v: no pass of it is uploaded", c.Name, c.ID, err)
@@ -655,8 +654,8 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 		for _, why := range refusals {
 			u.logf("%s in %s", why, c.Name)
 		}
-		id, err := os.ReadFile(filepath.Join(dir, "invocation-id.txt"))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		id, err := readInvocationID(filepath.Join(dir, "invocation-id.txt"))
+		if isLocal(err) {
 			return err
 		}
 		want := inv.facts.artifact.Manifest.Origin.BazelUUID

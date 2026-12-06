@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash/crc32"
+	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -11,9 +15,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
 	"github.com/sjawhar/legion/tools/bazelci/bytehours"
 	"github.com/sjawhar/legion/tools/bazelci/s3record"
@@ -907,50 +913,130 @@ func TestUploadPrintsTheCredentialsClaimsAndNoToken(t *testing.T) {
 	}
 }
 
-// A local obstacle at the extraction directory is a disk failure, not an archive refusal.
-// Results failures must stop before any write; payload failures keep the failure records already
-// written. Neither may write the marker that says the attempt's upload completed.
-func TestUploadFailsOnALocalExtractionError(t *testing.T) {
+// Content refusals cannot prevent an independently valid invocation's failure records.
+func TestUploadKeepsValidFailuresBesideMalformedArtifacts(t *testing.T) {
 	for _, kind := range []string{"results", "cache"} {
-		t.Run(kind, func(t *testing.T) {
-			h := newHarness(t)
-			h.gh.addRun(runSpec{id: 871, event: "merge_group", branch: "gh-readonly-queue/main/pr-41-" + strings.Repeat("a", 40), attempts: oneAttempt("failure")})
-			s := stage(t, uploads, "flip-fail", 871, 1)
-			h.gh.addPair(871, s, t0.Add(10*time.Minute))
-			name := s.resultsName()
-			if kind == "cache" {
-				name = s.cacheName()
-			}
-			duringDownload(t, h, name, func(work string) error {
-				return os.WriteFile(filepath.Join(work, name), []byte("a local file occupies the extraction directory"), 0o644)
-			})
-			h.upload(871, 1, "workflow_run").require(t, 1, "bazel-cache: upload of run 871 attempt 1:", "mkdir", name)
-			h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
-			if kind == "results" {
-				h.requireNoWriteOf(bucket.KindFailure)
-			} else {
+		for _, c := range []struct {
+			name           string
+			names          []string
+			negativeOffset bool
+		}{
+			{name: "parent file", names: []string{"bazel-new/ac/ab", "bazel-new/ac/ab/h"}},
+			{name: "child file first", names: []string{"bazel-new/ac/ab/h", "bazel-new/ac/ab"}},
+			{name: "long component", names: []string{"bazel-new/ac/" + strings.Repeat("x", 300)}},
+			{name: "nul", names: []string{"bazel-new/ac/x\x00y"}},
+			{name: "negative zip64 offset", names: []string{"bazel-new/ac/ab/h"}, negativeOffset: true},
+		} {
+			t.Run(kind+"/"+c.name, func(t *testing.T) {
+				h := newHarness(t)
+				h.gh.addRun(runSpec{id: 870, event: "merge_group", branch: "gh-readonly-queue/main/pr-40-" + strings.Repeat("a", 40), attempts: oneAttempt("failure")})
+				valid := stage(t, uploads, "flip-fail", 870, 1)
+				h.gh.addPair(870, valid, t0.Add(10*time.Minute))
+				malformed := stage(t, artifacts, "executed", 870, 1)
+				name := malformed.resultsName()
+				if kind == "cache" {
+					h.gh.addArtifact(870, malformed.resultsName(), t0.Add(11*time.Minute), malformed.results)
+					name = malformed.cacheName()
+				}
+				h.gh.addArchive(870, name, t0.Add(11*time.Minute), memberArchive(t, c.names, crc32.ChecksumIEEE([]byte("bytes")), c.negativeOffset))
+				h.upload(870, 1, "workflow_run").require(t, 0, "::warning::", name)
 				h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
-			}
-		})
+				h.object(bucket.Shared.Marker(870, 1))
+				for _, label := range []string{"//:pass_test", "//:reports_test"} {
+					h.absent(bucket.Shared.AC(digestOf(t, artifacts, "executed", label)))
+				}
+			})
+		}
 	}
 }
 
-// A present invocation-id.txt that cannot be read is a local failure. Only a missing file is a
-// content refusal; a new upload must get a chance to read the payload after a disk failure.
+// Results extraction fails before writes; cache extraction fails after failure records.
+// Neither environment failure may write the completion marker.
+func TestUploadFailsOnALocalExtractionError(t *testing.T) {
+	for _, kind := range []string{"results", "cache"} {
+		for _, operation := range []string{"write", "close"} {
+			t.Run(kind+"/"+operation, func(t *testing.T) {
+				h := newHarness(t)
+				h.gh.addRun(runSpec{id: 871, event: "merge_group", branch: "gh-readonly-queue/main/pr-41-" + strings.Repeat("a", 40), attempts: oneAttempt("failure")})
+				s := stage(t, uploads, "flip-fail", 871, 1)
+				h.gh.addPair(871, s, t0.Add(10*time.Minute))
+				name := s.resultsName()
+				if kind == "cache" {
+					name = s.cacheName()
+				}
+				create := createArtifactFile
+				t.Cleanup(func() { createArtifactFile = create })
+				createArtifactFile = func(dst string) (io.WriteCloser, error) {
+					out, err := create(dst)
+					if !strings.Contains(dst, string(filepath.Separator)+name+string(filepath.Separator)) {
+						return out, err
+					}
+					fault := &fs.PathError{Op: operation, Path: dst, Err: syscall.EIO}
+					broken := failedOutput{WriteCloser: out}
+					if operation == "write" {
+						broken.writeErr = fault
+					} else {
+						broken.closeErr = fault
+					}
+					return broken, err
+				}
+				h.upload(871, 1, "workflow_run").require(t, 1)
+				h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
+				if kind == "results" {
+					h.requireNoWriteOf(bucket.KindFailure)
+				} else {
+					h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
+				}
+			})
+		}
+	}
+}
+
+func TestUploadFailsOnAResultsArtifactReadError(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 873, event: "merge_group", branch: "gh-readonly-queue/main/pr-43-" + strings.Repeat("c", 40), attempts: oneAttempt("failure")})
+	s := stage(t, uploads, "flip-fail", 873, 1)
+	h.gh.addPair(873, s, t0.Add(10*time.Minute))
+	read := readArtifact
+	t.Cleanup(func() { readArtifact = read })
+	readArtifact = func(dir string) (*bep.Artifact, error) {
+		return nil, fmt.Errorf("reading manifest: %w", &fs.PathError{Op: "read", Path: filepath.Join(dir, "manifest.json"), Err: syscall.EIO})
+	}
+	h.upload(873, 1, "workflow_run").require(t, 1)
+	h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
+}
+
 func TestUploadFailsOnAnInvocationIDReadError(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 872, event: "merge_group", branch: "gh-readonly-queue/main/pr-42-" + strings.Repeat("b", 40), attempts: oneAttempt("failure")})
 	s := stage(t, uploads, "flip-fail", 872, 1)
+	h.gh.addPair(872, s, t0.Add(10*time.Minute))
+	read := readInvocationID
+	t.Cleanup(func() { readInvocationID = read })
+	readInvocationID = func(path string) ([]byte, error) {
+		return nil, errors.Join(errors.New("reading invocation ID"), &fs.PathError{Op: "read", Path: path, Err: syscall.EIO})
+	}
+	h.upload(872, 1, "workflow_run").require(t, 1)
+	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
+	h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
+}
+
+// A member at the wrong shape is content even when ReadFile returns a PathError.
+func TestUploadRefusesWronglyShapedInvocationID(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 874, event: "merge_group", branch: "gh-readonly-queue/main/pr-44-" + strings.Repeat("d", 40), attempts: oneAttempt("failure")})
+	s := stage(t, uploads, "flip-fail", 874, 1)
 	if err := os.Remove(filepath.Join(s.cache, "invocation-id.txt")); err != nil {
 		t.Fatal(err)
 	}
-	h.gh.addPair(872, s, t0.Add(10*time.Minute))
+	h.gh.addPair(874, s, t0.Add(10*time.Minute))
 	duringDownload(t, h, s.cacheName(), func(work string) error {
 		return os.MkdirAll(filepath.Join(work, s.cacheName(), "invocation-id.txt"), 0o755)
 	})
-	h.upload(872, 1, "workflow_run").require(t, 1, "bazel-cache: upload of run 872 attempt 1:", "invocation-id.txt")
-	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
+	h.upload(874, 1, "workflow_run").require(t, 0, "::warning::", s.cacheName())
+	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
 	h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
+	h.object(bucket.Shared.Marker(874, 1))
 }
 
 // duringDownload runs change against this upload's work directory before it extracts name.

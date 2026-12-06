@@ -27,10 +27,16 @@ It pairs each `bazel-results-*` artifact with its `bazel-cache-*` partner of the
 What it cannot trust it refuses, writes nothing of, names in one `::warning::` line for each refused source, and goes on with the other pairs: an orphan cache payload, a partner whose `invocation-id.txt` is not the results' Bazel UUID, an artifact outside its attempt's window, a results artifact that does not validate or passes its bound, and a run's cache artifacts over theirs.
 A refused cache artifact gives no blob and no pass, and its results' failure records and index rows are still written, since a failure is always safe to record.
 No new try changes such a refusal, so none fails the upload.
-The upload fails where a read of GitHub, a read or a write of the bucket, the sign-in or the runner's disk failed, and where its input names a run or an attempt it refuses whole, as above; the sweep never dispatches such an input, so a red upload means what a new try can change, but for a person's dispatch of such an input.
-A disk error while opening or extracting an archive fails the upload without a marker.
-The same applies when reading `invocation-id.txt`, so the sweep can retry.
-A missing `invocation-id.txt` and invalid archive contents remain refusals.
+The upload fails when:
+
+- A required GitHub read fails.
+- A bucket read or write fails.
+- Sign-in fails.
+- The environment cannot open, read or write an artifact's archive, its extracted results or `invocation-id.txt`.
+- A dispatched input names a run or attempt that the upload refuses as a whole.
+
+The sweep never dispatches the invalid inputs.
+A failed upload therefore indicates a retryable failure, except for a person's invalid dispatch.
 
 It writes the failure records first: each digest whose test failed on any try of any attempt, a Playwright row that failed on its retry included, over any entry.
 Then, on a first attempt alone, the blobs and the pass entries of the spawns the compact log shows executed, each blob checked against its SHA-256 name first, and each pass a conditional create (`If-None-Match: *`, which S3 answers with 412 where the key exists), so it never replaces a failure.

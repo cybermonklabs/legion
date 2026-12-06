@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
@@ -115,46 +115,19 @@ type extraction struct {
 	maxFiles int
 }
 
-// localError is a failure of the runner's disk, not a refusal of an archive's contents.
-// The upload must fail so another upload can recover the invocation's failure records.
-type localError struct{ err error }
-
-func (e localError) Error() string { return e.err.Error() }
-
-func (e localError) Unwrap() error { return e.err }
-
-// archiveReadError marks filesystem errors while leaving zip and compression errors as refusals.
-func archiveReadError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var local localError
-	var path *fs.PathError
-	if !errors.As(err, &local) && errors.As(err, &path) {
-		return localError{err}
-	}
-	return err
-}
-
-// localWriter marks output errors separately from io.Copy's archive-content read errors.
-type localWriter struct{ io.WriteCloser }
-
-func (w localWriter) Write(p []byte) (int, error) {
-	n, err := w.WriteCloser.Write(p)
-	if err == nil && n < len(p) {
-		err = io.ErrShortWrite
-	}
-	if err != nil {
-		return n, localError{err}
-	}
-	return n, nil
-}
-
-func (w localWriter) Close() error {
-	if err := w.WriteCloser.Close(); err != nil {
-		return localError{err}
-	}
-	return nil
+// isLocal recognizes environment failures, including those joined with a content refusal.
+// Archive-controlled paths and offsets can also produce PathErrors, so the cause decides whether
+// the upload must fail for retry rather than refuse that artifact and continue.
+func isLocal(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) ||
+		errors.Is(err, syscall.EDQUOT) ||
+		errors.Is(err, syscall.EIO) ||
+		errors.Is(err, syscall.EROFS) ||
+		errors.Is(err, syscall.EMFILE) ||
+		errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ENOMEM) ||
+		errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, syscall.EPERM)
 }
 
 // extract writes the regular files of the zip archive src under dst, each with mode 0644, so no
@@ -162,14 +135,14 @@ func (w localWriter) Close() error {
 // name leaves dst, a symlink, a member longer than its header says, and an archive whose headers
 // pass the extraction's bounds: an artifact is data that a run's own code made. A directory member
 // makes nothing, since each file's directories are made as it is written, so the archive makes no
-// file or directory before its bounds hold. A localError is a disk failure, not a content refusal.
-func extract(src, dst string, x extraction) ([]string, error) {
+// file or directory before its bounds hold. Callers use isLocal to distinguish environment
+// failures from content refusals.
+func extract(src, dst string, x extraction) (refusals []string, err error) {
 	r, err := zip.OpenReader(src)
 	if err != nil {
-		return nil, archiveReadError(err)
+		return nil, err
 	}
-	defer r.Close()
-	var refusals []string
+	defer func() { err = errors.Join(err, r.Close()) }()
 	// member is one regular file to write, and its path under dst.
 	type member struct {
 		f   *zip.File
@@ -224,25 +197,26 @@ func extract(src, dst string, x extraction) ([]string, error) {
 	return refusals, nil
 }
 
-func extractFile(f *zip.File, dst string) error {
+// createArtifactFile is the output I/O boundary used to exercise write and close failures.
+var createArtifactFile = func(dst string) (io.WriteCloser, error) {
+	return os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+}
+
+func extractFile(f *zip.File, dst string) (err error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return localError{err}
+		return err
 	}
 	in, err := f.Open()
 	if err != nil {
-		return archiveReadError(err)
+		return err
 	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	defer func() { err = errors.Join(err, in.Close()) }()
+	out, err := createArtifactFile(dst)
 	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		return localError{err}
+		return err
 	}
-	disk := localWriter{out}
-	n, err := io.Copy(disk, io.LimitReader(in, int64(f.UncompressedSize64)+1))
-	err = errors.Join(archiveReadError(err), disk.Close())
+	n, err := io.Copy(out, io.LimitReader(in, int64(f.UncompressedSize64)+1))
+	err = errors.Join(err, out.Close())
 	if err != nil {
 		return err
 	}
@@ -283,9 +257,9 @@ func payloadSkip(name string, size uint64) (skip bool, refusal string) {
 func payloadBytes(src string, room uint64) (sum uint64, over bool, err error) {
 	r, err := zip.OpenReader(src)
 	if err != nil {
-		return 0, false, archiveReadError(err)
+		return 0, false, err
 	}
-	defer r.Close()
+	defer func() { err = errors.Join(err, r.Close()) }()
 	for _, f := range r.File {
 		name, size := path.Clean(f.Name), f.UncompressedSize64
 		if !f.Mode().IsRegular() || !payloadMember(name) {
