@@ -1205,9 +1205,11 @@ func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, erro
 // ReleaseIssue keeps a Sandbox owning a kept volume) and the orphan sweep. An update round's
 // replacement (ReplacePod, ReplaceIssuePod) takes the pod, and with it the disk the pod owns, and
 // keeps the Sandbox, Suspended, with its Secrets and a kept volume (replaceRoundPod). A launch that
-// replaces a pod does the same and then runs that Sandbox again, deleting it only to replace it
-// for another disk shape or a volume reset (replaceSupersededSandbox). The project controller's
-// Sandbox is its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
+// replaces a pod does the same, except that it deletes the role Secret of each slot the new pod
+// drops (deleteRoleSecrets, in relaunch). It then runs that Sandbox again, and deletes the Sandbox
+// only to replace it for another disk shape or a volume reset (replaceSupersededSandbox). The
+// project controller's Sandbox is its claim's alone, so releasing that claim deletes it
+// (releaseControllerSandbox).
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
