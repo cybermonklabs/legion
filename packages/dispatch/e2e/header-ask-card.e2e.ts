@@ -40,7 +40,7 @@ import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
-import { documentEditor } from "./editor";
+import { documentEditor, marginCard } from "./editor";
 import { listOf, listTrigger } from "./filters";
 import { nextFrames, settledScrollTop } from "./frames";
 import {
@@ -107,6 +107,7 @@ import {
   seedNamedAgents,
   seedOpenAsk,
   seedPhoneRowColumns,
+  seedProjectDocumentAsk,
   seedR1Shapes,
   seedReferenceInProse,
   seedReplyRow,
@@ -12159,4 +12160,60 @@ test("row 80: a reply row draws its issue's status mark, and its key stands on t
     Math.abs(replyKey - askKey),
     `the reply row's key at ${replyKey} px, the ask row's at ${askKey} px`
   ).toBeLessThanOrEqual(1);
+});
+
+// The document's head lost main's owner link: its words stood in a span that opened nothing.
+// SLOW(>=2s): a real project document and ask seeded, then Inbox-to-document navigation at two widths.
+test("row 81: the Inbox card's document-name link opens its document with the ask open", async ({
+  page,
+}) => {
+  const seed = await seedProjectDocumentAsk();
+  const { ask } = await getAsk(seed.askId);
+  expect(seed.document.kind, "the owner is a document").toBe("doc");
+  expect(seed.document.issue_key, "the document belongs to no issue").toBeNull();
+  expect(ask.issue_key, "the question belongs to no issue").toBeNull();
+  expect(ask.artifact_id, "the question belongs to this project document").toBe(seed.document.id);
+  const { name, project, slug } = seed.document;
+  const address = `/projects/${project}/documents/${slug}?ask=${seed.askId}`;
+  const label = `${project} ${name} · ${ASK_CARD_WORDS.project_document}`;
+  for (const width of [1440, 1024]) {
+    const named = `the document's head at ${width} px`;
+    await at(page, width);
+    await openInboxItem(page, seed.askId);
+    const head = cardHead(inboxCard(page, seed.askId), "inbox", width);
+    await expect(head, `${named}: the question's own head`).toBeVisible();
+    await expect(head, `${named}: the document label`).toContainText(label, {
+      useInnerText: true,
+    });
+    const link = head.getByRole("link", { exact: true, name: label });
+    await expect(link, `${named}: the document name is a link`).toBeVisible();
+    await expect(link, `${named}: the ask's document destination`).toHaveAttribute("href", address);
+    await expect(link, `${named}: the document's hover reference`).toHaveAttribute(
+      "data-dispatch-ref",
+      `dispatch://${project}/artifact/${slug}`
+    );
+    await expect(link, `${named}: the menu keeps the o shortcut's marker`).not.toHaveAttribute(
+      "data-inbox-owner"
+    );
+    await link.click();
+    await expect(page, `${named}: the document opens on this ask`).toHaveURL(address);
+    await expect(documentEditor(page), `${named}: the document is drawn`).toBeVisible();
+    const sheet = page.getByTestId("margin-sheet");
+    const toggle = sheet.getByRole("button", { name: /^Open review panel/ });
+    const state = await settledState(`${named}: the document's review panel`, [
+      ["column", page.getByRole("complementary", { exact: true, name: "Review margin" })],
+      ["open", sheet.and(page.locator('[data-expanded="true"]'))],
+      ["shut", toggle],
+    ]);
+    if (state === "shut") {
+      await toggle.click();
+      await expect(sheet).toHaveAttribute("data-expanded", "true");
+    }
+    const opened = marginCard(page, seed.askId).and(sheet.locator("[data-margin-item]"));
+    await expect(opened, `${named}: this ask is selected in the document`).toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+    await expect(opened, `${named}: the open ask is on screen`).toBeInViewport();
+  }
 });

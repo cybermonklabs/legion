@@ -166,6 +166,20 @@ export async function seedOpenAsk({
   return { askId: ask.id, issueKey: issue.key };
 }
 
+/** A project document's question, with no issue owner, for the head's navigation (row 81). */
+export async function seedProjectDocumentAsk(): Promise<{ askId: string; document: Artifact }> {
+  const { artifact: document } = await createProjectDocument(await project(), {
+    content: "# Ledger restore\n\nRestart, reseed, reopen.\n",
+    name: "Ledger restore runbook",
+  });
+  const ask = await createArtifactAsk(
+    document.id,
+    { question: "Who owns the ledger's restore drill?" },
+    asker
+  );
+  return { askId: ask.id, document };
+}
+
 /** An answered question with `replies` replies, as c-fixes row 12 reads a settled one: the card
  *  draws its record where the open question's answer box stood, and the thread keeps its own
  *  reply box beside its newest reply. */

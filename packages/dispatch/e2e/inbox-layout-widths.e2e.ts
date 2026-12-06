@@ -1439,60 +1439,105 @@ interface HeadName {
 }
 
 /** How `head` draws `name`, read in the page. */
-function headNameReading(head: Element, name: string): HeadName {
+function headNameReading(link: Element, name: string): HeadName & { readonly unmarked: boolean } {
   const holds = (element: Element) =>
+    element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
     (element.textContent ?? "").replace(/\s+/g, " ").includes(name);
-  let holder: Element = head;
+  const head = link.closest("[data-inbox-reading-title], [data-ask-card-head]");
+  let holder: Element = link;
   let inner = [...holder.children].find(holds);
   while (inner !== undefined) {
     holder = inner;
     inner = [...holder.children].find(holds);
   }
   let cut = false;
+  let unmarked = false;
   for (let at: Element | null = holder; at !== null; at = at.parentElement) {
-    cut ||= at.scrollWidth > at.clientWidth + 1 && getComputedStyle(at).overflowX !== "visible";
+    const style = getComputedStyle(at);
+    const overflow = at.clientWidth > 0 && at.scrollWidth > at.clientWidth + 1;
+    const clipped = overflow && style.overflowX !== "visible";
+    // text-overflow on a flex container does not draw an ellipsis for its own text.
+    unmarked ||=
+      overflow &&
+      (!clipped ||
+        style.textOverflow !== "ellipsis" ||
+        style.display === "flex" ||
+        style.display === "inline-flex");
+    const verticalCut =
+      at.clientHeight > 0 && at.scrollHeight > at.clientHeight + 1 && style.overflowY !== "visible";
+    cut ||= clipped || verticalCut;
+    unmarked ||= verticalCut;
     if (at === head) break;
   }
   const titles = [holder.closest("[title]"), ...holder.querySelectorAll("[title]")];
   return {
     cut,
-    strip: head.matches("[data-inbox-reading-title]"),
+    strip: head?.matches("[data-inbox-reading-title]") === true,
     titled: titles.some((each) => (each?.getAttribute("title") ?? "").includes(name)),
+    unmarked,
   };
 }
 
-/** The long name whole where a reader who cannot see the cut reads it, and in the open item's
- *  head (c-phone-row, c-list-row): the row's accessibility tree holds it; then, with the item
- *  open, so does each head that names the document - the card's head, which draws it uncut, and
- *  below 768 px the reading view's strip, which draws its owner in the strip's form and gives the
- *  whole of it back as the link's title (`AskOwnerLink`'s `fitStrip`). */
+/** The long name belongs to the visible document link, never an action's hidden label.
+ *  The card draws it whole at 1440x900; narrower boxes may cut it only with an ellipsis. */
 async function expectWholeName(page: Page, id: string, named: string): Promise<void> {
   const row = inboxList(page).locator(`[data-inbox-row="${id}"]`);
   expect
     .soft(await row.ariaSnapshot(), `${named}: the row's accessible name holds the whole name`)
     .toContain(LONG_DOCUMENT_NAME);
+  const ask = (await getInbox()).find((each) => each.id === id);
+  expect(ask?.issue_key, `${named}: no issue owns the document ask`).toBeNull();
+  const document = ask?.document;
+  if (document === undefined) throw new Error(`${named}: the ask has no project document`);
+  expect(document.name, `${named}: the document has the long name`).toBe(LONG_DOCUMENT_NAME);
   await selectRow(page, id);
-  const heads = page
-    .locator(`[data-inbox-reading-title], [data-ask-card="${id}"] [data-ask-card-head]`)
-    .filter({ hasText: LONG_DOCUMENT_NAME, visible: true });
-  await expect(heads.first(), `${named}: the open item's head names the document`).toBeVisible();
-  const count = await settledValue(`${named}: the heads that name the document`, () =>
-    heads.count()
+  const owner = "a[data-dispatch-ref]:not([data-ask-head-controls] *)";
+  const heads = page.locator(
+    `[data-inbox-reading-title], [data-ask-card="${id}"] [data-ask-card-head]`
   );
+  const links = heads.locator(owner).filter({ visible: true });
+  await expect(links.first(), `${named}: the head's visible document link`).toBeVisible();
+  const viewport = page.viewportSize();
+  const wholeCard = viewport?.width === 1440 && viewport.height === 900;
+  if (wholeCard) {
+    await expect(
+      page.locator(`[data-ask-card="${id}"] [data-ask-card-head]`).locator(owner).filter({
+        visible: true,
+      }),
+      `${named}: the card head itself links the document`
+    ).toHaveCount(1);
+  }
+  const count = await settledValue(`${named}: the visible document links`, () => links.count());
   for (let index = 0; index < count; index += 1) {
-    const head = heads.nth(index);
-    expect
-      .soft(await head.ariaSnapshot(), `${named}: the open item's head holds the whole name`)
-      .toContain(LONG_DOCUMENT_NAME);
-    const { cut, strip, titled } = await settledValue(`${named}: the head's name`, () =>
-      head.evaluate(headNameReading, LONG_DOCUMENT_NAME)
+    const link = links.nth(index);
+    await expect(link, `${named}: the link's visible text holds the whole name`).toContainText(
+      LONG_DOCUMENT_NAME,
+      { useInnerText: true }
     );
-    expect
-      .soft(
-        cut && !(strip && titled),
-        `${named}: the open item's ${strip ? "strip" : "head"} cuts the document's name`
-      )
-      .toBe(false);
+    await expect(
+      link,
+      `${named}: the link's accessible name holds the whole name`
+    ).toHaveAccessibleName(new RegExp(LONG_DOCUMENT_NAME));
+    await expect(link, `${named}: the link's document reference`).toHaveAttribute(
+      "data-dispatch-ref",
+      `dispatch://${document.project}/artifact/${document.slug}`
+    );
+    await expect(link, `${named}: the link opens this ask in its document`).toHaveAttribute(
+      "href",
+      `/projects/${document.project}/documents/${document.slug}?ask=${id}`
+    );
+    const { cut, strip, titled, unmarked } = await settledValue(`${named}: the link's name`, () =>
+      link.evaluate(headNameReading, LONG_DOCUMENT_NAME)
+    );
+    expect.soft(unmarked, `${named}: an overflowing name must end in an ellipsis`).toBe(false);
+    if (!strip && wholeCard) {
+      expect
+        .soft(cut, `${named}: the card head draws the whole name without an ellipsis`)
+        .toBe(false);
+    }
+    if (strip && cut) {
+      expect.soft(titled, `${named}: the strip's cut name has its whole title`).toBe(true);
+    }
   }
 }
 
