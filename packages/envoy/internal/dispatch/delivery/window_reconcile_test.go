@@ -99,6 +99,8 @@ type windowTestGitHub struct {
 	app *fakeGitHub
 	// endlessReviews answers every further page of a pull request's reviews with one more page.
 	endlessReviews bool
+	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
+	reviewsRefused bool
 	reviewPages    int
 }
 
@@ -184,6 +186,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
+			state.reviewPages++
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
+			return
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.endlessReviews:
 			state.reviewPages++
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
@@ -903,6 +909,36 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	defer fake.mu.Unlock()
 	if fake.reviewPages != windowReviewPages-1 {
 		t.Fatalf("the pass read %d further pages of #7's reviews, want %d: %d pages in all", fake.reviewPages, windowReviewPages-1, windowReviewPages)
+	}
+}
+
+// A further page of a pull request's reviews that GitHub refuses fails the pass, and the pull
+// request is still recorded with its reviews unread. #7, which no event has reached, gets its head
+// row from the read of the pull request (headRow) and its facts from the list, so it is a subject
+// of the window, judged unknown, rather than absent from it.
+func TestARefusedReviewPageRecordsANewSubjectWithItsReviewsUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if _, err := r.pool.Exec(t.Context(), `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	pull := windowTestPull(7, "main")
+	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
+	fake.mu.Lock()
+	fake.pulls, fake.reviewsRefused = []map[string]any{pull}, true
+	fake.rest[7] = map[string]any{"number": 7, "title": "seven", "html_url": "https://github.com/acme/widgets/pull/7", "state": "open", "updated_at": "2026-03-01T00:00:00Z",
+		"head": map[string]any{"ref": "branch-7", "sha": "head-7", "repo": map[string]any{"full_name": "acme/widgets"}}, "base": map[string]any{"ref": "main"}}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err == nil {
+		t.Fatal("the pass whose review page GitHub refused answered no error")
+	}
+	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+	if i < 0 || read.PullRequests[i].Head.HeadSHA != "head-7" || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
+		t.Fatalf("#7 after a refused review page = %+v, facts %q; want it at head-7 with its reviews unread", read.PullRequests, factsRow(t, r, 7))
 	}
 }
 
