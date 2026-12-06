@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -2311,10 +2312,12 @@ func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*recor
 // client-side, at no extra request cost), and a key currently out of that window — moved to
 // backlog, or never past triage — while the daemon was down still needs to be held exactly like
 // one still in it, so a replayed event that predates the move it fell out on cannot be admitted
-// before the move's own event ever arrives.
+// before the move's own event ever arrives. A listing Dispatch refuses for good stops the boot, so
+// reconcile tells of it (tellRefusal), as no other caller of listProjectIssues does.
 func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	issues, err := w.listProjectIssues(ctx)
 	if err != nil {
+		w.tellRefusal(ctx, w.dispatchProject, fault.Dispatch(fault.DispatchReach, err))
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
 	}
 	refused, err := w.reconcileListing(ctx, issues, nil, true)

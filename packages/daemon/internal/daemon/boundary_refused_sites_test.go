@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -67,7 +68,10 @@ func TestAReviewPermissionRefusalTellsTheArchitectOnce(t *testing.T) {
 	checkBoundaryNotice(t, queued[0], "github", string(fault.GitHubReviewPermission), "403")
 }
 
-func TestABrokerEnrollmentRefusalTellsTheControllerOnce(t *testing.T) {
+// A pod enrollment the broker refuses for good stops nothing: supervise's ensureEnrolled waits for
+// the shim's next hello and enrolls again, so the refusal writes no notice however often an
+// enrollment meets it.
+func TestABrokerEnrollmentRefusalTellsNobody(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -100,7 +104,9 @@ func TestABrokerEnrollmentRefusalTellsTheControllerOnce(t *testing.T) {
 			t.Fatalf("Enroll = %v, want a permanent broker refusal", err)
 		}
 	}
-	checkControllerBoundaryRefusal(t, pool, "broker", fault.BrokerEnroll, "DENIED")
+	if got := outboxRowsOfKind(t, pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
+		t.Fatalf("the refused enrollments wrote %d controller notices, want 0", got)
+	}
 }
 
 func TestAnIssuePodProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
@@ -612,12 +618,30 @@ func appWithControllerRefusals(t *testing.T, pool *store.Pool, discover func(htt
 	return appauth.New(apps, appauth.Options{BaseURL: github.URL, HTTPClient: github.Client(), Log: quietLogger(), TellRefusal: refusals.tell})
 }
 
-func TestAProjectListingRefusalTellsTheControllerOnce(t *testing.T) {
+// The project's listing (listProjectIssues) tells nobody when Dispatch refuses it for good: a
+// controller tick's read of what it waits on (readWaited) logs the failure and goes on, and every
+// tick lists again, and so do a repository's recovery and the follow of Dispatch's resolution. The
+// notice's key (project, dispatch, reach_dispatch, code) is still unspent when the boot's
+// reconcile stops on the same refusal, which writes the one notice, however often it stops.
+func TestARefusedProjectListingOnATickTellsNobodyAndTheBootsStopTellsOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	refusal := &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_QUERY", Message: "listing refused"}
 	workflow := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"},
 		dispatchProject: "LEGION", dispatch: &refusedProjectListing{err: refusal}, log: quietLogger()}
+	// More keys than blockers.ReadFanout, so the tick reads them from the project's listing alone.
+	keys := make([]string, blockers.ReadFanout+1)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("LEGION-%d", i+1)
+	}
+	for range 2 {
+		if observed := workflow.readWaited(t.Context(), keys, nil); len(observed) != 0 {
+			t.Fatalf("readWaited over a refused listing = %v, want nothing read", observed)
+		}
+	}
+	if got := outboxRowsOfKind(t, pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
+		t.Fatalf("the ticks' refused listings wrote %d controller notices, want 0", got)
+	}
 	for range 2 {
 		if err := workflow.reconcile(t.Context()); !errors.Is(err, refusal) {
 			t.Fatalf("reconcile = %v, want the listing's refusal", err)

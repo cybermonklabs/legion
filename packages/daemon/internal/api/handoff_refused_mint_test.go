@@ -26,10 +26,10 @@ import (
 // An implementer's completion whose implement App token GitHub refuses to mint for good is applied
 // with GitHub unread (implementationPullRequest), and the per-issue read the completion queues
 // mints and reads again, so the refusal stops nothing and is told to nobody, however often a
-// completion meets it: neither the App manager's teller (appauth.TellStopped) nor the server's
-// hears of it. A launch that stops on the same refusal writes the notice of that key (the daemon's
-// TestARetriedGitHubReadWritesNoNoticeAndTheLaunchStopWritesOne holds that stop to its one
-// notice), so a notice a completion wrote would leave that stop nothing to write.
+// completion meets it: the App manager's teller (appauth.TellStopped) does not hear of it, and the
+// server has no teller of its own. A launch that stops on the same refusal writes the notice of
+// that key (the daemon's TestARetriedGitHubReadWritesNoNoticeAndTheLaunchStopWritesOne holds that
+// stop to its one notice), so a notice a completion wrote would leave that stop nothing to write.
 func TestACompletionAppliedUnreadOnARefusedMintTellsNobody(t *testing.T) {
 	var exchanges, told atomic.Int32
 	apps := refusingImplementApp(t, &exchanges, func(context.Context, *fault.Error) { told.Add(1) })
@@ -43,7 +43,6 @@ func TestACompletionAppliedUnreadOnARefusedMintTellsNobody(t *testing.T) {
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
 		Tokens: apps, GitHubAPI: github.url, HandoffCompleted: facts.completed,
-		TellRefusal: func(context.Context, string, *fault.Error) { told.Add(1) },
 	}).Handler
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)

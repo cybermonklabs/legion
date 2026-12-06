@@ -72,12 +72,12 @@ func (p *projectRefusals) tell(ctx context.Context, failure *fault.Error) {
 	}
 }
 
+// listProjectIssues is Dispatch's listing of the daemon's project, and tells nobody of a refusal:
+// the controller tick (readWaited), a repository's recovery (recoverRepositories) and the follow of
+// Dispatch's resolution (followListing) list again, and the boot's reconcile, which stops on it,
+// tells.
 func (w *workflowRuntime) listProjectIssues(ctx context.Context) ([]dispatch.IssueSummary, error) {
-	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
-	if err != nil {
-		w.tellRefusal(ctx, w.dispatchProject, fault.Dispatch(fault.DispatchReach, err))
-	}
-	return issues, err
+	return w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 }
 
 func tellBoundaryRefused(ctx context.Context, tx pgx.Tx, records record.Store, now time.Time, target string, failure *fault.Error) error {
