@@ -584,13 +584,26 @@ export function isNoRoute(error: unknown): boolean {
   );
 }
 
-/** What a page read of an issue's comments, messages or asks rejects with where the build that
- *  answered serves no page: a build from before the pages answers `order=activity` with the
- *  route's bare list, as one does while a release rolls out, so the read says what a route no
- *  build answering it serves says once its attempts are spent (`answered`): the read is not
- *  offered yet. */
-function threadPageNotOffered(): ApiError {
+/** What the page itself rejects with where no build that answered offers what it asked: a request
+ *  no Dispatch process that answered had a route for, once its no-route attempts are spent
+ *  (`answered`), and a page read of an issue's comments, messages or asks that a build from before
+ *  the pages answered with the route's bare list, as one does while a release rolls out. Built
+ *  here alone, and recognised by `isNotOfferedYet`. */
+export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+}
+
+/** Whether `error` is the page's own word that no build that answered offers what it asked
+ *  (`notOfferedYetError`): no handler ran on that try, which says nothing of an earlier one that
+ *  a newer build may have answered, and a read again would reach an older build as likely as not
+ *  while the release rolls out. */
+export function isNotOfferedYet(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    error.code === "NOT_FOUND" &&
+    error.message === NO_ROUTE_ROLLING_RELEASE_MESSAGE
+  );
 }
 
 /** The query a page read of one of an issue's three thread lists takes: the route's own, from
@@ -1135,9 +1148,10 @@ export class DispatchApiClient {
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
    *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
-   *  that serves the route. After the last attempt it throws
-   *  `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the caller's,
-   *  or the deadline's - rejects at once with the abort's reason and sends nothing more. */
+   *  that serves the route. After the last attempt it throws `notOfferedYetError`, whose message
+   *  is `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the
+   *  caller's, or the deadline's - rejects at once with the abort's reason and sends nothing
+   *  more. */
   private answered(
     path: string,
     init: RequestInit,
@@ -1183,8 +1197,7 @@ export class DispatchApiClient {
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {
-      exhausted: () =>
-        new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE }),
+      exhausted: notOfferedYetError,
       signal: init.signal,
       sleep: this.wait,
     });
@@ -1675,7 +1688,7 @@ export class DispatchApiClient {
    *  `state`, `thread`, `limit`, `before` and `author` as the route takes them. Under
    *  `thread: "1"` each row carries its thread, typed as `listIssueAskThreads` types its rows. A
    *  build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
+   *  (`notOfferedYetError`). */
   listAskThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> & { thread: "1" }
@@ -1693,7 +1706,7 @@ export class DispatchApiClient {
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
+    if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
   }
 
@@ -1772,7 +1785,7 @@ export class DispatchApiClient {
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `artifact`, `limit`, `before`, `author` and `person` (`in` alone) as the route takes them.
    *  A build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
+   *  (`notOfferedYetError`). */
   async listCommentThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {}
@@ -1782,7 +1795,7 @@ export class DispatchApiClient {
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
+    if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
   }
 
@@ -1929,7 +1942,7 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/messages?order=activity`: one page of the issue's message threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `limit`, `before`, `author` and `person` (`in` or `none`) as the route takes them. A build
-   *  from before the page answers the bare list, and the read rejects (`threadPageNotOffered`). */
+   *  from before the page answers the bare list, and the read rejects (`notOfferedYetError`). */
   async listMessageThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
@@ -1939,7 +1952,7 @@ export class DispatchApiClient {
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
+    if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
   }
 

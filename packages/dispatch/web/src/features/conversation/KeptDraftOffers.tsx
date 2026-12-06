@@ -106,17 +106,63 @@ export function DraftOffer({
 }
 
 /**
- * The reply the reader kept for a thread whose root its author deleted, where the host draws no
- * reply composer: the post keeps its place, but Dispatch takes no reply to it (`409
- * POST_DELETED`), so no Reply or Send goes on with the reply. Its own words are drawn instead,
- * from where the thread's reply composer kept them under `mutationKey` - typed and never sent
+ * The reply the reader kept for a thread that takes no reply, where the host draws no reply
+ * composer: its own words are drawn after the host's words for why (`lead`), from where the
+ * thread's reply composer kept them under `mutationKey` - typed and never sent
  * (`unsent-drafts.ts`, an inline reply's or a standing box's), or a send Dispatch refused or the
- * reader stopped (`held-sends.ts`) - saying the post was deleted and giving no word of it, with
- * Discard my draft, which drops them where they are kept. A send that ended without Dispatch's
- * verdict says what became of it (`KEPT_REPLY_NOTE`): one a reload interrupted before any request
- * of it went out was not sent, and any other may have been posted. Nothing is sent. The margin's
- * thread card draws it under a deleted root (`ThreadCard`), and so does the Inbox's thread
- * (`ThreadBody`).
+ * reader stopped (`held-sends.ts`) - with Discard my draft, which drops them where they are kept.
+ * A send that ended without Dispatch's verdict says what became of it (`KEPT_REPLY_NOTE`): one a
+ * reload interrupted before any request of it went out was not sent, and any other may have been
+ * posted. Nothing is sent. It stands under a root its author deleted (`KeptReplyToDeleted`), and
+ * under a suggestion accepted or rejected, where no send of the reply is held (`ThreadCard`'s
+ * `KeptReplyToDecided`).
+ */
+export function KeptReplyOffer({
+  lead,
+  mutationKey,
+}: {
+  readonly lead: ReactNode;
+  readonly mutationKey: MutationKey;
+}): ReactNode {
+  const store = useHeldSends();
+  const unsent = useUnsentDrafts();
+  const name = composerNameOf(mutationKey);
+  const held = useHeldSend(mutationKey);
+  const typed = unsent.useUnsent(name);
+  const refused = held?.status === "refused" ? held : undefined;
+  const draft = refused?.draft.draft ?? typed;
+  if (draft === undefined) return null;
+  return (
+    <div className="mt-2">
+      <DraftOffer
+        body={draft.body}
+        drop={{
+          label: OFFER_LABELS.dropDraft,
+          press: () => {
+            if (refused !== undefined) store.discard(mutationKey);
+            else unsent.write(name, undefined);
+          },
+        }}
+        lead={lead}
+        note={
+          refused?.refusal instanceof SendInterruptedError
+            ? KEPT_REPLY_NOTE.interrupted
+            : refused?.refusal instanceof SendStoppedError
+              ? KEPT_REPLY_NOTE.unconfirmed
+              : undefined
+        }
+        replacement={draft.replacement}
+      />
+    </div>
+  );
+}
+
+/**
+ * The reply the reader kept for a thread whose root its author deleted (`KeptReplyOffer`): the
+ * post keeps its place, but Dispatch takes no reply to it (`409 POST_DELETED`), so no Reply or
+ * Send goes on with the reply. Its words say the post was deleted and give no word of it. The
+ * margin's thread card draws it under a deleted root (`ThreadCard`), and so does the Inbox's
+ * thread (`ThreadBody`).
  */
 export function KeptReplyToDeleted({
   actor,
@@ -132,55 +178,11 @@ export function KeptReplyToDeleted({
   readonly mutationKey: MutationKey;
   readonly parentKind: ReplyTarget["parentKind"];
 }): ReactNode {
-  const store = useHeldSends();
-  const unsent = useUnsentDrafts();
-  const name = composerNameOf(mutationKey);
-  const held = useHeldSend(mutationKey);
-  const typed = unsent.useUnsent(name);
-  const refused = held?.status === "refused" ? held : undefined;
-  const draft = refused?.draft.draft ?? typed;
-  if (draft === undefined) return null;
-  const note =
-    refused?.refusal instanceof SendInterruptedError
-      ? KEPT_REPLY_NOTE.interrupted
-      : refused?.refusal instanceof SendStoppedError
-        ? KEPT_REPLY_NOTE.unconfirmed
-        : undefined;
-  if (agentNames === "cache") {
-    return (
-      <div className="mt-2">
-        <DraftOffer
-          body={draft.body}
-          drop={{
-            label: "Discard my draft",
-            press: () => {
-              if (refused !== undefined) store.discard(mutationKey);
-              else unsent.write(name, undefined);
-            },
-          }}
-          lead={<GoneReply actor={actor} agentNames="cache" deleted parentKind={parentKind} />}
-          note={note}
-          replacement={draft.replacement}
-        />
-      </div>
-    );
-  }
   return (
-    <div className="mt-2">
-      <DraftOffer
-        body={draft.body}
-        drop={{
-          label: "Discard my draft",
-          press: () => {
-            if (refused !== undefined) store.discard(mutationKey);
-            else unsent.write(name, undefined);
-          },
-        }}
-        lead={<GoneReply actor={actor} deleted parentKind={parentKind} />}
-        note={note}
-        replacement={draft.replacement}
-      />
-    </div>
+    <KeptReplyOffer
+      lead={<GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />}
+      mutationKey={mutationKey}
+    />
   );
 }
 

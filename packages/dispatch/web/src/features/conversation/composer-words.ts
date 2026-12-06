@@ -108,6 +108,16 @@ export const GONE_REPLY_WORDS = {
   waits: ", to use in this field once it is empty",
 } as const;
 
+/** The words of a reply typed and never sent for a thread whose suggestion was accepted or rejected
+ *  since, which leaves the thread no reply (`KeptReplyToDecided`): around the suggestion's author's
+ *  name, by the decision, and where the reply is kept. */
+export const DECIDED_REPLY_WORDS = {
+  answered: " that your reply answered was ",
+  before: "The suggestion by ",
+  decided: { accepted: "accepted", rejected: "rejected" },
+  kept: ", so its thread offers no reply. Your reply is kept here:",
+} as const;
+
 /** The words of `keptAwayLine` around where a draft that answers no reply was written for. */
 export const KEPT_MESSAGE_WORDS = {
   after: " is kept. Press Cancel reply to go on with it.",

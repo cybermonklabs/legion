@@ -168,7 +168,7 @@ import {
   heldSeeds,
   KeptEditNotHeldError,
   KeptEditUncheckedError,
-  keptEditUnchecked,
+  offeredBesideComment,
   type SaveCommentEdit,
   SendMovedError,
   type SentDraft,
@@ -870,7 +870,7 @@ export function MentionComposer({
     refused: (held) =>
       edit !== undefined &&
       held.status === "refused" &&
-      (waitsBesideComment(held.refusal) || keptEditUnchecked(held.request, held.refusal))
+      offeredBesideComment(held.request, held.refusal)
         ? offerRefused(held.draft.draft)
         : replaceDraft(held.draft.draft),
   });

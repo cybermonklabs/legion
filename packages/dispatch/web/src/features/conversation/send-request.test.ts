@@ -1,8 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 
-import { ApiError, api, commentBodyRequest, isPreconditionFailed } from "../../api/client";
+import {
+  ApiError,
+  api,
+  commentBodyRequest,
+  isPreconditionFailed,
+  type WriteRequest,
+} from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import { type ComposerSend, composerSend } from "./held-sends";
 import {
   KeptEditNotHeldError,
   KeptEditUncheckedError,
@@ -143,10 +150,12 @@ test("an earlier Compose send says what sending it again does in its kind's word
 });
 
 // An edit an older build kept was saved over the old route, which held that save to no body, so
-// it is never saved again: each attempt of it only reads the comment. A read that holds the
-// reader's text ends it as made, one that does not ends it with the page's own word that the
-// comment does not hold it (`KeptEditNotHeldError`), and a read that fails with the word that the
-// check failed (`KeptEditUncheckedError`) - no PATCH and no PUT either way. A press over it, once
+// it is never saved again: each attempt the store makes of it (`composerSend.resume`) only reads
+// the comment, whatever request that build kept. A read that holds the reader's text ends it as
+// made, one that does not ends it with the page's own word that the comment does not hold it
+// (`KeptEditNotHeldError`), and a read that fails with the word that the check failed
+// (`KeptEditUncheckedError`) - no PATCH and no PUT either way. No send of it goes out either: one
+// built from its request is refused at once, an error of the page's own. A press over it, once
 // the reader's Use my edit put it back with the comment in front of them, is the edit as its
 // composer shows it: a new save held to the ETag its editor read, under a key of its own, whatever
 // ended the kept one.
@@ -164,15 +173,32 @@ test("an edit an older build kept only reads the comment, and a press over it is
     owner: { issueKey: "CORE-1", kind: "issue" },
     pickedDelivery: undefined,
   };
+  // The kept edit as a reload takes it up (`composerSend.restore`), with the draft the reader last
+  // held, and the request the older build kept for it, over the old route.
+  const takenUp: ComposerSend = {
+    draft: { ask: kept.ask, draft: kept.draft },
+    mutationKey: ["comment-edit", "comment-1"],
+    request: kept,
+    restored: true,
+    rowKey: kept.sendKey,
+  };
+  const oldRoute: WriteRequest = {
+    body: { body: "Beta" },
+    method: "PATCH",
+    path: "/api/v1/comments/comment-1",
+  };
   // The same edit as its composer builds it from its own fields, held to the ETag its editor read.
   const { sendKey: _key, ...shownEdit } = kept;
   const composed: Omit<SentRequest, "sendKey"> = {
     ...shownEdit,
     edit: heldTo('"4"'),
   };
-  // One attempt of the kept edit, as the store makes it: what it settled with.
+  // The attempt the store makes of the kept edit once, at take-up, and makes again at each try,
+  // under a key of its own: what each try settled with.
+  const attempt = composerSend.resume?.(takenUp, oldRoute);
+  if (attempt === undefined) throw new Error("expected the store to make the kept edit");
   const attemptKept = () =>
-    sendAttempt(kept)({ key: kept.sendKey }).then(
+    attempt({ key: "send-2" }).then(
       (value) => ({ made: value }),
       (error: unknown) => ({
         notHeld: error instanceof KeptEditNotHeldError,
@@ -186,6 +212,10 @@ test("an edit an older build kept only reads the comment, and a press over it is
     const unchecked = await attemptKept();
     getCommentBody.mockResolvedValueOnce(answer("Beta\r\n"));
     const made = await attemptKept();
+    const sent = await sendAttempt(kept)({ key: kept.sendKey }).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : error)
+    );
     const presses = [
       new KeptEditNotHeldError(),
       new KeptEditUncheckedError(new Error("down")),
@@ -200,6 +230,7 @@ test("an edit an older build kept only reads the comment, and a press over it is
       presses: presses.map(({ sendKey: _sendKey, ...press }) => press),
       reads: getCommentBody.mock.calls.length,
       saves: saveCommentBody.mock.calls.map(([request]) => request),
+      sent,
     }).toEqual({
       attempts: [
         { notHeld: true, unchecked: false },
@@ -210,6 +241,7 @@ test("an edit an older build kept only reads the comment, and a press over it is
       presses: [composed, composed, composed],
       reads: 3,
       saves: [commentBodyRequest("comment-1", { body: "Beta" }, '"4"')],
+      sent: "An edit an earlier version of this page kept is never sent again.",
     });
   } finally {
     getCommentBody.mockRestore();

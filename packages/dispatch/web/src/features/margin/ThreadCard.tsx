@@ -33,9 +33,9 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { composerNameOf } from "../conversation/composer-names";
-import { OFFER_LABELS } from "../conversation/composer-words";
+import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
-import { DraftOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
+import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
@@ -358,9 +358,9 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
 }
 
 /**
- * A never-sent reply stays visible after its suggestion is accepted or rejected.
- * The card shows the stored draft with `DraftOffer`.
- * Discard removes it from `unsent-drafts.ts`.
+ * A never-sent reply stays visible after its suggestion is accepted or rejected, which leaves its
+ * thread no reply: the card draws it with `KeptReplyOffer`, after words that say the suggestion was
+ * decided (`DECIDED_REPLY_WORDS`). Discard removes it from `unsent-drafts.ts`.
  * Pending, refused and stopped sends retain their composer instead.
  */
 function KeptReplyToDecided({
@@ -373,25 +373,19 @@ function KeptReplyToDecided({
   actor: Actor;
   mutationKey: MutationKey;
 }): ReactNode {
-  const unsent = useUnsentDrafts();
-  const name = composerNameOf(mutationKey);
-  const typed = unsent.useUnsent(name);
-  if (typed === undefined) return null;
   return (
-    <div className="mt-2">
-      <DraftOffer
-        body={typed.body}
-        drop={{ label: OFFER_LABELS.dropDraft, press: () => unsent.write(name, undefined) }}
-        lead={
-          <>
-            The suggestion by <AgentName actor={actor} inline /> that your reply answered was{" "}
-            {accepted ? "accepted" : "rejected"}, so its thread offers no reply. Your reply is kept
-            here:
-          </>
-        }
-        replacement={typed.replacement}
-      />
-    </div>
+    <KeptReplyOffer
+      lead={
+        <>
+          {DECIDED_REPLY_WORDS.before}
+          <AgentName actor={actor} inline />
+          {DECIDED_REPLY_WORDS.answered}
+          {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
+          {DECIDED_REPLY_WORDS.kept}
+        </>
+      }
+      mutationKey={mutationKey}
+    />
   );
 }
 

@@ -1,8 +1,4 @@
-import {
-  IDEMPOTENCY_KEY_TTL_MS,
-  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
-  retriesUnderKey,
-} from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_TTL_MS, retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {
@@ -12,6 +8,7 @@ import {
   goesUnderKey,
   isKeyCommitted,
   isKeyInFlight,
+  isNotOfferedYet,
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
@@ -423,19 +420,6 @@ function requestWords({ ifMatch, method, path }: WriteRequest): string {
   return ifMatch === undefined ? `${method} ${path}` : `${method} ${path} If-Match ${ifMatch}`;
 }
 
-/** Whether `error` is the page's own end of a request every Dispatch process that answered it
- *  had no route for, once its no-route attempts were spent (`NO_ROUTE_ROLLING_RELEASE_MESSAGE`,
- *  `DispatchApiClient`'s `answered`): no handler ran on that try, which says nothing of an earlier
- *  one that a newer process may have answered. */
-function noRouteLeft(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.status === 404 &&
-    error.code === "NOT_FOUND" &&
-    error.message === NO_ROUTE_ROLLING_RELEASE_MESSAGE
-  );
-}
-
 /**
  * Makes `attempt` under `key`, the person's action's name, until Dispatch decides it. Each attempt
  * is held to `KEYED_SEND_ATTEMPT_MS` of silence, and one that ends without Dispatch's verdict - the
@@ -532,9 +516,10 @@ export async function writeUnderKey<T>(
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
-        // No process that answered serves the route any more, after an attempt that may have
-        // landed on one that did: the write is not confirmed, and a Retry makes the same request.
-        if (noRouteLeft(error) && (unanswered || carried !== null)) {
+        // No process that answered serves the route any more, once its no-route attempts were
+        // spent (`isNotOfferedYet`), after an attempt that may have landed on one that did: the
+        // write is not confirmed, and a Retry makes the same request.
+        if (isNotOfferedYet(error) && (unanswered || carried !== null)) {
           throw stoppedErrorFor(first?.method ?? underKey);
         }
         const gone = error instanceof ApiError && error.status === 404;

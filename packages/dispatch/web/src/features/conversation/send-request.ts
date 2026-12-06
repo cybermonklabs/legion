@@ -555,9 +555,10 @@ function attempt(
     : api.createArtifactComment(owner.artifactId, input, bounds);
 }
 
-/** Whether `body`, a comment's body as Dispatch holds it, reads as `text`: a save sends the field
- *  trimmed, and the field reads each CR LF as LF. */
-function readsAs(body: string, text: string): boolean {
+/** Whether `body`, a comment's body as Dispatch holds it, reads as `text`, an edit's text: a save
+ *  sends the field trimmed, and the field reads each CR LF as LF, so a comment that reads as the
+ *  edit would save it holds that edit, and leaves nothing to offer beside it. */
+export function readsAs(body: string, text: string): boolean {
   return textareaValue(body).trim() === textareaValue(text).trim();
 }
 
@@ -618,7 +619,7 @@ export class KeptEditNotHeldError extends Error {
 
 /** The page's own word that its read of the comment, for an edit an older build kept
  *  (`checkKeptEdit`), failed, so it cannot tell whether that build's save landed: nothing was
- *  sent, and Check again reads the comment again (`keptEditUnchecked`). */
+ *  sent, and Check again reads the comment again (`offeredBesideComment`). */
 export class KeptEditUncheckedError extends Error {
   constructor(cause: unknown) {
     super("Couldn't read this comment to check whether the edit was saved. Nothing was sent.", {
@@ -636,10 +637,14 @@ export function waitsBesideComment(refusal: unknown): boolean {
   return isPreconditionFailed(refusal) || refusal instanceof KeptEditNotHeldError;
 }
 
-/** Whether `refusal` ended `request`, an edit an older build kept, before the page could tell
- *  whether that build's save landed: its read of the comment failed, or the reader stopped it. */
-export function keptEditUnchecked(request: SentRequest, refusal: unknown): boolean {
-  return request.edit?.olderBuild === true && !(refusal instanceof KeptEditNotHeldError);
+/** Whether `refusal`, which ended `request`, an edit, leaves its text beside the comment whatever
+ *  body the page holds yet, unless the comment reads as the edit would save it (`readsAs`): the
+ *  edit waits beside the comment as it reads now (`waitsBesideComment`), or it is one an older
+ *  build kept, which any other refusal - its read of the comment failed, or the reader stopped
+ *  it - ends before the page can tell whether that build's save landed, so nothing of it may be
+ *  saved until a read of the comment says whether it was. */
+export function offeredBesideComment(request: SentRequest, refusal: unknown): boolean {
+  return waitsBesideComment(refusal) || request.edit?.olderBuild === true;
 }
 
 /**
@@ -679,16 +684,21 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
  * One attempt of a `SentRequest`, built from that value alone, so no later render's props or state
  * can reach the request it makes, whichever surface made it and whenever the store makes it again
  * (`held-sends.ts`): an edit saves its comment held to the body its editor read
- * (`commentEditRequest`, `editAttempt`), and one an older build kept only reads it
- * (`checkKeptEdit`), a message to one session goes as `agentMessage` puts it, and anything else
- * is an ask, a message reply or a comment on its issue or document. A request no route takes - an
- * ask to a session, a message reply on a document - is refused at once, an error of the page's
- * own.
+ * (`commentEditRequest`, `editAttempt`), a message to one session goes as `agentMessage` puts it,
+ * and anything else is an ask, a message reply or a comment on its issue or document. A request no
+ * route takes - an ask to a session, a message reply on a document, an edit an older build kept,
+ * which is never sent again and whose every attempt the store makes as a read of the comment
+ * (`composerSend.resume`, `checkKeptEdit`) - is refused at once, an error of the page's own.
  */
 export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
   const { edit, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
-    if (edit.olderBuild === true) return checkKeptEdit(edit.id, sent.draft.body);
+    if (edit.olderBuild === true) {
+      return () =>
+        Promise.reject(
+          new Error("An edit an earlier version of this page kept is never sent again.")
+        );
+    }
     const body = sent.draft.body.trim();
     return editAttempt(edit, commentEditRequest(edit, body), body);
   }

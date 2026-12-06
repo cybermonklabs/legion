@@ -879,27 +879,23 @@ export function useSubjectWrites<TData>({
           retriedKeptRef.current = undefined;
           retriedKeptBodyRef.current = undefined;
           setRetriedKeptId(undefined);
+          // The Retry that set the ref cleared this surface's alert (`kept.retry()`), and only this
+          // branch sets one, so no alert stands here to clear.
           if (drawnForRef.current !== undefined && outcome.write.subject === drawnForRef.current) {
             const onKeptRefusal = onKeptErrorRef.current;
             if (outcome.kind === "landed") {
-              setAlertedKeptId(undefined);
               onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write, body);
             } else if (outcome.kind === "refused" && outcome.refusal instanceof SendStoppedError) {
               // This surface's own Retry ended stopped in this page, so its kept note is an alert
               // on this surface alone.
               setAlertedKeptId(outcome.write.id);
             } else if (outcome.kind === "refused" && onKeptRefusal !== undefined) {
-              setAlertedKeptId(undefined);
               // The surface says Dispatch's refusal itself, so the refused write goes before it
               // does: Pending changes, which shows every refusal it holds as an alert, never says
               // it a second time beside the surface's own.
               writes.supersede(outcome.write.id);
               onKeptRefusal(outcome.refusal, outcome.write);
-            } else {
-              setAlertedKeptId(undefined);
             }
-          } else {
-            setAlertedKeptId(undefined);
           }
           return;
         }

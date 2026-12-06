@@ -11,7 +11,6 @@ import {
 
 import type { ArtifactOwner } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
-import { textareaValue } from "./block-spans";
 import {
   type AskOptionDraft,
   type Draft,
@@ -34,13 +33,13 @@ import {
   type Address,
   addressWords,
   heldSeeds,
-  keptEditUnchecked,
   movedSendNote,
+  offeredBesideComment,
+  readsAs,
   type SentDraft,
   type SentRequest,
   sameAddress,
   sameAnchor,
-  waitsBesideComment,
 } from "./send-request";
 import {
   type AwayAddress,
@@ -119,18 +118,11 @@ function writtenElsewhere(
   return `${WRITTEN_ELSEWHERE_WORDS.address.before}${addressWords(held, "for")}${WRITTEN_ELSEWHERE_WORDS.address.after}`;
 }
 
-/** Whether an edit whose draft is `draft` would save something other than `body`, the comment's
- *  body as it reads now: a save sends the field trimmed, and the field reads each CR LF as LF, so
- *  a comment that reads as the edit would save it leaves nothing to offer. */
-function savesOtherwise(draft: SentDraft, body: string): boolean {
-  return textareaValue(draft.body).trim() !== textareaValue(body).trim();
-}
-
 /** Whether an edit whose draft is `draft`, written over the comment's body `base`, waits beside
  *  the comment rather than going in the field, now that the comment reads `body` (`changed`): the
- *  comment changed since the edit was written, and not to what the edit would save. */
+ *  comment changed since the edit was written, and not to what the edit would save (`readsAs`). */
 function changedUnder(draft: SentDraft, base: string | undefined, body: string): boolean {
-  return base !== body && savesOtherwise(draft, body);
+  return base !== body && !readsAs(body, draft.body);
 }
 
 /** What the composer's field opens with (`mountDraft`). */
@@ -159,9 +151,9 @@ export interface MountDraft {
  * (409 `PRECONDITION_FAILED`), and an edit an older build kept that the comment does not hold
  * (`waitsBesideComment`), whatever body the page holds yet, unless the comment reads as the edit
  * would save it: the composer reads the comment again (`MentionComposer`). So does an edit an
- * older build kept whose read failed or was stopped (`keptEditUnchecked`): nothing it holds may be
- * saved until a read of the comment says whether it was. A margin compose takes only a draft kept
- * for its own words: one kept for other words of the document waits beside it (`offered`).
+ * older build kept whose read failed or was stopped (`offeredBesideComment`): nothing it holds may
+ * be saved until a read of the comment says whether it was. A margin compose takes only a draft
+ * kept for its own words: one kept for other words of the document waits beside it (`offered`).
  */
 export function mountDraft({
   anchor,
@@ -205,8 +197,8 @@ export function mountDraft({
     if (
       held.status === "refused" &&
       edit !== undefined &&
-      (waitsBesideComment(held.refusal) || keptEditUnchecked(held.request, held.refusal)
-        ? savesOtherwise(held.draft.draft, edit.body)
+      (offeredBesideComment(held.request, held.refusal)
+        ? !readsAs(edit.body, held.draft.draft.body)
         : changedUnder(held.draft.draft, held.request.edit?.base, edit.body))
     ) {
       return { ...fresh, changed: held.draft.draft };
@@ -894,7 +886,7 @@ export function useKeptDrafts({
     keptAway,
     offered,
     offerRefused: (draft) => {
-      if (edit === undefined || !savesOtherwise(draft, edit.body)) {
+      if (edit === undefined || readsAs(edit.body, draft.body)) {
         replaceDraft(draft);
         return;
       }
