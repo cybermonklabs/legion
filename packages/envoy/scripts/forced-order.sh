@@ -245,6 +245,7 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
   mkdir -p "$events_dir"
 fi
+# go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
   # Keep the command on one line for ci_job_reads.py's FORCED_ORDER_GO_TEST pin.

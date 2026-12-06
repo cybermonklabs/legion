@@ -115,7 +115,6 @@ fail() {
 
 queue_branch='^gh-readonly-queue/(.+)/pr-[0-9]+-[0-9a-f]{7,40}$'
 
-# ref_tip <read> <ref>: the commit a `git ls-remote` read names for that ref, or nothing.
 ref_tip() {
   local sha ref
   while IFS=$'\t' read -r sha ref; do
@@ -126,16 +125,12 @@ ref_tip() {
   done <<<"$1"
 }
 
-# removed_base: REMOVED_REF's base branch; a name that is no queue branch is refused by name.
 removed_base() {
   [[ ${REMOVED_REF:-} =~ $queue_branch ]] ||
     fail "REMOVED_REF is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: ${REMOVED_REF:-}"
   echo "${BASH_REMATCH[1]}"
 }
 
-# check_runs <fields> <true|false>: refuses a RUNS that is no JSON array of runs with those fields
-# (a headSha too when the second argument is true), or that holds a createdAt that is no RFC3339
-# UTC time.
 check_runs() {
   local rfc3339='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$' bad_times
   jq -e --argjson head "$2" 'type == "array" and all(.[];
@@ -151,7 +146,6 @@ check_runs() {
   [ -z "$bad_times" ] || fail "RUNS holds a createdAt that is no RFC3339 UTC time: $bad_times"
 }
 
-# emit <rows>: each `out` row's text on stdout and each `log` row's on stderr, in order.
 emit() {
   local kind text
   while IFS=$'\t' read -r kind text; do
@@ -162,8 +156,6 @@ emit() {
   done <<<"$1"
 }
 
-# The started mode's program. One row per line, tab-separated: `out` and a token for stdout, or
-# `log` and a line of the reasoning for stderr, both in the order the caller must act on them.
 read -r -d '' started_program <<'JQ' || true
 def parsed:
   [((. // "") | capture("^gh-readonly-queue/(?<base>.+)/pr-(?<pr>[0-9]+)-(?<parent>[0-9a-f]+)$"))][0];
@@ -194,9 +186,6 @@ def ts: sub("[.][0-9]+Z$"; "Z") | fromdateiso8601;
 | @tsv
 JQ
 
-# The removal mode's rows, in the same shape: the runs of the removed branch, oldest first, then
-# its dispatch runs, oldest first. judge is the one rule for a run of the group, a merge-group run
-# or a replacement run of one, by its status and its head.
 read -r -d '' removal_program <<'JQ' || true
 def at($tip): if $tip == "" then "gone" else "at \($tip)" end;
 def judge($what; $id; $head):
@@ -235,7 +224,6 @@ def judge($what; $id; $head):
 | @tsv
 JQ
 
-# started: the started mode, RUN_ID and HEAD_BRANCH set.
 started() {
   local input rows
   for input in RUN_ID HEAD_BRANCH RUNS; do
@@ -249,7 +237,6 @@ started() {
   emit "$rows"
 }
 
-# removal: the removal mode, REMOVED_REF set.
 removal() {
   local input base sha read_name rows dispatches
   local -a merged=()
@@ -293,7 +280,6 @@ removal() {
   emit "$rows"
 }
 
-# The one place the mode is decided.
 case ${1:-} in
   base) removed_base ;;
   tip)

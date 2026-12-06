@@ -132,6 +132,15 @@ fresh() {
 # case gives one (a stated mutation), on one line.
 record() { jq -c "${2:-.}" "$fixtures/job-$1.json"; }
 
+# started_for <workflow file> <job id> <end> <seconds past the limit>: the start time that puts that
+# end the given number of seconds past the job's timeout-minutes in the checkout's workflow file,
+# so a case that sets a run time against a limit follows a change of that limit.
+started_for() {
+  local minutes
+  minutes=$(yq ".jobs[\"$2\"].\"timeout-minutes\"" "$script_dir/../workflows/$1")
+  date -u -d "@$(($(date -u -d "$3" +%s) - minutes * 60 - $4))" +%FT%TZ
+}
+
 # jobs <job JSON>...: the case's jobs file, those job objects in that order.
 jobs() { printf '%s\n' "$@" | jq -s -c . > "$work/jobs.json"; }
 
@@ -363,10 +372,11 @@ jq '[.[] | select(.annotation_level == "failure" and (.message | startswith("The
 expect 'daemon-go / daemon-go-race (leg 4)' CL6 failure
 
 echo "case: class: CL6 with no cancelled step reads the job's end"
-# Stated mutation: F-d's job 144727509829 with its one annotation taken out: no step cancelled, and
-# the job ended 11m34s after its start, of a 10-minute limit.
+# Stated mutation: F-d's job 144727509829 with its one annotation taken out, and started so that it
+# ended 94 s past its limit (it ended 11m34s after its start, of a 10-minute limit, when captured):
+# no step cancelled.
 fresh
-jobs "$(record 144727509829)"
+jobs "$(record 144727509829 ".started_at = \"$(started_for ci-job-claude-envoy.yaml claude-envoy 2026-12-04T01:17:04Z 94)\"")"
 annotate 144727509829
 expect 'claude-envoy / claude-envoy' CL6 failure
 
@@ -387,18 +397,19 @@ serve $fa
 expect 'test / no-such-job' CL6b failure
 
 echo "case: class: the limit of pr-title and of envoy-go (alone)"
-# Stated mutations: F-a named pr-title (10 minutes, ci.yaml), then `envoy-go / envoy-go (alone)`
-# (178 minutes, ci-job-envoy-go.yaml), each started so that its step 74, the cancelled one, ends
-# at its limit, then one second before it.
+# Stated mutations: F-a named pr-title (ci.yaml's job), then `envoy-go / envoy-go (alone)`
+# (ci-job-envoy-go.yaml's envoy-go-alone), each started so that its step 74, the cancelled one,
+# ending at 2026-12-04T02:55:53Z, ends at its limit, then one second before it.
 fresh
 serve $fa
-jobs "$(record $fa '.name = "pr-title" | .started_at = "2026-12-04T02:45:53Z"')"
+cancelled_at=2026-12-04T02:55:53Z
+jobs "$(record $fa ".name = \"pr-title\" | .started_at = \"$(started_for ci.yaml pr-title $cancelled_at 0)\"")"
 expect pr-title CL6 failure
-jobs "$(record $fa '.name = "pr-title" | .started_at = "2026-12-04T02:45:54Z"')"
+jobs "$(record $fa ".name = \"pr-title\" | .started_at = \"$(started_for ci.yaml pr-title $cancelled_at -1)\"")"
 expect pr-title CL7 outside
-jobs "$(record $fa '.name = "envoy-go / envoy-go (alone)" | .started_at = "2026-12-03T23:57:53Z"')"
+jobs "$(record $fa ".name = \"envoy-go / envoy-go (alone)\" | .started_at = \"$(started_for ci-job-envoy-go.yaml envoy-go-alone $cancelled_at 0)\"")"
 expect 'envoy-go / envoy-go (alone)' CL6 failure
-jobs "$(record $fa '.name = "envoy-go / envoy-go (alone)" | .started_at = "2026-12-03T23:57:54Z"')"
+jobs "$(record $fa ".name = \"envoy-go / envoy-go (alone)\" | .started_at = \"$(started_for ci-job-envoy-go.yaml envoy-go-alone $cancelled_at -1)\"")"
 expect 'envoy-go / envoy-go (alone)' CL7 outside
 
 echo "case: class: CL7 after its tests passed"
