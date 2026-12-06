@@ -2,13 +2,11 @@ package proof
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 )
 
 var (
@@ -51,28 +49,10 @@ type Verifier struct {
 // invalid proof; every other failure is ErrInvalid wrapped with a reason that never quotes the
 // proof or the key.
 func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now time.Time) (Subject, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(sig.Signatures) != 1 {
-		return Subject{}, fmt.Errorf("%w: not a single ES256 JWS", ErrInvalid)
-	}
-	header := sig.Signatures[0].Protected
-	if typ, _ := header.ExtraHeaders[jose.HeaderType].(string); typ != typeHeader {
-		return Subject{}, fmt.Errorf("%w: typ is not %s", ErrInvalid, typeHeader)
-	}
-	if header.JSONWebKey == nil {
-		return Subject{}, fmt.Errorf("%w: no embedded key", ErrInvalid)
-	}
-	pub, ok := header.JSONWebKey.Key.(*ecdsa.PublicKey)
-	if !ok || pub.Curve.Params().Name != "P-256" {
-		return Subject{}, fmt.Errorf("%w: key is not EC P-256", ErrInvalid)
-	}
-	payload, err := sig.Verify(pub)
-	if err != nil {
-		return Subject{}, fmt.Errorf("%w: signature", ErrInvalid)
-	}
 	var c claims
-	if err := json.Unmarshal(payload, &c); err != nil || c.JTI == "" {
-		return Subject{}, fmt.Errorf("%w: claims", ErrInvalid)
+	key, err := jws.Verify(jws.StripSpaces(compact), typeHeader, &c, &c.JTI)
+	if err != nil {
+		return Subject{}, fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
 	if (c.EnrollmentID == "") == (c.LauncherID == "") {
 		return Subject{}, fmt.Errorf("%w: exactly one of eid/lid is required", ErrInvalid)
@@ -97,7 +77,7 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	if !live {
 		return Subject{}, fmt.Errorf("%w: not live", ErrNotLive)
 	}
-	presented, err := thumbprintOf(*header.JSONWebKey)
+	presented, err := thumbprintOf(*key)
 	if err != nil {
 		return Subject{}, fmt.Errorf("%w: thumbprint", ErrInvalid)
 	}

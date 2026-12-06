@@ -51,11 +51,10 @@ func signRawRequest(t *testing.T, key *ecdsa.PrivateKey, audience, members strin
 	return compact
 }
 
-// TestTheGatesLoginHintIsTheOneTheVerifierReads holds ClaimedLoginHint, which the broker's edge
-// reads a device authorization's person by before any signature check, to the login_hint the
-// verifier reads once the signature verifies: for a key written in another case, for two keys
-// that name the field in either order, and for a payload naming none, both read the same person,
-// so no payload passes the edge's Workspace gate as one person and is served as another.
+// TestTheGatesLoginHintIsTheOneTheVerifierReads holds the edge's ClaimedLoginHint pre-read to
+// the full request verifier's login_hint. Both verify the shared cryptographic fields.
+// Case-insensitive keys, duplicate keys in either order and a missing hint must agree, so no
+// payload passes the Workspace gate as one person and is served as another.
 //
 // The named revert: decode the gate's hint with a reader of its own that matches the key's case
 // exactly, and the rows whose last key is written in capitals read another person.

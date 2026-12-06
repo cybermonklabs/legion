@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -1218,7 +1220,21 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 	var fleetToken, fleetCredential, poolCredential string
 	t.Run("a pinned machine's identity token and a proof of its own key mint an access token", func(t *testing.T) {
 		subject := mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName)
-		status, body := live.exchange(t, machineForm(subject, "example-machine-1"))
+		form := machineForm(subject, "example-machine-1")
+		compact, err := dpopproof.SignAt(key, http.MethodPost, live.base+"/v1/oauth/token", "", "", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Use the plain client so its transport cannot replace the serialization under test.
+		for name, serialized := range jwstest.JSONSerializations(t, compact) {
+			t.Run(name, func(t *testing.T) {
+				status, body := live.post(t, live.plain, "/v1/oauth/token", form, "", http.Header{"DPoP": {serialized}})
+				if status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" || body["access_token"] != nil {
+					t.Fatalf("JSON DPoP proof = %d, error %v; want 400 invalid_dpop_proof and no access token", status, body["error"])
+				}
+			})
+		}
+		status, body := live.post(t, live.plain, "/v1/oauth/token", form, "", http.Header{"DPoP": {compact}})
 		if status != http.StatusOK {
 			t.Fatalf("the exchange of %s's identity token = %d %v, want 200: a listed fleet's machine, presenting its Google identity token with a DPoP proof of its own key and no client credential, is answered a Dispatch access token", pinnedFleetAccount, status, body)
 		}

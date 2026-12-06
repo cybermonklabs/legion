@@ -23,6 +23,15 @@ Every call a session makes carries a `Proof` header: a JSON Web Signature over t
 and URL, signed with the session's key, used once, and valid only within
 `BROKER_PROOF_SKEW_SECONDS` of the broker's clock. There is no bearer token for a session to leak.
 
+The broker's six internal readers accept per-call proofs, credential-request objects and reread DPoP proofs only as compact JWS.
+One shared verifier checks ES256, the caller's protected `typ`, an embedded public P-256 key, the signature and a nonempty string `jti`.
+Each caller keeps its audience, time, identity, key-binding and replay checks.
+Request pre-reads verify the signature but do not spend replay entries.
+The independent replay stores use the logged Postgres tables `proof_jtis` and `oauth_dpop_proofs`.
+
+The client reads only compact ID tokens as unverified email labels.
+It adds none of the internal-proof requirements to an outside issuer's ID token.
+
 A **launcher** is the program that enrolls sessions: `agent-secrets-helper`, a per-user daemon on
 a machine, for that machine's sessions, the Legion daemon for the pods it runs, or a Kubernetes
 pod for itself. An enrollment has one of two kinds:
@@ -2686,6 +2695,7 @@ group's address), the enrollment's type, runtime id and operator, the lifetime (
 that lasts until its session ends), the policy version, the expiry, and, for a machine login, its
 confirmation code. The
 record's id is the SHA-256 of that text, so a record cannot change without changing its id.
+
 Decisions are events on the record (`approved`, `denied`, `expired`, `cancelled`, `revoked`), each
 naming who made it: a person by their login, and the model judge by its actor alone
 ([The model judge](#the-model-judge)).

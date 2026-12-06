@@ -2,6 +2,8 @@ package oauth
 
 import (
 	"context"
+	"crypto"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -1941,24 +1944,25 @@ func proofKey(r *http.Request, thumbprint string) (json.RawMessage, error) {
 	if header == "" || thumbprint == "" {
 		return nil, fmt.Errorf("oauth: the exchange reached the machine's credential with no DPoP proof (%t) or no bound key (%t)", header != "", thumbprint != "")
 	}
-	proof, err := jose.ParseSigned(header, subjectTokenAlgorithms)
+	var c struct {
+		JTI string `json:"jti"`
+	}
+	// Authelia's ParseSigned trimmed only the ends. Do not accept the internal whitespace
+	// that the other go-jose readers strip before calling the shared verifier.
+	key, err := jws.Verify(strings.TrimSpace(header), "dpop+jwt", &c, &c.JTI)
 	if err != nil {
-		return nil, fmt.Errorf("oauth: re-read the request's DPoP proof: %w", err)
+		return nil, fmt.Errorf("oauth: re-read the request's DPoP proof: %s", err)
 	}
-	if len(proof.Signatures) != 1 || proof.Signatures[0].Header.JSONWebKey == nil {
-		return nil, fmt.Errorf("oauth: the request's DPoP proof carries %d signatures and no embedded key", len(proof.Signatures))
-	}
-	key := proof.Signatures[0].Header.JSONWebKey.Public()
-	jkt, err := jwt.ThumbprintJWK(&key)
+	sum, err := key.Thumbprint(crypto.SHA256)
 	if err != nil {
-		return nil, fmt.Errorf("oauth: the thumbprint of the DPoP proof's key: %w", err)
+		return nil, errors.New("oauth: the DPoP proof's public key has no thumbprint")
 	}
-	if jkt != thumbprint {
-		return nil, fmt.Errorf("oauth: the DPoP proof's key is %s and the request is bound to %s", jkt, thumbprint)
+	if base64.RawURLEncoding.EncodeToString(sum) != thumbprint {
+		return nil, errors.New("oauth: the DPoP proof's key does not match the bound key")
 	}
-	raw, err := json.Marshal(&key)
+	raw, err := key.MarshalJSON()
 	if err != nil {
-		return nil, fmt.Errorf("oauth: the DPoP proof's key as JSON: %w", err)
+		return nil, errors.New("oauth: the DPoP proof's public key does not encode")
 	}
 	return raw, nil
 }

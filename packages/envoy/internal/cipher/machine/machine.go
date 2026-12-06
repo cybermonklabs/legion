@@ -28,10 +28,10 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
-	"github.com/go-jose/go-jose/v4"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -222,15 +222,21 @@ type Service struct {
 // proof.Verifier's and requests.Machine's own retention margin.
 const jtiRetentionMargin = time.Minute
 
-// embeddedJWK extracts the raw JWK embedded in a request object's JWS header. It is called only
-// after record.VerifyStoredRequestObject already checked that JWS's signature and structure, so
-// ApplyDecision can store the exact public key material a launcher credential is bound to.
+// embeddedJWK verifies a compact request object's cryptographic fields and returns its public
+// JWK. The caller already checked the request profile. This reread spends no replay entry.
 func embeddedJWK(compact string) (json.RawMessage, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(sig.Signatures) != 1 || sig.Signatures[0].Protected.JSONWebKey == nil {
-		return nil, fmt.Errorf("%w: no embedded key", record.ErrRequestInvalid)
+	var c struct {
+		JTI string `json:"jti"`
 	}
-	return sig.Signatures[0].Protected.JSONWebKey.MarshalJSON()
+	key, err := jws.Verify(jws.StripSpaces(compact), record.RequestTyp, &c, &c.JTI)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", record.ErrRequestInvalid, err)
+	}
+	raw, err := key.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("%w: public key does not encode", record.ErrRequestInvalid)
+	}
+	return raw, nil
 }
 
 func deref(s *string) string {

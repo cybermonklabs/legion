@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -95,7 +96,7 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 		}
 		shown := string(payload)
 		if fields, ok := body.(map[string]any); ok {
-			for _, secret := range []string{"pod_token", "token"} {
+			for _, secret := range []string{"pod_token", "token", "request"} {
 				if token, ok := fields[secret].(string); ok {
 					shown = strings.ReplaceAll(shown, token, "<"+secret+">")
 				}
@@ -221,7 +222,28 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 	}
 
 	t.Log("--- the daemon logs in with its token, and its credential enrolls a pod")
-	credentialID := tokenLogin(daemonKey)
+	var credentialID string
+	t.Run("token login takes compact request objects and refuses JSON", func(t *testing.T) {
+		compact := signRequest(daemonKey, "example-host-cluster", "legion-daemon", "")
+		token := issuer.Mint(t, podKey, issuer.Claims(daemonAccount, podAudience))
+		for name, serialized := range jwstest.JSONSerializations(t, compact) {
+			t.Run(name, func(t *testing.T) {
+				status, answer := call(http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{
+					"token": token, "request": serialized,
+				})
+				if status != http.StatusBadRequest || field(answer, "code") != "REQUEST_INVALID" || field(answer, "credential_id") != "" {
+					t.Fatalf("JSON request object = %d, code %q; want 400 REQUEST_INVALID and no credential", status, field(answer, "code"))
+				}
+			})
+		}
+		status, answer := call(http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{
+			"token": token, "request": compact,
+		})
+		credentialID = field(answer, "credential_id")
+		if status != http.StatusOK || credentialID == "" {
+			t.Fatalf("compact request object after JSON refusals = %d, code %q; want 200 with a credential", status, field(answer, "code"))
+		}
+	})
 	sessionKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +253,25 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 	if status != http.StatusCreated || enrollmentID == "" {
 		t.Fatalf("enroll a pod = %d %s, want 201", status, answer)
 	}
+	t.Run("enrollment renewal takes compact proofs and refuses JSON", func(t *testing.T) {
+		path := "/v1/enrollments/" + enrollmentID + "/renew"
+		compact, err := proof.Sign(sessionKey, enrollmentID, http.MethodPost, base+path, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, serialized := range jwstest.JSONSerializations(t, compact) {
+			t.Run(name, func(t *testing.T) {
+				status, answer := call(http.MethodPost, path, map[string]string{"Proof": serialized}, nil)
+				if status != http.StatusUnauthorized || field(answer, "code") != "PROOF_INVALID" {
+					t.Fatalf("JSON session proof = %d, code %q; want 401 PROOF_INVALID", status, field(answer, "code"))
+				}
+			})
+		}
+		status, answer := call(http.MethodPost, path, map[string]string{"Proof": compact}, nil)
+		if status != http.StatusOK {
+			t.Fatalf("compact session proof after JSON refusals = %d, code %q; want 200", status, field(answer, "code"))
+		}
+	})
 	renewAt := func(body any, at time.Time) (int, string) {
 		t.Helper()
 		path := "/v1/enrollments/" + enrollmentID + "/renew"

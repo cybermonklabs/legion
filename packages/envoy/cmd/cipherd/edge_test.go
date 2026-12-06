@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -489,10 +490,34 @@ func TestTheEdgeServesTheDeviceLoginFromTheBinary(t *testing.T) {
 	requireHealthy(t, edgeAddr)
 
 	through := map[string]string{"X-Forwarded-For": testEdgeClientForwarding}
-	status, body := postDeviceAuthorization(t, edge, testEdgeURL, "outside@outside.example", through)
-	if status != http.StatusOK || body["verification_uri"] != testEdgeMachineLoginURL || body["device_code"] == nil {
-		t.Fatalf("a device authorization at the edge = %d %v, want 200 with a device code and %s", status, body, testEdgeMachineLoginURL)
-	}
+	t.Run("edge device authorization takes compact request objects and refuses JSON", func(t *testing.T) {
+		key := proofKey(t)
+		thumbprint, err := proof.Thumbprint(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compact, err := record.Sign(key, testEdgeURL, []record.AuthorizationDetail{
+			{Type: record.KindLauncherCredential, Identifier: deviceHost},
+		}, "", "outside@outside.example", nil, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := newPlainBroker(edgeAddr)
+		headers := http.Header{"X-Forwarded-For": {testEdgeClientForwarding}}
+		form := url.Values{"client_id": {oauthwire.ClientID}, "scope": {oauthwire.Scope}, "dpop_jkt": {thumbprint}, "request": {compact}}
+		for name, serialized := range jwstest.JSONSerializations(t, compact) {
+			t.Run(name, func(t *testing.T) {
+				status, body := live.post(t, live.plain, "/v1/oauth/device_authorization", with(form, "request", serialized), "", headers)
+				if status != http.StatusBadRequest || body["code"] != "REQUEST_INVALID" || body["device_code"] != nil {
+					t.Fatalf("JSON edge request object = %d, code %v; want 400 REQUEST_INVALID and no device code", status, body["code"])
+				}
+			})
+		}
+		status, body := live.post(t, live.plain, "/v1/oauth/device_authorization", form, "", headers)
+		if status != http.StatusOK || body["verification_uri"] != testEdgeMachineLoginURL || body["device_code"] == nil {
+			t.Fatalf("compact edge request object after JSON refusals = %d, code %v; want 200 with a device code and the edge page", status, body["code"])
+		}
+	})
 	for _, person := range []string{"ada@" + ciphertest.SignInDomain, "bob@" + ciphertest.EdgeWorkspaceDomain} {
 		if status, body := postDeviceAuthorization(t, edge, testEdgeURL, person, through); status != http.StatusBadRequest || body["code"] != "EDGE_WORKSPACE_LOGIN" {
 			t.Errorf("a device authorization at the edge naming %s = %d %v, want 400 EDGE_WORKSPACE_LOGIN", person, status, body)
@@ -545,7 +570,7 @@ func TestTheEdgeServesTheDeviceLoginFromTheBinary(t *testing.T) {
 			return status, status == http.StatusServiceUnavailable
 		})
 	}
-	status, body = postDeviceAuthorization(t, edge, testEdgeURL, "draining@outside.example", through)
+	status, body := postDeviceAuthorization(t, edge, testEdgeURL, "draining@outside.example", through)
 	if status != http.StatusOK {
 		t.Fatalf("a device authorization at the draining edge = %d %v, want it still answered through the drain", status, body)
 	}

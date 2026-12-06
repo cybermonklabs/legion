@@ -270,6 +270,8 @@ packages/envoy:
       - internal/cipher/logmask
       - internal/cipher/rulehost
       - internal/cipher/proof
+      - internal/cipher/jws
+      - internal/cipher/jws/jwstest
       - internal/cipher/wake
       - internal/cipher/exchange
       - internal/cipher/proxyrules
