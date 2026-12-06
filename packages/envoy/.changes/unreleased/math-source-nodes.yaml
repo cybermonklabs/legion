@@ -5,6 +5,7 @@ body: |-
   Creation remains staged until schema 16; ordinary Markdown keeps the previous grammar and drawing.
   Existing native math nodes use a lazy KaTeX renderer, and formula errors leave their source visible.
   Native display fences keep stored math distinct from legacy math-language code blocks.
+  A rebuild from a version a newer renderer wrote keeps its formulas, and a rebuild from any other version reads its dollars as text.
   Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
   Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.
   Surrounding inline formula marks survive collaborative saves, including link updates and removal.

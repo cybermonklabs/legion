@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -412,6 +413,132 @@ func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *
 	}
 	if text, err := service.Text(context.Background(), artifactID); err != nil || text != staged {
 		t.Fatalf("the rebuilt document reads %q (%v), want the version's %q", text, err, staged)
+	}
+}
+
+// newerMathVersion is a document holding an inline formula between prose and a display formula
+// with a paragraph beside it, as a build that creates math writes it.
+const newerMathVersion = "Before $x_1$ after.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nBeside the sum.\n"
+
+// newerMathFormulas is newerMathVersion's formulas as formulasOf answers them.
+var newerMathFormulas = []string{"math_inline x_1", `math_block \sum_{i=1}^{n} a_i`}
+
+// formulasOf is each math node tree holds, in document order, as its type and its source.
+func formulasOf(tree *pmdoc.Node) []string {
+	var formulas []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "math_inline" || node.Type == "math_block" {
+			formulas = append(formulas, node.Type+" "+pmdoc.TextContent(node))
+		}
+		return true
+	})
+	return formulas
+}
+
+// stampLatestRenderer stamps artifactID's one version as one renderer wrote, a renderer version,
+// or as no renderer stamped where renderer is nil.
+func stampLatestRenderer(t *testing.T, database *store.Store, artifactID string, renderer *int) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set renderer_version = $2 where artifact_id = $1`, artifactID, renderer); err != nil {
+		t.Fatalf("stamp the latest version's renderer: %v", err)
+	}
+}
+
+// A rebuild from a latest version that a renderer past this build's wrote keeps the version's
+// formulas on a build that may only read math: the rebuilt room holds the inline and the display
+// formula as math nodes, which the seed puts back rather than creates. An edit of a word beside
+// each formula on that build is then taken, and the document reads with the changed words and each
+// formula byte for byte, as the version the edit wrote stores it; a creating build's next write of
+// the document writes each formula byte for byte too. A version this renderer wrote, an older one
+// wrote or no renderer stamped may spell a text dollar bare, so it is read as this build reads any
+// stored rendering: a rebuild from one holding `$x$` holds `$x$` as text.
+func TestARebuildFromAVersionANewerRendererWroteKeepsItsFormulasAndReadsAnyOtherVersionsDollarsAsText(t *testing.T) {
+	// Not parallel: the creating build's reads and writes run under pmdoc.CreateStagedForTest,
+	// which the whole process shares.
+	var held *pmdoc.Node
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		var err error
+		if held, err = pmdoc.Parse(newerMathVersion); err != nil {
+			t.Fatalf("a creating build's read of the newer version: %v", err)
+		}
+		if written, err := pmdoc.Render(held); err != nil || written != newerMathVersion {
+			t.Fatalf("a creating build writes the newer version's tree as %q (%v), want %q", written, err, newerMathVersion)
+		}
+	}()
+	if got := formulasOf(held); !slices.Equal(got, newerMathFormulas) {
+		t.Fatalf("a creating build reads the formulas %q in the newer version, want %q", got, newerMathFormulas)
+	}
+	ctx := context.Background()
+	database := storetest.Open(t)
+	newer := createDocument(t, database, "Placeholder.\n")
+	service := storeLatestVersion(t, database, newer, newerMathVersion)
+	stampLatestRenderer(t, database, newer, new(pmdoc.RendererVersion+1))
+	if _, _, err := rebuildDocument(t, service, newer, nil); err != nil {
+		t.Fatalf("rebuild from the newer renderer's version: %v", err)
+	}
+	if rebuilt := liveTree(t, service, newer); !slices.Equal(formulasOf(rebuilt), newerMathFormulas) || !rebuilt.Equal(held) {
+		rendered, _ := pmdoc.Render(rebuilt)
+		t.Fatalf("the rebuilt room holds the formulas %q and renders %q, want the newer version's tree with the formulas %q", formulasOf(rebuilt), rendered, newerMathFormulas)
+	}
+
+	edited := "Earlier $x_1$ after.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nUnder the sum.\n"
+	editIndexedDocument(t, service, newer,
+		model.EditOp{Op: "replace", Find: "Before", With: "Earlier"},
+		model.EditOp{Op: "replace", Find: "Beside", With: "Under"})
+	if read, err := service.TextWithAsks(ctx, newer, false); err != nil || read.Markdown != edited {
+		t.Fatalf("the document after the word edits reads %q (%v), want %q", read.Markdown, err, edited)
+	}
+	if version := latestVersionMarkdown(t, service, newer); version != edited {
+		t.Fatalf("the word edits wrote the version %q, want %q", version, edited)
+	}
+	if got := formulasOf(liveTree(t, service, newer)); !slices.Equal(got, newerMathFormulas) {
+		t.Fatalf("the room after the word edits holds the formulas %q, want %q", got, newerMathFormulas)
+	}
+	stored := persistedProofTree(t, database, newer)
+	if rendered, err := pmdoc.Render(stored); err != nil || rendered != edited || !slices.Equal(formulasOf(stored), newerMathFormulas) {
+		t.Fatalf("the stored history after the word edits holds the formulas %q and renders %q (%v), want %q holding %q", formulasOf(stored), rendered, err, edited, newerMathFormulas)
+	}
+	creatingWrite := "Earlier $x_1$ later.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nUnder the sum.\n"
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		editIndexedDocument(t, service, newer, model.EditOp{Op: "replace", Find: "after", With: "later"})
+	}()
+	if version := latestVersionMarkdown(t, service, newer); version != creatingWrite {
+		t.Fatalf("a creating build's write of the document stored %q, want %q", version, creatingWrite)
+	}
+
+	const dollars = "Costs $x$ here.\n"
+	base, err := pmdoc.ParseRendering(dollars)
+	if err != nil {
+		t.Fatalf("this build's read of a version holding a text dollar: %v", err)
+	}
+	if written, err := pmdoc.Render(base); err != nil || written != dollars || formulasOf(base) != nil {
+		t.Fatalf("this build writes the version's tree, holding the formulas %q, as %q (%v), want %q and no formula", formulasOf(base), written, err, dollars)
+	}
+	for _, row := range []struct {
+		name     string
+		renderer *int
+	}{
+		{"this renderer", new(pmdoc.RendererVersion)},
+		{"an older renderer", new(pmdoc.RendererVersion - 1)},
+		{"no renderer", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			artifactID := createDocument(t, database, "Placeholder.\n")
+			rebuilder := storeLatestVersion(t, database, artifactID, dollars)
+			stampLatestRenderer(t, database, artifactID, row.renderer)
+			if _, _, err := rebuildDocument(t, rebuilder, artifactID, nil); err != nil {
+				t.Fatalf("rebuild from the version %s wrote: %v", row.name, err)
+			}
+			if rebuilt := liveTree(t, rebuilder, artifactID); formulasOf(rebuilt) != nil || !rebuilt.Equal(base) {
+				rendered, _ := pmdoc.Render(rebuilt)
+				t.Fatalf("the room rebuilt from the version %s wrote holds the formulas %q and renders %q, want the text %q", row.name, formulasOf(rebuilt), rendered, dollars)
+			}
+			if text, err := rebuilder.Text(ctx, artifactID); err != nil || text != dollars {
+				t.Fatalf("the document rebuilt from the version %s wrote reads %q (%v), want %q", row.name, text, err, dollars)
+			}
+		})
 	}
 }
 

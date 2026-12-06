@@ -94,6 +94,33 @@ func parseMathRendering(markdown string, held *Node) (*Node, error) {
 	return doc, err
 }
 
+// ParseRenderingReadingMath is ParseRendering of a stored rendering that reads both math nodes
+// whether or not this build may create them: a formula between dollars is a math_inline and a
+// dollar fence a math_block, as the read-back of a tree holding math reads them
+// (parseMathRendering), and a fence whose language is math stays code. It reads and makes no
+// creation legal: a write of the tree it answers is held to what this build creates as any write
+// is, and keeps a formula only where the document already holds it (refuseUncreatable,
+// UpdateHolding).
+//
+// A rebuild that seeds a document from its latest saved version takes it, and only for a version
+// a renderer past RendererVersion wrote (docs' RebuildDocument). Every such renderer creates math,
+// so it wrote each text dollar that would read as a formula escaped, and each formula the version
+// spells is one its tree held. The seed holds the nodes this parse reads (UpdateHolding), so the
+// rebuilt document keeps that version's formulas rather than creating them; read as ParseRendering
+// reads it on a build that does not create math, each formula would become text, which a creating
+// build then writes escaped. A version this renderer or an older one wrote, or one no renderer
+// stamped, may spell text dollars bare, which this parse would turn into formulas its tree never
+// held, so the rebuild reads it with ParseRendering. Every other caller of ParseRendering keeps
+// it: none of them seeds a document from the tree it reads.
+func ParseRenderingReadingMath(markdown string) (*Node, error) {
+	doc, err := parseMarkdownReadingMath(markdown, fromStart, true, readBackBudget(), nil, true, true)
+	if err != nil {
+		return nil, err
+	}
+	EnsureBlockIDs(doc)
+	return doc, nil
+}
+
 func (mathInlineParser) Trigger() []byte { return []byte{'$'} }
 func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.Context) ast.Node {
 	if !readsMath(pc) {

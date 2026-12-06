@@ -2146,6 +2146,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Manifest version 15 reads `math_inline` and `math_block` and creates them from version 16.
   Markdown math parsing and typing remain off until creation is allowed; an existing math tree still validates, renders and accepts source edits and adjacent edits.
   Ordinary Markdown keeps the earlier grammar, and a stored `code_block` whose language is `math` stays code in this release, so neither loads KaTeX.
+  A rebuild from a latest version a newer renderer wrote (`renderer_version` above this build's) keeps its formulas as math nodes, and a rebuild from any other version reads its dollars as text, as this build reads Markdown.
   The schema increase moves the other staged elements' creation versions to 16 without enabling them.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).

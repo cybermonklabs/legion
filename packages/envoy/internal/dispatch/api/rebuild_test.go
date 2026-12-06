@@ -289,6 +289,157 @@ func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T
 	}
 }
 
+// On a Dispatch that may only read math, a rebuild from a latest version that a renderer past its
+// own wrote, as a build that creates math writes it, keeps that version's formulas: the rebuilt
+// room holds the inline and the display formula as math nodes. A change of a word beside each
+// formula in that room, saved through the edit route on the same Dispatch, is taken, and the text
+// `dispatch doc-read` reads holds the changed words and each formula byte for byte; a creating
+// build that then saves the room writes each formula byte for byte. A rebuild from a latest
+// version this Dispatch's renderer wrote holding `$x$` holds `$x$` as text, as this build reads it.
+func TestARebuildKeepsTheFormulasOfAVersionANewerBuildWroteAndReadsTheDollarsOfThisBuildsVersionAsText(t *testing.T) {
+	// Not parallel: the creating build's read and save run under pmdoc.CreateStagedForTest, which
+	// the whole process shares.
+	const newer = "Before $x_1$ after.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nBeside the sum.\n"
+	formulas := []string{"math_inline x_1", `math_block \sum_{i=1}^{n} a_i`}
+	formulasOf := func(tree *pmdoc.Node) []string {
+		var found []string
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if node.Type == "math_inline" || node.Type == "math_block" {
+				found = append(found, node.Type+" "+pmdoc.TextContent(node))
+			}
+			return true
+		})
+		return found
+	}
+	var held *pmdoc.Node
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		var err error
+		if held, err = pmdoc.Parse(newer); err != nil {
+			t.Fatalf("a creating build's read of the newer version: %v", err)
+		}
+		if written, err := pmdoc.Render(held); err != nil || written != newer || !slices.Equal(formulasOf(held), formulas) {
+			t.Fatalf("a creating build writes the newer version's tree, holding the formulas %q, as %q (%v), want %q holding %q", formulasOf(held), written, err, newer, formulas)
+		}
+	}()
+
+	handler, database, broken := newBrokenTestServer(t)
+	issue := createArtifactIssue(t, handler)
+	ctx := context.Background()
+	// storeVersion creates a document named name and makes markdown its latest version, stamped
+	// as the renderer whose version is renderer wrote it.
+	storeVersion := func(t *testing.T, name, markdown string, renderer int) string {
+		t.Helper()
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+			"name": name, "content": "Placeholder.\n",
+		}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create document %s: status=%d body=%s", name, created.Code, created.Body.String())
+		}
+		artifactID := decodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, created).Artifact.ID
+		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = $2, renderer_version = $3 where artifact_id = $1`, artifactID, markdown, renderer); err != nil {
+			t.Fatalf("store the latest version of %s: %v", name, err)
+		}
+		return artifactID
+	}
+	// roomTree is the tree the document's stored history holds, which its room loads.
+	roomTree := func(t *testing.T, artifactID string) *pmdoc.Node {
+		t.Helper()
+		loaded, err := docs.NewPgVersioned(database).LoadDocument(ctx, artifactID)
+		if err != nil {
+			t.Fatalf("load the stored history of %s: %v", artifactID, err)
+		}
+		tree, err := pmdoc.Read(loaded.Doc.GetXmlFragment("prosemirror"))
+		if err != nil {
+			t.Fatalf("read the stored tree of %s: %v", artifactID, err)
+		}
+		return tree
+	}
+	rebuild := func(t *testing.T, artifactID string) *pmdoc.Node {
+		t.Helper()
+		broken.failNextLoad(artifactID)
+		if rebuilt := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
+			t.Fatalf("rebuild %s from its latest version: status=%d body=%s", artifactID, rebuilt.Code, rebuilt.Body.String())
+		}
+		return roomTree(t, artifactID)
+	}
+	// docRead is the document's markdown as `dispatch doc-read` reads it.
+	docRead := func(t *testing.T, artifactID string) string {
+		t.Helper()
+		read := textRead(t, handler, "/api/v1/artifacts/"+artifactID+"/text", true)
+		if read.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", artifactID, read.Code, read.Body.String())
+		}
+		return decodeBody[struct {
+			Markdown string `json:"markdown"`
+		}](t, read).Markdown
+	}
+	// save applies ops through the edit route and answers the markdown of the version it wrote.
+	save := func(t *testing.T, artifactID string, ops ...map[string]string) string {
+		t.Helper()
+		edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{"ops": ops}, "alice")
+		written := decodeBody[struct {
+			Version *model.Version `json:"version"`
+		}](t, edited).Version
+		if edited.Code != http.StatusOK || written == nil {
+			t.Fatalf("save %v over %s: status=%d body=%s, want 200 and the version it wrote", ops, artifactID, edited.Code, edited.Body.String())
+		}
+		version := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, written.Number), nil, "alice")
+		if version.Code != http.StatusOK {
+			t.Fatalf("read version %d of %s: status=%d body=%s", written.Number, artifactID, version.Code, version.Body.String())
+		}
+		return decodeBody[struct {
+			Markdown string `json:"markdown"`
+		}](t, version).Markdown
+	}
+
+	newerDocument := storeVersion(t, "newer-math.md", newer, pmdoc.RendererVersion+1)
+	if rebuilt := rebuild(t, newerDocument); !slices.Equal(formulasOf(rebuilt), formulas) || !rebuilt.Equal(held) {
+		rendered, _ := pmdoc.Render(rebuilt)
+		t.Fatalf("the rebuilt room holds the formulas %q and renders %q, want the newer version's tree with the formulas %q", formulasOf(rebuilt), rendered, formulas)
+	}
+	edited := "Earlier $x_1$ after.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nUnder the sum.\n"
+	if version := save(t, newerDocument,
+		map[string]string{"op": "replace", "find": "Before", "with": "Earlier"},
+		map[string]string{"op": "replace", "find": "Beside", "with": "Under"},
+	); version != edited {
+		t.Fatalf("the word edits wrote the version %q, want %q", version, edited)
+	}
+	if read := docRead(t, newerDocument); read != edited {
+		t.Fatalf("dispatch doc-read after the word edits reads %q, want %q", read, edited)
+	}
+	room := roomTree(t, newerDocument)
+	if rendered, err := pmdoc.Render(room); err != nil || rendered != edited || !slices.Equal(formulasOf(room), formulas) {
+		t.Fatalf("the room after the word edits holds the formulas %q and renders %q (%v), want %q holding %q", formulasOf(room), rendered, err, edited, formulas)
+	}
+	creatingWrite := "Earlier $x_1$ later.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nUnder the sum.\n"
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		if version := save(t, newerDocument, map[string]string{"op": "replace", "find": "after", "with": "later"}); version != creatingWrite {
+			t.Fatalf("a creating build's save of the room wrote the version %q, want %q", version, creatingWrite)
+		}
+	}()
+
+	const dollars = "Costs $x$ here.\n"
+	base, err := pmdoc.ParseRendering(dollars)
+	if err != nil {
+		t.Fatalf("this build's read of a version holding a text dollar: %v", err)
+	}
+	if written, err := pmdoc.Render(base); err != nil || written != dollars || formulasOf(base) != nil {
+		t.Fatalf("this build writes the version's tree, holding the formulas %q, as %q (%v), want %q and no formula", formulasOf(base), written, err, dollars)
+	}
+	headDocument := storeVersion(t, "head-dollars.md", dollars, pmdoc.RendererVersion)
+	if rebuilt := rebuild(t, headDocument); formulasOf(rebuilt) != nil || !rebuilt.Equal(base) {
+		rendered, _ := pmdoc.Render(rebuilt)
+		t.Fatalf("the room rebuilt from this build's version holds the formulas %q and renders %q, want the text %q", formulasOf(rebuilt), rendered, dollars)
+	}
+	if read := docRead(t, headDocument); read != dollars {
+		t.Fatalf("dispatch doc-read of the document rebuilt from this build's version reads %q, want %q", read, dollars)
+	}
+}
+
 // The close's settlement loads the document's room, and the close's commit closes it on every
 // process (migration 20261101181500's trigger, which room sync hears), so the rebuild that follows
 // meets no live room and is refused for the closed issue alone.
