@@ -16,13 +16,13 @@
  * that run, and Quint's Rust simulator checks each invariant of the run that TLC neither proved nor
  * broke (the hold invariants together), with seed 0x6542 and `--sim-samples` samples (default 500)
  * of `--sim-steps` steps (default 200), within three times the budget. `sim_deep`, the deeper
- * run's simulator, runs no TLC: the simulator checks each of its invariants with the seed, samples
- * and steps of the manifest's `depths.deep.simulate`.
+ * run's simulator, runs no TLC: the simulator checks each of its invariants with seed 0x6542 and
+ * the samples and steps of the manifest's `depths.deep.simulate`, which names no seed.
  * Each counterexample, TLC's or the simulator's, is printed step by step: the paths of the state
  * whose value changed, except `measured`, a function of the rest of the state. TLC runs only with
  * MODELS_JAVA=1, in CI or in a build Job (tests/models/README.md).
  *
- * The script reads the tools from the environment, as `python3 tests/models/models.py tools
+ * The script reads the tools from the environment, as `go -C tools run ./models/cmd/models tools
  * --java` prints them (README.md, "Run it"): QUINT, QUINT_VERSION, QUINT_HOME, APALACHE_VERSION
  * and JAVA_HOME. It refuses to run without one of them, in one line that names each one missing.
  * Each Quint call runs in a process group of its own, which its timeout kills, so that a timed-out
@@ -68,8 +68,10 @@ interface Property {
 interface Entry {
   properties: Property[];
   depths: {
-    ci: { exhaustive: { workers: number; heap: string } };
-    deep: { simulate: { seed: string; samples: number; steps: number } };
+    deep: {
+      simulate: { samples: number; steps: number };
+      exhaustive: { workers: number; heap: string };
+    };
   };
 }
 
@@ -158,7 +160,10 @@ export async function unitSource(
   return mainUnitSource(await readFile(join(MODEL_DIR, main), "utf8"), main, name, text);
 }
 
-/** The settings of the model tools that `python3 tests/models/models.py tools --java` prints. */
+/**
+ * The settings of the model tools that `go -C tools run ./models/cmd/models tools --java`
+ * prints.
+ */
 const TOOL_SETTINGS = [
   "QUINT",
   "QUINT_VERSION",
@@ -186,7 +191,7 @@ export function requireTools(
   if (missing.length > 0) {
     console.error(
       `${script} reads the model tools from the environment, which lacks ${missing.join(", ")}: ` +
-        "export what `python3 tests/models/models.py tools --java` prints " +
+        "export what `go -C tools run ./models/cmd/models tools --java` prints " +
         '(tests/models/plan-workflow/README.md, "Run it")'
     );
     return undefined;
@@ -256,7 +261,7 @@ export class Runner {
     this.sim = [`--max-samples=${samples}`, `--max-steps=${steps}`, SEED];
   }
 
-  /** A runner with the tools `tools`, whose TLC runs have the ci depth's workers and heap. */
+  /** A runner with the tools `tools`, whose TLC runs have the deep depth's workers and heap. */
   static async create(
     entry: Entry,
     tools: Tools,
@@ -266,7 +271,7 @@ export class Runner {
   ): Promise<Runner> {
     const env: Record<string, string | undefined> = { ...process.env, ...tools, NO_COLOR: "1" };
     env.PATH = `${join(tools.JAVA_HOME, "bin")}:${dirname(tools.QUINT)}:${env.PATH ?? "/bin:/usr/bin"}`;
-    const bounds = entry.depths.ci.exhaustive;
+    const bounds = entry.depths.deep.exhaustive;
     const dir = await mkdtemp(join(tmpdir(), "report-tlc-"));
     const config = join(dir, "tlc.json");
     try {
@@ -733,7 +738,7 @@ async function main(args: string[]): Promise<number> {
       const sim =
         unit !== "sim_deep"
           ? runner.sim
-          : [`--max-samples=${deep.samples}`, `--max-steps=${deep.steps}`, `--seed=${deep.seed}`];
+          : [`--max-samples=${deep.samples}`, `--max-steps=${deep.steps}`, SEED];
       await reportUnit(runner, unit, unitProps, md, sim);
       await writeFile(out, `${md.join("\n")}\n`);
     }

@@ -1,12 +1,14 @@
 # The plan workflow
 
-A Quint model of the plan workflow of dispatch://INFRA-3570/spec at version 32, the version a person approved (its
-text differs from version 30's in R26 and R27 alone): an owner's plan of tasks, their parts under sub-owners, the steps
-of each task and their agents, attestation, steps that run together, returns, the fix after a failed CI check, joins,
-merges, the retro, the issue's close, and the owner's stop and later version. The issue is dispatch://INFRA-6542
-(requirements R1 to R7 of its spec). The model checks the approved text; a variant, the rules the first model proposed
-(dispatch://INFRA-3570/comment/46a6d91d-47fc-4409-b633-b434af8a042b); a second variant with a candidate rule for each
-of the three findings the first leaves (INFRA-6542 R5); and a corpus of fourteen real plans.
+A Quint model of the plan workflow of dispatch://INFRA-3570/spec at version 37, the version a person approved (its
+requirements differ from version 32's only in R13 and R27, which add a read of a merge of main that resolved a conflict
+after the last step, a step below the model's level: the R13 and R27 rows of the requirement map): an owner's plan of
+tasks, their parts under sub-owners, the steps of each task and their agents, attestation, steps that run together,
+returns, the fix after a failed CI check, joins, merges, the retro, the issue's close, and the owner's stop and later
+version. The issue is dispatch://INFRA-6542 (requirements R1 to R7 of its spec). The model checks the approved text; a
+variant, the rules the first model proposed (dispatch://INFRA-3570/comment/46a6d91d-47fc-4409-b633-b434af8a042b); a
+second variant with a candidate rule for each of the three findings the first leaves (INFRA-6542 R5); and a corpus of
+fourteen real plans.
 
 It leaves out what Dispatch, GitHub, the deployment and an agent's text hold (see "Gaps" and the requirement map):
 the text of a task, roles' models and prompts, records and pages, conflicts of a join, more than one CI check per task,
@@ -18,39 +20,46 @@ checked against the daemon's Go code.
 From the repository's root (`tests/models/README.md` has the command's rules):
 
 ```text
-python3 tests/models/models.py validate
-python3 tests/models/models.py run plan-workflow --depth ci     # typecheck, tests, simulate; exhaustive is NOTRUN in a pod
-python3 tests/models/models.py run plan-workflow --depth deep
-bun test tests/models/plan-workflow/gen                          # the tests of gen/'s scripts, drift tests among them
+go -C tools run ./models/cmd/models validate
+# typecheck, tests, simulate and the fault module; no TLC
+go -C tools run ./models/cmd/models run plan-workflow --depth ci
+# TLC: only in CI or a build Job
+MODELS_JAVA=1 go -C tools run ./models/cmd/models run plan-workflow --depth deep
+# the tests of gen/'s scripts, drift tests among them
+bun test tests/models/plan-workflow/gen
 ```
 
-The exhaustive stage runs TLC, which needs Java: it runs in the `formal-models` CI job, or in a build Job that
-`python3 tests/models/models.py job plan-workflow --depth ci --stage exhaustive --image <image>` prints
-(`tests/models/README.md` says which image and which placement options). Never in a development pod.
+The exhaustive stage runs TLC, which needs Java. It runs only at `deep`, and only off the pod: in CI, on a dispatch of
+`ci.yaml` with `formal-models-deep=true` and `formal-models-models=plan-workflow` (`.github/ci-notes/ci.md`, "A dispatch
+can run the formal models at deep depth"), or in a build Job. Never in a development pod. `ci-results.yaml`'s scheduled
+run on `main` runs at `deep` only the models that a program check under `.dispatch/spec` names; no program check names
+this model, and that run's step `select` refuses a model whose leg needs Bun, as this model's families do. `models job`
+prints no Job for this model at `deep`: it refuses a model whose depth runs families (`tests/models/README.md`, "Build
+Jobs").
 
 `gen/report.ts` (the results of "Results") and `gen/deadends.ts` (the witness of R1 and R2, "Reductions") run TLC too,
 so they run only in a build Job, with `MODELS_JAVA=1`. Each reads the tools from the environment, as the models
 command prints them, and refuses to run without them, naming each one missing:
 
 ```text
-while IFS='=' read -r key value; do export "$key=$value"; done < <(python3 tests/models/models.py tools --java)
+while IFS='=' read -r key value; do export "$key=$value"; done < <(go -C tools run ./models/cmd/models tools --java)
 MODELS_JAVA=1 bun tests/models/plan-workflow/gen/report.ts report.md [<unit>...] [--budget SECONDS]
 MODELS_JAVA=1 bun tests/models/plan-workflow/gen/deadends.ts [--budget SECONDS]
 ```
 
-### Where R4's three depths are
+### Where R4's depths are
 
 | R4's depth | Manifest | Module | What it checks |
 | --- | --- | --- | --- |
-| CI, exhaustive, on each pull request | `depths.ci.exhaustive` | `plan_workflow.qnt`, module `plan_workflow` | the three texts; the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds; and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner. Every move of Legion runs to quiescence (`REDUCE` with the scope `all`, see "Reductions"). R4's CI bound asks for every plan of at least that size and of one level of parts with one failure for each step; how the model reaches it is open (see "Depths") |
-| Deeper exhaustive, on `main` at a set time | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as CI, with one refused merge for each task and one defect on INFRA-1232 normal, and only the daemon's one-transaction chains and the moves with no daemon code yet run to quiescence (the scope `chains+uncoded`, which the daemon's future code must keep, see "Reductions"); each TLC run within the manifest's `timeout` (see "Depths") |
-| Simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (each with twelve tasks of steps and 24 steps, under sub-owners in up to three levels; a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups; seed and samples in the manifest |
+| `ci`, the fast check, the only model check a merge waits for | `depths.ci`: `simulate`, `faults`, `limit` 5m | `plan_workflow.qnt`, module `plan_workflow`; `faults_ci.qnt`, module `faults_ci` | the typecheck of `plan_workflow.qnt` and `faults_ci.qnt`; `quint test` of `workflow_test.qnt`, `faults_test.qnt` and the `ci` input `corpus/INFRA-1232-normal.qnt`; Quint's simulator on `plan_workflow` at seed `0x6542`, 2,000 samples of 30 steps, for the `hold` properties, the witnesses and the `violate` properties, over the three texts, the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds, and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner, every move of Legion running to quiescence (`REDUCE` with the scope `all`, see "Reductions"); and every planted fault of a Quint property in one call of `faults_ci`, 10,000 samples of 30 steps (see "Rules and planted faults"). No TLC |
+| `deep`, exhaustive, off the merge path | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as `plan_workflow`, with one refused merge for each task and one defect on INFRA-1232 normal, and only the daemon's one-transaction chains and the moves with no daemon code yet run to quiescence (the scope `chains+uncoded`, which the daemon's future code must keep, see "Reductions"): the `hold` properties in one TLC run, each `violate` property, each witness and each planted fault's patch, each TLC run within its kind's bound in `timeouts` (see "Depths"); and one shard of each family, `approved` and `variant2`, in each run (see "Depths") |
+| `deep`, simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (each with twelve tasks of steps and 24 steps, under sub-owners in up to three levels; a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups; samples and steps in the manifest, and a new seed in each run; and `quint test` of the `deep` inputs: `faults_deep_test.qnt` (see "Rules and planted faults") and the files of the 13 other corpus plans |
 
-`depths.ci.simulate` runs Quint's simulator on the same module as `depths.ci.exhaustive`, `plan_workflow`: the runner
-checks each planted fault there and looks for each witness and each `violate` property. Decision 10 of the plan of
-dispatch://INFRA-6551 has its runner let a trace that the simulator finds stand for TLC only where both stages of a depth
-run one module (dispatch://INFRA-6542/comment/2c45ab2b-29bf-404c-b44b-bfacb2d6ea8b). "Depths" below gives the time of
-each stage.
+`ci` runs no TLC. At `deep` the two stages run different modules, `deep` and `sim_deep` (the simulator needs the large
+plans that TLC cannot hold), so a trace that the simulator finds does not stand for TLC there: decision 10 of the plan
+of dispatch://INFRA-6551 has its runner let a simulated trace stand for TLC only where both stages of a depth run one
+module (dispatch://INFRA-6542/comment/2c45ab2b-29bf-404c-b44b-bfacb2d6ea8b). "Depths" below gives the time of each
+stage.
 
 ## Files
 
@@ -116,9 +125,11 @@ the guards, so that a state where nothing can happen is visible to an invariant.
 
 Each run is one plan under one text, chosen at init among the pairs the refusals accept.
 
-- `approved`: dispatch://INFRA-3570/spec at version 32. Version 32 changes from version 30 only which checks a testing
-  step runs again at a later head (R26, R27), which is below the model's level (the R27 row below), so the text the
-  model states is the same as at version 30.
+- `approved`: dispatch://INFRA-3570/spec at version 37. Its rules for the workflow are those of version 32, which states
+  the same text as version 30: version 32 changes from version 30 only which checks a testing step runs again at a later
+  head (R26, R27), which is below the model's level (the R27 row below). Version 37 adds to R13 and R27 a read of a
+  merge of main that resolved a conflict after the last step, which the model does not state (the R13 and R27 rows
+  below), and it changes in its Design how R23's texts ship.
 - `variant`: the approved text with the rules of the first model's early-start arm, ported from its sources
   (dispatch://INFRA-3570/artifact/workflow-model-v29-policies-tar-gz): a stale pass runs again at the head that holds the
   write, and a re-read whose only new commits are cleanups pushes nothing (F-A, `v-confirm-stale`, `v-cleanup-readonly`);
@@ -415,29 +426,24 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
 
 ### Depths
 
-`report.md` ("Results", below) gives each number of this section with the head and the Job that measured it.
+`report.md` ("Results", below) gives the numbers of this section with the head and the Job that measured them; a number
+measured elsewhere names its source here.
 
-- **`ci`.** On GitHub's runner, at `be044c86`, the `formal-models` job reached its 25-minute limit inside this model's
-  exhaustive stage: setup 46 s, the fixture model 23 s, this model's `typecheck` and `test` 1 min 33 s, its `simulate`
-  stage 18 min 39 s (84 Quint calls, one for each property, each witness and each planted fault; each call parses and
-  typechecks the model again, about 13 s), and its `exhaustive` stage more than 3 min 56 s. In a build Job at
-  `07021c0f` the whole `models.py run plan-workflow --depth ci` took 1,005 s with 0 FAIL (the same run took 1,076 s at
-  `e4cfeb32`, 1,482 s at `f1a663d5` and 1,890 s at `be044c86`, each in another Job: build Jobs vary by twice). With one
-  Quint call for the `hold` properties and one for the witnesses (dispatch://INFRA-6551, asked by the issue's
-  architect), the `simulate` stage makes 44 calls in place of 84. A fast check of seven calls (typecheck of
-  `plan_workflow.qnt` and `faults_ci.qnt`, the two test files, the `hold` properties and the witnesses in one simulator
-  call each, and every planted fault in one call of `faults_ci`) took 164 s to 171 s at `07021c0f`. The Go command runs
-  independent Quint calls in bounded batches (cybermonklabs/legion#6618) and takes `faults_ci` as the `ci` fault module
-  (cybermonklabs/legion#6623): with `ci` as `simulate` only, the whole `ci` depth took 197 s at `bbd51734`, with every
-  check passed, on a scratch tree of those two (`report.md`, "The fast check of 5 minutes or less"). This branch's
-  `ci` keeps its `exhaustive` stage until both are on its base. To reach the two `violate` properties that only TLC found before without raising
-  `ci`'s 30 steps, `examples.qnt` `WITNESSES` adds three reduced setups (`retro-refused` and `retro-refused-variant` for
-  `oneRetroPerMerge`, and `done-target-refused` for `attestedMerge`) and `plan_workflow.qnt`'s `init` weights its setup
-  draw (`WEIGHTS`, storing no weight in state so TLC starts from the same setups). At seed `0x6542`, 2,000 samples and
-  30 steps, the simulator breaks `attestedMerge` in 21 traces (`approved`) and `oneRetroPerMerge` in 289 traces (261 in
-  `approved`, 28 in `variant`), while reaching each of the 23 witnesses in at least 10 traces and keeping all 16 `hold`
-  invariants.
-- **R4's CI bound.** The plans of INFRA-1232 normal's shape (three tasks, five steps, one level) whose steps run
+- **`ci`.** The fast check runs no TLC. It typechecks `plan_workflow.qnt` and `faults_ci.qnt`, runs the three
+  `quint test` files, runs the simulator once for the `hold` properties together, once for the witnesses together and
+  once for each `violate` property, and runs every planted fault in one call of `faults_ci` (see "Where R4's depths
+  are"). On the Go command at a scratch tree of `main` `e778a6d6` with this entry,
+  `models run plan-workflow --depth ci --enforce-limit` passed in the issue pod in 240 s (239.0 s wall time against the
+  5m limit), with 94 PASS lines and no FAIL, NORESULT or NOTRUN (2026-12-03). At `bbd51734`, before the fault module was
+  on its base, the same depth took 197 s in a build Job (`report.md`, "The fast check of 5 minutes or less"). The
+  `formal-models` job measures its time on GitHub's runner at this pull request's head. To reach the two `violate`
+  properties that only TLC found before without raising `ci`'s 30 steps, `examples.qnt` `WITNESSES` adds three reduced
+  setups (`retro-refused` and `retro-refused-variant` for `oneRetroPerMerge`, and `done-target-refused` for
+  `attestedMerge`) and `plan_workflow.qnt`'s `init` weights its setup draw (`WEIGHTS`, storing no weight in state so TLC
+  starts from the same setups). At seed `0x6542`, 2,000 samples and 30 steps, the simulator breaks `attestedMerge` in 21
+  traces (`approved`) and `oneRetroPerMerge` in 289 traces (261 in `approved`, 28 in `variant`), while reaching each of
+  the 23 witnesses in at least 10 traces and keeping all 16 `hold` invariants.
+- **R4's family.** The plans of INFRA-1232 normal's shape (three tasks, five steps, one level) whose steps run
   together only in groups that a test or review step opens and that hold no implementation step, whose needs form no
   cycle, whose keys follow the patterns of `gen/families.ts` and whose attesting steps attest what their task needs are
   the family `ci_shape_1232` of `gen/families.ts`: 16,377 plans up to the renaming of tasks. TLC checked every 16th of
@@ -448,18 +454,27 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   `chains+uncoded` and the completion measure, one such shard takes TLC 16 to 19 minutes for the approved text and 37
   to 68 minutes for `variant2` (`report.md`, "The family of INFRA-1232's shape"): all 16 shards come to about 315 and
   860 minutes, which do not fit one 350-minute leg beside the other `deep` runs.
-- **`deep`.** dispatch://INFRA-6551's runner refuses a manifest whose `deep` TLC bounds add up to more than 350 minutes:
-  each Quint model counts its `timeout` once for each of its TLC runs. At `deep` this model's two stages run different
-  modules (the simulator needs the large plans that TLC cannot hold), so the runner counts 74 TLC runs (the three
-  faults of variant2's rules made it 74), and beside the other models of the manifest this model's `timeout` at `deep`
-  is 235 s. With the scope `chains+uncoded`, at `07021c0f`, the hold run of `deep.qnt` takes 76 s for the approved text
-  (56,428 distinct states), 128 s for the variant (104,930) and 71 s for `variant2` (45,363), and each `violate` run
-  39 s to 124 s, each within its 235 s. The whole `models.py run plan-workflow --depth deep` took 4,428 s at
+- **`deep`.** The runner takes a bound for each kind of TLC run (`depths.deep.exhaustive.timeouts`) and one for each
+  family (its input's `timeout`), and it counts one transpile (`quint compile --target=tlaplus`) for the entry and one
+  for each planted fault, at `timeouts.transpile`. The validator refuses a model whose `deep` bounds add up to more than
+  21,000 s. At `deep` this model's two stages run different modules, so TLC runs each `violate` property, each witness
+  and each planted fault itself: the hold run, 5 `violate` runs, 23 witness runs, 45 fault runs, 46 transpiles and the
+  two families come to 19,897 s. These bounds are provisional. `transpile` 107 s and `fault` 15 s come from build Job
+  `infra-6542-transpile-6624s` on 2026-12-02, on `main` `9286c1c0` with this model's files of `b286c90d`: 23 transpiles
+  of 32.6 s to 53.4 s, 22 faults' TLC of 2.1 s to 6.7 s, and the hold run's TLC 261.9 s with a transpile of 39.9 s
+  (dispatch://INFRA-6542/comment/1179f753-b8dd-4e8b-a0e1-307bb5ae9309). `hold` 375 s, `violate` 110 s, `witness` 105 s
+  and the two families' 2,510 s and 8,450 s are twice the longest measured run of each kind, below (`report.md`, "The
+  deeper run's bounds for each kind of run"). Each stays provisional until the dispatched deep run at this head measures
+  every kind, and is then set at twice the longest time measured there
+  (dispatch://INFRA-6542/comment/3283fb50-52c1-46c5-bd88-b0700f5a5db8). With the scope `chains+uncoded`, at `07021c0f`,
+  the hold run of `deep.qnt` takes 76 s for the approved text (56,428 distinct states), 128 s for the variant (104,930)
+  and 71 s for `variant2` (45,363), and each `violate` run 39 s to 124 s, each within the one 235 s bound that every TLC
+  run then had. The models command's whole `run plan-workflow --depth deep` took 4,428 s at
   `07021c0f`, with one FAIL: TLC did not catch the planted fault `close-no-defect`, whose fixture `stopped-defect` ran
   reduced, and that fixture runs every interleaving since. The `deep` input `faults_deep_test.qnt` runs 19 of its 45
   tests once for each of the 2,000 samples because reduction R1's early CI pass (`recordStep`) is a nondeterministic
   choice on reduced fixtures with `ciFails: 0` (the other 26 run once); at `--seed=0x6542 --max-samples=2000`, the
-  45 tests took 451 s (494 s wall). Each deeper run checks one shard of `ci_shape_1232` too (R4's CI bound, above),
+  45 tests took 451 s (494 s wall). Each deeper run checks one shard of `ci_shape_1232` too (R4's family, above),
   under the approved text and under `variant2`: shard n of 16, where n is the GitHub run number mod 16. Its runner
   writes the shard with `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 <n>`, and TLC checks
   the `hold` invariants in one run on `shards/approved_<n>.qnt` and in one on `shards/variant2_<n>.qnt`. One shard took
@@ -467,24 +482,17 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   `variant2` (1,860,108 to 2,874,050), in build Jobs of 4 CPUs with TLC on 4 workers (shards 0, 3 and 11). The Go command
   ran the whole `deep` depth at `bbd51734`, with shard 0 of both families, in 7,306 s with every check passed, on a
   scratch tree of cybermonklabs/legion#6623: its longest TLC run of each kind was 186 s for the `hold` run, 54 s for a
-  `violate` run, 51 s for a witness and 36 s for a planted fault, and the shards took 912 s and 2,848 s. Twice the
-  longest measured run of each kind is the bound this entry takes once its base carries the fields of a bound for each
-  kind and of a family (`depths.deep.exhaustive.timeouts` 375 s, 110 s, 105 s and 75 s; 2,510 s and 8,450 s for the two
-  families): 17,675 s of the leg's 21,000 s (`report.md`, "The deeper run's bounds for each kind of run").
+  `violate` run, 51 s for a witness and 36 s for a planted fault, and the shards took 912 s and 2,848 s.
 - **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`).
   With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
   INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
   normal, and 839 s on INFRA-3585 normal's approved text; on every other text and plan it does not end within 1,800 s,
-  and the simulator checks it. Adding INFRA-4681 normal to the `ci` module would add its 313,464 states (approved text
-  and variant) to the 164,264 of each TLC run there, about three times the states of the `exhaustive` stage, which does
-  not fit the CI job; so INFRA-1232
-  normal is the largest normal plan the `ci` depth holds. The deeper run's TLC stage (`deep.qnt`) holds INFRA-1232
-  normal too, and no other corpus plan fits it: the runner counts this model's one `deep` timeout once for each of its
-  74 TLC runs, so with a leg of this model's own (dispatch://INFRA-6551, decision 12) each of the 29 runs that are not
-  planted faults must end within 21,000 s / 74 = 283 s. At `5c0d7582`, in `deep.qnt` the hold run took 127 s; with
-  INFRA-4681 normal or INFRA-3193 normal added it takes 1,113 s or 1,648 s, and with INFRA-3585 normal it does not end
-  within 3,600 s ("Corpus plans that the deeper run's TLC stage does not hold", below). `report.md` gives each plan's
-  results, and the corpus README each plan's depth and the time of its last measured run.
+  and the simulator checks it. At `ci` the simulator and `quint test` check INFRA-1232 normal, and the deeper run's TLC
+  stage (`deep.qnt`) holds it too. No other corpus plan fits that stage, whose one hold run has the `hold` bound, 375 s:
+  at `5c0d7582`, in `deep.qnt` the hold run took 127 s; with INFRA-4681 normal or INFRA-3193 normal added it takes
+  1,113 s or 1,648 s, and with INFRA-3585 normal it does not end within 3,600 s ("Corpus plans that the deeper run's TLC
+  stage does not hold", below). `report.md` gives each plan's results, and the corpus README each plan's depth and the
+  time of its last measured run.
 
 ## Findings
 
@@ -543,20 +551,20 @@ gives every run):
 
 - **INFRA-4681 normal and INFRA-3193 normal.** Added to `deep.qnt` as two setups (both texts, one failed report for
   each step and every other bound 0), at `5c0d7582`, the hold run ends in 1,113 s (739,723 states) and 1,648 s
-  (904,374 states). The runner allows each TLC run 283 s (21,000 s / 74 runs).
+  (904,374 states). The deeper run's `hold` bound is 375 s.
 - **INFRA-3585 normal.** Added the same way, the hold run does not end within 3,600 s (2,831,761 states by then).
-- **The other ten plans.** TLC's hold run does not end within 1,800 s at the `ci` depth's bounds for at least one
-  text, alone, with no fixture beside it (corpus/README.md gives the states).
+- **The other ten plans.** TLC's hold run does not end within 1,800 s, with one failed report for each step and every
+  other bound 0, for at least one text, alone, with no fixture beside it (corpus/README.md gives the states).
 
 With `deep`'s own bounds (one refused merge for each task and one defect), the hold run with INFRA-4681 normal,
 INFRA-3193 normal or INFRA-3585 normal added does not end within 3,600 s. Decision 17 of dispatch://INFRA-6551 gives
-each kind of TLC run its own bound, so that the hold run can take what the other runs leave of the leg's 21,000 s.
-When those bounds are on the runner, each plan is placed again against them (the issue's architect's decision,
-dispatch://INFRA-6542/comment/e6b0cf90-1b92-4712-b579-2cce064d9a18).
+each kind of TLC run its own bound, and those bounds are on the runner (`depths.deep.exhaustive.timeouts`). Placed again
+against them, as the issue's architect decided (dispatch://INFRA-6542/comment/e6b0cf90-1b92-4712-b579-2cce064d9a18), no
+candidate's hold run fits the `hold` bound of 375 s.
 
 ## The root spec's requirements
 
-Each requirement of dispatch://INFRA-3570/spec at version 32 (approved), with the actions and properties that state it,
+Each requirement of dispatch://INFRA-3570/spec at version 37 (approved), with the actions and properties that state it,
 or the gap and its reason. A gap is a part that Dispatch, GitHub, the deployment or an agent's text holds, which the
 model takes as an input or leaves out.
 
@@ -575,7 +583,7 @@ model takes as an input or leaves out.
 | R10 (w-nested) | A sub-owner in place of steps; parts under it, which need parts of the same task; its report after its parts are done and joined; a task outside needs the whole task. | `startTask`, `subReport` | `startOrder`, `attestedDone` | The sub-owner's writing of its parts at a later version: the parts are in the plan from the start and start only once the sub-owner runs. |
 | R11 (w-review-range) | — | — | — | The commit a review reads from: a range of text a reviewer reads, which changes no verdict's place. |
 | R12 (w-merge) | Tasks that merge by themselves: `merges`, and a top task that no task needs; a merge holds the task's work not on main; the issue done when every task is done and its checks pass. | `lastDone`, `merge`, `close` | `mergeOrder`, `closeOnlyWhenDone` | — |
-| R13 (w-retro-merge) | The last step starts the merger and the retro together once every attester passed; no step between; the retro returns no work; GitHub's refusal of a merge returns the task. | `lastDone`, `merge`, `refuseMerge` | `oneRetroPerMerge`, `mergeOrder` | The production check, which no task waits for: the issue's close abstracts it (R22). The merger's retries and waits for what GitHub waits for: GitHub's. |
+| R13 (w-retro-merge) | The last step starts the merger and the retro together once every attester passed; no step between; the retro returns no work; GitHub's refusal of a merge returns the task. | `lastDone`, `merge`, `refuseMerge` | `oneRetroPerMerge`, `mergeOrder` | The production check, which no task waits for: the issue's close abstracts it (R22). The merger's retries and waits for what GitHub waits for: GitHub's. The merge of main into a task in `Merging` and its read (since version 36): the model merges the head that the last step passed, and the read ends in `merge` or `refuseMerge`. |
 | R14 (w-refusal) | The refusals a plan's structure decides (`refusals` in `plan_form.qnt`): a cycle of needs, a need of another task's part, a task with steps and a sub-owner, an implementation task no step attests, an implementation task whose every attester has an implementer's key, an attester of a separate merge that needs a task waiting for that merge, two joined steps with one key. | `init` | each refusal's planted fault (`refuse-*`), and every hold property over the plans admitted | Undefined roles, unlisted models, one agent on two models' roles, and an element that names steps: the deployment's lists and the script. A step that a later version adds: the model adds no step. |
 | R15 (w-guidance) | — | — | — | The texts of an owner's prompt. |
 | R16 (w-change) | The owner stops a task, which ends its running steps and its parts'; a later version restarts a stopped task at its first step. | `stop`, `restart` | `restartable`, `completion` | A version that changes only the text of a running task: text, no state. A version that adds a task: the model's plan holds its tasks from the start. |
@@ -589,7 +597,7 @@ model takes as an input or leaves out.
 | R24 (w-attest) | Which steps attest which tasks; at least one attester that made none of a task's commits; a failed attestation returns each named task to its last implementation step, once per group; a sub-owner task returns to its sub-owner, which adds a part; verdicts kept; re-runs after a return; a task that needs an attesting task starts from the head its steps passed; a task that needs an implementation task starts before it is attested; notices of a failure and of a new attested head; no done and no merge before each early input is attested at a head the task holds. | `pass`, `reportFailure`, `settle`, `rejoin`, `tellAttested`, `takeHead`, `lastDone` | `attestedDone`, `attestedMerge` | — |
 | R25 (w-together) | Joined steps start on one head and return once after every report, to the earliest step the reports name. | `settle` | `onlyAllowedStarts` | Each review's own range (R11); the round count. |
 | R26 (w-own-work) | No pass where its recorder made an implementation commit of the judged change; cleanup commits change no behavior; the testing step keeps only an earlier pass that counts. | `pass`, `acquire` (variant) | `noOwnPass`, `attestedDone` | The subagent that reviews a cleanup commit, and a commit that changes behavior under an attester's hand, which goes back as a failed attestation: both are the attester's choice to fail. A person's commit: the model has none. |
-| R27 (w-checks) | A testing step decides at each head it tests: its pass there is its verdict on that head, recorded at that head. | `pass` | — | Each check, which the model does not state one by one: whether a testing step runs a check again at a later head, or keeps an earlier pass that counts (R26) where the change cannot affect it, is the step's judgment inside its one verdict at the head. Which branches a check names and when Dispatch compares it: Dispatch's. |
+| R27 (w-checks) | A testing step decides at each head it tests: its pass there is its verdict on that head, recorded at that head. | `pass` | — | Each check, which the model does not state one by one: whether a testing step runs a check again at a later head, or keeps an earlier pass that counts (R26) where the change cannot affect it, is the step's judgment inside its one verdict at the head. Which branches a check names and when Dispatch compares it: Dispatch's. Which checks a merge of main that resolved a conflict runs again is the reader's judgment, as with the other carries of R26. |
 
 ## Gaps of the plan form that the corpus writers reported
 
