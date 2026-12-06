@@ -1239,12 +1239,12 @@ func TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize(t *testing.T) {
 // filedIssuesIndexVersion builds events_issue_created_by_session, the partial index of issue_key
 // over the `issue.created` events a session wrote, that metrics.Population.readFiledIssues reads
 // each filed issue's filing through.
-const filedIssuesIndexVersion = 20261206093914
+const filedIssuesIndexVersion = 20261206231427
 
 // sessionFilingsIndexVersion builds events_session_issue_created, the partial index of the
 // session's id over the `issue.created` events a session wrote with an issue key, that
 // legionfacts' sessionIssues reads the filings of a page's sessions through.
-const sessionFilingsIndexVersion = 20261206093930
+const sessionFilingsIndexVersion = 20261206231428
 
 // filedIssuesIndexVersion and sessionFilingsIndexVersion, one right after the other, are each one
 // marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which the census admits over events
@@ -1268,7 +1268,7 @@ func TestCensusAdmitsTheFilingsIndexesOfEventsAtAnyTableSize(t *testing.T) {
 // sessionPairsIndexVersion builds issue_sessions_session, the index of (session_id, issue_key) on
 // issue_sessions that legionfacts' sessionIssues reads the issues each retitled session of a page
 // wrote on through.
-const sessionPairsIndexVersion = 20261206093943
+const sessionPairsIndexVersion = 20261206231429
 
 // sessionPairsIndexVersion is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which
 // the census admits over issue_sessions at any size: over a database at the version before it, with

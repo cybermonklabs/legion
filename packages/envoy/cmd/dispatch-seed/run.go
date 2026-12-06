@@ -106,7 +106,8 @@ func (r *seedRun) do(ctx context.Context) error {
 	}
 
 	planned := time.Now()
-	r.plan = newPlan(r.sizes)
+	r.legion = newLegionPlan(r.sizes)
+	r.plan = newPlan(r.sizes, r.legion)
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
@@ -114,8 +115,6 @@ func (r *seedRun) do(ctx context.Context) error {
 		return fmt.Errorf("the big project holds issues %d to %d of the plan, not the first %d the Legion history works the tail of",
 			big.FirstIssue, big.FirstIssue+big.Issues, r.sizes.BigProjectIssues)
 	}
-	r.legion = newLegionPlan(r.sizes)
-	r.legion.settleStatuses(r.plan.issues)
 
 	steps := []struct {
 		name string
@@ -135,6 +134,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"deliveries", r.writeDeliveries},
 		{"legion", r.writeLegion},
 		{"event counters", r.settleEventCounters},
+		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
 		{"embeddings", r.writeEmbeddings},
 		{"term statistics", r.buildTermStatistics},

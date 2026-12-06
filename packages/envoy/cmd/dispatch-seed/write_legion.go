@@ -272,7 +272,7 @@ func (l *legionPlan) files(event eventRow) (legionFiling, bool) {
 
 // actor answers the actor of the filler event at position, event of the plan, where the Legion
 // history decides it, and false where it does not. A filing is written by its filer's session.
-// On a worked issue the status-move turn is the daemon's own session, which carries no title
+// On a worked issue the update turn is the daemon's own session, which carries no title
 // (legion.DaemonSession), and every other session turn is the session of the role whose stretch
 // holds the event's seq (legionRoleStretch), titled with the issue; the seed's person's turns
 // stay the person's. A retitled implementer (legionRetitleEvery) writes the second half of its
@@ -289,7 +289,7 @@ func (l *legionPlan) actor(plan *seedPlan, position int, event eventRow) (string
 	if !worked || !eventTurns[turn].bySession {
 		return "", false
 	}
-	if turn == statusMoveTurn {
+	if turn == issueUpdateTurn {
 		return sessionActor(ciphertoken.LegionDaemonSessionPrefix + plan.projects[legionProject].Key), true
 	}
 	role := legionRoles[min(len(legionRoles)-1, (event.seq-1)/legionRoleStretch)]
@@ -321,7 +321,7 @@ func legionTitle(role, issue string) string {
 
 // issueCreatedPayload is the payload of the `issue.created` of an issue a Legion session filed,
 // event in the plan, as the create route builds one (api's createIssue, over
-// model.NewIssueEventPayload): the issue as its row holds it (payload, statusMovePayloads), in
+// model.NewIssueEventPayload): the issue as its row holds it (payload, issuePayloads), in
 // triage and open as every issue is created, written at the event's moment, `changed` naming
 // each field the new issue holds a value in, and the event's seq as the issue's last_seq. Its
 // key, title and primary document are what the keyword fill reads of it, and its parent and
