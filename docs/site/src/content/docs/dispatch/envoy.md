@@ -257,6 +257,17 @@ the field existed, or during a rollout by a pod of an older build, omit `scope_a
 an ask belonging to no document; subscribers treat it as optional, and the delivery card holds it
 back as bookkeeping alongside `thread_logins` and `references_changed`.
 
+Every event an issue owns carries `issue_list` beside its payload: the issue's `status`,
+`labels`, `assignee` and `resolved_priority` as the event's write left them, on a comment, a
+message or an ask as on an `issue.*` event. Dispatch reads them in the statement that appends
+the event and never changes them, so they are the issue as that event left it, not as it stands
+now. They name no project, which the event's `project` names, and no pin, which is one person's
+own. `resolved_priority` is null where the issue resolves none, and absent where Dispatch could
+not know it when it wrote the event: in a transaction that also moved a priority or a parent, and
+for an issue created in the same transaction. Read an absent priority as unknown, not as none. An
+event no issue owns carries no `issue_list`, and so does an event written before the field existed
+or, during a rollout, by a pod of an older build; subscribers treat the member as optional.
+
 ## Topics and subscriptions
 
 | Topic | What it is |

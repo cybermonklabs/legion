@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `DispatchEvent` declares `issue_list`, the list fields of the issue an event belongs to as the
+  event's write left them (`DispatchEventIssueList`: `status`, `labels`, `assignee` and
+  `resolved_priority`), on every event an issue owns. `DispatchEventIssueListSchema` and
+  `DispatchEventSchema` retain it on inbound decoding, keeping an absent `resolved_priority`
+  distinct from `null`. `resolved_priority` is null where the issue resolves none and absent where
+  Dispatch could not know it when it wrote the event, which a reader takes as unknown. The member is
+  optional: an event no issue owns, and one a Dispatch release before it wrote, carries none.
+time: 2026-12-06T13:32:10Z
+custom:
+  Issue: INFRA-8202

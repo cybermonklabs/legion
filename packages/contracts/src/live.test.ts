@@ -33,6 +33,7 @@ import {
   type DeliveryTimelineWithMeasures,
   DISPATCH_WEB_BUILD_HEADER,
   type DispatchEvent,
+  DispatchEventIssueListSchema,
   type EventsLiveResume,
   type EventsLiveView,
   type LegionBoardFacts,
@@ -128,6 +129,7 @@ const EVENT_KEYS = allOf<keyof DispatchEvent>()([
   "notify",
   "created_at",
   "payload",
+  "issue_list",
   "trees",
 ]);
 /** The frames that are not one subscription's: freshness goes to every subscriber of the socket,
@@ -395,6 +397,11 @@ test("an event frame carries the event's decimal id and the event itself", () =>
   expect(event.type).toBe("event");
   expect(event.id).toBe(String(event.event.id));
   expect(keysOf(event.event)).toEqual(sorted(EVENT_KEYS));
+  // The event is a comment on an issue, so it carries that issue's list fields as Dispatch writes
+  // them, which the contract's reading keeps whole.
+  expect<unknown>(DispatchEventIssueListSchema.parse(event.event.issue_list)).toEqual(
+    event.event.issue_list
+  );
 });
 
 test("an ended frame names its subscription and why Dispatch ended it", () => {

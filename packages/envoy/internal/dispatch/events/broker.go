@@ -159,6 +159,25 @@ const ownerClosedAtJSON = `coalesce((
 				from (select closed_at at time zone 'UTC' as at from issues where key = $1) c),
 				'null'::jsonb)`
 
+// issueListColumn is the issue_list the insert stores (model.EventIssueList), or null where no
+// issue row has the event's key, as for every event no issue owns: the issue's status, labels and
+// assignee as the row holds them in the statement's snapshot, which holds every write the
+// transaction made before it, and the priority it resolves to as its stored row of issue_resolved
+// holds it, read by the table's key. The resolved priority is left out, not written as null, which
+// says the issue resolves none, wherever the insert cannot know it: where the issue has no stored
+// row, as an issue its own transaction created or one the fill has not reached, and where the
+// write batch is marked ResolvedPriorityPending (store.WriteBatch.MarkResolvedPriorityPending). The insert climbs no parent chain.
+const issueListColumn = `(select jsonb_build_object(
+					'status', i.status,
+					'labels', to_jsonb(i.labels),
+					'assignee', i.assignee)
+				|| coalesce((select jsonb_build_object('resolved_priority', r.priority)
+					from issue_resolved r
+					where r.issue_key = i.key
+					  and not $8::boolean),
+					'{}'::jsonb)
+				from issues i where i.key = $1)`
+
 // QueueAppend queues e's append on a write phase's batch: its owner's lock and row
 // (lockEventOwner), which take the transaction's id, and the insert, which takes the next sequence
 // from the owner row as it stands when the insert runs and advances the row's last_seq (and an
@@ -166,10 +185,13 @@ const ownerClosedAtJSON = `coalesce((
 // then records the event's own id (opened_event_id) through the id sequence's currval, the id the
 // insert just took, and an issue.closed's payload takes closed_at from its issue's row
 // (ownerClosedAtPayload). So no value of one statement is read in Go before the next one is sent.
-// appended receives the event as written - its id, sequence, time, the owner's project and the
-// payload as stored - once the batch has read those statements' results, before any statement
-// queued after them is read. A statement queued right after these may name the event's id as
-// store.LatestEventID.
+// The insert also stores, on an event an issue owns, that issue's list fields as the
+// transaction's earlier statements left them (model.EventIssueList, issueListColumn), in the
+// statement that moves the issue's updated_at, and reads them back with the row it wrote.
+// appended receives the event as written - its id, sequence, time, the owner's project, the
+// payload as stored and the issue's list fields - once the batch has read those statements'
+// results, before any statement queued after them is read. A statement queued right after these
+// may name the event's id as store.LatestEventID.
 //
 // A caller with several events to write queues each of them here: the batch sends them all in one
 // round trip, so the transaction's statements grow with the events but its round trips do not.
@@ -226,14 +248,19 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	// event wherever this release wrote last_seq, and the priorities read takes its newest event
 	// from the row (api's priorityReadQuery). It takes no statement and no lock of its own.
 	// An issue.closed that carries its issue's row takes closed_at from that row in the same
-	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores.
+	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores. So does an
+	// event an issue owns take that issue's list fields (issueListColumn): the event of a status,
+	// a label or an assignee write carries the values it wrote, and any other event of the issue
+	// the values it stands at, so a list can tell from any event of an issue whether the issue is
+	// a row of it. They are read once, here, and never again: a later write appends an event of
+	// its own with what it leaves.
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
+	baseArgs := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, false}
 	if logins != nil {
-		loginsSQL, loginsArgs := logins.SQL(8)
+		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
 		storedLogins = `payload->'thread_logins'`
-		args = append(args, loginsArgs...)
+		baseArgs = append(baseArgs, loginsArgs...)
 	}
 	if _, carriesOwnerSeq := e.Payload.(ownerLastSeqPayload); carriesOwnerSeq {
 		storedPayload = `jsonb_set(` + storedPayload + `, '{last_seq}', to_jsonb(` + nextOwnerSeq + `))`
@@ -246,12 +273,12 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
 	// outbox lease holder during a roll, so settle it in the insert without a destination.
-	batch.Queue("", `
+	batch.QueueBuilt("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at, issue_list)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end)
-			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
+				case when $4 = 'message.withdrawn' then now() end, `+issueListColumn+`)
+			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at, issue_list
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
@@ -261,12 +288,19 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		), project as (
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
-		select id, seq, created_at, thread_logins, closed_at from appended
-	`, args...).QueryRow(func(row pgx.Row) error {
+		select id, seq, created_at, thread_logins, closed_at, issue_list from appended
+	`, func() ([]any, error) {
+		baseArgs[7] = batch.ResolvedPriorityPending()
+		return baseArgs, nil
+	}).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt); err != nil {
+		var issueList []byte
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &issueList); err != nil {
 			return fmt.Errorf("insert event: %w", err)
+		}
+		if err := event.ScanIssueList(issueList); err != nil {
+			return err
 		}
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)

@@ -110,6 +110,7 @@ const outboxEvent: Json = {
   actor: person,
   notify: true,
   created_at: "2026-09-12T00:00:00Z",
+  issue_list: { status: "todo", labels: ["ui"], assignee: "alice", resolved_priority: 1 },
   payload: { id: "c-1", body: "a note" },
   quiet: false,
 };

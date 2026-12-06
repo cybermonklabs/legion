@@ -36,7 +36,11 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+// eventSelect is the select list every read of the log by the API scans (readEventRows, and
+// loadCommentCreatedEvent), the issue_list (model.EventIssueList) last, as the event's insert
+// stored it: an event no issue owns, and one written before the column was, holds null there and
+// is read with no issue_list.
+const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.issue_list
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
@@ -462,7 +466,7 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	events := []model.Event{}
 	for rows.Next() {
 		var event model.Event
-		var actor, payload []byte
+		var actor, payload, issueList []byte
 		if err := rows.Scan(
 			&event.ID,
 			&event.IssueKey,
@@ -474,11 +478,15 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 			&event.Notify,
 			&event.CreatedAt,
 			&payload,
+			&issueList,
 		); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &event.Actor); err != nil {
 			return nil, fmt.Errorf("decode event actor: %w", err)
+		}
+		if err := event.ScanIssueList(issueList); err != nil {
+			return nil, err
 		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)

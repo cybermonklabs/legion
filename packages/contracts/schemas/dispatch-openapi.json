@@ -24215,6 +24215,9 @@
               "string"
             ]
           },
+          "issue_list": {
+            "$ref": "#/components/schemas/EventIssueList"
+          },
           "notify": {
             "type": "boolean"
           },
@@ -24244,6 +24247,47 @@
           "notify",
           "created_at",
           "payload"
+        ],
+        "type": "object"
+      },
+      "EventIssueList": {
+        "properties": {
+          "assignee": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "resolved_priority": {
+            "anyOf": [
+              {
+                "description": "an issue priority, P0 to P3",
+                "maximum": 3,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "labels",
+          "assignee"
         ],
         "type": "object"
       },

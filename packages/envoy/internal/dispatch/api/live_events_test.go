@@ -1044,7 +1044,9 @@ const liveFixtureEventBody = "**Ship it** on Friday."
 
 // liveFixtureEvent is the event fixtures/live/event.json's frame carries: a comment written on an
 // issue, as the event log reads it back. Its payload stores markdown, so the frame carries the
-// tree of that body as every live event frame carries the trees of the texts it holds.
+// tree of that body as every live event frame carries the trees of the texts it holds, and the
+// issue owns it, so it carries the issue's list fields beside the payload as every event of an
+// issue does.
 func liveFixtureEvent() model.Event {
 	return model.Event{
 		ID:        42,
@@ -1056,6 +1058,9 @@ func liveFixtureEvent() model.Event {
 		Notify:    true,
 		CreatedAt: time.Date(2026, 10, 14, 9, 30, 0, 0, time.UTC),
 		Payload:   json.RawMessage(`{"id":"3f2b1c8e-5a44-4a1e-9c6f-0a1b2c3d4e5f","body":"` + liveFixtureEventBody + `"}`),
+		IssueList: &model.EventIssueList{
+			Status: "todo", Labels: []string{"ui"}, Assignee: new("octocat@example.com"), ResolvedPriority: json.RawMessage("1"),
+		},
 	}
 }
 

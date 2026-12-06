@@ -738,6 +738,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		set("due_date", dueDate)
 	}
 	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
+	if parentChanged || (priorityProvided && !intPointersEqual(before.Priority, priority)) {
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			b.MarkResolvedPriorityPending()
+			return nil
+		}); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
 	// the asks, which none of the patch's row writes below touches, and queues its writes. It runs
 	// before the advice so the advice knows which asks the patch withdraws or restores; its writes

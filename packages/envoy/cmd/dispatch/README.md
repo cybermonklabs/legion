@@ -4274,6 +4274,12 @@ The previous release neither reads nor writes them, so the two roll side by side
 An event that release records keeps the values this release wrote last, or null, and every event written since - by either release - moves its owner's `last_seq` past them, so a copy this release sends waits until this release records the event again: while the previous release holds the publisher hold, copies on an owner with an unpublished earlier event wait longer, and pass none of its events.
 This release also writes both again for every unpublished event a batch reads not due, when either changed.
 
+Migration `20261206131324_events_issue_list` adds `events.issue_list`, nullable `jsonb` with no default: on an event an issue owns, that issue's `status`, `labels`, `assignee` and `resolved_priority` as the event's write left them (`model.EventIssueList`).
+The event's insert writes it, in the statement that moves the issue's `updated_at` (`events.Broker.QueueAppend`), and nothing writes it again.
+Every read of the log selects it beside the payload and answers it as the event's `issue_list` member, left out where the column is null: on an event no issue owns, and on each event written before the migration or by the release before it.
+The column is a catalog change that rewrites no row, and the `ALTER` holds `events` `ACCESS EXCLUSIVE` for that alone; its census answers `0`, and no backfill writes it, since an issue's present fields are not the ones it had when an earlier event was written.
+The previous release neither reads nor writes it, so the two roll side by side; rolling back past it is an image rollback alone, and `20261206131324_events_issue_list.down.sql` drops the column by hand once no process of this release serves.
+
 Migration `20261120021308_search_text_versions` creates two new tables, which the keyword fill writes (Background loops, above) and a search at a past time reads (Search, below).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask.
 Its key is `(kind, id, event_seq)`, and a new version is a new row.
@@ -9127,6 +9133,11 @@ A document version also names each block it changed or deleted that something ci
 An issue write that adds or removes a `blocked_by` entry names each blocker it added or removed, whose `referenced_by_count` counts the edge, and an `issue.created` names every blocker the new issue holds.
 A changed target that is an issue's own content (a document of the issue or a block of it, an ask of it or a part of it, a comment, a message, or a block of one) also names that issue, as a target of kind `issue`, once and after the other targets, unless the write names that issue already; a comment, a message and their blocks still name no target of their own.
 Those issues count toward the cap of `issue` (`refs.CountedChangeLimit`), so a page holding that issue's references read (`GET /api/v1/issues/{key}/references`, whose `linked_from` lists what links into the issue's content) refreshes it on that target.
+Every event an issue owns carries `issue_list` beside its payload: the issue's `status`, `labels`, `assignee` and `resolved_priority` as the event's write left them (`model.EventIssueList`), a comment, a message and an ask as much as an `issue.*` event.
+The event's insert reads them in the statement that moves the issue's `updated_at`, so a list ordered by last update tests an issue it holds no row of against its view and its filters from the event alone, with no read.
+They name no project, which the envelope's `project` does, and no pin, which is one person's own; and they are the event's own record, which a later write does not change.
+The resolved priority is the issue's stored row of `issue_resolved`, read by its key, and null where the issue resolves none; it is left out, which a reader takes as unknown, where the insert cannot know it: on every event of a transaction whose write batch is marked `ResolvedPriorityPending` (`store.WriteBatch.MarkResolvedPriorityPending`) because it moved a priority or a parent, since that table's triggers recompute at the commit, and on an event of an issue that has no stored row yet, as one its own transaction created.
+An event no issue owns carries no `issue_list`, and neither does an event written before the field or, while a release rolls, by a process of the release before it.
 Each field is absent from an event written before it existed.
 
 ## Dispatch topics

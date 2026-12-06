@@ -28,6 +28,11 @@ type WriteBatch struct {
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
+	// resolvedPriorityPending records that this batch's transaction changed an issue's priority or
+	// parent_key, so issue_resolved's deferred triggers have not recomputed yet. Every event this
+	// batch appends omits resolved_priority from its issue_list, whether queued before or after
+	// MarkResolvedPriorityPending.
+	resolvedPriorityPending bool
 }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
@@ -62,6 +67,20 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 	b.builds = append(b.builds, nil)
 	queued.Exec(nil)
 	return queued
+}
+
+// MarkResolvedPriorityPending marks this batch as part of a transaction that changed an issue's
+// priority or parent_key, so every event appended by this batch omits resolved_priority from its
+// issue_list, whether queued before or after this call.
+func (b *WriteBatch) MarkResolvedPriorityPending() {
+	if b != nil {
+		b.resolvedPriorityPending = true
+	}
+}
+
+// ResolvedPriorityPending reports whether this batch carries the pending-priority mark.
+func (b *WriteBatch) ResolvedPriorityPending() bool {
+	return b != nil && b.resolvedPriorityPending
 }
 
 // QueueBuilt is Queue for a statement whose arguments build returns when Send reaches it, rather
@@ -168,6 +187,7 @@ func (r batchRow) Scan(dest ...any) error {
 // two parts is the one gap the order above allows, and it is taken only by a write phase whose
 // statements run for seconds on their own.
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	defer func() { b.resolvedPriorityPending = false }()
 	if b.batch.Len() == 0 {
 		return nil
 	}

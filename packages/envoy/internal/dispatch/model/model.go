@@ -5008,12 +5008,60 @@ type Event struct {
 	Notify     bool      `json:"notify"`
 	CreatedAt  time.Time `json:"created_at"`
 	Payload    any       `json:"payload"`
+	// IssueList is the issue's list fields as the event's write left them, on every event an
+	// issue owns (IssueKey set): EventIssueList. It rides beside the payload, so every event of
+	// the issue carries it whatever its payload's type, and a list can test an issue it holds no
+	// row of against its view and its filters without a read. Nil on an event no issue owns and on
+	// one written before Dispatch stored the fields (events.issue_list null), so the member is
+	// absent from both, and a reader built before it ignores it.
+	IssueList *EventIssueList `json:"issue_list,omitempty"`
 	// Trees is the ProseMirror tree of every stored text the payload carries, keyed by that
 	// text's path in the envelope ("payload.body", "payload.options.0.label"). It rides beside
 	// the payload rather than in it so each payload keeps the type its readers know, and it is
 	// filled only for a caller that sent `Dispatch-Trees: 1` and on every /ws/live event frame,
 	// where a browser can set no header.
 	Trees map[string]json.RawMessage `json:"trees,omitempty"`
+}
+
+// EventIssueList is what an issue list filters its rows by, of the issue an event belongs to, as
+// the event's write left it: Issue's Status, Labels and Assignee, in the type and the form an
+// issue read answers them (the labels as the row stores them, the assignee's login), and the
+// priority the issue resolves to where the event's insert can know it. The insert reads them in
+// the statement that moves the issue's updated_at (events.Broker.QueueAppend), so they are the row
+// the transaction's earlier statements left, and a read of the log gives each event the fields it
+// was written with: a later write moves no stored event's fields, and appends an event of its own
+// with the fields it leaves.
+//
+// It names neither the project, which the envelope's Project carries, nor a pin, which is one
+// person's own and goes on no event every reader is sent: a list tests a pin against its own
+// reader's pins.
+type EventIssueList struct {
+	Status   string   `json:"status"`
+	Labels   []string `json:"labels"`
+	Assignee *string  `json:"assignee"`
+	// ResolvedPriority is the priority the issue resolves to, read by the insert from the
+	// issue's stored row of issue_resolved, in one of three states, held as the JSON it is so a
+	// decode and an encode keep each one: a priority from 0 to 3; null, the issue resolves none;
+	// or absent (nil), the insert cannot know it. It is absent where the issue has no stored row
+	// yet (an issue its own transaction created, or one the fill has not reached), and on every
+	// event of a transaction that moved a priority or a parent: issue_resolved's triggers recompute
+	// at the commit, so inside such a transaction a stored row can still hold the answer from
+	// before it. The writer marks its write batch (store.WriteBatch.MarkResolvedPriorityPending). A reader takes an
+	// absent priority as unknown, never as none.
+	ResolvedPriority json.RawMessage `json:"resolved_priority,omitempty"`
+}
+
+// ScanIssueList sets IssueList from the events.issue_list column a read of the log scanned whole:
+// nil for a null column, which is an event no issue owns or one written before the column was.
+func (e *Event) ScanIssueList(column []byte) error {
+	e.IssueList = nil
+	if column == nil {
+		return nil
+	}
+	if err := json.Unmarshal(column, &e.IssueList); err != nil {
+		return fmt.Errorf("decode event issue_list: %w", err)
+	}
+	return nil
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the
