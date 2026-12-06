@@ -151,7 +151,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 				if tc.subject != "" {
 					subject, project = tc.subject, tc.project
 				}
-				decoded, err := decodeMessage(subject, project, nil, nil, tc.data)
+				decoded, err := decodeMessage(subject, project, nil, nil, tc.data, nil)
 				if err != nil {
 					t.Fatalf("decode: %v, want the issue's fact", err)
 				}
@@ -243,7 +243,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				decoded, err := decodeMessage("notifications.github.acme.deploy.pr.6990", "ACME", linkedRepositories, links,
-					githubEvent(t, tc.file, "linked-event", tc.fields))
+					githubEvent(t, tc.file, "linked-event", tc.fields), nil)
 				if err != nil {
 					t.Fatalf("decode: %v", err)
 				}
@@ -269,14 +269,14 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			t.Helper()
 			fields := map[string]string{"repo": "acme/deploy", "head_repo": "acme/deploy", "head_ref": head,
 				"number": fmt.Sprint(number), "ref": "refs/heads/" + head}
-			opened, err := decodeMessage("notifications.github.acme.deploy.pr.x", "ACME", linkedRepositories, links, githubEvent(t, "pr-opened.json", "opened", fields))
+			opened, err := decodeMessage("notifications.github.acme.deploy.pr.x", "ACME", linkedRepositories, links, githubEvent(t, "pr-opened.json", "opened", fields), nil)
 			if err != nil {
 				t.Fatalf("decode the opened of #%d: %v", number, err)
 			}
 			if _, got := opened.Fact.(PullRequestOpened); got != wantPullRequest {
 				t.Errorf("the opened of #%d on %s decodes to %#v; want a fact %t", number, head, opened.Fact, wantPullRequest)
 			}
-			pushed, err := decodeMessage("notifications.github.acme.deploy.push.x", "ACME", linkedRepositories, links, githubEvent(t, "push.json", "pushed", fields))
+			pushed, err := decodeMessage("notifications.github.acme.deploy.push.x", "ACME", linkedRepositories, links, githubEvent(t, "push.json", "pushed", fields), nil)
 			if err != nil {
 				t.Fatalf("decode the push of %s: %v", head, err)
 			}
@@ -322,14 +322,14 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			number     int
 		}{{"acme/widgets", "fix/recorded-before", 77}, {"acme/gadgets", "fix/recorded-after", 78}} {
 			fields := map[string]string{"repo": tc.repo, "head_repo": tc.repo, "head_ref": tc.head, "number": fmt.Sprint(tc.number), "ref": "refs/heads/" + tc.head}
-			opened, err := decodeMessage("notifications.github.x.pr", "ACME", heard, links, githubEvent(t, "pr-opened.json", "opened", fields))
+			opened, err := decodeMessage("notifications.github.x.pr", "ACME", heard, links, githubEvent(t, "pr-opened.json", "opened", fields), nil)
 			if err != nil {
 				t.Fatalf("decode: %v", err)
 			}
 			if got, ok := opened.Fact.(PullRequestOpened); !ok || got.Repo != tc.repo || got.Number != tc.number {
 				t.Errorf("the opened of %s#%d decodes to %#v; want the linked pull request's opened", tc.repo, tc.number, opened.Fact)
 			}
-			pushed, err := decodeMessage("notifications.github.x.push", "ACME", heard, links, githubEvent(t, "push.json", "pushed", fields))
+			pushed, err := decodeMessage("notifications.github.x.push", "ACME", heard, links, githubEvent(t, "push.json", "pushed", fields), nil)
 			if err != nil {
 				t.Fatalf("decode: %v", err)
 			}

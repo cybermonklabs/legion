@@ -135,7 +135,7 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		s, err := e.pullRequestScope(ctx, tx, *issue, *pr)
+		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
 		if err != nil {
 			return err
 		}

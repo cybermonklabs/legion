@@ -21,7 +21,7 @@ func TestAClosedRootFreesItsSlotForTheNextWaitingRoot(t *testing.T) {
 	seedSlotted(t, pool, "LEGION-750", "A")
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 
-	result, err := intake.ApplyFact(context.Background(), pool, "api", "close", intake.CloseRoot{Issue: "LEGION-750", Reason: "no change"}, admission.engine, admission)
+	result, err := applyRankedFact(t, context.Background(), pool, "api", "close", intake.CloseRoot{Issue: "LEGION-750", Reason: "no change"}, admission.engine, admission)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("close = %+v, %v", result.Refusal, err)
 	}

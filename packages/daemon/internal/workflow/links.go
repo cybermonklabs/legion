@@ -578,7 +578,7 @@ func (e *Engine) ownOfLinkRead(ctx context.Context, tx pgx.Tx, issue record.Issu
 // handler does (merged): the own pull request of the task that merges, linked or not (ownOfTask, on
 // the scope of its branch, pullRequestScope).
 func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (bool, error) {
-	s, err := e.pullRequestScope(ctx, tx, issue, pr)
+	s, err := pullRequestScope(ctx, e.store, tx, issue, pr)
 	if err != nil || !s.walk.Merges {
 		return false, err
 	}

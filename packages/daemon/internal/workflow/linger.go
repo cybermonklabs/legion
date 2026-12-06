@@ -973,7 +973,7 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
 		return judgedMerge{}, err
 	}
-	s, err := e.pullRequestScope(ctx, tx, merged, *pr)
+	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
 	if err != nil {
 		return judgedMerge{}, err
 	}

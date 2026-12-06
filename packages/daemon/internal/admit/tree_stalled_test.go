@@ -784,12 +784,9 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	// scenario this test is named for, read from one project whose line can still move.
 	t.Run("waits", func(t *testing.T) {
 		pool := migratedPool(t)
-		// The cap is exactly the slots the fixture holds, so the two issues below that hold none —
-		// the one owing its worker a start and the one waiting for its first phase — wait behind a
-		// full cap, which is the fourth wait in each of its shapes. The two trees the daemon holds
-		// itself, below, each add a slotted root and no slot of their own members. The parent in
-		// awaiting_children and the mixed tree's unbound root in retro do not add slots.
-		admission := quiet(t, 10)
+		// Settle the fixture's slot releases before fixing the cap. The two subjects
+		// of the cap wait must remain in the line on later passes as well as the first.
+		admission := quiet(t, 0)
 		admission.UseStalledTreeNotice(bound)
 		registerController(t, pool)
 		records := claimStore(t, pool)
@@ -1044,6 +1041,19 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 				gatedRoot, got, record.HeldDesignGate)
 		}
 
+		tick(t, pool, admission, "settle-before-measuring")
+		_, settledSlots := passFacts(t, pool)
+		admission.cap = len(settledSlots)
+		if admission.cap == 0 {
+			t.Fatal("the fixture holds no slots after the initial releases")
+		}
+		line = waitingLine(t, pool, testProject, nil)
+		for _, key := range []string{owedStart, firstSlot} {
+			if !slices.Contains(line, key) || holdsSlot(t, pool, key) {
+				t.Fatalf("%s is not waiting for the settled cap: line %v, slots %v", key, line, settledSlots)
+			}
+		}
+
 		settled := settleMovements(t, pool, awaiting, blockedRoot, blockedChild, childrenFirst, owedStart,
 			firstSlotRoot, firstSlot, stopped, working, held, awaitingMerge, suspended, mixedAwaiting,
 			mixedAwaitingChild, mixedBlocked, mixedBlockedChild, personRoot, personChild, gatedRoot, gatedChild)
@@ -1194,6 +1204,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		freeSettled := settleMovements(t, freePool, deadAwaiting, deadParent, deadChild)
 		freeAdmission.now = func() time.Time { return freeSettled.Add(7 * time.Hour) }
 
+		seedFixtureRank(t, freePool, freeAdmission)
 		tick(t, freePool, freeAdmission, "released-slot-moves-the-line")
 
 		if got := issue(t, freePool, deadParent); got.ReleasedForWaitAt == nil || holdsSlot(t, freePool, deadParent) {
