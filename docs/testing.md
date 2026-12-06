@@ -94,7 +94,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It lists client connections alone, not leaf nodes, routes or gateways; it reads an in-process `*testnats.Server`, not a container; on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, 30 s before the test binary's deadline; and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it: `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
-- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library alone.
+- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library and `packages/envoy`'s `internal/clock` and `internal/testwait`, which import the standard library alone.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
@@ -1029,7 +1029,6 @@ verify-mode publication and is not an absence witness.
 These tests run beside the others. One deadline control keeps the real timer and stays serial.
 
 `cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
-The one exception is `TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce`, which calls `t.Parallel` through `dispatchSlots.parallelHoldingItsProcesses` only after its old process exits.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 
 `TestAnOlderBuildServesOverANewerStoreSchema` and `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` each build a Dispatch binary of their own.
@@ -1588,6 +1587,15 @@ reminder.
   `process.env.TZ = "Etc/GMT-14"` from an extension of the pane at the moment the row needs. The
   two zones are 26 hours apart, so the local date moves on whatever the time of day, and Bun
   applies a TZ set at run time.
+
+## A `legion gh` test that spends a session's REST budget
+
+`legion gh` charges each REST call to api.github.com to the session's budget of the UTC hour the call starts in, and each UTC hour starts a new budget (`ghBudget.reserve` in `packages/daemon/cmd/legion/gh_budget.go`).
+So a test on the real clock whose claim needs two budgeted calls in one budget, such as a refusal once the budget is spent, fails for the hour alone when its calls fall on both sides of an hour's start.
+`TestTheGuardReadsTheVisibilityOverGraphQLPastTheBudget` failed so twice in daemon-go leg 1 of cybermonklabs/legion#6964 at `f3c42f66`, in two runs that crossed 19:00:00Z: its second call found a new budget, and the guard read the visibility over REST rather than GraphQL.
+
+- Such a test makes its calls and its checks through `ghBudgetWithinOneHour` (`packages/daemon/cmd/legion/gh_budget_test.go`). The attempt it is given makes the calls in a rig of its own and returns the checks, which run only for an attempt that began and ended in one UTC hour. An attempt across an hour's start runs once more, in a new rig; a test takes far less than an hour, so the second attempt stays within one.
+- A test of the hour's change itself sets the budget's clock instead (`ghBudgetRig` in `gh_budget_state_test.go`).
 
 ## A writer a test holds
 
