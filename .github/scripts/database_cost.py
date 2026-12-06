@@ -17,8 +17,8 @@ database_cost.test.sh, beside it.
 `collect` reads run <id>'s attempt <n> of cybermonklabs/legion through gh and writes into <dir>:
 the run, which `gh api repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>` gives, cut to
 its id, name, event, head_sha, head_branch, run_attempt, status, conclusion and times, as
-run.json; each page of 30
-of its jobs as jobs-page-<p>.json (`.../runs/<id>/attempts/<n>/jobs?per_page=30&page=<p>`, as
+run.json; each page of 100
+of its jobs as jobs-page-<p>.json (`.../runs/<id>/attempts/<n>/jobs?per_page=100&page=<p>`, as
 GitHub sends it, until the pages hold the attempt's total_count), each job's go test events
 artifact into go-test-events-<job id>/ (`gh run download <id> -R cybermonklabs/legion -n
 go-test-events-<job id> -D <dir>/go-test-events-<job id>`), the bun test report of each job of
@@ -300,7 +300,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import go_cpu_record  # noqa: E402
 
 REPO = go_cpu_record.REPO
-JOBS_PAGE = go_cpu_record.JOBS_PAGE
+JOBS_PAGE = 100
 # The bar a suite's work path and a job's chain are held to, in seconds.
 BAR_S = 480.0
 # A row's window and its execution's events are compared within this, in seconds.

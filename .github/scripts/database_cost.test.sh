@@ -6,7 +6,7 @@
 #
 # The reader reads GitHub only through gh. Here gh is a stand-in on PATH that answers collect's
 # reads from a directory: `gh api repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>` (its
-# run.json), `.../attempts/<n>/jobs?per_page=30&page=<p>` (its jobs-page-<p>.json), `gh api
+# run.json), `.../attempts/<n>/jobs?per_page=100&page=<p>` (its jobs-page-<p>.json), `gh api
 # --allow-escape-sequences .../actions/jobs/<id>/logs` (its job-<id>.log; without the flag the
 # refusal gh 2.98.0 prints), `gh api --include rate_limit` (a header block whose
 # x-ratelimit-reset is two seconds ahead) and `gh run download <run> -R cybermonklabs/legion -n
@@ -797,7 +797,7 @@ if [[ $endpoint == rate_limit ]] && $include; then
   exit 0
 elif [[ $endpoint =~ ${base}runs/([0-9]+)/attempts/([0-9]+)$ ]]; then
   file="$GH_FIXTURE/run.json"
-elif [[ $endpoint =~ ${base}runs/([0-9]+)/attempts/([0-9]+)/jobs[?]per_page=30\&page=([0-9]+)$ ]]; then
+elif [[ $endpoint =~ ${base}runs/([0-9]+)/attempts/([0-9]+)/jobs[?]per_page=100\&page=([0-9]+)$ ]]; then
   file="$GH_FIXTURE/jobs-page-${BASH_REMATCH[3]}.json"
 elif [[ $endpoint =~ ${base}jobs/([0-9]+)/logs$ ]]; then
   if ! $escapes; then
