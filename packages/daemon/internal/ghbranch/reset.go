@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -106,10 +106,10 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 			return result, nil
 		}
 		// A branch another party made after the read is no refusal: GitHub refuses the create of
-		// a ref that exists, as Create reads it (alreadyExists), and the branch is read again and
-		// judged below as any other.
+		// a ref that exists, as Create reads it (fault.GitHubBranchCreate), and the branch is read
+		// again and judged below as any other.
 		var answer *githubrest.Answer
-		if !errors.As(made, &answer) || answer.Status != http.StatusUnprocessableEntity || !alreadyExists(answer.Body) {
+		if !errors.As(made, &answer) || fault.GitHub(fault.GitHubBranchCreate, answer.Status, nil, answer.Body) != fault.NoFault {
 			return Result{}, fmt.Errorf("create %s on %s at %s: %w", ref, repo, head, made)
 		}
 		if tip, found, err = refCommit(ctx, github, repo, branch); err != nil {
@@ -218,8 +218,9 @@ func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrep
 }
 
 // refCommit is the commit refs/heads/<branch> of repo names, and whether GitHub has that branch:
-// GitHub's 404 for the ref is no such branch, and every other answer other than 2xx is an error
-// naming the ref and wrapping GitHub's *githubrest.Answer.
+// the answer the ref read's own policy finds gone (fault.GitHubBranchRead: a not-found that is no
+// rate limit) is no such branch, and every other answer other than 2xx is an error naming the ref
+// and wrapping GitHub's *githubrest.Answer.
 func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, bool, error) {
 	var read struct {
 		Object struct {
@@ -228,7 +229,7 @@ func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Reposi
 	}
 	err := github.Get(ctx, "/git/ref/heads/"+RefPath(branch), &read)
 	var answer *githubrest.Answer
-	if errors.As(err, &answer) && answer.Status == http.StatusNotFound && !answer.RateLimited {
+	if errors.As(err, &answer) && answer.Fault(fault.GitHubBranchRead).Class == fault.Gone {
 		return "", false, nil
 	}
 	if err != nil {

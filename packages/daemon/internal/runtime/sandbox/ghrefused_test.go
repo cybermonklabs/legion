@@ -204,6 +204,18 @@ func TestALaunchWhoseRolesShareNoGhDirectoryFails(t *testing.T) {
 	}
 }
 
+// A launch whose pod build mints a gh bundle the App refuses for good stops there (gitHubBundles)
+// and tells the project's controller once: the refusal is the stop's to tell, so the one launch
+// is one telling. The bundles are the daemon's own over a real App token manager
+// (refusedBundles), so what reaches the stop is the manager's own answer.
+func TestAPodBuildStoppedByARefusedBundleMintTellsTheControllerOnce(t *testing.T) {
+	t.Parallel()
+	told := &toldRefusals{}
+	g := newRig(t, nil, withOptions(func(o *Options) { o.GitHubBundles = refusedBundles(t, told) }))
+	_, err := g.r.Spawn(g.ctx, workerSpec(t))
+	checkLaunchStoppedAndToldOnce(t, err, "write its launcher secrets: write the github credential for", told)
+}
+
 // The record of what a mint found GitHub refuses is read for the Apps a pod runs and no others
 // (appauth.GitHubDirs over the pod's kind's roles, podAppRoles). The project controller's pod
 // runs the review App alone: an owner that App reaches is one its pod must hold a directory

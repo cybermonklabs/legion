@@ -14,7 +14,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -22,6 +21,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -381,7 +381,8 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 		err := r.sandboxClient().Delete(deleting, name, metav1.DeleteOptions{
 			PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &uid},
 		})
-		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		failure := fault.Kubernetes(fault.KubeProbeDelete, err)
+		if err != nil && failure.Class != fault.Gone && !failure.RecognizedTransient() {
 			r.log.Warn("sandbox runtime: failed to delete the probe sandbox", "sandbox", name, "err", err)
 		}
 	}()
@@ -517,15 +518,12 @@ func imageRefusal(digest, format string, args ...any) bootprobe.Outcome {
 	return bootprobe.Outcome{Refusal: fmt.Errorf("worker image %s failed its probe: %s", digest, fmt.Sprintf(format, args...))}
 }
 
-// apiOutcome is an API failure's verdict: the API server refusing what was sent (400, 401, 403,
-// 422, or a 404 on a create: the namespace or the CRD is missing) refuses it again, so it is
-// definitive; anything else is the cluster's moment, retried.
-func apiOutcome(digest string, err error, doing string, creating bool) bootprobe.Outcome {
-	if apierrors.IsBadRequest(err) || apierrors.IsUnauthorized(err) || apierrors.IsForbidden(err) || apierrors.IsInvalid(err) ||
-		(creating && apierrors.IsNotFound(err)) {
-		return imageRefusal(digest, "%s: %v", doing, err)
+// apiOutcome turns the policy's definitive refusal into an image verdict.
+func apiOutcome(digest string, failure fault.Error, doing string) bootprobe.Outcome {
+	if failure.Class == fault.Permanent {
+		return imageRefusal(digest, "%s: %v", doing, failure.Err)
 	}
-	return bootprobe.Outcome{Detail: fmt.Sprintf("%s: %v", doing, err)}
+	return bootprobe.Outcome{Detail: fmt.Sprintf("%s: %v", doing, failure.Err)}
 }
 
 // unlessStopped is a wait's failure as a transient verdict, or no verdict at all when ctx ended:
@@ -560,12 +558,13 @@ func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest
 		return uid, bootprobe.Outcome{}, true
 	}
 	doing := "create probe sandbox " + name
-	if !apierrors.IsAlreadyExists(err) {
-		return "", apiOutcome(digest, err, doing, true), false
+	created := fault.Kubernetes(fault.KubeProbeCreate, err)
+	if !created.RecognizedTransient() {
+		return "", apiOutcome(digest, created, doing), false
 	}
 	existing, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return "", apiOutcome(digest, err, "read the existing probe sandbox "+name, false), false
+		return "", apiOutcome(digest, fault.Kubernetes(fault.KubeProbeGet, err), "read the existing probe sandbox "+name), false
 	}
 	if owner, ok := existing.GetLabels()[labelProject]; owner != r.project {
 		belongs := "no Legion project"
@@ -581,8 +580,9 @@ func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest
 	err = r.sandboxClient().Delete(ctx, name, metav1.DeleteOptions{
 		PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &leftover},
 	})
-	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-		return "", apiOutcome(digest, err, "delete the leftover probe sandbox "+name, false), false
+	failure := fault.Kubernetes(fault.KubeProbeDelete, err)
+	if err != nil && failure.Class != fault.Gone && !failure.RecognizedTransient() {
+		return "", apiOutcome(digest, failure, "delete the leftover probe sandbox "+name), false
 	}
 	if err := r.await(ctx, budget, "the leftover probe sandbox "+name+" and its pod to go", func(context.Context) (bool, error) {
 		s, err := r.storedSandbox(name)
@@ -591,7 +591,7 @@ func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest
 		return "", unlessStopped(ctx, err, "leftover probe sandbox "+name), false
 	}
 	if uid, err = create(); err != nil {
-		return "", apiOutcome(digest, err, doing, true), false
+		return "", apiOutcome(digest, fault.Kubernetes(fault.KubeProbeCreate, err), doing), false
 	}
 	return uid, bootprobe.Outcome{}, true
 }
@@ -1260,7 +1260,7 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s Failed: %s; the kubelet ended it, not the image — log tail: %s", name, why, logTail)}
 	}
 	if logErr != nil {
-		return apiOutcome(digest, logErr, fmt.Sprintf("read probe pod %s's log", name), false)
+		return apiOutcome(digest, fault.Kubernetes(fault.KubeProbePodLog, logErr), fmt.Sprintf("read probe pod %s's log", name))
 	}
 	if pod.Status.Phase == corev1.PodFailed {
 		ended, exit := "", int32(0)

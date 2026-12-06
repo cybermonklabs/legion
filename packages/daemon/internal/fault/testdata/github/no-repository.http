@@ -1,0 +1,14 @@
+HTTP/2 404
+Content-Type: application/json; charset=utf-8
+X-GitHub-Media-Type: github.v3; format=json
+X-RateLimit-Limit: 60
+X-RateLimit-Remaining: 56
+X-RateLimit-Used: 4
+X-RateLimit-Resource: core
+X-RateLimit-Reset: 1796069784
+
+{
+  "message": "Not Found",
+  "documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository",
+  "status": "404"
+}

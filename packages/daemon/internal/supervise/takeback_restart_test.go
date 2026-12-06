@@ -24,8 +24,8 @@ import (
 // with deaths reset, beside the task still confirmed. The Uncertain report then retires the
 // task as served.
 func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
-	if got := SortClaimWriteFailure(errBoom); got != WriteOwed {
-		t.Fatalf("SortClaimWriteFailure(errBoom) = %v, want WriteOwed", got)
+	if got := writeFailureOf(errBoom); got != WriteOwed {
+		t.Fatalf("writeFailureOf(errBoom) = %v, want WriteOwed", got)
 	}
 	h, before := workingClaimBeforeTakeBack(t)
 	failProviderTakeBack(h)

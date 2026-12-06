@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // spilledDSN is a postgres URL whose made-up password leaves part of itself after pgx's user part,
@@ -50,7 +52,7 @@ func TestOpenOfASpilledDSNPrintsNoPartOfThePassword(t *testing.T) {
 
 // Open of a keyword DSN pgx cannot parse names the daemon's setting alone, none of pgx's text,
 // which quotes the DSN and masks its password only when written `password=<value>`; the error is
-// still a *pgconn.ParseConfigError, which OpenRetryable reads as one no attempt clears.
+// still a *pgconn.ParseConfigError, which fault.StoreOpen classifies as permanent.
 func TestOpenOfAKeywordDSNPgxCannotParseNamesTheSettingAlone(t *testing.T) {
 	t.Parallel()
 	_, err := Open(context.Background(), "host=db.invalid user=legion password = zqtailsecret0123 dbname=legion sslmode=requir")
@@ -58,7 +60,7 @@ func TestOpenOfAKeywordDSNPgxCannotParseNamesTheSettingAlone(t *testing.T) {
 		t.Fatalf("Open = %v, want %q", err, want)
 	}
 	var unparsed *pgconn.ParseConfigError
-	if !errors.As(err, &unparsed) || OpenRetryable(err) {
-		t.Errorf("Open = %v, want a *pgconn.ParseConfigError OpenRetryable does not retry", err)
+	if !errors.As(err, &unparsed) || fault.Postgres(fault.StoreOpen, err).Class != fault.Permanent {
+		t.Errorf("Open = %v, want a *pgconn.ParseConfigError classified as permanent", err)
 	}
 }
