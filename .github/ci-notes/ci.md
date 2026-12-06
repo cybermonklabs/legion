@@ -4882,7 +4882,7 @@ Its reasons held for that form: a push run runs the pushed branch's workflow fil
 Each stored secret lives in an Environment that admits main alone because a push of any branch runs that branch's workflow files.
 A push run of another branch cannot read that Environment, so it could not carry the secret at all.
 With Dispatch reading the run, the private input stays on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those reasons no longer apply.
-The mask, the script that checked and masked the secret, and the steps that joined the tailnet and wrote the results are gone.
+The mask and the steps that joined the tailnet and wrote the results are gone.
 Rule 27 (q) refuses in either file a read of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the results action.
 
 What stays the same: a branch's test code still runs in the job that writes the report, and can
