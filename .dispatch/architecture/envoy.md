@@ -11,7 +11,7 @@ The public `natsurl` package owns the offline NATS reach rule and imports no see
 `natscred` owns the credential setting names, `CredentialName`, `HoldsSeed` and `CheckSOCKS5Proxy`.
 Its `FromEnvironment` parses credential settings without connecting or starting a credential keeper.
 The bus attaches that keeper to each connection and keeps its existing rule names as const/var aliases of the public definitions.
-Dispatch's server reads these rules from the public packages; the module's internal callers and `infra/` read them through the bus aliases.
+The NATS validation of Dispatch's `config check` (`collectNATSSettings`) reads these rules from `natsurl` and `natscred`; the rest of Dispatch's server, `infra/` and the module's other internal callers read them through the bus aliases.
 
 Dispatch's stop route uses the live agent stream (`internal/dispatch/agentstream`).
 It sends an `interrupt` for one `turnId` through core NATS, with the same session-scoped reply subject as replay.

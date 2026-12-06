@@ -332,7 +332,9 @@ func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
 }
 
 func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
-	t.Parallel()
+	// Not parallel: build B's migrate wait --timeout 45s must outlast the wait for a process slot
+	// (dispatchSlots), B's boot and B's migrate step, a wall-clock bound load could make a correct
+	// product miss.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch")

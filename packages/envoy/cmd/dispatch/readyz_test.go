@@ -285,8 +285,9 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 		}
 		link.serve(client, upstream)
 	})
-	// Do not inherit cuttablePostgres's two-second connect timeout: the replacement
-	// health connection must stay silent through several readiness polls.
+	// Do not inherit the test database URL's connect_timeout, which storetest sets through
+	// testdb.WithConnectDeadline: the replacement health connection must stay silent through
+	// several readiness polls.
 	query := dsn.Query()
 	query.Del("connect_timeout")
 	dsn.RawQuery = query.Encode()
