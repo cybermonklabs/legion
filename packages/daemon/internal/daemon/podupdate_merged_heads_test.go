@@ -266,3 +266,25 @@ func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.
 		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over %q", c.UpdateRound, c.UpdateReasons, podUpdateRound, mergedHeadsRound())
 	}
 }
+
+// The boot reading by the issue gives a pod below the workspace-merged-heads entry no merged-heads
+// kind where the issue's record names no merged head (mergedHeadsDrift reads no head): the round an
+// older daemon opened over drift that drains, found open at the boot over a pod no claim records,
+// is read with no reason that breaks the pod, and no reason names the entry. The rig is the one of
+// TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind with no merge snapshot. The
+// control is a boot reading that gives the kind to every pod below the entry, whatever the record
+// names: the round then goes on over the merged-heads reason, with the mark of a drift that breaks.
+func TestABootReadingByIssueGivesNoMergedHeadsKindWhereTheRecordNamesNone(t *testing.T) {
+	t.Parallel()
+	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
+	member.round, member.reasons = podUpdateRound, imageDrift
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
+
+	rig.tick()
+	rig.awaitPosted(claim.RoleImplementer)
+	if c := rig.claimOf(claim.RoleImplementer); strings.Contains(c.UpdateReasons, "workspace-merged-heads") || runtime.Breaks(c.UpdateReasons) {
+		t.Errorf("the round after the boot reading = %q reasons %q, want no merged-heads reason and none that breaks the pod: the issue's record names no merged head", c.UpdateRound, c.UpdateReasons)
+	}
+}
