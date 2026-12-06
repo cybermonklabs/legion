@@ -1,4 +1,4 @@
-import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/conversation";
+import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
 import {
   type AttachmentExpectation,
   type AttachmentReceipt,

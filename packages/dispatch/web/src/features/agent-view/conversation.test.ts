@@ -20,12 +20,12 @@ import {
   currentModel,
   dispatchTurns,
   EMPTY_CONVERSATION,
-  isRenderableFrame,
   sessionCommands,
   sessionSettingsView,
   toThreadMessages,
   turnSaysBody,
 } from "./conversation";
+import { isRenderableFrame } from "./renderable-frame";
 
 function message(
   seq: number,
