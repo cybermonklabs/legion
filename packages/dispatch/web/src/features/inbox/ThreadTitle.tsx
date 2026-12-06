@@ -88,7 +88,7 @@ export function ThreadTitle({
   href?: string;
   /** What a plain click on the link does instead of following it: below 1280 px the Inbox opens
    *  the row in place. A click with a modifier or another button still follows the link. */
-  onOpen?: () => void;
+  onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
   /** The Inbox row is selected, so its muted words sit on `surfaceMutedBg`. */
   selected?: boolean;
   thread: MyReplyRow;
@@ -100,7 +100,7 @@ export function ThreadTitle({
       : (event: MouseEvent<HTMLAnchorElement>) => {
           if (!isPlainClick(event.nativeEvent)) return;
           event.preventDefault();
-          onOpen();
+          onOpen(event.nativeEvent);
         };
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);

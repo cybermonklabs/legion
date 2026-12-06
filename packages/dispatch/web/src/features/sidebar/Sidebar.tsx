@@ -10,6 +10,7 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
+import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PinButton } from "../../components/PinButton";
 import {
@@ -35,7 +36,6 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import {
-  AGENT_WORKSPACE_PATH,
   buildIssuePath,
   buildProjectPath,
   parseIssuePath,
