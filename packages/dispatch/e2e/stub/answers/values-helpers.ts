@@ -102,6 +102,7 @@ export function planTableNamedReads(
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
       const named = NAMED_READ_QUERIES[item.template];
+      // A query function reads only the time the run planned at, never a page or the server.
       const query = typeof named === "function" ? named(now) : named;
       preReads.push(
         query === undefined
