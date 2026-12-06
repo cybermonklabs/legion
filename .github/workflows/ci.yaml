@@ -1155,7 +1155,6 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 189
     permissions:
-      actions: read
       checks: write
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and

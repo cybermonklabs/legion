@@ -12,7 +12,8 @@
 # that job's hold lets a failing verdict go up the moment the group is the front and not before,
 # waits through the tips of the groups in front of it, lets it go up once the queue no longer holds
 # the group, never lets a group built on a broken entry conclude while the queue holds it behind
-# the front, and lets the verdict go up at once on every refusal.
+# the front, counts the group's age from the run's creation the step gives with no read of it, and
+# lets the verdict go up at once on every refusal.
 #
 # Each case writes the run's jobs as the jobs route lists them and the `changes` and `job.status`
 # the reporting job saw, and runs the real scripts with a stand-in `gh` first on PATH: it answers
@@ -614,16 +615,18 @@ chmod +x "$work/bin/git"
 
 # run_hold [<age>]: sets out and status to what ci-ok-hold.sh, the ci-ok-merge-group job's hold
 # step, did for the group whose base is base123 (or base_sha) on the queue's main and whose head is
-# abc123 (or head_sha), ending at a group age of <age> seconds (3600 when not given), with `run_s`
-# seconds (600 when unset) as the longest run and a pause of `poll` seconds between reads (0 when
-# unset). A hold still running after 60 s is killed and its status is timeout's 124, so a hold
-# that never ends fails the checks of its case rather than hanging the harness.
+# abc123 (or head_sha), ending at a group age of <age> seconds (3600 when not given), counted from
+# the run's creation `given` names where it is set (CI_OK_HOLD_CREATED_AT), with `run_s` seconds
+# (600 when unset) as the latest the step starts after the run's creation and a pause of `poll`
+# seconds between reads (0 when unset). A hold still running after 60 s is killed and its status is
+# timeout's 124, so a hold that never ends fails the checks of its case rather than hanging the
+# harness.
 run_hold() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r \
     GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 BASE_SHA=${base_sha-base123} BASE_REF=refs/heads/main \
     HEAD_SHA=${head_sha-abc123} HEAD_REF=refs/heads/gh-readonly-queue/main/pr-1-base123 \
-    CI_OK_HOLD_AGE_SECONDS=${1:-3600} CI_OK_HOLD_RUN_SECONDS=${run_s-600} \
+    CI_OK_HOLD_AGE_SECONDS=${1:-3600} CI_OK_HOLD_CREATED_AT=${given-} CI_OK_HOLD_RUN_SECONDS=${run_s-600} \
     CI_OK_HOLD_POLL_SECONDS=${poll-0} timeout 60 "$script_dir/ci-ok-hold.sh" 2>&1)
   status=$?
   set -e
@@ -728,6 +731,24 @@ check "and says it counted from its own start" \
 check "having made the creation read with no deadline to wait within: three attempts" \
   "$(is "$(calls 'repos/o/r/actions/runs/41 --jq .created_at')" 3)"
 
+echo "case: the run's creation the step gives sets the hold's deadline, and the hold reads none"
+# The merge group's verdict hands the hold the run's creation its wait read, CI_OK_HOLD_CREATED_AT:
+# the hold counts the group's age from it, reads no creation of its own and needs no run bound.
+# GitHub answers here a run created at this moment, whose hold would wait past the first read; the
+# creation given is two hours old, past an age of one hour at that read.
+remote other456:abc123 base123:abc123
+created_given=$(date -u -d '-7200 seconds' +%FT%TZ)
+given=$created_given run_s='' run_hold 3600
+check "a given creation two hours old: exits 0 after one read, on its deadline" \
+  "$(is "$status $(reads) $(contains "$out" '^::warning::This group still stands behind the front of the queue after [0-9]* s, at its deadline ')" '0 1 true')"
+check "says it counted from the creation given" \
+  "$(contains "$out" "^This run was created at $created_given, so the hold ends at the latest at .*, when the group is 3600 s old$")"
+check "makes no read of actions/runs/41" "$(is "$(calls 'repos/o/r/actions/runs/41')" 0)"
+remote other456:abc123 base123:abc123
+run_hold 3600
+check "the same hold given no creation reads actions/runs/41 and waits past that first read, to the front (control)" \
+  "$(is "$(calls 'repos/o/r/actions/runs/41') $(reads) $(contains "$out" "$front_line")" '1 2 true')"
+
 echo "case: one entry that breaks every group built on it builds no group more"
 # The 2026-11-22 cascade: #4812's entry broke every group built on it, and each group's failing
 # ci-ok made the queue count it as no longer building and build another on it, 41 groups in 28
@@ -788,6 +809,14 @@ run_hold 30m
 check "an age that is no number of seconds: fails the step" "$(is "$status" 1)"
 check "names it" \
   "$(contains "$out" "ci-ok-hold.sh's CI_OK_HOLD_AGE_SECONDS is not a whole number of seconds: 30m")"
+remote other456:abc123
+given=not-a-time run_hold
+check "a given creation that is no time: fails the step, naming it, and reads nothing" \
+  "$(is "$status $(contains "$out" "ci-ok-hold.sh's CI_OK_HOLD_CREATED_AT is not a time: not-a-time") $(calls .)" '1 true 0')"
+remote other456:abc123
+run_s='' run_hold
+check "no creation given and no run bound: fails the step, naming the run bound" \
+  "$(is "$status $(contains "$out" 'ci-ok-hold.sh needs CI_OK_HOLD_RUN_SECONDS in its environment')" '1 true')"
 
 echo "case: V4, the real ci.yaml's merge group's verdict holds a failing verdict of a merge group's first attempt"
 # The merge group's verdict, ci-ok-merge-group, carries the hold: ci-ok runs on no merge group.
@@ -799,7 +828,8 @@ echo "case: V4, the real ci.yaml's merge group's verdict holds a failing verdict
 # longer waits on. The reconcile step is skipped in exactly the case the hold runs, so the hold
 # ends the job, whose check run concludes as soon as the hold ends. The step runs
 # `ci-ok-merge-group.sh hold`, which reads the group's base, head and branches from the merge_group
-# event and gives ci-ok-hold.sh the hold's age and run bounds: here a copy of it runs beside a
+# event and gives ci-ok-hold.sh the hold's age bound and the run's creation that the wait kept in
+# its state directory, or, where the wait kept none, the run bound: here a copy of it runs beside a
 # ci-ok-hold.sh that prints the env it was given. Its age leaves the last pause, the last read's
 # three attempts and the job's end under the queue's 180-minute check timeout, and fits in the
 # step's own limit. The classes are still ci-ok's to read, in the step before its verdict.
@@ -834,16 +864,29 @@ mkdir "$work/mg"
 cp "$script_dir/ci-ok-merge-group.sh" "$script_dir/gh-read.sh" "$work/mg/"
 printf '%s\n' '#!/usr/bin/env bash' \
   'printf "%s=%s\n" BASE_SHA "$BASE_SHA" BASE_REF "$BASE_REF" HEAD_SHA "$HEAD_SHA" HEAD_REF "$HEAD_REF" \' \
-  '  CI_OK_HOLD_AGE_SECONDS "$CI_OK_HOLD_AGE_SECONDS" CI_OK_HOLD_RUN_SECONDS "$CI_OK_HOLD_RUN_SECONDS" \' \
-  '  GH_READ_DEADLINE "${GH_READ_DEADLINE-unset}"' > "$work/mg/ci-ok-hold.sh"
+  '  CI_OK_HOLD_AGE_SECONDS "$CI_OK_HOLD_AGE_SECONDS" CI_OK_HOLD_CREATED_AT "${CI_OK_HOLD_CREATED_AT-unset}" \' \
+  '  CI_OK_HOLD_RUN_SECONDS "${CI_OK_HOLD_RUN_SECONDS-unset}" GH_READ_DEADLINE "${GH_READ_DEADLINE-unset}"' \
+  > "$work/mg/ci-ok-hold.sh"
 chmod +x "$work/mg/ci-ok-hold.sh"
 jq -n '{merge_group: {base_sha: "base123", base_ref: "refs/heads/main", head_sha: "abc123",
   head_ref: "refs/heads/gh-readonly-queue/main/pr-1-base123"}, head_sha: "top-level", head_ref: "top-level"}' > "$work/event.json"
-hold_env=$(env -u BASE_SHA -u BASE_REF -u HEAD_SHA -u HEAD_REF GH_READ_DEADLINE=1 GITHUB_EVENT_PATH="$work/event.json" \
-  "$work/mg/ci-ok-merge-group.sh" hold 2>&1)
-check "which hands ci-ok-hold.sh the group's base, head and branches, read under the event's merge_group, the hold's bounds and no deadline" \
-  "$(is "$hold_env" "$(printf '%s\n' BASE_SHA=base123 BASE_REF=refs/heads/main HEAD_SHA=abc123 \
-    HEAD_REF=refs/heads/gh-readonly-queue/main/pr-1-base123 CI_OK_HOLD_AGE_SECONDS=10200 CI_OK_HOLD_RUN_SECONDS=3330 \
+# hold_env_in <RUNNER_TEMP>: what ci-ok-merge-group.sh hold hands ci-ok-hold.sh, the wait's state
+# directory under that RUNNER_TEMP.
+hold_env_in() {
+  env -u BASE_SHA -u BASE_REF -u HEAD_SHA -u HEAD_REF -u CI_OK_HOLD_CREATED_AT -u CI_OK_HOLD_RUN_SECONDS \
+    GH_READ_DEADLINE=1 GITHUB_EVENT_PATH="$work/event.json" RUNNER_TEMP="$1" "$work/mg/ci-ok-merge-group.sh" hold 2>&1
+}
+hold_fields=(BASE_SHA=base123 BASE_REF=refs/heads/main HEAD_SHA=abc123 HEAD_REF=refs/heads/gh-readonly-queue/main/pr-1-base123
+  CI_OK_HOLD_AGE_SECONDS=10200)
+mkdir -p "$work/state-kept/ci-ok-merge-group" "$work/state-none"
+echo 2026-12-03T08:28:00Z > "$work/state-kept/ci-ok-merge-group/created_at"
+hold_env=$(hold_env_in "$work/state-kept")
+check "which hands ci-ok-hold.sh the group's base, head and branches, read under the event's merge_group, the hold's age bound, the run's creation the wait kept, no run bound and no deadline" \
+  "$(is "$hold_env" "$(printf '%s\n' "${hold_fields[@]}" CI_OK_HOLD_CREATED_AT=2026-12-03T08:28:00Z CI_OK_HOLD_RUN_SECONDS=unset \
+    GH_READ_DEADLINE=unset)")"
+hold_env=$(hold_env_in "$work/state-none")
+check "and where the wait kept no creation, no creation and the wait's bound, 10200 s, as the run bound" \
+  "$(is "$hold_env" "$(printf '%s\n' "${hold_fields[@]}" CI_OK_HOLD_CREATED_AT=unset CI_OK_HOLD_RUN_SECONDS=10200 \
     GH_READ_DEADLINE=unset)")"
 classes_at=$(step_index "Read ci-ok's classes off each job's condition" "$ci_ok_job")
 ci_ok_verdict_at=$(step_index 'Judge every job of this run' "$ci_ok_job")

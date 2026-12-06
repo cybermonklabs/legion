@@ -24,8 +24,13 @@
 # `declared_set` also refuses (exits with an error naming the job) any judged matrix whose legs
 # cannot be counted from a mapping of non-empty static lists of plain values, any judged caller
 # whose called file is missing from `.files`, and any judged `uses:` of another form. It also
-# refuses, naming the job, four shapes GitHub lists under a name the set cannot read, which the
+# refuses, naming the job, five shapes GitHub lists under a name the set cannot read, which the
 # rule would keep unfinished until the run's bound:
+# - a judged job whose `name:` is exactly one `${{ … }}` expression, `${{ matrix.<key> }}`
+#   included, since GitHub lists such a job, when it skips it, under the expression's text with no
+#   `${{ }}` (run 47226227529 lists its skipped `private-names` so), a name the set does not hold,
+#   while a name with text around the expression keeps the delimiters (run 47369406079 lists
+#   `envoy-e2e-local / envoy-refill (${{ matrix.scenario }})`);
 # - a judged job whose `name:` holds an expression other than `${{ matrix.<key> }}` (any `${{` at
 #   all, for a job with no matrix), since GitHub evaluates `github`, `inputs` and `vars` in a
 #   `name:` and lists the job under the result (only a skipped job keeps the text);
@@ -34,19 +39,22 @@
 #   evaluates too, naming each leg by the result;
 # - a job of a called file that has `uses:`, a call from a called file, whose jobs GitHub lists as
 #   `<caller> / <inner caller> / <job>`.
-# The set reads no expression but `${{ matrix.<key> }}` in a name, none in a matrix value, and one
-# level of call. So such a job fails I1 on the pull request that adds it, rather than every merge
-# group at the bound.
+# The set reads no expression in a name but `${{ matrix.<key> }}` with text around it, none in a
+# matrix value, and one level of call. So such a job fails I1 on the pull request that adds it,
+# rather than every merge group at the bound.
 #
 # Included with `jq -L <this directory>` by `.github/scripts/ci-ok-merge-group.sh#cmd_judged`,
 # which reads the files `called_files` names before it asks for `declared_set`; tested by
 # `.github/scripts/ci-ok-merge-group.test.sh` (I1, I2, R4c).
 
 # What each refusal of a name, a matrix value or a call ends with.
-def reads_only: "the declared set reads no expression but ${{ matrix.<key> }} in a name, none in a matrix value, and one level of call";
+def reads_only: "the declared set reads no expression in a name but ${{ matrix.<key> }} with text around it, none in a matrix value, and one level of call";
 
 # The expression in a `name:` the set reads, a leg's value of the job's own matrix.
 def matrix_ref: "\\$\\{\\{ *matrix\\.(?<k>[A-Za-z0-9_-]+) *\\}\\}";
+
+# A `name:` that is one `${{ … }}` expression and nothing else.
+def one_expression: "^\\$\\{\\{(?:[^}]|\\}(?!\\}))*\\}\\}$";
 
 def exempt_ids:
   (.ci.env.CI_OK_EXEMPT // "[]") as $raw
@@ -71,7 +79,11 @@ def matrix_names($p; $id; $n; $m):
 
 def legs($p; $id; $job):
   ($job.strategy.matrix // null) as $m | ($job.name // null) as $n
-  | if $n != null and (if $m == null then $n else $n | gsub(matrix_ref; "") end | test("\\$\\{\\{")) then
+  | if $n != null and ($n | test(one_expression)) then
+      error("\($p)\($id): its name \($n | tojson) is one expression and nothing else; GitHub lists a skipped job"
+        + " with such a name under the expression's text with no ${{ }}, a name the set does not hold, so the rule"
+        + " would keep the job unfinished until the run's bound; \(reads_only)")
+    elif $n != null and (if $m == null then $n else $n | gsub(matrix_ref; "") end | test("\\$\\{\\{")) then
       error("\($p)\($id): its name \($n | tojson) holds \(if $m == null then "an expression, and the job has no matrix"
         else "an expression other than ${{ matrix.<key> }}" end); GitHub evaluates it and lists the job under the result,"
         + " never under this text, so the rule would keep the job unfinished until the run's bound; \(reads_only)")

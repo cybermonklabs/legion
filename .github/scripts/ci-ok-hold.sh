@@ -27,8 +27,9 @@
 # nothing built on it. The verdict never moves: the job fails because the verdict step failed, and
 # this step only decides when.
 #
-# What it reads, and how. Once, at its start, the creation time of its own run, through the REST
-# API: a group's age is what the queue's check timeout counts, and the bound below is an age.
+# What it reads, and how. The creation time of its own run, which CI_OK_HOLD_CREATED_AT gives,
+# else read once at its start through the REST API: a group's age is what the queue's check
+# timeout counts, and the bound below is an age.
 # Then one `git ls-remote` of this public repository every CI_OK_HOLD_POLL_SECONDS, which answers
 # two refs at once: the queue's branch (BASE_REF), whose tip says whether the group is the front,
 # and the group's own branch (HEAD_REF, the gh-readonly-queue/<base>/pr-<n>-<parent sha> ref the
@@ -39,8 +40,9 @@
 # were gone. So a branch that is gone or moved says the queue dropped the group; a branch that is
 # there says nothing, since one outlived its group (pr-2865-52913999…), and the age bound decides
 # that case. A git read spends none of the installation's REST API budget, which ran out twice on
-# 2026-11-22, so a held group never waits on a spent budget between its reads; the one REST read
-# runs with no deadline for gh-read.sh to wait within, so a spent budget refuses it at once.
+# 2026-11-22, so a held group never waits on a spent budget between its reads; the REST read, where
+# it makes one, runs with no deadline for gh-read.sh to wait within, so a spent budget refuses it at
+# once.
 #
 # When it ends, and the failing verdict goes up:
 #   * the queue's branch is at the group's base: the group is the front, and the queue takes the
@@ -57,10 +59,10 @@
 #     behind the front. Main's merge_queue rule assumes a check failed when it has not concluded
 #     180 minutes into the group (check_response_timeout_minutes); the age, 170 minutes, leaves
 #     the last pause, the last read's three attempts and the job's conclusion inside that. The
-#     run's creation time is read rather than the queue commit's time, which is no clock of the
-#     group: on three runs created at 2026-11-23T06:00:26Z to 06:00:28Z the head commit's time was
-#     74.6 to 83.7 minutes earlier. When GitHub refuses that read, the hold counts from its own
-#     start instead, with CI_OK_HOLD_RUN_SECONDS taken off the age: the longest run measured.
+#     run's creation time is the clock rather than the queue commit's time, which is no clock of
+#     the group: on three runs created at 2026-11-23T06:00:26Z to 06:00:28Z the head commit's time
+#     was 74.6 to 83.7 minutes earlier. When no creation is given and GitHub refuses that read, the
+#     hold counts from its own start instead, with CI_OK_HOLD_RUN_SECONDS taken off the age.
 #
 # What it costs: the ci-ok-merge-group job's ubuntu-24.04-arm runner while it waits. Over those 8 failures the
 # runners would have waited 122 minutes in all: 3.9 to 19.4 minutes for each of the six failed
@@ -71,14 +73,19 @@
 # Its inputs, from the step's environment: the job's GH_TOKEN, and what ci-ok-merge-group.sh's
 # hold subcommand exports before it runs this script:
 #   GH_TOKEN                 the job's github.token, with `actions: write`, whose read covers the
-#                            run's creation.
+#                            run's creation where CI_OK_HOLD_CREATED_AT gives none.
 #   BASE_SHA, BASE_REF       the merge group's parent commit and the queue's branch
 #                            (`github.event.merge_group.base_sha` and `.base_ref`, a full ref).
 #   HEAD_SHA, HEAD_REF       the group's head commit and its branch (`github.event.merge_group.
 #                            head_sha` and `.head_ref`, a full ref).
 #   CI_OK_HOLD_AGE_SECONDS   the group's age, from its run's creation, past which it waits no more.
-#   CI_OK_HOLD_RUN_SECONDS   the longest a merge-group run takes before this step starts, taken
-#                            off that age when the run's creation cannot be read.
+#   CI_OK_HOLD_CREATED_AT    optional: the run's creation time, as the REST API's `created_at`
+#                            gives it. Given, the deadline counts from it, and the hold reads no
+#                            creation and has no fallback.
+#   CI_OK_HOLD_RUN_SECONDS   needed where CI_OK_HOLD_CREATED_AT is not given: at least the time
+#                            from the run's creation to this step's start, taken off that age when
+#                            the run's creation cannot be read, so the deadline counted from this
+#                            step's start falls no later than the one counted from the creation.
 #   CI_OK_HOLD_POLL_SECONDS  optional: the pause between two reads, 30 by default (the tests'
 #                            knob): the verdict reaches the queue at most that long after the
 #                            group becomes the front, plus one read.
@@ -87,7 +94,7 @@
 # each git attempt is bounded by `timeout 30`.
 #
 # Run from anywhere: GH_TOKEN=... BASE_SHA=... BASE_REF=... HEAD_SHA=... HEAD_REF=... \
-#   CI_OK_HOLD_AGE_SECONDS=... CI_OK_HOLD_RUN_SECONDS=... .github/scripts/ci-ok-hold.sh
+#   CI_OK_HOLD_AGE_SECONDS=... CI_OK_HOLD_CREATED_AT=... .github/scripts/ci-ok-hold.sh
 # Its tests are in ci-ok-report.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -95,7 +102,11 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
-for input in GH_TOKEN BASE_SHA BASE_REF HEAD_SHA HEAD_REF CI_OK_HOLD_AGE_SECONDS CI_OK_HOLD_RUN_SECONDS \
+created=${CI_OK_HOLD_CREATED_AT:-}
+created_at=
+run_bound=()
+[ -n "$created" ] || run_bound=(CI_OK_HOLD_RUN_SECONDS)
+for input in GH_TOKEN BASE_SHA BASE_REF HEAD_SHA HEAD_REF CI_OK_HOLD_AGE_SECONDS "${run_bound[@]}" \
   GITHUB_SERVER_URL GITHUB_REPOSITORY GITHUB_RUN_ID; do
   if [ -z "${!input:-}" ]; then
     echo "::error::ci-ok-hold.sh needs $input in its environment; the failing ci-ok goes up now"
@@ -103,24 +114,31 @@ for input in GH_TOKEN BASE_SHA BASE_REF HEAD_SHA HEAD_REF CI_OK_HOLD_AGE_SECONDS
   fi
 done
 poll=${CI_OK_HOLD_POLL_SECONDS:-30}
-for input in CI_OK_HOLD_AGE_SECONDS CI_OK_HOLD_RUN_SECONDS poll; do
+for input in CI_OK_HOLD_AGE_SECONDS "${run_bound[@]}" poll; do
   if ! [[ ${!input} =~ ^[0-9]+$ ]]; then
     echo "::error::ci-ok-hold.sh's $input is not a whole number of seconds: ${!input}; the failing ci-ok goes up now"
     exit 1
   fi
 done
+if [ -n "$created" ] && ! created_at=$(date -u -d "$created" +%s 2>/dev/null); then
+  echo "::error::ci-ok-hold.sh's CI_OK_HOLD_CREATED_AT is not a time: $created; the failing ci-ok goes up now"
+  exit 1
+fi
 
-# The deadline, from the run's creation. The read runs with no limit for gh-read.sh to wait
-# within, so a spent budget refuses it at once rather than holding the group until a reset.
+# The deadline, from the run's creation. Where none is given, the read runs with no limit for
+# gh-read.sh to wait within, so a spent budget refuses it at once rather than holding the group
+# until a reset.
 start=$(date +%s)
-if created=$(unset JOB_TIMEOUT_MINUTES STEP_TIMEOUT_MINUTES
-  gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) \
-  && created_at=$(date -u -d "$created" +%s 2>/dev/null); then
+if [ -z "$created" ] && created=$(unset JOB_TIMEOUT_MINUTES STEP_TIMEOUT_MINUTES
+  gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at); then
+  created_at=$(date -u -d "$created" +%s 2>/dev/null) || created_at=
+fi
+if [ -n "$created_at" ]; then
   deadline=$((created_at + CI_OK_HOLD_AGE_SECONDS))
   echo "This run was created at $created, so the hold ends at the latest at $(date -u -d "@$deadline" +%FT%TZ), when the group is $CI_OK_HOLD_AGE_SECONDS s old"
 else
   deadline=$((start + CI_OK_HOLD_AGE_SECONDS - CI_OK_HOLD_RUN_SECONDS))
-  echo "::warning::GitHub did not give this run's creation time (${created:-refused}), so the hold counts from its own start: it ends at the latest at $(date -u -d "@$deadline" +%FT%TZ), $CI_OK_HOLD_AGE_SECONDS s less the $CI_OK_HOLD_RUN_SECONDS s the longest run takes"
+  echo "::warning::GitHub did not give this run's creation time (${created:-refused}), so the hold counts from its own start: it ends at the latest at $(date -u -d "@$deadline" +%FT%TZ), $CI_OK_HOLD_AGE_SECONDS s less the $CI_OK_HOLD_RUN_SECONDS s this step starts after the run's creation at the latest"
 fi
 
 export GIT_TERMINAL_PROMPT=0

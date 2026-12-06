@@ -37,9 +37,10 @@
 #     is a new job (GitHub's "Variables reference"). It holds:
 #       - for the steps after it: `needs`; `refused`, the read or the bound that leaves the verdict
 #         unable to pass; `classes` (ci-ok-classes.sh --outputs of ci.yaml); `deadline`, the run's
-#         bound in epoch seconds;
-#       - for the resumed wait: `upload_dir`, `declared.json`, `created_at`, `check_suite_id`, `t0`
-#         and `full-reads`;
+#         bound in epoch seconds; `created_at`, the run's creation, which the hold and the resumed
+#         wait read;
+#       - for the resumed wait: `upload_dir`, `declared.json`, `check_suite_id`, `t0` and
+#         `full-reads`;
 #       - the last whole full read, `jobs.json`, and the rule's answer on it, `ended.json`;
 #       - the `changes` outputs NEEDS takes, `changes-outputs.json`, and their run,
 #         `changes-outputs.run`; each run's read so far, `changes-outputs-<run>.json`, or
@@ -65,7 +66,7 @@
 #     to ci-ok-replace.sh at most 60 s and one full read after GitHub lists it completed, well inside
 #     the 15 minutes the work that runs it again has; 30 s adds at most 30 s of wait after the last
 #     judged job ends, which keeps that end to the verdict under 60 s at the 90th percentile with
-#     four jobs pages (`.github/ci-notes/ci.md#the-merge-group-verdict-starts-with-the-run-and-waits-in-place`).
+#     four jobs pages (`.github/ci-notes/ci-job-ci-ok-merge-group.md#the-merge-group-verdict-starts-with-the-run-and-waits-in-place`).
 #     A runner's sleep ends a few milliseconds past its time, which makes no full read late.
 #
 #     A full read: every page of actions/runs/<id>/jobs?filter=latest (30 a page, as
@@ -160,8 +161,12 @@
 #     The step that holds a failing verdict until the group is the front of the queue: runs
 #     ci-ok-hold.sh with BASE_SHA, BASE_REF, HEAD_SHA and HEAD_REF from .merge_group of
 #     $GITHUB_EVENT_PATH, CI_OK_HOLD_AGE_SECONDS=10200 (the wait's bound, the same instant from
-#     the run's creation), CI_OK_HOLD_RUN_SECONDS=3330, and no GH_READ_DEADLINE: its reads wait
-#     within no limit but its own.
+#     the run's creation), and no GH_READ_DEADLINE: its reads wait within no limit but its own.
+#     CI_OK_HOLD_CREATED_AT is the state directory's `created_at`, so the hold reads no creation.
+#     Where the state holds none (the wait's read of the run was refused, or the wait never made
+#     it), CI_OK_HOLD_RUN_SECONDS is 10200 instead: the latest the verdict step ends after the
+#     run's creation is the wait's bound, so the hold's deadline from its own start, should its
+#     own read of the creation be refused too, holds the group no longer than that bound.
 #
 #   reconcile
 #     The step that sets every other ci-ok on the head to the job's conclusion: runs
@@ -1134,13 +1139,20 @@ cmd_verdict() {
 }
 
 cmd_hold() {
+  local created
   if [ $# -ne 0 ]; then
     usage
     exit 2
   fi
   merge_group_fields
   export BASE_SHA BASE_REF HEAD_SHA HEAD_REF
-  export CI_OK_HOLD_AGE_SECONDS=$RUN_AGE_SECONDS CI_OK_HOLD_RUN_SECONDS=3330
+  export CI_OK_HOLD_AGE_SECONDS=$RUN_AGE_SECONDS
+  created=$(state_read created_at)
+  if [ -n "$created" ]; then
+    export CI_OK_HOLD_CREATED_AT=$created
+  else
+    export CI_OK_HOLD_RUN_SECONDS=$RUN_AGE_SECONDS
+  fi
   unset GH_READ_DEADLINE
   exec "$script_dir/ci-ok-hold.sh"
 }

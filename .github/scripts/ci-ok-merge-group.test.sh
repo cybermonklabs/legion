@@ -44,10 +44,12 @@
 # whole: the name GitHub lists the caller under once when it skipped the whole call, its `name:` or
 # its id; calls: the file it calls; jobs: one object for each job of that file, in the file's order,
 # each name in it prefixed with `<the caller's name> / `. A caller has no legs of its own. `judged`
-# reads no expression in a name but a matrix job's `${{ matrix.<key> }}`, none in a matrix value,
-# and one level of call, so it exits non-zero, naming the job on stderr
-# (`<the caller's name> / <id>` for a job of a called file), on a job whose `name:` holds any other
-# `${{ … }}` (any at all, for a job with no matrix), on a caller whose `name:` holds any, and on a
+# reads no expression in a name but a matrix job's `${{ matrix.<key> }}` with text around it, none
+# in a matrix value, and one level of call, so it exits non-zero, naming the job on stderr
+# (`<the caller's name> / <id>` for a job of a called file), on a job whose `name:` is exactly one
+# `${{ … }}`, `${{ matrix.<key> }}` included, which GitHub lists, when it skips the job, under the
+# expression's text with no `${{ }}`, on a job whose `name:` holds any other `${{ … }}` (any at
+# all, for a job with no matrix), on a caller whose `name:` holds any, and on a
 # matrix job, with a `name:` or none, whose matrix holds one in a value, each of which GitHub lists
 # under the names the expressions evaluate to, and on a job of a called file that calls a file
 # itself, whose jobs GitHub lists as `<caller> / <inner caller> / <job>`. A job is listed when every
@@ -568,7 +570,7 @@ python3 -m zipfile -e "$data/changes-outputs.zip" "$work/changes-outputs"
 changes_outputs_47066=$work/changes-outputs/changes-outputs.json
 
 if case_; then
-echo "case: judged refuses a judged matrix whose legs it cannot count, or whose values hold an expression"
+echo "case: judged refuses a judged matrix whose legs it cannot count, whose values hold an expression, or whose name is one expression"
 mkdir -p "$work/bad-matrix"
 cat > "$work/bad-matrix/ci.yaml" <<'YAML'
 env:
@@ -603,6 +605,24 @@ expr_rc=0
 expr_err=$("$script_dir/ci-ok-merge-group.sh" judged "$work/expr-matrix" 2>&1 >/dev/null) || expr_rc=$?
 check "a matrix with \${{ inputs.os }} among its values, and no name:, exits non-zero and names the job" \
   "$([ "$expr_rc" -ne 0 ] && contains "$expr_err" 'platforms')"
+mkdir -p "$work/expr-name-matrix"
+cat > "$work/expr-name-matrix/ci.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    runs-on: ubuntu-24.04-arm
+  proofs:
+    name: ${{ matrix.proof }}
+    strategy: {matrix: {proof: [lean, rocq]}}
+    runs-on: ubuntu-24.04-arm
+  ci-ok:
+    runs-on: ubuntu-24.04-arm
+YAML
+name_rc=0
+name_err=$("$script_dir/ci-ok-merge-group.sh" judged "$work/expr-name-matrix" 2>&1 >/dev/null) || name_rc=$?
+check "a matrix job named \${{ matrix.proof }}, which GitHub lists skipped as matrix.proof, exits non-zero and names the job" \
+  "$([ "$name_rc" -ne 0 ] && contains "$name_err" 'proofs')"
 fi
 
 if case_; then
@@ -1299,7 +1319,7 @@ chain_copy() {
       cat <<'SH'
 jq -n -c --arg at "$(ns_text "$(clock_ns)")" '{at: ($at | tonumber), env: ($ENV | {NEEDS, EVENT, HEAD_SHA,
   SELECTED_BY, PULL_REQUEST_ONLY, ALWAYS_RUN, GH_READ_DEADLINE, GH_READ_NO_BUDGET_WAIT, BASE_SHA, BASE_REF,
-  HEAD_REF, CI_OK_HOLD_AGE_SECONDS, CI_OK_HOLD_RUN_SECONDS, CHECK_RUN_ID, CONCLUSION, STEP_TIMEOUT_MINUTES})}' \
+  HEAD_REF, CI_OK_HOLD_AGE_SECONDS, CI_OK_HOLD_CREATED_AT, CI_OK_HOLD_RUN_SECONDS, CHECK_RUN_ID, CONCLUSION, STEP_TIMEOUT_MINUTES})}' \
   >> "$logs/$name-calls"
 if [ "$name" = ci-ok ] && [ -s "$logs/ci-ok-seconds" ]; then
   seconds=$(<"$logs/ci-ok-seconds")
@@ -2147,9 +2167,10 @@ job_after_wait --worker r28
 check "R28: the verdict step fails on refused, naming the page and the bound, and never runs ci-ok.sh" \
   "$([ "$verdict_status" = 1 ] && grep -q "^::error::this verdict fails without judging the jobs, because the wait did not see this run through: the run's 170-minute bound.*jobs page 1 of run 47066326538" <<<"$verdict_out" \
     && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
-check "R28: the hold step runs ci-ok-hold.sh with the hold's age and run bounds and no GH_READ_DEADLINE" \
+check "R28: the hold step runs ci-ok-hold.sh with the hold's age bound, the run's creation the wait kept, no run bound and no GH_READ_DEADLINE" \
   "$(spied ci-ok-hold "length == 1 and (.[0].at - $T0) == 8700 and .[0].env.CI_OK_HOLD_AGE_SECONDS == \"10200\"
-    and .[0].env.CI_OK_HOLD_RUN_SECONDS == \"3330\" and .[0].env.GH_READ_DEADLINE == null and .[0].env.STEP_TIMEOUT_MINUTES == \"175\"")"
+    and .[0].env.CI_OK_HOLD_CREATED_AT == $(jq .created_at "$srv/run-$run_id.json") and .[0].env.CI_OK_HOLD_RUN_SECONDS == null
+    and .[0].env.GH_READ_DEADLINE == null and .[0].env.STEP_TIMEOUT_MINUTES == \"175\"")"
 check "R28: ci-ok-hold.sh enters the hold at 165:00 and reads the refs every 30 s until its own age bound ends it at 170:00, not at 165" \
   "$([ "$hold_status" = 0 ] && [ "$(lines "$(git_calls)")" = "$(lines "$(seq -f '%.3f' 8700 30 9000)")" ] \
     && [ "$(lines "$(sleeps)")" = "$(lines "$(seq 8700 30 8970 | awk '{ printf "%.3f %.3f\n", $1, $1 + 30 }')")" ] \
@@ -2263,8 +2284,8 @@ job_after_wait r16c
 check "R16b: the verdict step fails naming the 170-minute bound, with zero calls of ci-ok.sh" \
   "$([ "$verdict_status" = 1 ] && grep -q "^::error::this verdict fails without judging the jobs, because the wait did not see this run through: the run's 170-minute bound.*still unfinished: envoy-go" <<<"$verdict_out" \
     && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
-check "R16b, R28c: the hold enters ci-ok-hold.sh at run age 170:00 with the run's creation readable and the group behind the front, makes its one git ls-remote, and exits 0 at once on its age bound with no sleep" \
-  "$([ "$(hold_on_bound 45.000)" = true ] && [ "$(requests "^GET /repos/[^/]+/[^/]+/actions/runs/[0-9]+$" | tail -n 1)" = 45.000 ] \
+check "R16b, R28c: the hold enters ci-ok-hold.sh at run age 170:00 with the run's creation the wait kept and the group behind the front, reads no creation of its own, makes its one git ls-remote, and exits 0 at once on its age bound with no sleep" \
+  "$([ "$(hold_on_bound 45.000)" = true ] && [ "$(lines "$(requests "^GET /repos/[^/]+/[^/]+/actions/runs/[0-9]+$")")" = 0.000 ] \
     && grep -q '^This run was created at .*, so the hold ends at the latest at' <<<"$hold_out" && echo true || echo false)"
 r16c_data
 run_wait --dir "$(mutant_copy "${sleeps_past_bound[@]}")" r16c-nc
@@ -2428,13 +2449,14 @@ r49_held() {
     and $c[0].env.HEAD_SHA == "79db2b6d3e7d85379d067c633e805f5844d48734"' > /dev/null 2>&1 && echo true || echo false
 }
 # r49_hold_held: the hold step passed ci-ok-hold.sh the event's four fields, as parsed under
-# .merge_group, the hold's age and run bounds and no GH_READ_DEADLINE, and its git ls-remote read
-# those two refs.
+# .merge_group, the hold's age bound, the run's creation the wait kept, no run bound and no
+# GH_READ_DEADLINE, and its git ls-remote read those two refs.
 r49_hold_held() {
   [ "$hold_status" = 0 ] && [ "$(spied ci-ok-hold "length == 1 and (.[0].env | {BASE_SHA, BASE_REF, HEAD_SHA, HEAD_REF})
       == ($(jq -c '.merge_group | {BASE_SHA: .base_sha, BASE_REF: .base_ref, HEAD_SHA: .head_sha, HEAD_REF: .head_ref}' "$event47406532943"))
     and .[0].env.HEAD_SHA == \"79db2b6d3e7d85379d067c633e805f5844d48734\" and .[0].env.CI_OK_HOLD_AGE_SECONDS == \"10200\"
-    and .[0].env.CI_OK_HOLD_RUN_SECONDS == \"3330\" and .[0].env.GH_READ_DEADLINE == null")" = true ] \
+    and .[0].env.CI_OK_HOLD_CREATED_AT == $(jq .created_at "$srv/run-$run_id.json") and .[0].env.CI_OK_HOLD_RUN_SECONDS == null
+    and .[0].env.GH_READ_DEADLINE == null")" = true ] \
     && [ "$(cut -f2 "$srv/git-calls")" = "ls-remote https://github.com/cybermonklabs/legion.git $(jq -r '.merge_group | "\(.base_ref) \(.head_ref)"' "$event47406532943")" ] \
     && echo true || echo false
 }
@@ -2449,7 +2471,7 @@ echo "case R49 (+NC): the event's four fields are read under .merge_group and re
 r49_data
 run_job r49 GITHUB_EVENT_PATH="$event47406532943" GITHUB_SHA=79db2b6d3e7d85379d067c633e805f5844d48734
 check "R49: wait passes the exact BASE_SHA, BASE_REF, HEAD_SHA and HEAD_REF of the event to ci-ok-replace.sh" "$(r49_held)"
-check "R49: the verdict fails on lint, and hold passes the exact four fields, CI_OK_HOLD_AGE_SECONDS=10200 and CI_OK_HOLD_RUN_SECONDS=3330 to ci-ok-hold.sh" \
+check "R49: the verdict fails on lint, and hold passes the exact four fields, CI_OK_HOLD_AGE_SECONDS=10200 and the run's creation the wait kept to ci-ok-hold.sh" \
   "$([ "$verdict_status" = 1 ] && [ "$(r49_hold_held)" = true ] && grep -q '^This group is the front of the queue after 0 s' <<<"$hold_out" \
     && echo true || echo false)"
 r49_data

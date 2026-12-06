@@ -2750,12 +2750,13 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 #
 # A merge group's ci-ok is MERGE_GROUP_VERDICT's, a job of its own that needs no job, so GitHub
 # creates it with the run, beside changes, and it waits in place for each job it judges
-# (.github/ci-notes/ci.md#the-merge-group-verdict-starts-with-the-run-and-waits-in-place). It runs
-# on a merge group alone (MERGE_GROUP_VERDICT_IF) and is named ci-ok there; every other run skips
-# it and posts its name expression's text, whose last arm names no check either, so a skipped
-# twin never carries ci-ok. Each step of it but the checkout and the upload runs one subcommand of
-# MERGE_GROUP_SCRIPT, each step under the `if:` MERGE_GROUP_STEPS holds it to, and ci-ok's `if:`
-# keeps ci-ok off a merge group, so each event has one job that carries ci-ok (ci_ok_carriers).
+# (.github/ci-notes/ci-job-ci-ok-merge-group.md#the-merge-group-verdict-starts-with-the-run-and-waits-in-place).
+# It runs on a merge group alone (MERGE_GROUP_VERDICT_IF) and is named ci-ok there; every other
+# run skips it and posts its name expression's text, whose last arm names no check either, so a
+# skipped twin never carries ci-ok. Each step of it but the checkout and the upload runs one
+# subcommand of MERGE_GROUP_SCRIPT, each step under the `if:` MERGE_GROUP_STEPS holds it to, and
+# ci-ok's `if:` keeps ci-ok off a merge group, so each event has one job that carries ci-ok
+# (ci_ok_carriers).
 VERDICT_JOB = "ci-ok"
 VERDICT_IF = "${{ always() && github.event_name != 'merge_group' }}"
 REF_OUTPUT = "ref_is_main"
