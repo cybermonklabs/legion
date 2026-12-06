@@ -2853,8 +2853,11 @@ Version 8 is an empty file: that version was recorded from Go by the one-time co
 **Upgrading a database that predates the retired fills' triggers.**
 If the database predates the triggers that maintain session titles, document search, embedding project keys or search coverage, first run any release from `legion-envoy-v35.42.0` up to, but not including, the release that removes the four fills.
 Wait for all four fills to finish before upgrading to the release that removes them.
+If it predates the triggers that maintain `issue_sessions` (migration `20261204124951`), first run any release from `legion-envoy-v35.123.1` up to, but not including, the release that removes that fill, and wait for it to finish the same way.
 
 - `select count(*) from public.session_titles_backfill` returns `0`; the fill deletes its cursor row when no session sorts after its cursor.
+
+- `select count(*) from public.issue_sessions_fill` returns `0`; the fill deletes its progress row after the batch that reads no more events.
 
 - `select done from public.document_search_backfill` returns `t`.
 

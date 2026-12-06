@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // benchCommitEnv names the commit the measured build comes from. The Job that runs the two
@@ -38,14 +36,6 @@ func benchCommit(t *testing.T) string {
 	}
 	return commit
 }
-
-// The two messages of the issue_sessions fill's own log (store/issue_sessions_fill.go) this test
-// reads its batches from: one for each committed batch, with the rows it read, the retries it
-// made for the table lock and its own duration, and one once the whole fill has ended.
-const (
-	fillBatchMessage    = "dispatch: issue_sessions fill committed a batch"
-	fillFinishedMessage = "dispatch: issue_sessions fill finished"
-)
 
 // measuredRead is one of the four statements this change rewrites: main's frozen text
 // (testdata/main-6fe28d84), the head's text as ReadIssues sends it, and the comparison of what the
@@ -161,9 +151,9 @@ func logReading(t *testing.T, side, statement, place, commit string, plan measur
 //     (ANALYZE, BUFFERS) under its custom plan and its generic plan: the top node's shared
 //     buffers, its rows, the execution time and the whole plan.
 //  2. This head's migrations, each applied by itself (Store.MigrateThrough in version order) and
-//     timed, and then store.FillIssueSessions at N = 5,000 with its own log lines captured: the
-//     whole fill's wall time, its batches, its rows written and its longest batch. Then `analyze
-//     events, issue_sessions`.
+//     timed, and then issue_sessions written in one untimed statement, as main's group by answers
+//     it over events, which stands in for the retired fill of the events the seed wrote before the
+//     triggers (writeIssueSessions). Then `analyze events, issue_sessions`.
 //  3. The after side: the four new statements as ReadIssues sends them, taken from a traced pool
 //     while a real ReadIssues runs with every key of the tree as both the keys and the scope (the
 //     seed holds no filing), each timed (benchtime.Runner.After) and read as in step 1. The test
@@ -203,9 +193,9 @@ func TestStatementTimings(t *testing.T) {
 		}
 	}
 
-	// 2. This head's migrations, one by one, and the fill.
+	// 2. This head's migrations, one by one, and the pairs the retired fill wrote.
 	applyHeadMigrations(t, ctx, database)
-	fillIssueSessionsTimed(t, ctx, database)
+	writeIssueSessions(t, ctx, database)
 	started := time.Now()
 	if _, err := database.Pool.Exec(ctx, `analyze events, issue_sessions`); err != nil {
 		t.Fatalf("analyze events, issue_sessions: %v", err)
@@ -396,106 +386,23 @@ func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Stor
 	t.Logf("this head's %d migrations: %v wall in all", len(migrations), total.Round(time.Millisecond))
 }
 
-// fillLog is the slog handler the fill's log goes to while it runs: it keeps each record, which
-// fillBatches reads back, and logs the line as it arrives, so an interrupted run leaves the
-// batches it reached in the log. The fill logs through the default logger without With or
-// WithGroup, so the derived handlers are the handler itself.
-type fillLog struct {
-	t        *testing.T
-	recorder logtest.Recorder
-}
-
-func (h *fillLog) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *fillLog) Handle(ctx context.Context, record slog.Record) error {
-	if err := h.recorder.Handle(ctx, record); err != nil {
-		return err
-	}
-	var line strings.Builder
-	line.WriteString(record.Message)
-	record.Attrs(func(attr slog.Attr) bool {
-		fmt.Fprintf(&line, " %s=%v", attr.Key, attr.Value)
-		return true
-	})
-	h.t.Logf("fill log %s %s", record.Time.UTC().Format(time.RFC3339Nano), line.String())
-	return nil
-}
-
-func (h *fillLog) WithAttrs([]slog.Attr) slog.Handler { return h }
-
-func (h *fillLog) WithGroup(string) slog.Handler { return h }
-
-// fillBatch is one committed batch of the fill as its log line gives it: the retries it made for
-// the table lock and its own duration.
-type fillBatch struct {
-	retries  int64
-	duration time.Duration
-}
-
-// fillBatches are the committed batches the records hold, in order.
-func fillBatches(records []slog.Record) []fillBatch {
-	var batches []fillBatch
-	for _, record := range records {
-		if record.Message != fillBatchMessage {
-			continue
-		}
-		var batch fillBatch
-		record.Attrs(func(attr slog.Attr) bool {
-			switch attr.Key {
-			case "retries":
-				batch.retries = attr.Value.Int64()
-			case "duration":
-				batch.duration = attr.Value.Duration()
-			}
-			return true
-		})
-		batches = append(batches, batch)
-	}
-	return batches
-}
-
-// fillIssueSessionsTimed runs store.FillIssueSessions at N = 5,000 and logs the whole fill's wall
-// time, its rows written, its batches and its longest batch. The fill's own log line for each
-// committed batch gives that batch's duration and its retries for the table lock (the lines are
-// printed as they arrive, fillLog); the last batch, which reads no row and deletes the progress
-// row, is not one of them, so the batches counted are the ones that read rows of events. A run
-// whose fill wrote no row fails: the fill-row migration writes its progress row only where events
-// held a row, and the seed holds about 1.25 million.
-func fillIssueSessionsTimed(t *testing.T, ctx context.Context, database *store.Store) {
+// writeIssueSessions writes issue_sessions in one statement, as main's group by answers it over
+// events, and logs how many pairs it wrote. The statement stands in for the retired fill of
+// issue_sessions, which the server ran at boot until the fill finished in production and which
+// left the server with it: the seed wrote its events before 20261204124951's triggers existed, so
+// the triggers wrote no pair of them, and the after side reads issue_sessions. It is not timed,
+// since no deployment runs it. A run that writes no pair fails: the seed holds about 1.25 million
+// events.
+func writeIssueSessions(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	database.IssueSessionsFillRows = store.IssueSessionsFillBatch
-	log := &fillLog{t: t}
-	restore := logtest.Swap(t, log)
-	started := time.Now()
-	written, err := database.FillIssueSessions(ctx)
-	took := time.Since(started)
-	restore()
+	written, err := database.Pool.Exec(ctx, `insert into issue_sessions (issue_key, session_id, first_at) `+mainIssueSessionsSQL)
 	if err != nil {
-		t.Fatalf("fill issue_sessions: %v", err)
+		t.Fatalf("write issue_sessions as main's group by answers it: %v", err)
 	}
-	batches := fillBatches(log.recorder.Records())
-	if written == 0 || len(batches) == 0 {
-		t.Fatalf("the fill wrote %d rows in %d batches: its progress row was not there, so the events the seed wrote were not read", written, len(batches))
+	if written.RowsAffected() == 0 {
+		t.Fatal("main's group by over the seed's events answered no pair, so the after side would read an empty issue_sessions")
 	}
-	var longest time.Duration
-	var retries int64
-	for _, batch := range batches {
-		longest = max(longest, batch.duration)
-		retries += batch.retries
-	}
-	var finished bool
-	for _, record := range log.recorder.Records() {
-		finished = finished || record.Message == fillFinishedMessage
-	}
-	if !finished {
-		t.Errorf("the fill's log holds no %q line", fillFinishedMessage)
-	}
-	var pairs int64
-	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_sessions`).Scan(&pairs); err != nil {
-		t.Fatalf("count issue_sessions: %v", err)
-	}
-	t.Logf("the issue_sessions fill at N = %d: %v wall, %d rows written, %d rows in the table, %d batches that read rows (the last one that reads none and ends the fill not counted), the longest %v, %d retries for the table lock",
-		store.IssueSessionsFillBatch, took.Round(time.Millisecond), written, pairs, len(batches), longest.Round(time.Millisecond), retries)
+	t.Logf("wrote issue_sessions as main's group by answers it, in place of the retired fill: %d pairs", written.RowsAffected())
 }
 
 // insertCostSessionPrefix starts the id of every session TestEventInsertCost writes as, so that its

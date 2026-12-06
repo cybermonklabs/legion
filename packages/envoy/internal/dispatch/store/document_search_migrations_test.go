@@ -24,8 +24,8 @@ const sessionTitlesTrigger = 20261117100015
 
 // The three migrations of the issue_sessions derived table: 20261204124950 creates the table,
 // 20261204124951 adds the functions and triggers on events that keep it in step, and
-// 20261204124952 creates the one row that stands for the boot's fill of events stored before the
-// triggers (store.FillIssueSessions).
+// 20261204124952 created the one row that stood for the original fill of events stored before the
+// triggers.
 const (
 	issueSessionsTable   = 20261204124950
 	issueSessionsTrigger = 20261204124951

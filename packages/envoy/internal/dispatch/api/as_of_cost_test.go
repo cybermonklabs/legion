@@ -304,12 +304,14 @@ func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCo
 //
 // The test migrates the database. The shadows read the present tables beside events, which the
 // event log does not hold, so on its first run the test derives them from the copy and moves the
-// copy into public.events (testdata/asof_corpus_derive.test.sql), and vacuums them. Each run then
-// fills the keyword table to the copy's newest event (textversions.FillToHorizon), which the first
-// run does from the start of the log. What a copy derived from the event log cannot give, the
-// output says: no event holds a document's text, so each document version is empty, and no event
-// holds an embedding, so a search with meaning is not timed. A database that holds no
-// corpus.events, such as a restored dump, is read as it stands, with no such notes.
+// copy into public.events (testdata/asof_corpus_derive.test.sql), and vacuums them. A later run
+// refuses a copy whose issue_sessions holds no pair, as a copy that a build before 20261204124950
+// derived holds none (reusedAsOfCorpusRefusal). Each run then fills the keyword table to the
+// copy's newest event (textversions.FillToHorizon), which the first run does from the start of the
+// log. What a copy derived from the event log cannot give, the output says: no event holds a
+// document's text, so each document version is empty, and no event holds an embedding, so a search
+// with meaning is not timed. A database that holds no corpus.events, such as a restored dump, is
+// read as it stands, with no such notes.
 func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	// Not parallel: it times reads with a wall clock and holds each run to its bound (asOfCostBound,
 	// or a search's present median and asOfCostSearchMargin: a run over it is the last), and the
@@ -454,11 +456,11 @@ func asOfCorpusHoldsTheCopy(t *testing.T, database *store.Store) bool {
 // deriveAsOfCorpus writes, on the first run, the present tables the shadows join on from the copy
 // in corpus.events, and the copy into public.events (testdata/asof_corpus_derive.test.sql), then
 // vacuums them, as production's tables are (deriveAsOfCorpusWith); a later run finds public.events
-// filled and skips the file, and fills issue_sessions where the copy owes that fill
-// (fillReusedAsOfCorpus). It reports whether the present tables are derived from corpus.events,
-// now or by an earlier run, and answers each with its rows, which it logs (countAsOfCorpus), the
-// fill done. A database whose public.events is filled and that holds no corpus.events (a restored
-// dump) is not derived: it reports false, answers no counts and logs nothing.
+// filled, skips the file, and fails where the copy owes its (issue, session) pairs
+// (reusedAsOfCorpusRefusal). It reports whether the present tables are derived from corpus.events,
+// now or by an earlier run, and answers each with its rows, which it logs (countAsOfCorpus). A
+// database whose public.events is filled and that holds no corpus.events (a restored dump) is not
+// derived: it reports false, answers no counts and logs nothing.
 func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int64) {
 	t.Helper()
 	var filled, copied bool
@@ -469,7 +471,9 @@ func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int
 		return false, nil
 	}
 	if filled {
-		fillReusedAsOfCorpus(t, database)
+		if refusal := reusedAsOfCorpusRefusal(t, database); refusal != "" {
+			t.Fatal(refusal)
+		}
 	} else {
 		deriveAsOfCorpusWith(t, database, asOfCorpusDerivation(t))
 	}
@@ -505,23 +509,29 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
 }
 
-// fillReusedAsOfCorpus fills issue_sessions on a copy an earlier run derived, which deriveAsOfCorpus
-// does not derive again. A copy that a build before 20261204124950 derived holds its events and no
-// (issue, session) pair, and the Migrate that brought it to this head found those events and wrote
-// the fill's progress row (20261204124952), so the table answers main's group by over the events
-// only once store.FillIssueSessions has run, as a server's boot runs it before any reader of the
-// table. On a copy this head derived the fill finds no progress row and writes nothing.
-func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
+// reusedAsOfCorpusRefusal answers why database, a copy an earlier run derived, which
+// deriveAsOfCorpus does not derive again, cannot be timed, or "" where it can. A copy that a build
+// before 20261204124950 derived holds its events and no (issue, session) pair, and the Migrate that
+// brought it to this head found those events and wrote the progress row of the issue_sessions
+// fill (20261204124952). No server fills issue_sessions any more (the fill finished in production
+// and left the server), so the reads would be timed on a table that lacks every pair, and the test
+// would still pass. The copy is refused where public.issue_sessions holds no pair or
+// issue_sessions_fill holds a row (readAsOfCorpusPairs), and the refusal names its database and
+// says to derive it again at this head.
+func reusedAsOfCorpusRefusal(t testing.TB, database *store.Store) string {
 	t.Helper()
-	started := time.Now()
-	written, err := database.FillIssueSessions(t.Context())
-	if err != nil {
-		t.Fatalf("fill issue_sessions on the copy an earlier run derived: %v", err)
+	pairs := readAsOfCorpusPairs(t, database)
+	if pairs.stored > 0 && pairs.owed == 0 {
+		return ""
 	}
-	if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public.issue_sessions"); err != nil {
-		t.Fatalf("vacuum public.issue_sessions: %v", err)
+	var name string
+	if err := database.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&name); err != nil {
+		t.Fatalf("read the name of the corpus's database: %v", err)
 	}
-	t.Logf("filled issue_sessions on the copy an earlier run derived: %d rows in %v", written, time.Since(started).Round(time.Millisecond))
+	return fmt.Sprintf("the corpus copy in database %q holds rows in public.events, %d pairs in public.issue_sessions and %d rows in issue_sessions_fill: "+
+		"a build before 20261204124950 derived it, and no server fills issue_sessions any more. Derive the copy again at this head: "+
+		"make a new database, load corpus.events into it as TestAsOfCostOnACorpusCopy's doc comment says, and name it",
+		name, pairs.stored, pairs.owed)
 }
 
 // countAsOfCorpus counts the rows of each table of asOfCorpusDerived, logs them, and answers them by
@@ -588,88 +598,24 @@ func withoutAsOfCorpusPairsInsert(t *testing.T, statements string) string {
 	return asOfCorpusPairsInsert.ReplaceAllString(statements, "\n")
 }
 
-// mainsAsOfCorpusDerivation is the derivation as a build before 20261204124950 ran it on its own
-// schema, which holds no issue_sessions: the file without its insert into the table and without the
-// table in its analyze.
-func mainsAsOfCorpusDerivation(t *testing.T) string {
-	t.Helper()
-	statements := withoutAsOfCorpusPairsInsert(t, asOfCorpusDerivation(t))
-	const analyzed = "public.issue_sessions, "
-	if found := strings.Count(statements, analyzed); found != 1 {
-		t.Fatalf("the derivation names %q %d times beside the insert, want once, in its analyze", analyzed, found)
-	}
-	return strings.Replace(statements, analyzed, "", 1)
-}
-
-// firstIssueSessionsMigration is the first of dispatch://INFRA-7766's migrations,
-// 20261204124950_issue_sessions.up.sql.
-const firstIssueSessionsMigration = 20261204124950
-
-// openBeforeIssueSessions opens a test store this tree's runner migrated through the version that
-// sorts immediately before firstIssueSessionsMigration and no further: `main`'s schema, on which a
-// test writes what a database held before issue_sessions and then applies the rest with
-// database.Migrate.
-func openBeforeIssueSessions(t *testing.T) *store.Store {
-	t.Helper()
-	entries, err := os.ReadDir("../store/migrations")
-	if err != nil {
-		t.Fatalf("read the migrations directory: %v", err)
-	}
-	before := 0
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("%s: %v", entry.Name(), err)
-		}
-		if number < firstIssueSessionsMigration && number > before {
-			before = number
-		}
-	}
-	if before == 0 {
-		t.Fatalf("no migration sorts before %d", firstIssueSessionsMigration)
-	}
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforeIssueSessions)", before), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
-	})
-}
-
-// openReusedAsOfCorpus is a copy an earlier build derived, as TestAsOfCostOnACorpusCopy reuses
-// one: on `main`'s schema (openBeforeIssueSessions), asOfCorpusFixture in corpus.events and the
-// present tables and public.events that build's derivation wrote (mainsAsOfCorpusDerivation), then
-// Migrate to this head, whose 20261204124952 found the events and wrote the fill's progress row. It
-// fails t unless the fill is owed and issue_sessions holds no pair, the state a fill must end.
+// openReusedAsOfCorpus is a copy an earlier run derived, as TestAsOfCostOnACorpusCopy reuses one:
+// a database migrated to this head on an empty log (storetest.Open), asOfCorpusFixture in
+// corpus.events, and the present tables and public.events that a first deriveAsOfCorpus wrote from
+// it. It fails t unless that first run derived the copy and wrote its pairs.
 func openReusedAsOfCorpus(t *testing.T) *store.Store {
 	t.Helper()
-	ctx := t.Context()
-	database := openBeforeIssueSessions(t)
+	database := storetest.Open(t)
 	asOfCorpusFixture(t, database)
-	if _, err := database.Pool.Exec(ctx, mainsAsOfCorpusDerivation(t)); err != nil {
-		t.Fatalf("derive the present tables from the copy as main's derivation does: %v", err)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the copy main's derivation wrote to this head: %v", err)
-	}
-	var owed, pairs int
-	if err := database.Pool.QueryRow(ctx, `select (select count(*) from issue_sessions_fill), (select count(*) from issue_sessions)`).Scan(&owed, &pairs); err != nil {
-		t.Fatalf("read the fill the migrated copy owes: %v", err)
-	}
-	if owed != 1 || pairs != 0 {
-		t.Fatalf("the copy main's derivation wrote, migrated to this head, holds %d progress rows of the fill and %d pairs, want 1 and 0", owed, pairs)
+	if derived, counts := deriveAsOfCorpus(t, database); !derived || counts["issue_sessions"] == 0 {
+		t.Fatalf("the first derivation of the copy at this head derived it: %t, with %d pairs; want it derived, with pairs", derived, counts["issue_sessions"])
 	}
 	return database
 }
 
 // asOfCorpusPairs reads a derived copy: how many (issue, session) pairs main's group by answers over
-// public.events (legion's sessionWrote), how many rows public.issue_sessions holds that the group by
-// does not and how many of the group by's it lacks, first times compared, and how many rows
-// issue_sessions_fill holds.
+// public.events (legion's sessionWrote), how many rows public.issue_sessions holds, how many of them
+// the group by does not hold and how many of the group by's it lacks, first times compared, and how
+// many rows issue_sessions_fill holds.
 const asOfCorpusPairs = `
 	with stored as (select issue_key, session_id, first_at from public.issue_sessions),
 	     logged as (select issue_key, actor->>'id' as session_id, min(created_at) as first_at
@@ -677,9 +623,23 @@ const asOfCorpusPairs = `
 	                 where issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null
 	                 group by 1, 2)
 	select (select count(*) from logged),
+	       (select count(*) from stored),
 	       (select count(*) from (select * from stored except all select * from logged) extra),
 	       (select count(*) from (select * from logged except all select * from stored) missing),
 	       (select count(*) from issue_sessions_fill)`
+
+// asOfCorpusPairCounts is what asOfCorpusPairs reads of a derived copy.
+type asOfCorpusPairCounts struct{ logged, stored, extra, missing, owed int64 }
+
+// readAsOfCorpusPairs reads asOfCorpusPairs on database.
+func readAsOfCorpusPairs(t testing.TB, database *store.Store) asOfCorpusPairCounts {
+	t.Helper()
+	var pairs asOfCorpusPairCounts
+	if err := database.Pool.QueryRow(t.Context(), asOfCorpusPairs).Scan(&pairs.logged, &pairs.stored, &pairs.extra, &pairs.missing, &pairs.owed); err != nil {
+		t.Fatalf("read the derived pairs: %v", err)
+	}
+	return pairs
+}
 
 // checkAsOfCorpusPairs fails t where public.issue_sessions differs from main's group by over
 // public.events, or holds no pair, where issue_sessions_fill holds a row, or where counts, which
@@ -688,22 +648,19 @@ const asOfCorpusPairs = `
 // (explaintest.RequireControlFails).
 func checkAsOfCorpusPairs(t testing.TB, database *store.Store, counts map[string]int64) {
 	t.Helper()
-	var logged, extra, missing, owed int64
-	if err := database.Pool.QueryRow(t.Context(), asOfCorpusPairs).Scan(&logged, &extra, &missing, &owed); err != nil {
-		t.Fatalf("read the derived pairs: %v", err)
-	}
-	if logged == 0 {
+	pairs := readAsOfCorpusPairs(t, database)
+	if pairs.logged == 0 {
 		t.Fatalf("public.events holds no session event of an issue, so main's group by names no pair to hold issue_sessions to")
 	}
-	if extra+missing > 0 {
+	if pairs.extra+pairs.missing > 0 {
 		t.Errorf("public.issue_sessions differs from main's group by over public.events: it holds %d rows the group by does not, and lacks %d of the group by's %d",
-			extra, missing, logged)
+			pairs.extra, pairs.missing, pairs.logged)
 	}
-	if owed != 0 {
-		t.Errorf("issue_sessions_fill holds %d rows after the derivation, want none: the copy still owes its fill", owed)
+	if pairs.owed != 0 {
+		t.Errorf("issue_sessions_fill holds %d rows after the derivation, want none: the copy still owes its fill", pairs.owed)
 	}
-	if counts["issue_sessions"] != logged {
-		t.Errorf("deriveAsOfCorpus counts issue_sessions %d, want main's group by's %d pairs", counts["issue_sessions"], logged)
+	if counts["issue_sessions"] != pairs.logged {
+		t.Errorf("deriveAsOfCorpus counts issue_sessions %d, want main's group by's %d pairs", counts["issue_sessions"], pairs.logged)
 	}
 }
 
@@ -718,11 +675,12 @@ func checkAsOfCorpusPairs(t testing.TB, database *store.Store, counts map[string
 // Control: the file with its insert into public.issue_sessions removed leaves no pair, and the
 // check must fail it.
 //
-// (ii) A reused corpus (openReusedAsOfCorpus): a copy main's derivation wrote on main's schema,
-// migrated to this head, which owes the fill. deriveAsOfCorpus finds public.events filled, skips the
-// file, fills issue_sessions and then counts, so the same check holds. Two controls must fail it:
-// one that skips the fill, which leaves the progress row and counts 0 pairs, and one that counts
-// before it fills, which counts 0 pairs.
+// (ii) A reused corpus (openReusedAsOfCorpus): a copy a first deriveAsOfCorpus wrote at this head.
+// A second deriveAsOfCorpus finds public.events filled, skips the file, refuses nothing and
+// counts, so the same check holds. Control: the copy with its issue_sessions emptied, as a copy
+// that a build before 20261204124950 derived holds it, is refused (reusedAsOfCorpusRefusal, which
+// deriveAsOfCorpus fails with) by the message that names its database and says to derive it again
+// at this head.
 func TestAsOfCorpusDerivePopulatesIssueSessions(t *testing.T) {
 	t.Parallel()
 	t.Run("(i) a fresh derivation", func(t *testing.T) {
@@ -745,24 +703,27 @@ func TestAsOfCorpusDerivePopulatesIssueSessions(t *testing.T) {
 	})
 	t.Run("(ii) a reused corpus", func(t *testing.T) {
 		t.Parallel()
-		database, skipped, early := openReusedAsOfCorpus(t), openReusedAsOfCorpus(t), openReusedAsOfCorpus(t)
+		database, emptied := openReusedAsOfCorpus(t), openReusedAsOfCorpus(t)
 
 		derived, counts := deriveAsOfCorpus(t, database)
 		if !derived {
-			t.Fatalf("deriveAsOfCorpus finds the copy main's derivation wrote not derived")
+			t.Fatalf("deriveAsOfCorpus finds the copy an earlier run derived not derived")
 		}
 		checkAsOfCorpusPairs(t, database, counts)
 
-		skippedCounts := countAsOfCorpus(t, skipped)
-		explaintest.RequireControlFails(t, "a deriveAsOfCorpus that skips the fill on a reused corpus", "a control",
-			"a reused corpus filled before it is counted from one never filled", nil,
-			func(tb testing.TB) { checkAsOfCorpusPairs(tb, skipped, skippedCounts) })
-
-		earlyCounts := countAsOfCorpus(t, early)
-		fillReusedAsOfCorpus(t, early)
-		explaintest.RequireControlFails(t, "a deriveAsOfCorpus that counts a reused corpus before it fills it", "a control",
-			"a reused corpus filled before it is counted from one counted before it is filled", nil,
-			func(tb testing.TB) { checkAsOfCorpusPairs(tb, early, earlyCounts) })
+		if _, err := emptied.Pool.Exec(t.Context(), `delete from public.issue_sessions`); err != nil {
+			t.Fatalf("empty the control's issue_sessions: %v", err)
+		}
+		var name string
+		if err := emptied.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&name); err != nil {
+			t.Fatalf("read the name of the control's database: %v", err)
+		}
+		refusal := reusedAsOfCorpusRefusal(t, emptied)
+		if !strings.Contains(refusal, fmt.Sprintf("database %q", name)) || !strings.Contains(refusal, "Derive the copy again at this head") {
+			t.Errorf("a reused corpus whose issue_sessions is empty is refused with %q, want the refusal that names database %q and says to derive the copy again at this head", refusal, name)
+		} else {
+			t.Logf("a reused corpus whose issue_sessions is empty is refused, as the control must be: %s", refusal)
+		}
 	})
 }
 
