@@ -714,8 +714,8 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       - name: Check stubbed builder answers against the real Dispatch server
-        # Run 47640192994, job 146061967678, measured 92 s on one harness stack:
-        # 92 s x 1.15 = 106 s -> 2 min.
+        # Run 47666269656, job 146141958358, measured the maximum, 103 s on one harness stack:
+        # 103 s x 1.15 = 118.5 s -> 2 min.
         # why: .github/ci-notes/dispatch-browser.md#the-stub-values-job-the-lanes-it-runs-on-and-its-budgets
         timeout-minutes: 2
         run: |

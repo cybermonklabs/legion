@@ -1641,10 +1641,12 @@ null leg, as the embedder job does: reading one passes it over, and reading thre
 is red, so a run whose only red job is this one does not read "every leg of this workflow
 concluded success".
 
-Run `47640192994`, job `146061967678`, at commit `e0acc08c` checked all 850 inventory entries
-across all 37 families, the writes-table proofs and the row checks on one harness stack in 92 s
-(`11:31:42Z`–`11:33:14Z`).
-By this file's budget rule, 92 s x 1.15 = 105.8 s -> 2 min, so the value step's budget is 2 minutes.
+Two runs are measured, each checking all 850 inventory entries across all 37 families, the
+writes-table proofs and the row checks on one harness stack: run `47640192994`, job `146061967678`,
+at commit `e0acc08c`, in 92 s (`11:31:42Z`–`11:33:14Z`), and run `47666269656`, job `146141958358`,
+at commit `f054b48b`, in 103 s (`15:56:04Z`–`15:57:47Z`).
+By this file's budget rule, the maximum, 103 s x 1.15 = 118.5 s -> 2 min, so the value step's
+budget is 2 minutes.
 The two dashboard download attempts take 2 min each, as in every job that serves the dashboard,
 the connections read its 2 min floor, the image pull 120 s and the steps without a budget 136 s,
 the embedder job's measured maximum for them, placement included.
