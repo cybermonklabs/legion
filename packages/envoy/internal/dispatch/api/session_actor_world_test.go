@@ -78,7 +78,9 @@ func newActorAnswerWorld(t *testing.T) *actorAnswerWorld {
 	guide := w.document(t, "/api/v1/projects/"+rlsOpen, "guide.md", "# Covered guide\n\nRead dispatch://"+issue.Key+"/artifact/"+notes.Artifact.Slug+".\n")
 	w.values["guide"], w.values["guideSlug"] = guide.Artifact.ID, guide.Artifact.Slug
 	decisions := w.document(t, owner, "choices.md", ":::decision{#covered-choice shaped=\"dispatch://"+issue.Key+"/spec#b-r1\"}\nThe covered choice.\n:::\n")
-	w.values["decisionsRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + decisions.Artifact.Slug)
+	// The block-links read's from document (readRowDrives names it $linksRef): its block links
+	// into the spec.
+	w.values["linksRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + decisions.Artifact.Slug)
 	w.document(t, owner, "verification.md", tourChecks)
 	approval := w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/approval-requests", nil, http.StatusCreated)
 	w.values["approvalAsk"] = decodeBody[struct {
