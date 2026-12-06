@@ -55,14 +55,19 @@ const conditionalReadsLogEvery = time.Minute
 // A 304 does not carry every field of the 200 it validates. Measured against api.github.com, a
 // 304 to a GET of a repository's commits carried ETag, Cache-Control, Date, Last-Modified, Vary
 // and every X-RateLimit-* field, and no Link, where the 200 carried a Link naming the next page.
-// The ETag covers the body alone, so a page whose body has not changed can since have gained a
-// next page, and the kept answer's Link would not say so. So a reader that pages by GitHub's Link
-// header reads unconditionally (Unconditional): Deliveries, NewestIssueCloseEventSince,
-// ListIssueCommentsSince and ReadConditionalWithin, whose callers read the Link and keep their own
-// validators. So does a GET whose URL never repeats, which its caller marks so (the delivery
-// reconcile's listing of the runs created since its last pass). Every other GET is conditional,
-// the reads that page by whether a page came back full among them (the commit listings, which the
-// CI reconcile and the results read page by).
+// So the answer a 304 comes back as carries the kept answer's Link, and since the ETag covers the
+// body alone, a page whose body has not changed can since have gained a next page that Link does
+// not name. A reader that pages by GitHub's Link header reads conditionally all the same, and none
+// takes a kept Link's silence for the end of its list: Deliveries lists newest first, so a new
+// attempt changes the body of its first page, which GitHub then answers anew, Link and all;
+// ListIssueCommentsSince and NewestIssueCloseEventSince list oldest first by page number, and each
+// reads the page after a full one whatever its Link says (numberedPerPage). None of them reads a
+// page again without its validator. No read of ReadConditionalWithin is made conditional on a kept
+// answer (Unconditional), since its callers keep validators of their own and read the Link of each
+// answer as GitHub gave it, nor is a GET whose URL never repeats, which its caller marks so
+// (the delivery reconcile's listing of the runs created since its last pass). Every other GET is
+// conditional, the reads that page by whether a page came back full among them (the commit
+// listings, which the CI reconcile and the results read page by).
 //
 // It sits in the client's transport above the request observer and the rate counter, so each of
 // them sees GitHub's own answer: the request observer counts a 304 as the 304 it was, and
@@ -122,24 +127,26 @@ func WithConditionalReads(reads *ConditionalReads) Option {
 type conditionalScopeKey struct{}
 
 // unconditionalKey marks a context whose GETs the conditional reads leave alone: nothing is added
-// to them, and their answers are neither kept nor take away one kept. A reader that pages by
-// GitHub's Link header reads under it, since a 304 carries no Link and a kept answer's may be out
-// of date (ConditionalReads), and so does ReadConditionalWithin, whose callers keep validators of
-// their own and read the Link of each answer.
+// to them, and their answers are neither kept nor take away one kept. ReadConditionalWithin reads
+// under it, since its callers keep validators of their own and read the Link of each answer, which
+// a 304 does not carry (ConditionalReads), and so does a GET whose URL never repeats
+// (Unconditional).
 type unconditionalKey struct{}
 
-// Unconditional is ctx with its GETs left unconditional (unconditionalKey). A caller outside the
-// package reads under it a GET whose URL never repeats, such as a listing whose window ends at the
-// caller's own moment: no later GET sends that URL, so a kept answer to it could never be sent as
-// a validator and would only push out answers that do repeat.
+// Unconditional is ctx with its GETs left unconditional (unconditionalKey). A caller reads under
+// it a GET whose URL never repeats, such as a listing whose window ends at the caller's own
+// moment: no later GET sends that URL, so a kept answer to it could never be sent as a validator
+// and would only push out answers that do repeat. It is not for a list paged by GitHub's Link
+// header, which is read conditionally, its kept Link taken as a hint (ConditionalReads); within
+// the package only ReadConditionalWithin reads under it, whose callers keep their own validators.
 func Unconditional(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unconditionalKey{}, true)
 }
 
 // conditionalTransport is the client's transport with its conditional reads (ConditionalReads):
 // each GET with a scope is sent with the ETag of the answer reads keeps for it, and GitHub's 304
-// comes back as that answer. base is the request observer, over the rate counter, over the
-// transport the client sends through (New).
+// comes back as that answer, the kept Link among its header, since a 304 carries none. base is the
+// request observer, over the rate counter, over the transport the client sends through (New).
 type conditionalTransport struct {
 	reads *ConditionalReads
 	base  http.RoundTripper

@@ -606,12 +606,21 @@ func (f *rulesGitHub) serveEvents(w http.ResponseWriter, r *http.Request, number
 	}
 	events := f.events[number]
 	last := max(1, (len(events)+perPage-1)/perPage)
-	if page < 1 || page > last {
+	if page < 1 {
 		githubtest.Unexpected(f.t, w, r)
 		return
 	}
 	link := func(rel string, target int) string {
 		return fmt.Sprintf(`<http://%s%s?per_page=%d&page=%d>; rel="%s"`, r.Host, r.URL.Path, perPage, target, rel)
+	}
+	if page > last {
+		// GitHub answers a page past the last 200 with no events, its Link naming the last page
+		// as prev and last, and the first as first: gh api
+		// 'repos/cybermonklabs/legion/issues/59/events?per_page=100&page=7', 2026-12-06T13:17:11Z,
+		// of an issue with 9 events. A reader asks for it after a full last page (numberedPerPage).
+		w.Header().Set("Link", strings.Join([]string{link("prev", last), link("last", last), link("first", 1)}, ", "))
+		encodeFixture(f.t, w, []rulesEvent{})
+		return
 	}
 	var links []string
 	if page < last {

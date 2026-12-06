@@ -988,8 +988,10 @@ func listInstallationRepositories(ctx context.Context, c *Client, token string) 
 // installation token, returning GitHub's complete answer when it fits within the response limit.
 // The read is conditional on the ETag of the last answer the client kept for path
 // (ConditionalReads): GitHub's 304 comes back as that answer, status 200 and all, so the caller
-// never sees a 304. A 304 carries no Link, so a caller that pages by GitHub's Link header reads
-// with ReadConditionalWithin instead, which is never conditional on a kept answer.
+// never sees a 304. A 304 carries no Link, so the answer comes back with the kept answer's Link,
+// which can be out of date: a caller that pages by GitHub's Link header takes it as a hint, as
+// this package's own Link-paged readers do (ConditionalReads), or keeps validators of its own and
+// reads with ReadConditionalWithin, which is never conditional on a kept answer.
 func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
 	return c.ReadWithin(ctx, token, path, responseLimit)
 }
@@ -1387,9 +1389,10 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 // Not Modified when its answer has not changed and charges no rate limit, and the caller reads
 // that 304 itself. An empty one leaves the condition to the client: a GET under a scope is sent
 // with the ETag of the last answer the client kept for it, and a 304 to that comes back as the
-// kept answer, status 200 and all (ConditionalReads), so such a caller never sees a 304. A read
-// whose ctx is marked unconditional, as each reader that pages by GitHub's Link header marks its
-// own (Unconditional), is sent as it is, whatever ifNoneMatch says.
+// kept answer, status 200 and all (ConditionalReads), so such a caller never sees a 304; the
+// readers that page by GitHub's Link header read so, and take the kept answer's Link as a hint. A
+// read whose ctx is marked unconditional (Unconditional), as ReadConditionalWithin marks its own,
+// is sent as it is, whatever ifNoneMatch says.
 //
 // It is send with GitHub's own REST limit read, once (keepAnsweredLimit), through the client's
 // http (requestVia). Every REST call of this package goes through here but ReadPastHold's, which

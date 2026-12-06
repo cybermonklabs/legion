@@ -39,14 +39,15 @@ type Delivery struct {
 // cursor from page to page and stops at the first attempt older than since. GitHub keeps three
 // days of attempts; nothing older is listed whatever since says. A rate-limited answer is a
 // *RateLimitError. before, when set, runs ahead of each page's request, and its error ends the
-// listing: the sweep uses it to check a shared rate limit before every request. Its reads are never
-// conditional on an answer the client kept (Unconditional): it pages by the Link header, which a
-// 304 does not carry.
+// listing: the sweep uses it to check a shared rate limit before every request. Each page is one
+// request, conditional on the answer the client kept for it (ConditionalReads), and a 304 is read
+// as the kept page with the Link kept with it, since a 304 carries none: the listing is newest
+// first, so a new attempt changes the first page's body and GitHub answers that page anew, Link
+// and all, and a page whose body has not changed is followed by the page its kept Link names.
 func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() error) ([]Delivery, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
-	ctx = Unconditional(ctx)
 	var listed []Delivery
 	target := c.base + "/app/hook/deliveries?per_page=100"
 	for target != "" {
@@ -723,10 +724,49 @@ const nextLinkMaxBytes = 2048
 // nextLinkMaxBytes. Each refusal names the link as ShownBody shows it, and the error of a link
 // that url.Parse cannot parse as ShownErr shows it, since that error quotes the link again.
 func nextLink(header, base string) (string, error) {
-	return pageLink(header, base, "next")
+	target, _, err := pageLink(header, base, "next")
+	return target, err
 }
 
-func pageLink(header, base, relation string) (string, error) {
+// numberedPerPage is the page size the readers of a list GitHub pages by number ask for
+// (ListIssueCommentsSince, NewestIssueCloseEventSince), GitHub's own maximum. A page that holds
+// exactly this many says another page may follow, whatever its Link says: a 304 carries no Link,
+// so the client answers it with the Link of the 200 it kept (ConditionalReads), and a full page
+// whose body has not changed can since have gained a page after it.
+const numberedPerPage = 100
+
+// numberedPage is the URL of page n of the list whose first page is first, a URL with a query:
+// first itself for page 1, and first with the page's number for every later page. Such a reader
+// reads every page at this URL, whichever Link named it, so each reading of a page sends the URL
+// the last one sent and is conditional on the answer kept for it (ConditionalReads). GitHub's Link
+// names the page in a form of its own (/repositories/{id}/...), which a reading that came to the
+// page by its number would not send.
+func numberedPage(first string, n int) string {
+	if n == 1 {
+		return first
+	}
+	return first + "&page=" + strconv.Itoa(n)
+}
+
+// linkedPage is the number of the page an RFC 8288 Link header names by relation, its page query
+// parameter, as GitHub names a page of a list it pages by number, and 0 where the header names no
+// page by relation. A link pageLink refuses is refused, and so is one that names no page number,
+// since a reader that pages by number could not say which page it is.
+func linkedPage(header, base, relation string) (int, error) {
+	target, parsed, err := pageLink(header, base, relation)
+	if err != nil || parsed == nil {
+		return 0, err
+	}
+	page, err := strconv.Atoi(parsed.Query().Get("page"))
+	if err != nil || page < 1 {
+		return 0, fmt.Errorf("%s page link %q names no page number", relation, ShownBody(target))
+	}
+	return page, nil
+}
+
+// pageLink is the target of the link an RFC 8288 Link header names by relation, as GitHub wrote it
+// and parsed, refused as nextLink refuses one, and "" and nil where the header names none.
+func pageLink(header, base, relation string) (string, *url.URL, error) {
 	rel := `rel="` + relation + `"`
 	for part := range strings.SplitSeq(header, ",") {
 		link, params, _ := strings.Cut(part, ";")
@@ -742,20 +782,20 @@ func pageLink(header, base, relation string) (string, error) {
 		}
 		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(link), "<"), ">")
 		if len(target) > nextLinkMaxBytes {
-			return "", fmt.Errorf("%s page link %q is longer than %d bytes", relation, ShownBody(target), nextLinkMaxBytes)
+			return "", nil, fmt.Errorf("%s page link %q is longer than %d bytes", relation, ShownBody(target), nextLinkMaxBytes)
 		}
 		parsed, err := url.Parse(target)
 		if err != nil {
-			return "", fmt.Errorf("parse %s page link %q: %w", relation, ShownBody(target), ShownErr(err))
+			return "", nil, fmt.Errorf("parse %s page link %q: %w", relation, ShownBody(target), ShownErr(err))
 		}
 		origin, err := url.Parse(base)
 		if err != nil {
-			return "", fmt.Errorf("parse API base %q: %w", base, err)
+			return "", nil, fmt.Errorf("parse API base %q: %w", base, err)
 		}
 		if parsed.Scheme != origin.Scheme || parsed.Host != origin.Host {
-			return "", fmt.Errorf("%s page link %q leaves the API origin %s", relation, ShownBody(target), base)
+			return "", nil, fmt.Errorf("%s page link %q leaves the API origin %s", relation, ShownBody(target), base)
 		}
-		return target, nil
+		return target, parsed, nil
 	}
-	return "", nil
+	return "", nil, nil
 }

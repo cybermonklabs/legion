@@ -60,19 +60,24 @@ func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo stri
 	return comment, nil
 }
 
-// ListIssueCommentsSince reads every page of comments GitHub lists since the given time.
-// The caller supplies an ordinary installation read token. Its reads are never conditional on an
-// answer the client kept (Unconditional): it pages by the Link header, which a 304 does not carry.
+// ListIssueCommentsSince reads every page of comments GitHub lists since the given time, oldest
+// first. The caller supplies an ordinary installation read token. GitHub pages the comments by
+// number, and each page is one request at that page's URL (numberedPage), conditional on the
+// answer the client kept for it (ConditionalReads). A 304 is read as the kept page with the Link
+// kept with it, since a 304 carries none, and that Link can be out of date: a full page whose
+// comments have not changed can since have gained a page after it. So the reader takes a page's
+// Link as a hint: it reads the page after one whose Link names a next page or that holds a full
+// page of comments (numberedPerPage), and stops at a page that does neither. Where the comments
+// fill their last page exactly, that is one request more, for the page after it.
 func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo string, number int, since time.Time) ([]IssueComment, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
-	ctx = Unconditional(ctx)
-	target := c.base + issueCommentsPath(owner, repo, number) + "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339)) + "&per_page=100"
+	first := c.base + issueCommentsPath(owner, repo, number) + "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339)) + "&per_page=" + strconv.Itoa(numberedPerPage)
 	scope, authorization := c.TokenScope(token), "Bearer "+token
 	var comments []IssueComment
-	for target != "" {
-		body, status, header, err := c.do(ctx, scope, http.MethodGet, target, authorization)
+	for n := 1; ; n++ {
+		body, status, header, err := c.do(ctx, scope, http.MethodGet, numberedPage(first, n), authorization)
 		if err != nil {
 			return nil, err
 		}
@@ -84,12 +89,14 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 			return nil, fmt.Errorf("decode issue comments: %w", ShownErr(err))
 		}
 		comments = append(comments, page...)
-		target, err = nextLink(header.Get("Link"), c.base)
+		next, err := nextLink(header.Get("Link"), c.base)
 		if err != nil {
 			return nil, err
 		}
+		if next == "" && len(page) < numberedPerPage {
+			return comments, nil
+		}
 	}
-	return comments, nil
 }
 
 func issueCommentsPath(owner, repo string, number int) string {
