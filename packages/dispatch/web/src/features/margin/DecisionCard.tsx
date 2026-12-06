@@ -1,18 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
 
-import { issueQuery } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import {
   cardPaths,
-  fromDecision,
-  markdownBodyBlocks,
+  fromEntry,
   type StatementWords,
+  textBelowHeading,
   withStatementTexts,
 } from "../decision-card/adapters";
-import { decisionsDocumentId } from "../decision-card/change-anchor";
 import {
   DecisionCard as DecisionCardBody,
   type DecisionCardProps,
@@ -21,8 +17,7 @@ import {
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
-import { issueDecisionsQuery } from "../doc/spec-marks";
-import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -30,30 +25,19 @@ import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
- *  the heading the card draws, so the text's own heading is left out of it: out of the reading,
- *  and out of the markdown where the answer carried no reading of it (`markdownBodyBlocks`, as
- *  the Decisions tab's renderer splits it). The passage is a record of the issue's
- *  `decisions.md` (`source`). */
+ *  the heading the card draws, so neither a heading of the text nor the plain block that names
+ *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
+ *  record of the document the decision is written in (`source`). */
 function MarginDecisionText({
-  markdown,
+  name,
   source,
-  tree,
-}: DecisionText & { source: TextSource | undefined }): ReactNode {
-  const body = useMemo(() => {
-    if (tree === undefined) {
-      return { markdown: markdownBodyBlocks(markdown).join("\n\n"), tree };
-    }
-    const content = tree.content;
-    return {
-      markdown,
-      tree: !Array.isArray(content)
-        ? tree
-        : {
-            ...tree,
-            content: (content as DisplayTree[]).filter((node) => node.type !== "heading"),
-          },
-    };
-  }, [markdown, tree]);
+  text,
+}: {
+  readonly name: string | undefined;
+  readonly source: TextSource | undefined;
+  readonly text: DecisionText;
+}): ReactNode {
+  const body = useMemo(() => textBelowHeading(text, name), [text, name]);
   return (
     <MarkdownBody
       markdown={body.markdown}
@@ -65,25 +49,25 @@ function MarginDecisionText({
 }
 
 /** One decision beside a spec block it shaped, drawn by the decision card with its setting off
- *  (R20, R21): whose decision it is, its heading as a link to it in `decisions.md`, its text
+ *  (R20, R21): whose decision it is, its name as a link to the node that holds it, its text
  *  whole, the statements it shaped, its state, and Keep and Change where it waits for review.
  *  Selecting the card lights up the block, as selecting an anchored comment lights up its text.
- *  The heading names the card and words a link, neither of which holds markup, so there it is
- *  read as its plain words; with no page to link to it is drawn by the renderer, as the passage
- *  is. Both are the record the issue's `decisions.md` is. */
+ *  The name names the card and words a link, neither of which holds markup, so there it is read
+ *  as its plain words (`useDecisionHeadingWords`); with no page to link to it is drawn by the
+ *  renderer, as the passage is. Both are the record of the document the decision is written
+ *  in, which its Keep and Change write against (`DecisionMarginItem.documentId`). */
 export function DecisionCard({
-  decisionsDocument,
   hovered = false,
+  isClosed,
   issueKey,
   item,
   onSelect,
   selected,
   statementExcerpt,
 }: {
-  /** The decisions document the card's Keep and Change write against: undefined where the
-   *  margin writes none, on a closed issue or while the issue read names no such document. */
-  decisionsDocument?: string;
   hovered?: boolean;
+  /** Whether the issue is closed, where the margin writes no Keep and no Change. */
+  isClosed: boolean;
   issueKey: string;
   item: DecisionMarginItem;
   onSelect(id: string): void;
@@ -94,7 +78,7 @@ export function DecisionCard({
 }): ReactNode {
   const { decision } = item;
   const shown = useMemo(
-    () => withStatementTexts(fromDecision(decision), statementExcerpt),
+    () => withStatementTexts(fromEntry(decision), statementExcerpt),
     [decision, statementExcerpt]
   );
   const route = parseDispatchReference(decision.ref);
@@ -102,6 +86,7 @@ export function DecisionCard({
   // person (R5) - leaves the heading as plain words.
   const href = route === undefined ? undefined : referenceHref(route);
   const active = selected || hovered;
+  const unsure = decision.uncertainty === "high";
   const source = textSourceOf(
     "artifact",
     item.documentId,
@@ -116,7 +101,7 @@ export function DecisionCard({
     heading: {
       node: (
         <MarkdownBody
-          markdown={decision.heading}
+          markdown={decisionHeading(decision)}
           source={source}
           surface="margin-decision-passage"
           tree={headingTree}
@@ -125,11 +110,15 @@ export function DecisionCard({
       ),
       words: heading,
     },
-    // A statement opens at its block's fragment on the issue's spec page, so the card is handed
-    // no spec document (`specBlockPath`).
+    // A statement of the spec opens at its block's fragment on the issue's spec page, so the card
+    // is handed no spec document (`specBlockPath`).
     paths: { ...cardPaths(issueKey, undefined), decision: href },
     renderText: (text) => (
-      <MarginDecisionText markdown={text.markdown} source={source} tree={text.tree} />
+      <MarginDecisionText
+        name={decision.question === null ? shown.heading : undefined}
+        source={source}
+        text={text}
+      />
     ),
   };
   return (
@@ -139,8 +128,8 @@ export function DecisionCard({
       aria-label={`Decision: ${heading}`}
       className={`rounded-xl border p-3 text-sm shadow-sm ${
         active ? `${selectedCardBorder} ${selectedCardBg}` : card
-      } ${decision.unsure ? `border-l-4 ${decisionUnsureBorder}` : ""}`}
-      data-decision-unsure={decision.unsure ? "true" : undefined}
+      } ${unsure ? `border-l-4 ${decisionUnsureBorder}` : ""}`}
+      data-decision-unsure={unsure ? "true" : undefined}
       data-margin-item={item.id}
       onClick={(event) => {
         if (event.target instanceof Element && event.target.closest("a, button, form") !== null) {
@@ -158,10 +147,10 @@ export function DecisionCard({
       }}
     >
       {reads}
-      {decision.waiting_review && decisionsDocument !== undefined ? (
+      {decision.waiting_review && !isClosed && item.documentId !== undefined ? (
         <WritableDecisionCard
           {...props}
-          documentId={decisionsDocument}
+          documentId={item.documentId}
           issueKey={issueKey}
           model={decision}
         />
@@ -180,11 +169,10 @@ const decisionKey = (item: DecisionMarginItem): string => item.id;
  * document, below the card before it where two would overlap, as the anchored comments are
  * (`useCardStack`).
  *
- * Keep and Change write against the decisions document, whose id comes from the reads the page
- * already holds: the issue read's documents and the decisions read's address of it
- * (`decisionsDocumentId`). Both are read here from the cache alone. A decision beside two blocks
- * is two cards, which both read `["decisions", <key>]`, so a write from one settles both. The
- * one read the margin sends of its own is the names of the statements the cards' decisions
+ * Keep and Change write against the document each decision's block stands in, which its item
+ * names (`DecisionMarginItem.documentId`), and none on a closed issue. A decision beside two
+ * blocks is two cards, which both read `["decisions", <key>]`, so a write from one settles both.
+ * The one read the margin sends of its own is the names of the statements the cards' decisions
  * shaped, which their read holds no words for: one for the whole list (`useStatementExcerpts`).
  * Where it fails, the list says so below its cards, as the Decisions tab does
  * (`StatementNamesError`), and each card still draws each statement as a link.
@@ -206,11 +194,6 @@ export function DecisionList({
   onSelect(id: string, blockId: string): void;
   selectedItemId: string | undefined;
 }): ReactNode {
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
-  const decisionsRead = useQuery(issueDecisionsQuery(issueKey, false));
-  const decisionsDocument = isClosed
-    ? undefined
-    : decisionsDocumentId(issue.data?.artifacts, decisionsRead.data);
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
   // A card wants its block's height in the document; one whose block has no placement yet
@@ -245,8 +228,8 @@ export function DecisionList({
             style={{ left: 0, position: "absolute", right: 0, top: topOf(item.id) }}
           >
             <DecisionCard
-              decisionsDocument={decisionsDocument}
               hovered={hoveredItemId === item.id}
+              isClosed={isClosed}
               issueKey={issueKey}
               item={item}
               onSelect={(id) => onSelect(id, item.blockId)}

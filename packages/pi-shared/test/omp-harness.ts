@@ -917,7 +917,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2173-2207` and `:3535-3545` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2190-2224` and `:3562-3572` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -1246,9 +1246,11 @@ export interface LegionPaneOptions {
    * `standin/standin-model` by default. */
   readonly providers?: readonly StandinProvider[];
   /** Words on omp's command line in the pane's first life, after the harness's own flags: a
-   * `--model <selector>` that names a selection no model role can, such as an aggregator's
-   * `@upstream` pin (a configured role resolves within `enabledModels` to the model of its
-   * provider and id, `main.ts:1812-1830` of Oh My Pi at the pinned tag). */
+   * `--model <selector>` that names a selection the profile's model roles do not, such as an
+   * aggregator's `@upstream` pin. A configured role resolves within `enabledModels`, is held to
+   * that scope by its provider and id, and starts the session on the role's own model, its
+   * `@upstream` pin included (`main.ts:1830-1851` of Oh My Pi at the pinned tag); the build
+   * `18.18.6-sami.20261204-164134` started such a role on the scoped model, without the pin. */
   readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer

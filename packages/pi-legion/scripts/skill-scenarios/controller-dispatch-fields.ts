@@ -29,7 +29,7 @@ const BODY = exclusions(
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
   [
-    "add.[] remove.[] asked_of holders.[].role holders.[].session mentions.[].target target",
+    "add.[] remove.[] asked_of holders.[].claim holders.[].role holders.[].session mentions.[].target target",
     "routing or membership",
   ],
   [
@@ -75,7 +75,7 @@ const BODY = exclusions(
 );
 
 const EDIT_OPERATIONS = exclusions([
-  under("ops.[]", "after before block find markdown op type with"),
+  under("ops.[]", "after before block find into markdown op type with"),
   "operation input; judged from the edit's authoritative readback",
 ]);
 const DOCUMENT_PRECONDITION = exclusions([
@@ -100,6 +100,16 @@ const SCOPED_BODY = [
       "due_date",
       "calendar date (YYYY-MM-DD) or null, not person-written prose",
     ]),
+  },
+  {
+    match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
+    fields: exclusions(
+      ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
+      [
+        "plugin_receipt_to_accept_ms",
+        "machine delivery timing (finite elapsed number in ms), not person-written prose",
+      ]
+    ),
   },
   {
     match: routes([
@@ -157,6 +167,16 @@ const SCOPED_BODY = [
     fields: exclusions([
       "negative_control observed run surface",
       "result dry run; nothing is recorded",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/projects/{key}/delivery-rank"],
+      ["POST", "/api/v2/projects/{key}/delivery-rank"],
+    ]),
+    fields: exclusions([
+      "holding.[] returned.[] starting.[] waiting.[]",
+      "issue keys of a read-only rank request",
     ]),
   },
   {

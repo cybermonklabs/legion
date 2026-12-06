@@ -16,10 +16,12 @@
 # after the base server, since the database is still at the base schema, and the after side after
 # the head server.
 #
-#   scripts/excerpt-writes.sh --base <commit> --head <commit> [--scale <f>]
+#   scripts/excerpt-writes.sh --base <commit> --head <commit> [--scale <f>] [--large]
 #
 # Both commits are commits of the clone it runs in. --scale (default 1) is the seed's
 # (cmd/dispatch-seed): at 1 the seed takes about an hour and twenty minutes and leaves about 14 GB.
+# --large measures a version too large to cut its excerpts in its request in place of the
+# document above, and runs no test ("The large mode" below).
 #
 # It is what a Job in the cluster's builds namespace runs, from packages/envoy of a clone, on the
 # worker image, which carries Go, the PostgreSQL 18 server with pgvector and legion-testpg. Never
@@ -71,8 +73,10 @@
 # statistics, which an idle backend sends within 10 s. Each wait has a bound in seconds of wall
 # time, read from bash's SECONDS, and a wait that passes it fails the run:
 #   EXCERPT_WRITES_START_BOUND   seconds for a server's /healthz (default 1800; the head migrates)
-#   EXCERPT_WRITES_MARK_BOUND    seconds for the head's marking line (default 3600)
+#   EXCERPT_WRITES_MARK_BOUND    seconds for the head's marking line (default 3600; --large waits
+#                                for none)
 #   EXCERPT_WRITES_SETTLE_BOUND  seconds for the counters to hold still (default 3600)
+#   EXCERPT_WRITES_DRAIN_BOUND   seconds for a version's drains under --large (default 1800)
 # and a server that has not exited 300 s after its SIGTERM fails the run; a server the exit trap
 # stops is given the same bound and then killed. A failed run prints the last 80 lines of the log
 # of the server it started last, since the scratch disk that holds the logs goes with the Job.
@@ -90,6 +94,29 @@
 # deltas of refs' counters across the write. Each side's version 2 and version 3 are the lines the
 # pull request's table holds.
 #
+# The large mode (--large) measures what dispatch://INFRA-7808 changes: a version of more than the
+# 2,000 blocks a write indexes in its own request (docs' deferBlockIndexBlocks), written through
+# the same upload route (docs.WriteDocumentText), which leaves its blocks to the block-index
+# reconciliation and cuts no excerpt in the request. On each server the document, named
+# excerpt-writes-large-<side>.md, is the one above followed by a list of 2,000 items, 2,053 blocks
+# (a list is one block and each item's paragraph another), and versions 2 and 3 edit what they
+# edit above. For each of the two the script fails unless the server's log carries the line of
+# that write naming the document and the version (`... it holds more blocks than a write indexes
+# in its own request" ... artifact=<id> version=<n> blocks=<b>`), which it prints. Before each
+# write, where server_processes has excerpts_owed_by_document, it fails if a server process whose
+# heartbeat is within 15 s (processes.LiveWindow) registers other than true: the head would then
+# also set every mention row null, as a roll beside the base does. After each write, and after the
+# create, it waits, at most EXCERPT_WRITES_DRAIN_BOUND seconds and printing what is still owed
+# once a minute, until the drains have recorded the version: document_block_versions holds the
+# document at that version with no store mark (store_owed_at null), no mention row of the document
+# holds a null excerpt_version, no refs_forms_owed row names it, and, where the table exists, no
+# reference_excerpt_owed row of it is above its freshness (reference_excerpt_freshness, missing
+# read as 0); then it waits for the counters to hold still, so each reading spans the write and its
+# drains. Its lines name the side base-large and head-large. It waits for no marking line, and
+# prints the first one each server logged by the end of its boot, if any: the seed of a build that
+# has reference_excerpt_freshness records the freshness of every document it writes, and a marking
+# that finds no document logs no line. It runs no TestExcerptStatementPlans.
+#
 # Every step prints what it does as an `excerpt-writes:` line. At the end the script prints the
 # result table again, under a line naming its columns, and exits 0 only when every step ran. A
 # failure of any step, a test failure among them, exits non-zero after printing the table as far
@@ -103,23 +130,34 @@ readonly root
 . "$root/scripts/e2e/lib/port-file.sh"
 
 usage() {
-  printf 'usage: %s --base <commit> --head <commit> [--scale <f>]\n' "$0" >&2
+  printf 'usage: %s --base <commit> --head <commit> [--scale <f>] [--large]\n' "$0" >&2
   exit 2
 }
 
 base=''
 head=''
 scale=1
+large=0
 while (($# > 0)); do
   case "$1" in
     --base) base="${2:?--base takes a commit}"; shift 2 ;;
     --head) head="${2:?--head takes a commit}"; shift 2 ;;
     --scale) scale="${2:?--scale takes a number}"; shift 2 ;;
+    --large) large=1; shift ;;
     *) usage ;;
   esac
 done
 [[ -n "$base" && -n "$head" ]] || usage
 [[ "$scale" =~ ^[0-9]+([.][0-9]+)?$ ]] || usage
+readonly large
+# list_items is how many items the list that ends the document holds: none by default, and under
+# --large 2,000, which with the list's own block, the heading and the 51 paragraphs makes 2,053
+# blocks, more than the 2,000 a write indexes in its own request (docs' deferBlockIndexBlocks).
+list_items=0
+if ((large)); then
+  list_items=2000
+fi
+readonly list_items
 
 for tool in go git tar curl jq psql createdb pg_isready python3 legion-testpg comm; do
   command -v "$tool" >/dev/null || { printf 'excerpt-writes: %s is required\n' "$tool" >&2; exit 1; }
@@ -133,6 +171,7 @@ settle_seconds="${EXCERPT_WRITES_SETTLE_SECONDS:-30}"
 settle_bound="${EXCERPT_WRITES_SETTLE_BOUND:-3600}"
 start_bound="${EXCERPT_WRITES_START_BOUND:-1800}"
 mark_bound="${EXCERPT_WRITES_MARK_BOUND:-3600}"
+drain_bound="${EXCERPT_WRITES_DRAIN_BOUND:-1800}"
 readonly poll_seconds=5 stop_bound=300
 readonly server='postgres://legion_test@127.0.0.1:5433'
 readonly database=excerpt_writes
@@ -434,8 +473,8 @@ document_token() {
 }
 
 # document_text is the document's markdown at version: a heading, the paragraph that cites
-# nothing (edited from version 2 on), and one paragraph per issue key, each citing it (the first
-# edited from version 3 on).
+# nothing (edited from version 2 on), one paragraph per issue key, each citing it (the first
+# edited from version 3 on), and a list of list_items items, none but under --large.
 document_text() {
   local version=$1 index=0 key
   printf '# Excerpt writes on the %s server\n\n' "$server_side"
@@ -452,6 +491,9 @@ document_text() {
       printf 'Paragraph %d cites dispatch://%s.\n\n' "$index" "$key"
     fi
   done
+  for ((index = 1; index <= list_items; index++)); do
+    printf -- '- item %d\n' "$index"
+  done
 }
 
 # mention_xmins writes each of the document's mention rows of refs, its target and its xmin, in
@@ -461,15 +503,129 @@ mention_xmins() {
     where r.from_kind = 'artifact' and r.from_id = '$document_id'" | LC_ALL=C sort >"$1"
 }
 
+# table_present prints 1 where the measured database holds the table public.<name>, 0 where it
+# does not.
+table_present() {
+  local present
+  present="$(sql "select to_regclass('public.$1') is not null")"
+  case $present in
+    t) printf '1\n' ;;
+    f) printf '0\n' ;;
+    *) fail "to_regclass('public.$1') answered '$present'" ;;
+  esac
+}
+
+# column_present prints 1 where the measured database's table public.<table> has the column
+# <column>, 0 where it does not.
+column_present() {
+  local present
+  present="$(sql "select count(*) from information_schema.columns
+    where table_schema = 'public' and table_name = '$1' and column_name = '$2'")"
+  case $present in
+    1) printf '1\n' ;;
+    0) printf '0\n' ;;
+    *) fail "information_schema.columns answered '$present' for $1.$2" ;;
+  esac
+}
+
+# fleet_check fails, where server_processes has excerpts_owed_by_document, if a live server
+# process (heartbeat within 15 s, processes.LiveWindow) registers other than true there: a build
+# that reads the excerpts a document owes from each refs row alone, beside which a version too
+# large to cut also sets every mention row null (processes.ExcerptsOwedByRow), as a roll does.
+fleet_check() {
+  local live
+  if ((by_row_column == 0)); then
+    return 0
+  fi
+  live="$(sql "select count(*) from server_processes
+    where excerpts_owed_by_document is not true and heartbeat_at > now() - make_interval(secs => 15)")"
+  [[ "$live" =~ ^[0-9]+$ ]] || fail "server_processes answered '$live' live processes that owe excerpts by row"
+  ((live == 0)) || fail "$live live server processes register excerpts_owed_by_document other than true, so the $server_side server would also set every mention row null"
+}
+
+# deferral_line prints the line of the server's log in which the write of version (its argument)
+# of the document left its blocks to the block-index reconciliation, and answers 1 where the log
+# holds none.
+deferral_line() {
+  grep -m 1 -E "it holds more blocks than a write indexes in its own request\".* artifact=$document_id version=$1 blocks=[0-9]+" "$server_log"
+}
+
+# drain_state prints on one line what the document still owes its drains: its block index's
+# version (document_block_versions.version, null while owed, none with no row), whether its store
+# mark (store_owed_at) is set, its mention rows with a null excerpt_version, its refs_forms_owed
+# rows, its reference_excerpt_owed rows above its freshness, and its freshness
+# (reference_excerpt_freshness); absent for a table the schema does not hold.
+drain_state() {
+  local forms="'absent'" owed="'absent'" freshness="'absent'"
+  if ((forms_table)); then
+    forms="(select count(*) from refs_forms_owed where kind = 'artifact' and id = '$document_id'::uuid)::text"
+  fi
+  if ((owed_table)); then
+    owed="(select count(*) from reference_excerpt_owed o where o.artifact_id = '$document_id'::uuid
+      and o.version > coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = o.artifact_id), 0))::text"
+  fi
+  if ((freshness_table)); then
+    freshness="coalesce((select version::text from reference_excerpt_freshness where artifact_id = '$document_id'::uuid), 'none')"
+  fi
+  sql "select coalesce((select coalesce(version::text, 'null') from document_block_versions where artifact_id = '$document_id'::uuid), 'none')
+    || ' ' || coalesce((select (store_owed_at is not null)::text from document_block_versions where artifact_id = '$document_id'::uuid), 'none')
+    || ' ' || (select count(*) from refs where from_kind = 'artifact' and from_id = '$document_id' and excerpt_version is null)::text
+    || ' ' || $forms || ' ' || $owed || ' ' || $freshness"
+}
+
+# drain waits until the drains of the document's version (its argument) have recorded it
+# (drain_state): the block index at that version with no store mark, and nothing owed. It fails
+# once drain_bound seconds of wall time have passed, and prints what is still owed once a minute.
+drain() {
+  local version=$1 state block store nulls forms owed freshness started=$SECONDS deadline report
+  step "measure $server_side: wait for the drains of version $version of $document_name"
+  deadline=$((started + drain_bound))
+  report=$((started + 60))
+  while :; do
+    state="$(drain_state)"
+    read -r block store nulls forms owed freshness <<<"$state"
+    [[ "$nulls" =~ ^[0-9]+$ && -n "$freshness" ]] || fail "the drain state of $document_id reads '$state'"
+    if [[ "$block" == "$version" && "$store" == false && "$nulls" == 0 && "$forms" =~ ^(0|absent)$ &&
+      "$owed" =~ ^(0|absent)$ ]]; then
+      break
+    fi
+    kill -0 "$server_pid" 2>/dev/null || fail "the $server_side server exited; $server_log holds its log"
+    ((SECONDS < deadline)) ||
+      fail "version $version of $document_name was not drained within $drain_bound s: block index at $block, store mark $store, $nulls mention rows owed, forms rows $forms, owed rows above the freshness $owed, freshness $freshness"
+    if ((SECONDS >= report)); then
+      printf 'excerpt-writes: %s s into the drains of version %s: block index at %s, store mark %s, %s mention rows owed, forms rows %s, owed rows above the freshness %s, freshness %s\n' \
+        "$((SECONDS - started))" "$version" "$block" "$store" "$nulls" "$forms" "$owed" "$freshness"
+      report=$((SECONDS + 60))
+    fi
+    sleep "$poll_seconds"
+  done
+  printf 'excerpt-writes: version %s of %s drained within %s s: block index at %s, forms rows %s, owed rows above the freshness %s, freshness %s\n' \
+    "$version" "$document_name" "$((SECONDS - started))" "$block" "$forms" "$owed" "$freshness"
+}
+
+# report_marking prints the server's first marking line where its log holds one, and says so where
+# it holds none.
+report_marking() {
+  local marking
+  if marking="$(grep -m 1 -E 'dispatch: (marked stale reference excerpts owed|checked stale reference excerpts)' "$server_log")"; then
+    printf 'excerpt-writes: the %s server marked: %s\n' "$server_side" "$marking"
+  else
+    printf 'excerpt-writes: the %s server logged no marking line by the end of its boot\n' "$server_side"
+  fi
+}
+
 # write_version writes version of the document over the API and prints its result line.
 write_version() {
-  local version=$1 commit=$2 dir=$3 token at number rendered written counters
+  local version=$1 commit=$2 dir=$3 token at number rendered written counters line
   local upd hot dead upd_after hot_after dead_after
   step "measure $server_side: write version $version of $document_name"
   token="$(document_token)"
   document_text "$version" >"$dir/v$version.md"
   jq -n --arg name "$document_name" --rawfile content "$dir/v$version.md" --arg token "$token" \
     '{name: $name, content: $content, precondition: {document: $token}}' >"$dir/v$version.json"
+  if ((large)); then
+    fleet_check
+  fi
   mention_xmins "$dir/v$version.before"
   # Each reading is taken into a variable first: a failed read inside a here-string would leave
   # read its empty answer and no error to stop on.
@@ -481,29 +637,51 @@ write_version() {
   if ! [[ "$number" =~ ^[0-9]+$ ]] || ((number <= document_version)); then
     fail "the write of version $version answered version '$number', not one above $document_version: $(cat "$dir/v$version.answer")"
   fi
-  rendered="$(sql "select coalesce(version, 0) from document_block_versions where artifact_id = '$document_id'")"
-  [[ "$rendered" == "$number" ]] ||
-    fail "version $number was not rendered in its request: document_block_versions.version of $document_id reads '$rendered' once the write answered"
+  if ((large)); then
+    line="$(deferral_line "$number")" ||
+      fail "the $server_side server's log holds no line saying version $number of $document_id left its blocks to the block-index reconciliation; $server_log holds its log"
+    printf 'excerpt-writes: version %s left its blocks to the block-index reconciliation: %s\n' "$number" "$line"
+  else
+    rendered="$(sql "select coalesce(version, 0) from document_block_versions where artifact_id = '$document_id'")"
+    [[ "$rendered" == "$number" ]] ||
+      fail "version $number was not rendered in its request: document_block_versions.version of $document_id reads '$rendered' once the write answered"
+  fi
   document_version=$number
+  if ((large)); then
+    drain "$number"
+  fi
   settle "after version $number on the $server_side server"
   counters="$(refs_counters)"
   read -r upd_after hot_after dead_after <<<"$counters"
   mention_xmins "$dir/v$version.after"
   written="$(LC_ALL=C comm -13 "$dir/v$version.before" "$dir/v$version.after" | wc -l)"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$server_side" "$commit" "$at" "$number" "$((written))" \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$result_side" "$commit" "$at" "$number" "$((written))" \
     "$((upd_after - upd))" "$((hot_after - hot))" "$((dead_after - dead))" >>"$results"
   printf 'excerpt-writes: result\t%s\n' "$(tail -n 1 "$results")"
 }
 
-# measure creates the side's document on the running server and measures its versions 2 and 3.
+# measure creates the side's document on the running server and measures its versions 2 and 3:
+# under --large the document of 2,053 blocks, each version's readings across its drains, and the
+# side named <side>-large.
 measure() {
-  local side=$1 commit=$2 dir="$scratch/measure-$1" keys mentions
+  local side=$1 commit=$2 dir="$scratch/measure-$1" keys mentions line
   mkdir -p "$dir"
   step "measure $side: read 50 issue keys"
   keys="$(sql "select key from issues where key <> '$issue' order by key limit 50")"
   mapfile -t issue_keys <<<"$keys"
   ((${#issue_keys[@]} == 50)) || fail "the database holds ${#issue_keys[@]} issues besides $issue, not 50"
   document_name="excerpt-writes-$side.md"
+  result_side=$side
+  if ((large)); then
+    document_name="excerpt-writes-large-$side.md"
+    result_side="$side-large"
+    forms_table="$(table_present refs_forms_owed)"
+    owed_table="$(table_present reference_excerpt_owed)"
+    freshness_table="$(table_present reference_excerpt_freshness)"
+    by_row_column="$(column_present server_processes excerpts_owed_by_document)"
+    printf 'excerpt-writes: the %s schema holds (1) or lacks (0): refs_forms_owed %s, reference_excerpt_owed %s, reference_excerpt_freshness %s, server_processes.excerpts_owed_by_document %s\n' \
+      "$side" "$forms_table" "$owed_table" "$freshness_table" "$by_row_column"
+  fi
   step "measure $side: create $document_name on $issue through the API as $person"
   document_text 1 >"$dir/v1.md"
   jq -n --arg name "$document_name" --rawfile content "$dir/v1.md" '{name: $name, content: $content}' >"$dir/v1.json"
@@ -514,6 +692,14 @@ measure() {
   [[ "$document_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ && -n "$document_slug" &&
     "$document_version" =~ ^[0-9]+$ ]] || fail "the create answered no document id, slug and version: $(cat "$dir/v1.answer")"
   printf 'excerpt-writes: %s is document %s (slug %s) at version %s\n' "$document_name" "$document_id" "$document_slug" "$document_version"
+  if ((large)); then
+    if line="$(deferral_line "$document_version")"; then
+      printf 'excerpt-writes: version %s left its blocks to the block-index reconciliation: %s\n' "$document_version" "$line"
+    else
+      printf 'excerpt-writes: the create of version %s logged no deferral of its blocks\n' "$document_version"
+    fi
+    drain "$document_version"
+  fi
   settle "after $document_name was created on the $side server"
   mentions="$(sql "select count(*) from refs where from_kind = 'artifact' and from_id = '$document_id'")"
   ((mentions == 50)) || fail "$document_name holds $mentions mention rows of refs, not its 50"
@@ -541,26 +727,44 @@ plans() {
 step "start the base server"
 start_server base
 settle "after the base server's boot"
+if ((large)); then
+  report_marking
+fi
 measure base "$base_sha"
 step "stop the base server"
 stop_server
-plans before
+if ((large)); then
+  printf 'excerpt-writes: --large runs no TestExcerptStatementPlans\n'
+else
+  plans before
+fi
 
 # 5. The head side.
 step "start the head server, which migrates the database"
 start_server head
-step "wait for the head server's first marking of stale excerpts"
-deadline=$((SECONDS + mark_bound))
-until marking="$(grep -m 1 -E 'dispatch: (marked stale reference excerpts owed|checked stale reference excerpts)' "$server_log")"; do
-  kill -0 "$server_pid" 2>/dev/null || fail "the head server exited; $server_log holds its log"
-  ((SECONDS < deadline)) || fail "the head server's log carried no marking line within $mark_bound s"
-  sleep "$poll_seconds"
-done
-printf 'excerpt-writes: the head server marked: %s\n' "$marking"
+if ((large)); then
+  printf 'excerpt-writes: --large waits for no marking line: the seed records the freshness of every document it writes, so a first marking may find none to log\n'
+else
+  step "wait for the head server's first marking of stale excerpts"
+  deadline=$((SECONDS + mark_bound))
+  until marking="$(grep -m 1 -E 'dispatch: (marked stale reference excerpts owed|checked stale reference excerpts)' "$server_log")"; do
+    kill -0 "$server_pid" 2>/dev/null || fail "the head server exited; $server_log holds its log"
+    ((SECONDS < deadline)) || fail "the head server's log carried no marking line within $mark_bound s"
+    sleep "$poll_seconds"
+  done
+  printf 'excerpt-writes: the head server marked: %s\n' "$marking"
+fi
 settle "after the head server's boot"
+if ((large)); then
+  report_marking
+fi
 measure head "$head_sha"
 step "stop the head server"
 stop_server
-plans after
+if ((large)); then
+  printf 'excerpt-writes: --large runs no TestExcerptStatementPlans\n'
+else
+  plans after
+fi
 
 step "done"

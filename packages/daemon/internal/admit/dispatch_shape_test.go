@@ -126,7 +126,7 @@ func shapeAdmission(t *testing.T, cap int) *Admission {
 
 // shapeRoot records root as the running root of its own tree in shapeProject at its own priority,
 // as p0Tree records a tree whose design gate is approved: its lifecycle open and the root in
-// accepting, which holds no slot.
+// accepting without a live binding, so it takes no slot.
 func shapeRoot(t *testing.T, pool *pgxpool.Pool, root string, priority record.Priority) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: shapeProject,
