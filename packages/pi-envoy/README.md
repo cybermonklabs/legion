@@ -512,6 +512,10 @@ GitHub Actions they never skip:
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun test ./extensions/*-omp.test.ts
 ```
 
+The harness gives compiled processes a test-owned home and the parent's temporary directory through `TMPDIR`, `TMP`, and `TEMP`.
+Set `TMPDIR` and `XDG_CACHE_HOME` to scratch-volume directories before you run these tests.
+By default, children receive no XDG variables, so they use the native links under their private home.
+
 ## Published package
 
 Released installs come from npm as `@sjawhar/pi-envoy`:

@@ -1,0 +1,57 @@
+// Test-only wire contract shared with the integrated host's resume observer. It contains no SDK
+// runtime import. A missing event or counter is a failed proof, never an implied zero.
+export interface HostHistoryCounts {
+  readonly partial: number;
+  readonly full: number;
+  readonly history: number;
+}
+
+export interface ResumeHostEvent {
+  readonly event:
+    | "admission"
+    | "hook.begin"
+    | "hook.end"
+    | "provider.request"
+    | "read.begin"
+    | "read.end"
+    | "load.begin"
+    | "load.held"
+    | "load.end";
+  readonly sessionId: string;
+  readonly loaded: boolean;
+  readonly loads: HostHistoryCounts;
+  readonly fences: number;
+  readonly fenceOperations: Readonly<Record<string, number>>;
+  readonly fallbacks: Readonly<Record<string, number>>;
+  readonly hook?: string;
+  readonly extension?: string;
+  readonly operation?: "head" | "suffix" | "prefix" | "full";
+  readonly file?: string;
+  readonly offset?: number;
+  readonly bytes?: number;
+  // Actual returned transcript part-body rows, including genuine repeated fetches. Excludes
+  // session/metadata rows (Content/ReadFrom kind 0; Slice kind 0). Slice kinds 1/2 belong to
+  // head/suffix; chunked reads count actual PartRow[].length. Unobserved backends omit this.
+  // An observed SQL metadata-only read is 0; an absent value is never treated as 0.
+  readonly rows?: number;
+  // Bytes of those actual fetched part-body buffers, including fetched-but-unyielded overfetch.
+  // Separate from bytes (public yielded/sliced UTF-8). No estimate from row counts or offsets.
+  readonly partBytes?: number;
+  readonly reason?: string;
+}
+
+// The integrated host test seam appends ResumeHostEvent JSON lines to this owned file. It is
+// inactive unless explicitly set. Admission follows actual reducer admission and precedes any
+// startup handler. Hook events bracket each actual handler (including failures), identifying its
+// real module path. Read events wrap real storage I/O; bytes count actual returned UTF-8 bytes.
+export const RESUME_HOST_TRACE = "OMP_TEST_RESUME_HOST_TRACE";
+
+// An optional loopback HTTP endpoint. Once a real prefix read has completed but before its result
+// becomes visible to the manager/caller, emit load.held and POST {sessionId, file, reason} here.
+// Await its successful response, then finish the original load once and emit load.end. No reader,
+// hook, prompt or relay action is replayed. The fixture refuses release until it has checked all
+// external effects while held. The gate is used only by the intentional old-attempt fence case.
+export const RESUME_HOST_PREFIX_GATE = "OMP_TEST_RESUME_PREFIX_GATE_URL";
+
+/** The owned root for proof artifacts and temporary fixture directories. */
+export const RESUME_PROOF_ROOT = "/legion/scratch/tmp";

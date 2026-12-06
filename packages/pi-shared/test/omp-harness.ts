@@ -23,7 +23,7 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
-import { linkOmpNatives } from "./omp-natives";
+import { childTempEnv, linkOmpNatives } from "./omp-natives";
 
 export interface Request {
   readonly path: string;
@@ -85,7 +85,8 @@ export function serveStandin(
     url: URL,
     body: Record<string, unknown>,
     request: globalThis.Request
-  ) => Response | Promise<Response>
+  ) => Response | Promise<Response>,
+  responseHeaders?: () => Readonly<Record<string, string>>
 ): { readonly requests: Request[]; readonly base: string } {
   const requests: Request[] = [];
   const server = Bun.serve({
@@ -100,7 +101,11 @@ export function serveStandin(
       const { body, refusal } = await readStandinBody(request);
       if (refusal !== undefined) return refusal;
       requests.push({ path: url.pathname, body });
-      return answer(url, body, request);
+      if (responseHeaders === undefined) return answer(url, body, request);
+      const response = await answer(url, body, request);
+      for (const [name, value] of Object.entries(responseHeaders()))
+        response.headers.set(name, value);
+      return response;
     }),
   });
   cleanup.push(async () => {
@@ -593,9 +598,26 @@ export async function writeStandinProfile(
   );
 }
 
+type RpcReply = {
+  readonly promise: Promise<Record<string, unknown>>;
+  resolve(value: Record<string, unknown>): void;
+  reject(error: unknown): void;
+};
+
 export interface Rpc {
   /** Writes one RPC command to omp's stdin. */
   send(command: Record<string, unknown>): void;
+  /** Sends a command and awaits its own response, rejecting an RPC refusal with its body. */
+  command(command: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /**
+   * Sends a prompt and awaits its own `prompt_result` frame, which the host writes once all the
+   * work the prompt caused has settled: an extension command's handler, which the host's response
+   * to the prompt does not wait for (it answers once the command is routed), and a turn's yield
+   * (`rpc-prompt-results.ts` of the pinned Oh My Pi). A prompt the host answers with
+   * `agentInvoked: false` is owed no such frame, and that answer is its result. Rejects an RPC
+   * refusal with its body, as `command` does; a result's own status is the caller's to read.
+   */
+  prompt(message: string): Promise<Record<string, unknown>>;
   /** Closes omp's stdin and waits for it to exit. */
   end(): Promise<void>;
   /**
@@ -613,6 +635,16 @@ export interface Rpc {
   /** The process id of the omp it started: the one process whose own steps a timer record a
    *  case hands it through the environment is read for. */
   readonly pid: number;
+}
+
+/** The optional session keys a `get_state` response actually reports. */
+export function rpcSessionState(data: unknown): { sessionFile?: string; sessionId?: string } {
+  const state: { sessionFile?: string; sessionId?: string } = {};
+  if (typeof data !== "object" || data === null) return state;
+  if ("sessionFile" in data && typeof data.sessionFile === "string")
+    state.sessionFile = data.sessionFile;
+  if ("sessionId" in data && typeof data.sessionId === "string") state.sessionId = data.sessionId;
+  return state;
 }
 
 /**
@@ -638,6 +670,10 @@ export function spawnRpc(
   },
   cleanup: Cleanup
 ): Rpc {
+  let nextCommand = 0;
+  const pending = new Map<string, RpcReply>();
+  /** The `prompt_result` frames owed to `prompt` calls, by the command id they carry. */
+  const results = new Map<string, RpcReply>();
   const child = Bun.spawn(
     [binary, "--mode", "rpc", ...ompFlags(options), ...(options.args ?? [])],
     {
@@ -655,25 +691,94 @@ export function spawnRpc(
 
   const stderr = new Response(child.stderr).text();
   const closed = (async (): Promise<never> => {
-    let buffered = "";
+    const pieces: string[] = [];
     for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
-      buffered += chunk;
-      let newline = buffered.indexOf("\n");
-      while (newline !== -1) {
-        const frame: unknown = JSON.parse(buffered.slice(0, newline));
-        buffered = buffered.slice(newline + 1);
-        newline = buffered.indexOf("\n");
-        if (typeof frame === "object" && frame !== null) options.onFrame(frame);
+      let start = 0;
+      for (
+        let newline = chunk.indexOf("\n");
+        newline !== -1;
+        newline = chunk.indexOf("\n", start)
+      ) {
+        pieces.push(chunk.slice(start, newline));
+        const frame: unknown = JSON.parse(pieces.join(""));
+        pieces.length = 0;
+        start = newline + 1;
+        if (typeof frame === "object" && frame !== null) {
+          if ("type" in frame && frame.type === "response" && "id" in frame) {
+            const reply = pending.get(String(frame.id));
+            if (reply !== undefined) {
+              pending.delete(String(frame.id));
+              if ("success" in frame && frame.success === false) {
+                reply.reject(new Error(`omp refused RPC command: ${JSON.stringify(frame)}`));
+              } else {
+                reply.resolve(frame as Record<string, unknown>);
+              }
+            }
+          }
+          if ("type" in frame && frame.type === "prompt_result" && "id" in frame) {
+            const result = results.get(String(frame.id));
+            if (result !== undefined) {
+              results.delete(String(frame.id));
+              result.resolve(frame as Record<string, unknown>);
+            }
+          }
+          options.onFrame(frame);
+        }
       }
+      if (start < chunk.length) pieces.push(chunk.slice(start));
     }
     throw new Error(`omp closed its RPC stream before the step settled:\n${await stderr}`);
   })();
   closed.catch(() => undefined);
 
+  /** Writes `command` under a fresh id and awaits the host's response to that id. */
+  const answer = async (
+    command: Record<string, unknown>,
+    id: string
+  ): Promise<Record<string, unknown>> => {
+    const reply = Promise.withResolvers<Record<string, unknown>>();
+    pending.set(id, reply);
+    child.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
+    child.stdin.flush();
+    try {
+      return await settled(
+        `omp to answer ${String(command.type)} (${id})`,
+        Promise.race([reply.promise, closed])
+      );
+    } finally {
+      pending.delete(id);
+    }
+  };
+
   return {
     send(command) {
       child.stdin.write(`${JSON.stringify(command)}\n`);
       child.stdin.flush();
+    },
+    command: (command) => answer(command, `harness-${++nextCommand}`),
+    async prompt(message) {
+      const id = `harness-${++nextCommand}`;
+      // Registered before the prompt is written, so a result written at once is not missed.
+      const result = Promise.withResolvers<Record<string, unknown>>();
+      results.set(id, result);
+      try {
+        const admitted = await answer({ type: "prompt", message }, id);
+        const data = admitted.data;
+        if (
+          typeof data === "object" &&
+          data !== null &&
+          "agentInvoked" in data &&
+          data.agentInvoked === false
+        ) {
+          return admitted;
+        }
+        return await settled(
+          `omp to report the result of its prompt (${id})`,
+          Promise.race([result.promise, closed])
+        );
+      } finally {
+        results.delete(id);
+      }
     },
     async end() {
       child.stdin.end();
@@ -709,7 +814,8 @@ function ompFlags(options: {
 const OMP_POOL_THREADS = "4";
 
 /** The environment `spawnRpc` and `spawnInteractive` start omp with: `home` as HOME, `bin` first
- * on PATH, Bun's transpiler cache off, since omp transpiles each extension it loads and would
+ * on PATH, this process's temporary directory as TMPDIR, TMP and TEMP (`childTempEnv`), no XDG
+ * variable, Bun's transpiler cache off, since omp transpiles each extension it loads and would
  * otherwise keep every one under `home` (408 files in one run of `dispatch-first-omp.test.ts`),
  * and each of omp's thread pools at `OMP_POOL_THREADS`. Left to itself, omp sizes each
  * pool to the machine's CPU count: its natives' Tokio runtime (`TOKIO_WORKER_THREADS`), Rayon's
@@ -722,6 +828,7 @@ function ompEnv(options: { readonly home: string; readonly bin?: string }): Reco
     ...bunCacheOff,
     HOME: options.home,
     PATH: [options.bin, "/usr/local/bin:/usr/bin:/bin"].filter(Boolean).join(":"),
+    ...childTempEnv(),
     TOKIO_WORKER_THREADS: OMP_POOL_THREADS,
     RAYON_NUM_THREADS: OMP_POOL_THREADS,
     PI_WALK_WORKERS: OMP_POOL_THREADS,
@@ -1199,6 +1306,33 @@ export function ompNatsGuard(): OmpNatsGuard {
  */
 export type PaneStep = (requests: readonly Request[]) => Promise<void>;
 
+/**
+ * The transcript backend a real pane uses. SQL callers supply the actual host storage API,
+ * not a filesystem walk of a directory where their sessions do not live. `config` holds the
+ * lines the pane's config.yml carries to select it (`session.storage` and
+ * `session.sql.dsnFile`, which the host reads when no environment variable names a store), so
+ * no session-store variable is set for the child; the file backend carries none.
+ */
+export interface PaneTranscriptStorage {
+  readonly config: readonly string[];
+  list(sessions: string): Promise<readonly string[]>;
+  read(file: string): Promise<string>;
+  write(file: string, text: string): Promise<void>;
+}
+
+/** Per-process controls, also available for a resumed/preparation/baseline life. */
+export interface LegionPaneLife {
+  readonly env?: Readonly<Record<string, string>>;
+  readonly beforePrompts?: (rpc: Rpc) => Promise<void>;
+  readonly whileUp?: (rpc: Rpc) => Promise<void>;
+  /** Another build of the host for this life alone, over the same pane: the home's natives are
+   *  linked again from that build's own cache (`linkOmpNatives`) before it starts. */
+  readonly binary?: string;
+  /** End this life with a real process death after the callback and get_state, not shutdown hooks.
+   * The callback must flush the fixture bytes it needs before returning. */
+  readonly killAfterCallback?: boolean;
+}
+
 /** Which Legion pane `runLegionPane` runs, and what its stand-in answers beyond the runner's routes. */
 export interface LegionPaneOptions {
   /**
@@ -1231,6 +1365,8 @@ export interface LegionPaneOptions {
    * extension stays inert and the Envoy extension's run-end ask nudge is not excluded.
    */
   readonly legion?: boolean;
+  /** A daemon-launched controller uses its real launch markers rather than a worker's tree. */
+  readonly controller?: boolean;
   /** Configures Dispatch against the stand-in: `DISPATCH_URL` is its base, `DISPATCH_TOKEN` the
    * name's token. The case answers Dispatch's routes through `answer`. */
   readonly dispatch?: boolean;
@@ -1239,6 +1375,15 @@ export interface LegionPaneOptions {
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
    *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
   readonly extensions?: readonly string[];
+  /** Extensions loaded after both real plugin entries, including the host's reducer observer. */
+  readonly extensionsAfter?: readonly string[];
+  /** Explicit actual entries for an isolated source-mutation control. */
+  readonly entries?: { readonly envoy: string; readonly legion: string };
+  /** A disposable backend the host selects through its own config.yml settings
+   *  (`PaneTranscriptStorage.config`); the file backend under `sessions` when absent. */
+  readonly storage?: PaneTranscriptStorage;
+  /** Runs after actual startup and before the first prompt in the initial life. */
+  readonly beforePrompts?: (rpc: Rpc) => Promise<void>;
   /** Lines appended to the profile's config.yml (`writeStandinProfile`), which is where a case
    * puts the settings its pane runs under — a fallback chain, say. */
   readonly config?: readonly string[];
@@ -1257,9 +1402,14 @@ export interface LegionPaneOptions {
     url: URL,
     body: Record<string, unknown>
   ) => Response | Promise<Response> | undefined;
+  /** Headers applied to every stand-in answer, including defaults; a fixture's own server clock. */
+  readonly responseHeaders?: () => Readonly<Record<string, string>>;
   /** Runs once the scratch root, `bin` (first on the pane's PATH) and `state` exist, before the
    * profile is written and omp is spawned: what the pane's workspace must hold. */
   readonly prepare?: (paths: {
+    readonly root: string;
+    readonly home: string;
+    readonly sessions: string;
     readonly workspace: string;
     readonly bin: string;
     readonly state: string;
@@ -1359,10 +1509,18 @@ export interface LegionPane {
    */
   readonly resume: (
     replies: readonly Reply[],
-    prompt: string | readonly (string | PaneStep)[]
+    prompt: string | readonly (string | PaneStep)[],
+    life?: LegionPaneLife
   ) => Promise<void>;
   /** The pane's issue workspace. */
   readonly workspace: string;
+  /** Isolated fixture paths and backend, for snapshots restored only while no child is alive. */
+  readonly root: string;
+  readonly home: string;
+  readonly sessions: string;
+  readonly storage: PaneTranscriptStorage;
+  /** The actual host's get_state file and session id, never a filename-derived id. */
+  readonly session: () => Promise<{ readonly file: string; readonly id: string }>;
 }
 
 /**
@@ -1402,84 +1560,106 @@ export async function runLegionPane(
   const bin = path.join(root, "bin");
   await mkdir(bin, { recursive: true });
   await mkdir(state, { recursive: true, mode: 0o700 });
-  await options.prepare?.({ workspace, bin, state });
+  await options.prepare?.({ root, home, workspace, sessions, bin, state });
+  const storage: PaneTranscriptStorage = options.storage ?? {
+    config: [],
+    list: transcripts,
+    read: (file) => readFile(file, "utf8"),
+    write: (file, text) => writeFile(file, text),
+  };
+  /** The build whose natives the home holds: `ompRoot` linked `binary`'s. */
+  let nativesOf = binary;
+  let sessionFile: string | undefined;
+  let sessionID: string | undefined;
+  const session = async (): Promise<{ file: string; id: string }> => {
+    if (sessionFile === undefined) throw new Error("the real host supplied no sessionFile");
+    if (sessionID === undefined) throw new Error("the real host supplied no sessionId");
+    return { file: sessionFile, id: sessionID };
+  };
 
   const scripted: Reply[] = [...replies];
   let answered = 0;
   let selfChecks = 0;
   let grants = 0;
-  const { requests, base } = serveStandin(cleanup, (url, body) => {
-    const own = options.answer?.(url, body);
-    if (own !== undefined) return own;
-    if (url.pathname === "/anthropic/v1/messages") {
-      const request: Request = { path: url.pathname, body };
-      // The self-check is not a turn: it consumes no scripted reply, and the conversation's
-      // next turn is answered as if it had never happened — which is what the host's snapshot
-      // makes true.
-      if (isSelfCheck(request)) {
-        selfChecks += 1;
-        const verdict = options.selfCheck ?? "PROCEEDING";
-        return new Response(messageStream([{ type: "text", text: verdict }], `btw_${selfChecks}`), {
+  const { requests, base } = serveStandin(
+    cleanup,
+    (url, body) => {
+      const own = options.answer?.(url, body);
+      if (own !== undefined) return own;
+      if (url.pathname === "/anthropic/v1/messages") {
+        const request: Request = { path: url.pathname, body };
+        // The self-check is not a turn: it consumes no scripted reply, and the conversation's
+        // next turn is answered as if it had never happened — which is what the host's snapshot
+        // makes true.
+        if (isSelfCheck(request)) {
+          selfChecks += 1;
+          const verdict = options.selfCheck ?? "PROCEEDING";
+          return new Response(
+            messageStream([{ type: "text", text: verdict }], `btw_${selfChecks}`),
+            {
+              headers: { "content-type": "text/event-stream" },
+            }
+          );
+        }
+        const reply = scripted[answered];
+        answered += 1;
+        if (reply === undefined) {
+          return Response.json(
+            {
+              type: "error",
+              error: { type: "invalid_request_error", message: "no reply scripted" },
+            },
+            { status: 400 }
+          );
+        }
+        const blocks = typeof reply === "function" ? reply(request) : reply;
+        return new Response(messageStream(blocks, `msg_${answered}`), {
           headers: { "content-type": "text/event-stream" },
         });
       }
-      const reply = scripted[answered];
-      answered += 1;
-      if (reply === undefined) {
-        return Response.json(
-          {
-            type: "error",
-            error: { type: "invalid_request_error", message: "no reply scripted" },
-          },
-          { status: 400 }
-        );
+      if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
+      if (url.pathname === "/legion/v1/claims/register") {
+        return Response.json({
+          ...registered,
+          claimToken,
+          tree,
+          issue,
+          role,
+          generation: 1,
+          secret: claimSecret,
+        });
       }
-      const blocks = typeof reply === "function" ? reply(request) : reply;
-      return new Response(messageStream(blocks, `msg_${answered}`), {
-        headers: { "content-type": "text/event-stream" },
-      });
-    }
-    if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    if (url.pathname === "/legion/v1/claims/register") {
+      if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
+      if (url.pathname === "/legion/v1/grants") {
+        grants += 1;
+        return Response.json({
+          grantId: `${name}-grant-${grants}`,
+          expiresAt: "2099-01-01T00:00:00Z",
+        });
+      }
+      if (url.pathname.startsWith("/legion/")) {
+        return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
+      }
+      // The Envoy listener, which serves `/v1/` and nothing else: registration, the role claim, and
+      // any other `/v1/` read answer with an interest. A path outside it is a route this stand-in
+      // does not serve, and it is refused. A case that needs another route, Dispatch's among them,
+      // serves it from `answer`. A session takes its messages from its own consumer, relayed on its
+      // own deliver subject: a registration answered without one leaves the session deaf, which the
+      // plugin refuses rather than accept, and with it every claim the pane makes (INFRA-771).
+      if (!url.pathname.startsWith("/v1/")) {
+        return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
+      }
+      const sessionID = typeof body.session_id === "string" ? body.session_id : "";
       return Response.json({
-        ...registered,
-        claimToken,
-        tree,
-        issue,
-        role,
-        generation: 1,
-        secret: claimSecret,
+        session_id: sessionID,
+        machine_id: `${name}-machine`,
+        dir: workspace,
+        topics: [],
+        ...deliveryFor(url.pathname, body, sessionID),
       });
-    }
-    if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
-    if (url.pathname === "/legion/v1/grants") {
-      grants += 1;
-      return Response.json({
-        grantId: `${name}-grant-${grants}`,
-        expiresAt: "2099-01-01T00:00:00Z",
-      });
-    }
-    if (url.pathname.startsWith("/legion/")) {
-      return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
-    }
-    // The Envoy listener, which serves `/v1/` and nothing else: registration, the role claim, and
-    // any other `/v1/` read answer with an interest. A path outside it is a route this stand-in
-    // does not serve, and it is refused. A case that needs another route, Dispatch's among them,
-    // serves it from `answer`. A session takes its messages from its own consumer, relayed on its
-    // own deliver subject: a registration answered without one leaves the session deaf, which the
-    // plugin refuses rather than accept, and with it every claim the pane makes (INFRA-771).
-    if (!url.pathname.startsWith("/v1/")) {
-      return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
-    }
-    const sessionID = typeof body.session_id === "string" ? body.session_id : "";
-    return Response.json({
-      session_id: sessionID,
-      machine_id: `${name}-machine`,
-      dir: workspace,
-      topics: [],
-      ...deliveryFor(url.pathname, body, sessionID),
-    });
-  });
+    },
+    options.responseHeaders
+  );
   /** The Messages requests that were turns of the conversation, and those that were side turns
    * (the self-check), each in order. */
   const turnRequests = (): Request[] =>
@@ -1493,7 +1673,9 @@ export async function runLegionPane(
     turns: turnRequests,
     selfChecks: selfCheckRequests,
   };
-  await writeStandinProfile(home, base, options.config ?? [], { providers: options.providers });
+  await writeStandinProfile(home, base, [...(options.config ?? []), ...storage.config], {
+    providers: options.providers,
+  });
 
   /**
    * One life of the pane: omp started with `args` on its command line, given each prompt of
@@ -1508,20 +1690,30 @@ export async function runLegionPane(
   const live = async (
     prompts: readonly (string | PaneStep)[],
     args: readonly string[],
-    whileUp?: (rpc: Rpc) => Promise<void>
+    life: LegionPaneLife = {}
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     /** How many turns the gateway had taken when the host last ended a run. */
     let endedAtTurns = -1;
+    const lifeBinary = life.binary ?? binary;
+    if (lifeBinary !== nativesOf) {
+      // Each build runs on the natives its own cache extracted; no child is alive here.
+      await rm(path.join(home, ".omp", "natives"), { recursive: true, force: true });
+      await linkOmpNatives(lifeBinary, home);
+      nativesOf = lifeBinary;
+    }
     const rpc = spawnRpc(
-      binary,
+      lifeBinary,
       {
         extensions: [
           ...(options.extensions ?? []),
           // The Envoy entry is the sibling plugin's: a Legion pane loads both, and the Legion
           // entry refuses to run without it.
-          path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          path.resolve(import.meta.dir, "../../pi-legion/extensions/legion.ts"),
+          options.entries?.envoy ??
+            path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+          options.entries?.legion ??
+            path.resolve(import.meta.dir, "../../pi-legion/extensions/legion.ts"),
+          ...(options.extensionsAfter ?? []),
         ],
         home,
         workspace,
@@ -1535,16 +1727,21 @@ export async function runLegionPane(
           ...((options.legion ?? true)
             ? {
                 LEGION_DAEMON_URL: base,
-                LEGION_ROLE: role,
-                LEGION_TREE: tree,
-                LEGION_ISSUE: issue,
-                LEGION_GENERATION: "1",
+                ...(options.controller
+                  ? { LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" }
+                  : {
+                      LEGION_ROLE: role,
+                      LEGION_TREE: tree,
+                      LEGION_ISSUE: issue,
+                      LEGION_GENERATION: "1",
+                    }),
                 LEGION_BOOT_TOKEN: bootToken,
                 LEGION_STATE_DIR: state,
                 LEGION_WORKSPACE: workspace,
               }
             : {}),
           ...options.env,
+          ...life.env,
         },
         onFrame: (frame) => {
           options.onFrame?.(frame);
@@ -1560,6 +1757,15 @@ export async function runLegionPane(
       },
       cleanup
     );
+    const adoptState = (data: unknown) => {
+      const state = rpcSessionState(data);
+      if (state.sessionFile !== undefined) sessionFile = state.sessionFile;
+      if (state.sessionId !== undefined) sessionID = state.sessionId;
+    };
+    adoptState((await rpc.command({ type: "get_state" })).data);
+    if (life.beforePrompts !== undefined) {
+      await Promise.race([life.beforePrompts(rpc), rpc.closed]);
+    }
     for (const prompt of prompts) {
       // Each prompt waits for a run end of its own: a run end from the prompt before would
       // otherwise settle this prompt before its first turn.
@@ -1584,19 +1790,30 @@ export async function runLegionPane(
         );
       }
     }
-    if (whileUp !== undefined) await Promise.race([whileUp(rpc), rpc.closed]);
-    await rpc.end();
+    if (life.whileUp !== undefined) await Promise.race([life.whileUp(rpc), rpc.closed]);
+    // A real branch/fork command can have changed both id and file during the callback.
+    adoptState((await rpc.command({ type: "get_state" })).data);
+    if (life.killAfterCallback) {
+      process.kill(rpc.pid, "SIGKILL");
+      const code = await rpc.exited;
+      if (code === 0) throw new Error("the killed pane unexpectedly exited successfully");
+    } else {
+      await rpc.end();
+    }
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, options.args ?? [], options.whileUp);
+  await live(prompts, options.args ?? [], {
+    beforePrompts: options.beforePrompts,
+    whileUp: options.whileUp,
+  });
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather
   // than be withheld (dispatch://INFRA-2188).
   const transcript = async (): Promise<unknown[]> => {
     const entries: unknown[] = [];
-    for (const file of await transcripts(sessions)) {
-      for (const line of (await readFile(file, "utf8")).split("\n").filter(Boolean)) {
+    for (const file of await storage.list(sessions)) {
+      for (const line of (await storage.read(file)).split("\n").filter(Boolean)) {
         entries.push(JSON.parse(line));
       }
     }
@@ -1624,13 +1841,19 @@ export async function runLegionPane(
     transcriptEntries: async (customType) =>
       customEntriesIn(await transcript(), customType).map((entry) => entry.data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
-    resume: async (more, prompt) => {
+    resume: async (more, prompt, life) => {
       scripted.push(...more);
-      await live(typeof prompt === "string" ? [prompt] : prompt, [
-        "--resume",
-        await resumeId(sessions),
-      ]);
+      await live(
+        typeof prompt === "string" ? [prompt] : prompt,
+        ["--resume", (await session()).id],
+        life
+      );
     },
     workspace,
+    root,
+    home,
+    sessions,
+    storage,
+    session,
   };
 }

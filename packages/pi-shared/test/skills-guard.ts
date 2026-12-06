@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import * as os from "node:os";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { linkOmpNatives } from "./omp-natives";
+import { childTempEnv, linkOmpNatives } from "./omp-natives";
 
 export const SPILL_THRESHOLD_BYTES = 50 * 1024;
 /** The repository root, where `skills/` and the prepack script live. */
@@ -275,15 +275,16 @@ export function agentDispatches(roots: readonly string[]): AgentDispatch[] {
  * The task agents the Oh My Pi binary `omp` resolves with no plugin installed: the names of the
  * files `omp agents unpack` writes under a fresh HOME. That HOME is a temporary directory holding
  * only the binary's natives (hardlinks to the shared copy, omp-natives.ts), and the binary's
- * environment names no profile or config directory, so it writes where a person's does. The
- * directory is removed before returning.
+ * environment names no profile or config directory, so it writes where a person's does; its
+ * temporary directory is this process's (`childTempEnv`). The directory is removed before
+ * returning.
  */
 export async function bundledAgents(omp: string): Promise<string[]> {
   const home = mkdtempSync(path.join(os.tmpdir(), "omp-bundled-agents-"));
   try {
     await linkOmpNatives(omp, home);
     const unpacked = Bun.spawnSync([omp, "agents", "unpack"], {
-      env: { ...bunCacheOff, HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin" },
+      env: { ...bunCacheOff, HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin", ...childTempEnv() },
     });
     if (unpacked.exitCode !== 0) {
       throw new Error(

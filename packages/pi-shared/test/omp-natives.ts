@@ -27,11 +27,22 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 
 /** Each binary's one lookup in this process, since naming its cache reads the whole binary. */
 const caches = new Map<string, Promise<string>>();
+
+/**
+ * This process's temporary directory, resolved now, under each name a child reads it by: a child
+ * started with an environment of its own otherwise has none and writes under the machine's /tmp.
+ * It names no XDG variable, so the child still extracts and loads natives under its own HOME.
+ */
+export function childTempEnv(): { TMPDIR: string; TMP: string; TEMP: string } {
+  const directory = path.resolve(os.tmpdir());
+  return { TMPDIR: directory, TMP: directory, TEMP: directory };
+}
 
 /**
  * Links `binary`'s natives into `home`'s .omp/natives from the shared copy, filling the copy first
@@ -98,7 +109,7 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
       // Any command that loads the natives extracts them; this one reads a setting and calls nothing.
       const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
         cwd: staging,
-        env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" },
+        env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin", ...childTempEnv() },
         stdout: "pipe",
         stderr: "pipe",
       });
