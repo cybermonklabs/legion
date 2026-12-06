@@ -61,6 +61,34 @@ export type PagerProps<TData> = TablePagerProps<TData> | CountedPagerProps;
  *  page`, so the caller names its rows once rather than once per capitalisation. */
 const sentence = (word: string) => `${word.charAt(0).toLocaleUpperCase()}${word.slice(1)}`;
 
+/** The steps between pages and where the page shown stands among them, one run from either pager:
+ *  ‹ Previous, "Page 2 of 44" and Next ›. A step that cannot be taken now is held, and each says
+ *  so while the host reads the page a step asked for (`busy`). */
+function PageSteps({
+  busy,
+  canNext,
+  canPrevious,
+  onNext,
+  onPrevious,
+  page,
+  pages,
+  size,
+}: Omit<CountedPages, "count"> & { readonly size: PageControlSize }): ReactNode {
+  return (
+    <>
+      <StepButton ariaDisabled={!canPrevious} busy={busy} onClick={onPrevious} size={size}>
+        ‹ Previous
+      </StepButton>
+      <span>
+        Page {page} of {Math.max(pages, 1)}
+      </span>
+      <StepButton ariaDisabled={!canNext} busy={busy} onClick={onNext} size={size}>
+        Next ›
+      </StepButton>
+    </>
+  );
+}
+
 /**
  * The one line under a table: how much of the listing it is showing, which page of it, the
  * steps between pages and how many rows a page holds. Every word it counts in is its caller's,
@@ -88,25 +116,7 @@ export function Pager<TData>(props: PagerProps<TData>): ReactNode {
         className={`@container flex shrink-0 flex-wrap items-center gap-3 text-sm ${textSecondaryOnCanvas}`}
       >
         <span className="@max-[25rem]:w-full">{counted.count}</span>
-        <StepButton
-          ariaDisabled={!counted.canPrevious}
-          busy={counted.busy}
-          onClick={counted.onPrevious}
-          size={size}
-        >
-          ‹ Previous
-        </StepButton>
-        <span>
-          Page {counted.page} of {Math.max(counted.pages, 1)}
-        </span>
-        <StepButton
-          ariaDisabled={!counted.canNext}
-          busy={counted.busy}
-          onClick={counted.onNext}
-          size={size}
-        >
-          Next ›
-        </StepButton>
+        <PageSteps {...counted} size={size} />
       </div>
     );
   }
@@ -144,23 +154,15 @@ export function Pager<TData>(props: PagerProps<TData>): ReactNode {
           ? `All ${rowsOnPages} ${rowsOnPages === 1 ? line.one : line.many}`
           : `${sentence(line.many)} ${rowsOnPages === 0 ? 0 : pageIndex * pageSize + 1}–${Math.min((pageIndex + 1) * pageSize, rowsOnPages)} of ${rowsOnPages}`}
       </span>
-      <StepButton
-        ariaDisabled={!table.getCanPreviousPage()}
-        onClick={() => table.previousPage()}
+      <PageSteps
+        canNext={table.getCanNextPage()}
+        canPrevious={table.getCanPreviousPage()}
+        onNext={() => table.nextPage()}
+        onPrevious={() => table.previousPage()}
+        page={pageIndex + 1}
+        pages={table.getPageCount()}
         size={size}
-      >
-        ‹ Previous
-      </StepButton>
-      <span>
-        Page {pageIndex + 1} of {Math.max(table.getPageCount(), 1)}
-      </span>
-      <StepButton
-        ariaDisabled={!table.getCanNextPage()}
-        onClick={() => table.nextPage()}
-        size={size}
-      >
-        Next ›
-      </StepButton>
+      />
       <MultiSelect
         emptyMessage="No page size matches."
         label={`${sentence(line.many)} per page`}

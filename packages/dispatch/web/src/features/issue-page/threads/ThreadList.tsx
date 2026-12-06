@@ -23,11 +23,17 @@ import { pagePaperBg } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
-import { moveTheBox, placeInView, putTheBoxAt, whereTheReaderIs } from "../../doc/readers-place";
-import { useAgentText } from "../../refs/AgentName";
+import {
+  giveAnchoringBack,
+  inlineAnchoring,
+  moveTheBox,
+  placeInView,
+  putTheBoxAt,
+  turnAnchoringOff,
+  whereTheReaderIs,
+} from "../../doc/readers-place";
 import { buildIssuePath, type ThreadChoice, type ThreadsRoute } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { agentRoleWord } from "../agent-role";
 import { useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_ANSWERS, THREADS_WORDS } from "../page-words";
@@ -37,7 +43,7 @@ import { ThreadRow } from "./ThreadRow";
 import { filterCount, type ListView, narrows } from "./thread-address";
 import { THREADS_CONTROL_START } from "./thread-controls";
 import { type MarkReads, recordMark } from "./thread-marks";
-import { mergeThreads, type ThreadPage } from "./thread-merge";
+import { type MergedRows, mergeThreads, type ThreadPage } from "./thread-merge";
 import {
   isOlderBuild,
   pageNarrowing,
@@ -49,29 +55,6 @@ import {
   threadEventsQuery,
 } from "./thread-reads";
 import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
-import { type RowNames, threadRow } from "./thread-row";
-
-/**
- * The names `threadRow` takes from the page (R7, root R9): a person by the page's name of them,
- * and an agent by its role's word, out of the title the page names its session by
- * (`agentRoleWord`), as the outline's row does (`NodeRow.tsx`). `threadRow` names the Legion
- * daemon itself. A reader sees these names in one place: the opened record's head, where a
- * message to a session reads "Message to" and that agent's role word (`ThreadRecord.tsx`, through
- * `KindWords`). The list also hands each `ThreadRow` a `threadRow` of these names, but the row
- * reads only its activity from it: the row names its authors and its target again, by
- * `useAgentText`'s whole titles.
- */
-export function useRowNames(project: string): RowNames {
-  const text = useAgentText();
-  return useMemo(
-    () => ({
-      author: (actor) =>
-        actor.kind === "session" ? agentRoleWord(text.author(actor)) : text.author(actor),
-      project,
-    }),
-    [project, text]
-  );
-}
 
 /**
  * The rows of Waiting on me (dispatch://INFRA-5704/spec#b-r-waiting, R6): every row of the
@@ -280,53 +263,76 @@ function useMergedChoice({
   on,
   order,
   page,
+  ready = true,
   routes,
   searching,
   sort,
 }: {
   /** The reader's login, for Mine (R4). */
   readonly mine?: string;
-  /** Whether the choice is the one drawn, so its pages are read further. */
+  /** Whether the choice is the one the list draws: only then is what this answers read, and only
+   *  then are its pages merged. */
   readonly on: boolean;
   readonly order: ListView["order"];
   readonly page: number;
+  /** Whether what its pages wait on has answered: Mine's, the reader's login. Until then the
+   *  choice draws no row and reads no page further, though it is the one drawn. */
+  readonly ready?: boolean;
+  /** At most three, one for each slot of `useRouteReads`. */
   readonly routes: readonly RouteRead[];
   readonly searching: boolean;
   readonly sort: ListView["sort"];
 }): ChoicePages {
-  const merged = mergeThreads({
-    mine,
-    order,
-    routes: routes.map((route) => route.pages ?? []),
-    shown: page * THREADS_PAGE,
-    sort,
-  });
+  const live = on && ready;
+  // Each route's pages are the query cache's answers, which it never changes in place, so the
+  // same pages merge into the same rows and the merge runs again only once one of them changes.
+  const [first, second, third] = routes.map((route) => route.pages);
+  const count = routes.length;
+  const merged = useMemo(
+    () =>
+      on
+        ? mergeThreads({
+            mine,
+            order,
+            routes: [first, second, third].slice(0, count).map((pages) => pages ?? []),
+            shown: page * THREADS_PAGE,
+            sort,
+          })
+        : NO_MERGE,
+    [count, first, mine, on, order, page, second, sort, third]
+  );
   useEffect(() => {
-    if (!on) return;
+    if (!live) return;
     for (const at of merged.refill) {
       const route = routes[at];
       if (route?.hasNext === true && !route.fetching && !route.nextFailed) route.next();
     }
   });
-  const drawn = on && routes.every((route) => route.pages !== undefined);
+  const drawn = live && routes.every((route) => route.pages !== undefined);
   const busy = merged.refill.length > 0;
   const shown = busy ? page - 1 : page;
   return {
-    busy: on && busy,
+    busy: live && busy,
     count: drawn ? merged.count : 0,
-    failed: on ? failedRoutes(routes, searching) : [],
-    olderBuild: on ? olderBuildOf(routes) : undefined,
+    failed: live ? failedRoutes(routes, searching) : [],
+    olderBuild: live ? olderBuildOf(routes) : undefined,
     read: [],
     rows: drawn ? merged.rows.slice((shown - 1) * THREADS_PAGE) : undefined,
     shown,
   };
 }
 
-/** The records of each thread the pages hold, by the thread's id, the first route's first. */
-function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly ThreadRecord[]> {
+/** What a choice the list does not draw merges: nothing, since nothing reads it. */
+const NO_MERGE: MergedRows = { count: 0, left: 0, refill: [], rows: [] };
+
+/** The records of each thread the pages hold, by the thread's id, the first route's first: the
+ *  pages of each route in turn, `undefined` while its first page has not answered. */
+function heldThreads(
+  routes: readonly (readonly ThreadPage[] | undefined)[]
+): ReadonlyMap<string, readonly ThreadRecord[]> {
   const held = new Map<string, readonly ThreadRecord[]>();
-  for (const route of routes) {
-    for (const page of route.pages ?? []) {
+  for (const pages of routes) {
+    for (const page of pages ?? []) {
       for (const source of page.threads ?? []) {
         const records = threadRecords(source);
         const thread = records[0]?.thread;
@@ -335,6 +341,20 @@ function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly
     }
   }
   return held;
+}
+
+/** `heldThreads` of `routes`, at most three, one for each slot of `useRouteReads`, worked out
+ *  again only once a route's pages are another answer: the query cache never changes an answer
+ *  in place, so the same pages hold the same records. */
+function useHeldThreads(
+  routes: readonly RouteRead[]
+): ReadonlyMap<string, readonly ThreadRecord[]> {
+  const [first, second, third] = routes.map((route) => route.pages);
+  const count = routes.length;
+  return useMemo(
+    () => heldThreads([first, second, third].slice(0, count)),
+    [count, first, second, third]
+  );
 }
 
 /** A page of Waiting on me as it was drawn whole. */
@@ -604,11 +624,14 @@ export function useThreadLists(
     searching,
     sort: view.sort,
   });
+  // Mine is the one drawn while it is chosen with no With, and is merged then, but it draws a row
+  // only once the reader's login has answered.
   const mineMerged = useMergedChoice({
     mine: login,
-    on: choice === "mine" && login !== undefined && view.with === undefined,
+    on: choice === "mine" && view.with === undefined,
     order: view.order,
     page,
+    ready: login !== undefined,
     routes: mine,
     searching,
     sort: view.sort,
@@ -632,9 +655,18 @@ export function useThreadLists(
     searching,
     sort: view.sort,
   });
-  const held = heldThreads(
-    login === undefined ? [...all, ...agents] : [...all, ...mine, ...agents]
-  );
+  const allHeld = useHeldThreads(all);
+  const mineHeld = useHeldThreads(mine);
+  const agentsHeld = useHeldThreads(agents);
+  // Each thread's records from the first route that holds it, All's, then Mine's once the login
+  // has answered, then Agents'.
+  const held = new Map<string, readonly ThreadRecord[]>();
+  const groups = login === undefined ? [allHeld, agentsHeld] : [allHeld, mineHeld, agentsHeld];
+  for (const group of groups) {
+    for (const [thread, records] of group) {
+      if (!held.has(thread)) held.set(thread, records);
+    }
+  }
   const settled = all.every((route) => route.pages !== undefined || route.error !== null);
   const waiting = replies.isError ? undefined : waitingRows(replies.data, project);
   const waitingPages = useWaitingChoice({
@@ -658,21 +690,26 @@ export function useThreadLists(
   });
 
   const markFailed = viewer.isError || replies.isError || state.isError || events.isError;
-  const marks: MarkReads | undefined =
-    markFailed ||
-    login === undefined ||
-    replies.data === undefined ||
-    state.data === undefined ||
-    events.data === undefined
-      ? undefined
-      : {
-          events: events.data,
-          issueKey: key,
-          issueOpen: issue.closed_at === null,
-          reader: login,
-          replies: replies.data,
-          state: state.data,
-        };
+  // One object while its reads hold the same answers, so a record's marks are counted again only
+  // once one of them changes (`ThreadRecord`'s `unread`).
+  const marks = useMemo<MarkReads | undefined>(
+    () =>
+      markFailed ||
+      login === undefined ||
+      replies.data === undefined ||
+      state.data === undefined ||
+      events.data === undefined
+        ? undefined
+        : {
+            events: events.data,
+            issueKey: key,
+            issueOpen: issue.closed_at === null,
+            reader: login,
+            replies: replies.data,
+            state: state.data,
+          },
+    [events.data, issue.closed_at, key, login, markFailed, replies.data, state.data]
+  );
   // Each of R7's reads that failed draws its own line under every choice (content ST-7): the
   // reader's unread threads, the login, and the state and the events the marks are counted from.
   const markFailures: FailedRead[] = [];
@@ -863,7 +900,6 @@ export function ThreadList({
 }): ReactNode {
   const { choice, marks } = lists;
   const shown = lists.view;
-  const names = useRowNames(issue.project);
   const column = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const rowBox = useOneLineBox(column);
@@ -922,19 +958,10 @@ export function ThreadList({
       if (!readyToRestore) return;
       restored.current = true;
       if (scroll.current > 0) {
-        const boxes = [document.documentElement, document.body].map((box) => ({
-          box,
-          priority: box.style.getPropertyPriority("overflow-anchor"),
-          value: box.style.getPropertyValue("overflow-anchor"),
-        }));
-        for (const { box } of boxes) box.style.setProperty("overflow-anchor", "none");
-        for (const { box } of boxes) void getComputedStyle(box).overflowAnchor;
-        const release = () => {
-          for (const { box, priority, value } of boxes) {
-            if (value === "") box.style.removeProperty("overflow-anchor");
-            else box.style.setProperty("overflow-anchor", value, priority);
-          }
-        };
+        const boxes = [document.documentElement, document.body];
+        const held = inlineAnchoring(boxes);
+        turnAnchoringOff(boxes);
+        const release = () => giveAnchoringBack(held);
         let frame = requestAnimationFrame(() => {
           frame = requestAnimationFrame(release);
         });
@@ -1029,7 +1056,6 @@ export function ThreadList({
             mark={marks === undefined ? undefined : recordMark(record, marks)}
             reader={lists.reader}
             record={record}
-            text={threadRow(record, names)}
           />
         ))}
       </ol>

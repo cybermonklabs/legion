@@ -18,7 +18,8 @@ import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import { drawOpenedRecord } from "./record-test-fixture";
-import { type ThreadRecord, threadRecords } from "./thread-records";
+import { capturedRecord } from "./thread-fixtures";
+import type { ThreadRecord } from "./thread-records";
 import { answerThreads } from "./threads-view-fixture";
 
 /**
@@ -177,8 +178,7 @@ function drawnEntries(view: RenderResult, record: ThreadRecord): () => number {
 /** The record a page row in its rows' form gives (S9): the newest five replies, with the
  *  thread's reply count and authors. */
 function recordOf(row: AskThreadRow | CommentThreadRow | MessageThreadRow): ThreadRecord {
-  const [record] = threadRecords(row);
-  if (record === undefined) throw new Error("The row gives no record.");
+  const record = capturedRecord(row);
   expect(record.earlier).toBe(REPLIES - 5);
   return record;
 }

@@ -74,9 +74,37 @@ function byName(left: Choice, right: Choice): number {
   );
 }
 
-/** A session's actor, with the title the registry or the issue's agents give it. */
-function sessionActor(sessionId: string, title: string): Actor {
-  return { id: sessionId, kind: "session", origin: { session_title: title } };
+/** The row of the session `sessionId` under `title`, the title the registry or the issue's agents
+ *  give it, which names the row and its avatar's session; `target` is the address a write to it
+ *  names. */
+function sessionChoice(
+  sessionId: string,
+  title: string,
+  state: ChoiceState,
+  target: string,
+  text: Pick<AgentText, "sessionShown">
+): Choice {
+  return {
+    actor: { id: sessionId, kind: "session", origin: { session_title: title } },
+    name: text.sessionShown(sessionId, title),
+    state,
+    target,
+  };
+}
+
+/** The list's line while it shows no option: the loading line until the rows are read, the
+ *  filter's own line where its words match no name, no line beside the failed registry read's own,
+ *  and else the line that no agent is listed. */
+function emptyLine(
+  words: AgentChoiceWords,
+  loaded: boolean,
+  searched: string,
+  failed: boolean
+): string {
+  if (!loaded) return words.loading;
+  if (searched !== "") return words.noMatch(searched);
+  if (failed) return "";
+  return words.none;
 }
 
 /**
@@ -109,12 +137,16 @@ function agentChoices(
   for (const agent of agents) {
     if (live.has(agent.session_id)) continue;
     const role = (agent.roles ?? []).find((one) => held.get(one) === agent);
-    live.set(agent.session_id, {
-      actor: sessionActor(agent.session_id, agent.title),
-      name: text.sessionShown(agent.session_id, agent.title),
-      state: agent.state === "unresponsive" ? "unresponsive" : "running",
-      target: role === undefined ? `session:${agent.session_id}` : `role:${role}`,
-    });
+    live.set(
+      agent.session_id,
+      sessionChoice(
+        agent.session_id,
+        agent.title,
+        agent.state === "unresponsive" ? "unresponsive" : "running",
+        role === undefined ? `session:${agent.session_id}` : `role:${role}`,
+        text
+      )
+    );
   }
   const first: Choice[] = [];
   const placed = new Set<string>();
@@ -139,12 +171,10 @@ function agentChoices(
     else if (live.has(shown.session_id)) placeLive(shown.session_id);
     else {
       const title = shown.title ?? "";
-      place(shown.session_id, {
-        actor: sessionActor(shown.session_id, title),
-        name: text.sessionShown(shown.session_id, title),
-        state: "not-running",
-        target: `role:${token}`,
-      });
+      place(
+        shown.session_id,
+        sessionChoice(shown.session_id, title, "not-running", `role:${token}`, text)
+      );
     }
   };
   // An own session: live, else the role the issue's agents record of it, else its session, not
@@ -163,12 +193,7 @@ function agentChoices(
     }
     const title = agent === undefined ? fallbackTitle : (agent.title ?? fallbackTitle ?? "");
     if (title === undefined) return;
-    place(sessionId, {
-      actor: sessionActor(sessionId, title),
-      name: text.sessionShown(sessionId, title),
-      state: "not-running",
-      target: `session:${sessionId}`,
-    });
+    place(sessionId, sessionChoice(sessionId, title, "not-running", `session:${sessionId}`, text));
   };
   placeOwn(holders.route);
   placeOwn(holders.claim, holders.claimTitle);
@@ -269,15 +294,7 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
       {/* The field's label in the layouts' look, 12 px and quiet, as the box's label under it. */}
       <span className={`text-xs font-medium ${pageMutedText}`}>{choice.label ?? words.label}</span>
       <MultiSelect
-        emptyMessage={
-          rows === undefined
-            ? words.loading
-            : searched !== ""
-              ? words.noMatch(searched)
-              : live.isError
-                ? ""
-                : words.none
-        }
+        emptyMessage={emptyLine(words, rows !== undefined, searched, live.isError)}
         error={live.isError ? words.failed : null}
         formFilter
         label={words.label}

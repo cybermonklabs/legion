@@ -29,7 +29,7 @@ import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/rou
 import { Timestamp } from "../refs/Timestamp";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
-import { isDecisionAsk } from "./ask-decision";
+import { ASK_KIND_GLYPHS, type AskKind, askKind } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency, URGENCY_LABELS } from "./ask-urgency";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -100,20 +100,9 @@ export interface AskCardHead {
   priority?: Pick<InboxRow, "priority" | "priority_from" | "resolved_priority">;
 }
 
-export type AskKind = "approval" | "decision" | "question";
-
-const KIND_GLYPHS: Record<AskKind, string> = { approval: "✓", decision: "◆", question: "?" };
-
 /** The words of a snooze where a phone's head holds Snooze's clock alone (the design's Part 2,
  *  9.2 row 3): "Snoozed: back in 13 hours", "Snoozed until you clear it". */
 const SNOOZED_WORDS = { back: "Snoozed: back", cleared: "Snoozed until you clear it" } as const;
-
-/** Which of the three kinds the card is: an approval request, a question asked in a document's
- *  decision block, or a question. */
-export function askKind(ask: OwnedAsk): AskKind {
-  if (ask.kind === "approval") return "approval";
-  return isDecisionAsk(ask) ? "decision" : "question";
-}
 
 /** The kind's mark: its glyph in a 20 px square, neutral, the same glyph as the Inbox row's. */
 export function KindMark({ kind }: { kind: AskKind }): ReactNode {
@@ -123,7 +112,7 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
       className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
       data-ask-glyph=""
     >
-      {KIND_GLYPHS[kind]}
+      {ASK_KIND_GLYPHS[kind]}
     </span>
   );
 }

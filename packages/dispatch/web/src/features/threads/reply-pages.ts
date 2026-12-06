@@ -9,7 +9,7 @@
  */
 import { MAX_REPLY_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type QueryKey, useQueries, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { Actor } from "../../api/types";
 
@@ -48,6 +48,15 @@ export interface EarlierReplyPages<Reply> {
   readonly reading: boolean;
 }
 
+/** The pages a join was made from (`first` and each earlier page, as the query cache holds them),
+ *  and what it made. */
+interface Joined<Reply> {
+  readonly first: ReplyPage<Reply> | undefined;
+  readonly pages: readonly ReplyPage<Reply>[];
+  readonly parents: Readonly<Record<string, Actor>>;
+  readonly replies: readonly Reply[];
+}
+
 /**
  * The earlier pages of a thread whose newest page is `first`, each read by `readOf` from the
  * position the page above it answered, and none before the reader asks (`read`). Each page the
@@ -75,16 +84,36 @@ export function useEarlierReplyPages<Reply>(
   const pages = results.flatMap((result) => (result.data === undefined ? [] : [result.data]));
   const reading = results.some((result) => result.isFetching || result.data === undefined);
   const remaining = (pages.at(-1) ?? first)?.replies_remaining ?? 0;
-  const parents: Record<string, Actor> = {};
-  for (const page of [first, ...pages]) Object.assign(parents, page?.reply_parents);
+  // The replies and the parents as they were last joined, while the first page and each earlier
+  // page are the objects they were joined from: the query cache gives a page a new object when
+  // its answer changes (a new reply, a page read again after one), so a host's memo of them holds
+  // until then (`AskCard`'s mark), and no page drawn is a stale one.
+  const joined = useRef<Joined<Reply> | undefined>(undefined);
+  let kept = joined.current;
+  if (
+    kept === undefined ||
+    kept.first !== first ||
+    kept.pages.length !== pages.length ||
+    kept.pages.some((page, at) => page !== pages[at])
+  ) {
+    const parents: Record<string, Actor> = {};
+    for (const page of [first, ...pages]) Object.assign(parents, page?.reply_parents);
+    kept = {
+      first,
+      pages,
+      parents,
+      replies: [...pages].reverse().flatMap((page) => page.replies ?? []),
+    };
+    joined.current = kept;
+  }
   return {
-    parents,
+    parents: kept.parents,
     read: () => {
       if (reading || remaining === 0) return;
       setAsked(reads.length + 1);
     },
     reading,
     remaining,
-    replies: [...pages].reverse().flatMap((page) => page.replies ?? []),
+    replies: kept.replies,
   };
 }

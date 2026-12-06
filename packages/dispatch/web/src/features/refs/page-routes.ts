@@ -19,8 +19,8 @@ import { issueProject } from "../../lib/issue-key";
 import {
   addressPath,
   choiceParam,
+  commaListValues,
   copyAddress,
-  repeatedParam,
   textParam,
 } from "../../lib/page-address";
 import type { BlockTarget } from "./block-reference";
@@ -485,34 +485,10 @@ export function buildIssuePath(route: IssueRoute): string {
 
 /** Threads' `?q=` and `?with=` as written, and the comma list each filter field is written as. */
 const THREADS_TEXT = textParam();
-/** Every occurrence of a filter field, as the address holds it. */
-const THREADS_REPEATED = repeatedParam();
 /** `?choice=`: a word this build does not know reads as none, which the view then picks. */
 const THREADS_CHOICE = choiceParam<ThreadChoice | "">(THREAD_CHOICES, "");
 const THREADS_SORT = choiceParam<ThreadSort>(THREAD_SORTS, "activity");
 const THREADS_SORT_ORDER = choiceParam<ThreadSortOrder>(THREAD_SORT_ORDERS, "newest");
-
-/**
- * One filter field's values as the address holds them (`threads-route.test.ts`), as the Inbox
- * reads its own (`features/inbox/inbox-route.ts`'s `chosenValues`): each `?<field>=` is a comma
- * list, and a field named more than once is read as all of its lists. A value is trimmed, and an
- * empty item, a repeat and a value `known` does not take are dropped. No value a field takes
- * holds a comma, so the list is split on each one with no escape to read.
- */
-function threadsValues<T extends string>(
-  params: URLSearchParams,
-  field: string,
-  known: (value: string) => T | undefined
-): T[] {
-  const chosen: T[] = [];
-  for (const list of THREADS_REPEATED.read(params, field)) {
-    for (const part of list.split(",")) {
-      const value = known(part.trim());
-      if (value !== undefined && value !== "" && !chosen.includes(value)) chosen.push(value);
-    }
-  }
-  return chosen;
-}
 
 /** The view Threads' query names (`ThreadsRoute`), each field present only while it holds no
  *  default, so a bare address reads as the route with neither. */
@@ -529,12 +505,16 @@ function threadsViewOf(search: string): Omit<ThreadsRoute, "key" | "kind" | "rec
   if (choice !== "") view.choice = choice;
   const q = THREADS_TEXT.read(params, "q");
   if (q !== "") view.q = q;
-  const kind = threadsValues(params, "kind", (value) => THREAD_KINDS.find((one) => one === value));
-  const state = threadsValues(params, "state", (value) =>
+  // Each filter field's comma list, as the Inbox reads its own (`commaListValues`), with each
+  // value it does not take dropped.
+  const kind = commaListValues(params, "kind", (value) =>
+    THREAD_KINDS.find((one) => one === value)
+  );
+  const state = commaListValues(params, "state", (value) =>
     THREAD_STATES.find((one) => one === value)
   );
   // One person or agent: each thread page refuses `author` given twice (content SF-7).
-  const person = threadsValues(params, "with", (value) => value).slice(0, 1);
+  const person = commaListValues(params, "with", (value) => value).slice(0, 1);
   const filters: { kind?: ThreadKind[]; state?: ThreadState[]; with?: string[] } = {};
   if (kind.length > 0) filters.kind = kind;
   if (state.length > 0) filters.state = state;

@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { render, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
@@ -15,6 +15,7 @@ import {
   usePullRequestReferences,
 } from "./pull-request-reference";
 import { ReferenceHostIs } from "./reference-host";
+import { ReferenceStyleContext } from "./reference-style";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -35,11 +36,25 @@ function host(children: ReactNode, client = signedInAsReader(newQueryClient())) 
   );
 }
 
+/** `MarkdownBody` in full references, as a Threads record draws its bodies under them
+ *  (`ReferenceStyleContext`). */
+function FullBody(props: ComponentProps<typeof MarkdownBody>): ReactNode {
+  return (
+    <ReferenceStyleContext.Provider value="full">
+      <MarkdownBody {...props} />
+    </ReferenceStyleContext.Provider>
+  );
+}
+
 for (const style of [undefined, "full"] as const) {
   test(`MarkdownBody's ${style ?? "default"} mode ${style === "full" ? "draws" : "does not draw"} inline PR state, key and title`, async () => {
     const github = spyOn(api, "githubRest").mockImplementation(async () => body());
     const view = render(
-      host(<MarkdownBody markdown={`Read ${URL} and ${KEY}.`} referenceStyle={style} />)
+      host(
+        <ReferenceStyleContext.Provider value={style ?? "compact"}>
+          <MarkdownBody markdown={`Read ${URL} and ${KEY}.`} />
+        </ReferenceStyleContext.Provider>
+      )
     );
     try {
       if (style === "full") {
@@ -93,7 +108,7 @@ test("the row form and a full Markdown body share one cached read per distinct P
     host(
       <>
         <RowUnits text={`${URL} and ${KEY}`} />
-        <MarkdownBody markdown={`Read ${URL}.`} referenceStyle="full" />
+        <FullBody markdown={`Read ${URL}.`} />
       </>
     )
   );
@@ -127,9 +142,8 @@ test("full mode leaves code and a worded link as authored", async () => {
   const github = spyOn(api, "githubRest").mockImplementation(async () => body());
   const view = render(
     host(
-      <MarkdownBody
+      <FullBody
         markdown={`Read ${URL}, not \`example-org/repo#13\` or [the change](https://github.com/example-org/repo/pull/14).`}
-        referenceStyle="full"
       />
     )
   );
@@ -151,7 +165,7 @@ test("a control's full PR unit is inert text, not a nested link", async () => {
   const view = render(
     host(
       <ReferenceHostIs host="control">
-        <MarkdownBody markdown={`Read ${URL}.`} referenceStyle="full" />
+        <FullBody markdown={`Read ${URL}.`} />
       </ReferenceHostIs>
     )
   );
@@ -168,8 +182,7 @@ test("a control's full PR unit is inert text, not a nested link", async () => {
 test("a preserving paint retains a PR portal while surrounding text changes", async () => {
   const github = spyOn(api, "githubRest").mockImplementation(async () => body());
   const client = signedInAsReader(newQueryClient());
-  const drawn = (text: string) =>
-    host(<MarkdownBody markdown={text} preservePaintedNodes referenceStyle="full" />, client);
+  const drawn = (text: string) => host(<FullBody markdown={text} preservePaintedNodes />, client);
   const view = render(drawn(`Read ${URL}.`));
   try {
     await view.findByText(TITLE);
@@ -237,9 +250,7 @@ test("an address the issue card reads as no pull request names none, and no part
 test("full mode draws a pull request the body wrote as http:// with its host in another case as its unit, linked as written", async () => {
   const written = "http://GitHub.com/example-org/repo/pull/12";
   const github = spyOn(api, "githubRest").mockImplementation(async () => body());
-  const view = render(
-    host(<MarkdownBody markdown={`Read ${written} today.`} referenceStyle="full" />)
-  );
+  const view = render(host(<FullBody markdown={`Read ${written} today.`} />));
   try {
     await waitFor(() =>
       expect(view.container.querySelector('[data-status-glyph="✓"]')).not.toBeNull()
@@ -255,7 +266,7 @@ test("full mode draws a pull request the body wrote as http:// with its host in 
 
 test("a bare PR's full inline unit and its existing unfurl card make one shared request", async () => {
   const github = spyOn(api, "githubRest").mockImplementation(async () => body());
-  const view = render(host(<MarkdownBody markdown={URL} referenceStyle="full" />));
+  const view = render(host(<FullBody markdown={URL} />));
   try {
     await waitFor(() =>
       expect(

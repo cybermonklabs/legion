@@ -15,8 +15,8 @@ import deletedBody from "./fixtures/comments-orphaned-deleted.json";
 import resolvedBody from "./fixtures/comments-resolved.json";
 import agentsBody from "./fixtures/messages-between-agents.json";
 import noteBody from "./fixtures/messages-note.json";
-import { fixtureRecord as record } from "./thread-fixtures";
-import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
+import { capturedRecord, orphanedRow, fixtureRecord as record } from "./thread-fixtures";
+import type { ThreadSource } from "./thread-records";
 import { cutRowLine, cutRowWords, rowDocument, rowMeta, threadRow } from "./thread-row";
 
 const names = {
@@ -24,36 +24,12 @@ const names = {
   project: "PDFD720CB",
 };
 
-/** The first record `threadRecords` reads from a captured fixture's `source`. */
-function first(source: ThreadSource): ThreadRecord {
-  const found = threadRecords(source)[0];
-  if (found === undefined) throw new Error("The fixture holds no record.");
-  return found;
-}
-const approval = first(approvalBody as AskRead);
-const decision = first(decisionsBody[0] as AskThreadRow);
-const note = first(noteBody as MessageRead);
-const agents = first((agentsBody as MessageThreadPage).threads?.[0] as ThreadSource);
-const deleted = first({
-  ...deletedBody.thread,
-  comment: {
-    ...deletedBody.thread.comment,
-    anchor: {
-      ...deletedBody.thread.comment.anchor,
-      block_deleted: deletedBody.block_status === 404,
-    },
-  },
-} as CommentThreadRow);
-const changed = first({
-  ...changedBody.thread,
-  comment: {
-    ...changedBody.thread.comment,
-    anchor: {
-      ...changedBody.thread.comment.anchor,
-      block_deleted: changedBody.block_status === 404,
-    },
-  },
-} as CommentThreadRow);
+const approval = capturedRecord(approvalBody as AskRead);
+const decision = capturedRecord(decisionsBody[0] as AskThreadRow);
+const note = capturedRecord(noteBody as MessageRead);
+const agents = capturedRecord((agentsBody as MessageThreadPage).threads?.[0] as ThreadSource);
+const deleted = capturedRecord(orphanedRow(deletedBody));
+const changed = capturedRecord(orphanedRow(changedBody));
 
 test("ROW-1: the fixture's approval, block decision and untargeted agent note have their own kinds and marks", () => {
   expect(threadRow(approval, names)).toMatchObject({ glyph: "✓", kind: "Approval request" });
@@ -129,7 +105,9 @@ test("ROW-2: every closed-without-answer state reads the resolution, not only re
 test("GONE-1 and TEXT-4: the captured block status distinguishes deleted text from changed text without reading a block", () => {
   expect(threadRow(deleted, names).state).toBe("On deleted text");
   expect(threadRow(changed, names).state).toBeUndefined();
-  expect(threadRow(first(resolvedBody[0] as CommentThreadRow), names).state).toBe("Resolved");
+  expect(threadRow(capturedRecord(resolvedBody[0] as CommentThreadRow), names).state).toBe(
+    "Resolved"
+  );
 });
 
 test("ROW-8, U1 and LS-8: first-write order and actor identity, never a duplicate name, decide the participants", () => {

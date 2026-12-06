@@ -242,7 +242,7 @@ import {
 import { focusAfterStaleness } from "./inbox-pane-scroll";
 import { issuePage, viewportAt } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { pressThreads, readAs } from "./issue-page-threads";
+import { CHOOSER_FILTER, pressThreads, readAs } from "./issue-page-threads";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
   type ApiRequests,
@@ -391,7 +391,6 @@ export const NEXT_THREAD = "Next thread";
 
 /** New thread's chooser (`NEW-4`, `NEW-6`, `NEW-9`, `NEW-14`). */
 export const CHOOSER = "Agent";
-export const CHOOSER_FILTER = "Filter agents";
 export const CHOOSE_AN_AGENT = "Choose an agent";
 export const MESSAGE_MODE = "Message to the agent";
 export const POST_MODE = "Post on the issue";
@@ -2001,7 +2000,7 @@ export async function seedLargestIssue(
     messages: threads.filter((thread) => thread.kind === "message" || thread.kind === "note")
       .length,
   };
-  if (JSON.stringify(routes) !== JSON.stringify({ asks: 195, comments: 40, messages: 645 })) {
+  if (JSON.stringify(routes) !== JSON.stringify(LARGEST_SPLIT)) {
     throw new Error(
       `${key} reads back ${JSON.stringify(routes)} threads, not ${JSON.stringify(LARGEST_SPLIT)}`
     );

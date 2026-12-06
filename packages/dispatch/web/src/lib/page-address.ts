@@ -320,6 +320,29 @@ export function repeatedParam(): AddressParam<readonly string[]> {
   };
 }
 
+/**
+ * The values of a filter field the address may name more than once, each `?<name>=` a comma list
+ * (the Inbox's filters, `features/inbox/inbox-route.ts`; Threads' filters,
+ * `features/refs/page-routes.ts`): every occurrence is read, and each is split on every comma with
+ * no escape to read, since no value such a field takes holds a comma. Each item is trimmed and
+ * then taken as `known` maps it. An item `known` maps to `undefined` or to the empty string is
+ * dropped, and so is a repeat; the rest keep the order they first stand in.
+ */
+export function commaListValues<T extends string>(
+  params: URLSearchParams,
+  name: string,
+  known: (value: string) => T | undefined
+): T[] {
+  const chosen: T[] = [];
+  for (const list of params.getAll(name)) {
+    for (const part of list.split(",")) {
+      const value = known(part.trim());
+      if (value !== undefined && value !== "" && !chosen.includes(value)) chosen.push(value);
+    }
+  }
+  return chosen;
+}
+
 /** A switch, `?<name>=1` while it is on and absent while it is off. */
 export function flagParam(): AddressParam<boolean> {
   return {

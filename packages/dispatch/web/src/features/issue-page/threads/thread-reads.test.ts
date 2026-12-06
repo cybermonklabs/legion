@@ -8,9 +8,6 @@ import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import {
-  askThreadsQuery,
-  commentThreadsQuery,
-  messageThreadsQuery,
   pageNarrowing,
   type RoutePlan,
   type RouteReads,
@@ -215,17 +212,4 @@ test("a narrowed page sends the search, the sort, With's pick and its route's ow
     [["approval"], "open"],
     [["approval"], "resolved"],
   ]);
-});
-
-test("the pages a writer of a row reads are read in their rows' form too (S9)", async () => {
-  const heard = heardReads();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await client.fetchInfiniteQuery(commentThreadsQuery(KEY, "alice"));
-  await client.fetchInfiniteQuery(messageThreadsQuery(KEY, "none"));
-  await client.fetchInfiniteQuery(askThreadsQuery(KEY));
-  expect(
-    ["comments", "messages", "asks"].map((route) =>
-      heard.get(route)?.map((query) => query.getAll("replies"))
-    )
-  ).toEqual([[["row"]], [["row"]], [["row"]]]);
 });

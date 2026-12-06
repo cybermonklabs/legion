@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { pictureRun } from "../../__tests__/picture-runs";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -509,12 +510,7 @@ describe("Dispatch pictures", () => {
 
   /** Four pictures of one paragraph with a line break and nothing else between each two, after
    *  a line of words: a run (content REC-19). */
-  const RUN = [
-    "Before and after:",
-    ...["one", "two", "three", "four"].map(
-      (name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`
-    ),
-  ].join("\n");
+  const RUN = ["Before and after:", pictureRun(["one", "two", "three", "four"], "\n")].join("\n");
 
   test("a run of pictures stands each under the last by default", async () => {
     const view = render(withQueries(<MarkdownBody markdown={RUN} softBreaks="line" />));

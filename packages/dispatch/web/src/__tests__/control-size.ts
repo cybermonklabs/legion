@@ -33,6 +33,15 @@ export const SIZE_CSS =
  *  them. */
 export const MOUSE_CSS = String.raw`.md\:min-h-8{min-height:2rem}.md\:min-w-8{min-width:2rem}`;
 
+/** The page's control height (`size="page"`) with a finger: Tailwind's preflight, which takes
+ *  every element's padding to 0 under the utilities, then the utilities a size draws below `md`
+ *  (`SIZE_CSS`) and the 36 px `min-h-9`. */
+export const PAGE_FINGER_CSS = `*{padding:0}${SIZE_CSS}.min-h-9{min-height:2.25rem}`;
+
+/** The same with a mouse: `pointer-fine:min-h-7`, read after it as Tailwind orders its variants,
+ *  written without the media query happy-dom does not read, as `MOUSE_CSS` writes `md:`. */
+export const PAGE_MOUSE_CSS = `${PAGE_FINGER_CSS}${String.raw`.pointer-fine\:min-h-7{min-height:1.75rem}`}`;
+
 /** What one control's size draws under a stylesheet. happy-dom computes each length in px. */
 export interface DrawnSize {
   readonly minHeight: string;

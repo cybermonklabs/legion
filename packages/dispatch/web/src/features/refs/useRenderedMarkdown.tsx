@@ -68,7 +68,8 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
-/** Full-reference mode's PR outlets, absent on every default host. */
+/** The same, for a body with no pull request outlet: every default host's, and a full-reference
+ *  body that names none. */
 const NO_PULL_REQUESTS: readonly PullRequestAnchor[] = [];
 
 /**
@@ -356,7 +357,7 @@ function portalAnchors(
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
     references: live.length === 0 ? NO_ANCHORS : live,
-    pullRequests,
+    pullRequests: pullRequests.length === 0 ? NO_PULL_REQUESTS : pullRequests,
   };
 }
 

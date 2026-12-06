@@ -2,7 +2,7 @@
  * Names come from the host's `useAgentText`; identities never come from a name. */
 import type { Actor, Artifact } from "../../../api/types";
 import { isDaemon } from "../../dashboard/useWaitingItems";
-import { isDecisionAsk } from "../../inbox/ask-decision";
+import { ASK_KIND_GLYPHS, askKind } from "../../inbox/ask-decision";
 import { askUrgency, URGENCY_LABELS } from "../../inbox/ask-urgency";
 import { ASK_RESOLUTION_WORDS } from "../../refs/actor";
 import { partyOfAddress } from "../../refs/party-mention";
@@ -66,14 +66,9 @@ export function threadRow(record: ThreadRecord, names: RowNames): RowText {
   let urgency: string | undefined;
   switch (record.kind) {
     case "ask": {
-      const type =
-        record.root.kind === "approval"
-          ? "approval"
-          : isDecisionAsk(record.root)
-            ? "decision"
-            : "question";
+      const type = askKind(record.root);
       kind = words.kind_filters[type];
-      glyph = { approval: "✓", decision: "◆", question: "?" }[type];
+      glyph = ASK_KIND_GLYPHS[type];
       if (record.root.state === "open") {
         state = waiting ? words.row_states.waiting : words.row_states.open;
         urgency = URGENCY_LABELS[askUrgency(record.root.urgency)];

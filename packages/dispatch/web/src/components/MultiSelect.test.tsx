@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { SIZE_CSS, sizeUnder } from "../__tests__/control-size";
+import { PAGE_FINGER_CSS, PAGE_MOUSE_CSS, sizeUnder } from "../__tests__/control-size";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
 import { panelOf, pickNamed, rows } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
@@ -2437,12 +2437,6 @@ function Chooser({
     />
   );
 }
-
-/** Tailwind's preflight, which takes every element's padding to 0 under the utilities, then
- *  `min-h-9`, and then `pointer-fine:min-h-7` as a fine pointer applies it, written without the
- *  media query happy-dom does not read, as `control-size.ts`'s `MOUSE_CSS` writes `md:`. */
-const PAGE_FINGER_CSS = `*{padding:0}${SIZE_CSS}.min-h-9{min-height:2.25rem}`;
-const PAGE_MOUSE_CSS = `${PAGE_FINGER_CSS}${String.raw`.pointer-fine\:min-h-7{min-height:1.75rem}`}`;
 
 test("with none of the new options the trigger, the panel, the text box and the rows draw the classes they draw today", async () => {
   const user = userEvent.setup();

@@ -632,6 +632,21 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 	return comments, nil
 }
 
+// readCommentsByID is the comments ids names, oldest first by their time and then their id, each
+// read whole and with its side tables for who (hydrateCommentSideTables). It sends its select
+// whatever ids holds; a caller with no id to read skips it itself.
+func (s *server) readCommentsByID(ctx context.Context, q queryer, who model.Actor, ids []string) ([]model.Comment, error) {
+	rows, err := q.Query(ctx, `select `+commentColumns+` from comments where id = any($1::uuid[]) order by created_at, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	comments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
+	if err != nil {
+		return nil, err
+	}
+	return s.hydrateCommentSideTables(ctx, q, who, comments)
+}
+
 // hydrateWrittenComment is the comment a write answers, with the side tables GET
 // /api/v1/comments/{id} and GET /api/v2/comments/{id} read it with (hydrateCommentSideTables): its
 // mentions, its delivery attempts and the block it replies to, read for who, the writer the answer

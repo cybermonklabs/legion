@@ -22,6 +22,7 @@ import { useAgents } from "../../conversation/useAgents";
 import { placeInView } from "../../doc/readers-place";
 import { AskCard } from "../../inbox/AskCard";
 import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
+import { useAgentText } from "../../refs/AgentName";
 import { isViewer } from "../../refs/actor";
 import { useAgentRegistry } from "../../refs/agent-registry";
 import { postDeletion } from "../../refs/post-marks";
@@ -36,6 +37,7 @@ import { ThreadHead } from "../../threads/ThreadHead";
 import { threadLayout } from "../../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../../threads/thread-order";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
+import { agentRoleWord } from "../agent-role";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { CommentBox, CommentEditBox } from "./CommentBox";
@@ -44,12 +46,11 @@ import { MessageRecipient, RecordAuthor, recipientActor } from "./message-recipi
 import { depthStyle, ENTRY_INDENT, RecordEntry } from "./RecordEntry";
 import { RecordHead } from "./RecordHead";
 import { type RecordPage, recordEarlierPage, recordPageQuery } from "./record-reads";
-import { useRowNames } from "./ThreadList";
 import { recordDocument, ThreadQuote } from "./ThreadQuote";
 import { POINTER_HEIGHT, THREADS_CONTROL, THREADS_CONTROL_START } from "./thread-controls";
 import { type MarkReads, recordUnread } from "./thread-marks";
 import { nodeLink, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
-import { threadRow } from "./thread-row";
+import { type RowNames, threadRow } from "./thread-row";
 
 type Post = CommentWithTrees | MessageWithTrees;
 
@@ -192,6 +193,26 @@ function Participants({
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * The names `threadRow` takes for the opened record's head (R7, root R9): a person by the page's
+ * name of them, and an agent by its role's word, out of the title the page names its session by
+ * (`agentRoleWord`), as the outline's row does (`NodeRow.tsx`). `threadRow` names the Legion
+ * daemon itself. A message to a session reads "Message to" and that agent's role word there
+ * (`KindWords`). The list's rows name their authors and their targets by `useAgentText`'s whole
+ * titles (`ThreadRow`).
+ */
+function useRowNames(project: string): RowNames {
+  const text = useAgentText();
+  return useMemo(
+    () => ({
+      author: (actor) =>
+        actor.kind === "session" ? agentRoleWord(text.author(actor)) : text.author(actor),
+      project,
+    }),
+    [project, text]
   );
 }
 
@@ -377,7 +398,6 @@ export function OpenedRecord({
           issueKey={issue.key}
           onLeave={leave}
           parent={post}
-          parentKind="comment"
           sendKey={["threads-reply", record.id, post.id]}
         />
       )}
@@ -436,7 +456,6 @@ export function OpenedRecord({
             closed={closed}
             issueKey={issue.key}
             parent={record.root}
-            parentKind="comment"
             sendKey={["threads-reply", record.id, "foot"]}
           />
         )}

@@ -25,6 +25,7 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
+import { pictureRun } from "../../../__tests__/picture-runs";
 import { answerInboxDismisses, answerThreadReads } from "../../../__tests__/send-answers";
 import { ApiError, api } from "../../../api/client";
 import { myRepliesOwnerQuery } from "../../../api/queries";
@@ -62,8 +63,8 @@ import messagesInBody from "./fixtures/messages-in.json";
 import noteBody from "./fixtures/messages-note.json";
 import repliesBody from "./fixtures/replies-limit-200.json";
 import { drawOpenedRecord } from "./record-test-fixture";
-import { commentThreadsQuery } from "./thread-reads";
-import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
+import { capturedRecord } from "./thread-fixtures";
+import { routePagesQuery } from "./thread-reads";
 import {
   answerThreads,
   drawThreads,
@@ -102,6 +103,14 @@ const OPEN_ASK = asksThreadBody.threads.find((row) =>
 );
 /** The reader's message to the planner's role, with the planner's replies. */
 const FIRST_MESSAGE = MESSAGES.find((row) => row.message.body.startsWith("Can the list show"));
+
+/** The key All's comment pages stand under with no narrowing (`routePagesQuery`), where a case
+ *  writes a new reply into the reader's remark. */
+const ALL_COMMENT_PAGES = routePagesQuery(
+  KEY,
+  { route: "comments" },
+  { narrowing: {}, person: "in" }
+).queryKey;
 
 /** The newest time of a thread's root and its replies, which its read mark reads through. */
 function newestOf(thread: (typeof COMMENTS)[number]): string {
@@ -294,7 +303,7 @@ describe("the read mark (R9)", () => {
         id: "new-reply",
       };
       act(() => {
-        drawn.client.setQueryData(commentThreadsQuery(KEY).queryKey, (data) =>
+        drawn.client.setQueryData(ALL_COMMENT_PAGES, (data) =>
           data === undefined
             ? data
             : {
@@ -302,7 +311,7 @@ describe("the read mark (R9)", () => {
                 pages: data.pages.map((page) => ({
                   ...page,
                   threads: (page.threads ?? []).map((row) =>
-                    row.comment.id === REMARK.comment.id
+                    "comment" in row && row.comment.id === REMARK.comment.id
                       ? {
                           ...row,
                           last_activity_at: later,
@@ -955,13 +964,6 @@ describe("the link of a record on text to its node (R8)", () => {
   });
 });
 
-/** Every case below starts with a captured thread, then changes only the state it exercises. */
-function capturedRecord(source: ThreadSource): ThreadRecord {
-  const first = threadRecords(source)[0];
-  if (first === undefined) throw new Error("The captured thread gives no record.");
-  return first;
-}
-
 describe("the approved record frame (REC, BOX, U2 to U5)", () => {
   test("a note folds after two replies, reverses beside its one box, and keeps that order when opened again", async () => {
     const captured = noteBody as MessageRead;
@@ -1203,9 +1205,7 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
 
   test("Threads turns the card's picture runs on for a settled question and its replies", async () => {
     if (SETTLED === undefined) throw new Error("The captured pages hold no settled question.");
-    const run = ["one", "two"]
-      .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
-      .join("  \n");
+    const run = pictureRun(["one", "two"]);
     const read = {
       ask: { ...SETTLED, question: run, question_tree: undefined },
       ...SETTLED.thread,
@@ -1622,7 +1622,7 @@ test("a reply that lands below the screen offers a jump, without moving the read
     const post = REMARK.replies?.[0];
     if (post === undefined) throw new Error("No captured reply exists.");
     act(() =>
-      view.client.setQueryData(commentThreadsQuery(KEY).queryKey, (data) =>
+      view.client.setQueryData(ALL_COMMENT_PAGES, (data) =>
         data === undefined
           ? data
           : {
@@ -1631,7 +1631,7 @@ test("a reply that lands below the screen offers a jump, without moving the read
                 ...page,
                 threads:
                   page.threads?.map((row) =>
-                    row.comment.id !== REMARK.comment.id
+                    !("comment" in row) || row.comment.id !== REMARK.comment.id
                       ? row
                       : {
                           ...row,
@@ -1663,9 +1663,7 @@ test("a reply that lands below the screen offers a jump, without moving the read
 });
 
 test("the record entry renderer lays a run of pictures side by side without replacing the shared picture renderer", async () => {
-  const run = ["one", "two"]
-    .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
-    .join("  \n");
+  const run = pictureRun(["one", "two"]);
   const record = capturedRecord({
     ...REMARK,
     comment: { ...REMARK.comment, body: run, body_tree: undefined },

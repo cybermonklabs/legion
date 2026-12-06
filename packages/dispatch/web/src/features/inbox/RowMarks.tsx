@@ -17,6 +17,7 @@ import {
 import { pageMutedText, textMutedOnSurface } from "../../theme/shell-classes";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
 import type { InboxGroupBy } from "../refs/routes";
+import { ASK_KIND_GLYPHS } from "./ask-decision";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 import type { InboxRowType } from "./list-row";
@@ -27,12 +28,11 @@ import type { InboxRowType } from "./list-row";
  *  mark is the row's own to wear. */
 export const InboxGroupedByContext = createContext<InboxGroupBy>("none");
 
-/** One character per kind, in place of the word the row used to spend a badge on. */
+/** One character per kind, in place of the word the row used to spend a badge on: an ask's the
+ *  card's own (`ASK_KIND_GLYPHS`). */
 const TYPE_GLYPHS: Record<InboxRowType, string> = {
+  ...ASK_KIND_GLYPHS,
   agent: "✦",
-  approval: "✓",
-  decision: "◆",
-  question: "?",
   reply: "↩",
 };
 

@@ -217,19 +217,21 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
  * the family's own writer, as before (`familyWrite`).
  */
 const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
-  /** Threads' ask pages (`askThreadsQuery`, `["asks", key, "threads", …]`). */
+  /** Threads' ask pages (`routePagesQuery`'s `asks` route, `["asks", key, "threads", …]`). */
   asks: ofKind("comment", (answer, post, queryKey) =>
     isPages<AskThreadPage>(answer)
       ? markedPages(answer, (page) => markedAskThreadPage(page, post))
       : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey)
   ),
-  /** Threads' comment pages (`commentThreadsQuery`, `["comments", key, "threads", …]`). */
+  /** Threads' comment pages, `routePagesQuery`'s `comments` route
+   *  (`["comments", key, "threads", …]`). */
   comments: ofKind("comment", (answer, post, queryKey) =>
     isPages<CommentThreadPage>(answer)
       ? markedPages(answer, (page) => markedCommentThreadPage(page, post))
       : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey)
   ),
-  /** Threads' message pages (`messageThreadsQuery`, `["issue-messages", key, "threads", …]`). */
+  /** Threads' message pages, `routePagesQuery`'s `messages` route
+   *  (`["issue-messages", key, "threads", …]`). */
   "issue-messages": ofKind("message", (answer, post, queryKey) =>
     isPages<MessageThreadPage>(answer)
       ? markedPages(answer, (page) => markedMessageThreadPage(page, post))
@@ -980,9 +982,10 @@ function markedCommentRead(read: CommentRead, post: CorrectedPost): CommentRead 
     : { ...read, comment: root ?? read.comment, replies: replies ?? read.replies };
 }
 
-/** One page of Threads' comment threads (`commentThreadsQuery`) once `post` is corrected: each
- *  thread's root and replies, as a comment's read is written (`markedCommentRead`), with its
- *  `last_activity_at` as it was; undefined where no thread holds a copy of the post. */
+/** One page of Threads' comment threads (`routePagesQuery`'s `comments` route) once `post` is
+ *  corrected: each thread's root and replies, as a comment's read is written
+ *  (`markedCommentRead`), with its `last_activity_at` as it was; undefined where no thread holds a
+ *  copy of the post. */
 function markedCommentThreadPage(
   page: CommentThreadPage,
   post: CorrectedPost
@@ -1016,8 +1019,9 @@ function markedAskRows(answer: unknown, post: CorrectedPost): unknown[] | undefi
   });
 }
 
-/** One page of Threads' asks (`askThreadsQuery`) once `post` is corrected: each ask's thread, as
- *  a list of ask rows is written (`markedAskRows`); undefined where no thread holds a copy. */
+/** One page of Threads' asks (`routePagesQuery`'s `asks` route) once `post` is corrected: each
+ *  ask's thread, as a list of ask rows is written (`markedAskRows`); undefined where no thread
+ *  holds a copy. */
 function markedAskThreadPage(page: AskThreadPage, post: CorrectedPost): AskThreadPage | undefined {
   const threads = markedAskRows(page.threads, post) as AskThreadRow[] | undefined;
   return threads === undefined ? undefined : { ...page, threads };
@@ -1085,9 +1089,10 @@ function markedMessageReads(answer: unknown, post: CorrectedPost): MessageRead[]
   return markEach(rowsOf<MessageRead>(answer), (read) => markedMessageRead(read, post));
 }
 
-/** One page of Threads' message threads (`messageThreadsQuery`) once `post` is corrected: each
- *  thread's root and replies, as a message's read is written (`markedMessageRead`), with its
- *  `last_activity_at` as it was; undefined where no thread holds a copy of the post. */
+/** One page of Threads' message threads (`routePagesQuery`'s `messages` route) once `post` is
+ *  corrected: each thread's root and replies, as a message's read is written
+ *  (`markedMessageRead`), with its `last_activity_at` as it was; undefined where no thread holds a
+ *  copy of the post. */
 function markedMessageThreadPage(
   page: MessageThreadPage,
   post: CorrectedPost

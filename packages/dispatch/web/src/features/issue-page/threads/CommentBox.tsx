@@ -55,13 +55,13 @@ interface AnsweredPost extends ReplyParent {
 }
 /**
  * A box of Threads that writes a comment (dispatch://INFRA-5704/spec#b-r-mentions, R9, R11): the
- * box at the foot of a comment thread or of a settled ask, and the box a reply control opens under
- * a comment. It is a `MentionComposer` with the `@` picker, as Dashboard's thread item mounts one
- * (`ThreadItem.tsx`), in the new page's palette (`palette="page"`) as that item draws it on the
- * new page, under this part's own box id (`threads-reply` in `DISPATCH_WRITING_BOXES`), so `@`
- * offers the parties the picker offers on `main` and the agent picked is stored in the comment's
- * mentions. A reply to a comment names it (`reply_to`), which the server stores as its thread's
- * head with the comment it answers (`answers`), and on a settled ask it names the ask (`ask_id`).
+ * box at the foot of a comment thread, and the box a reply control opens under a comment. It is a
+ * `MentionComposer` with the `@` picker, as Dashboard's thread item mounts one (`ThreadItem.tsx`),
+ * in the new page's palette (`palette="page"`) as that item draws it on the new page, under this
+ * part's own box id (`threads-reply` in `DISPATCH_WRITING_BOXES`), so `@` offers the parties the
+ * picker offers on `main` and the agent picked is stored in the comment's mentions. A reply to a
+ * comment names it (`reply_to`), which the server stores as its thread's head with the comment it
+ * answers (`answers`). An ask's own thread is the ask card's (`AskCard`), which draws its own box.
  *
  * Its send name is the box's own, so a draft typed in a box that goes - another entry's Reply,
  * Cancel reply, Escape - is kept under it, and the box that opens there again shows it. The box
@@ -72,7 +72,6 @@ export function CommentBox({
   issueKey,
   onLeave,
   parent,
-  parentKind,
   sendKey,
 }: {
   /** The issue is closed, which takes a comment all the same; the composer says so itself. */
@@ -82,15 +81,14 @@ export function CommentBox({
    *  the record's standing reply. */
   readonly onLeave?: () => void;
   readonly parent: AnsweredPost;
-  readonly parentKind: "ask" | "comment";
   readonly sendKey: MutationKey;
 }): ReactNode {
   const queryClient = useQueryClient();
   const { agents, reach } = useReachedAgents();
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const replyTo = useMemo<ReplyTarget>(
-    () => ({ actor: parent.author, excerpt: "", id: parent.id, parentKind }),
-    [parent.author, parent.id, parentKind]
+    () => ({ actor: parent.author, excerpt: "", id: parent.id, parentKind: "comment" }),
+    [parent.author, parent.id]
   );
   return (
     <fieldset
@@ -113,7 +111,8 @@ export function CommentBox({
           // Threads' pages stand under these prefixes, so the record draws the
           // reply where it was sent; the reader's own write moves their unread threads too.
           void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-          if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
+          // A comment inside an ask's thread stands in the ask's pages too.
+          if ((parent.ask_id ?? null) !== null)
             void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
           void queryClient.invalidateQueries({ queryKey: myRepliesKey });
           onLeave?.();

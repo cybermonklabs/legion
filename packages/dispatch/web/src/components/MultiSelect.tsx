@@ -154,6 +154,35 @@ const ON_PAGE = {
   pageTrigger: `rounded-lg border text-sm font-semibold ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
 } as const;
 
+/** The trigger's look: the host's own (`triggerClassName`), with the room `size` names put
+ *  before it where the host passes one; else `main`'s, at `size`'s room or the comfortable one;
+ *  else, inside `NoTooltips`, the page's, at the page's control height (`size="page"`) or at its
+ *  own 44 px. */
+function triggerLook(
+  own: string | undefined,
+  tooltips: boolean,
+  size: PageControlSize | undefined
+): string {
+  if (own !== undefined) return size === undefined ? own : `${paddingOf(size)} ${own}`;
+  if (tooltips) {
+    return `rounded-lg border text-sm font-semibold ${paddingOf(size ?? "comfortable")} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
+  }
+  if (size === "page") return `${pageControlPadding} ${ON_PAGE.pageTrigger}`;
+  return ON_PAGE.trigger;
+}
+
+/** The text box's look: inline, a line over a rule; in the popover, at the page's control height
+ *  (`atPageHeight`) or at its own 44 px, in `main`'s colours or the page's. */
+function searchLook(inline: boolean, atPageHeight: boolean, tooltips: boolean): string {
+  if (inline) {
+    return `bar-control block w-full border-b text-sm outline-none ${bgTransparent} ${borderStrong} ${focusBorder}`;
+  }
+  if (atPageHeight) {
+    return `block w-full rounded-lg py-1 text-sm outline-none ${pageControlPadding} ${tooltips ? inputClasses(true) : ON_PAGE.search}`;
+  }
+  return `block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`;
+}
+
 interface SharedProps {
   /** Trigger content. A multi-select's defaults to the label with the selection count
    *  (`Labels · 2`), a single pick's to the picked value's row text, else to the label. */
@@ -413,18 +442,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const id = useId();
   const panelId = `${id}-panel`;
   const tooltips = useTooltips();
-  // The page's control height (`size="page"`), for the trigger, the text box and the rows.
+  // The page's control height (`size="page"`), for the text box and the rows, as the trigger
+  // takes it (`triggerLook`).
   const atPageHeight = size === "page";
-  const trigger =
-    triggerClassName === undefined
-      ? tooltips
-        ? `rounded-lg border text-sm font-semibold ${paddingOf(size ?? "comfortable")} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`
-        : atPageHeight
-          ? `${pageControlPadding} ${ON_PAGE.pageTrigger}`
-          : ON_PAGE.trigger
-      : size === undefined
-        ? triggerClassName
-        : `${paddingOf(size)} ${triggerClassName}`;
+  const trigger = triggerLook(triggerClassName, tooltips, size);
   const listboxId = `${id}-options`;
   const errorId = `${id}-error`;
   const nameId = `${id}-name`;
@@ -1029,13 +1050,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       aria-invalid={searchInvalid || undefined}
       aria-label={searchLabel}
       {...marks?.search}
-      className={
-        inline
-          ? `bar-control block w-full border-b text-sm outline-none ${bgTransparent} ${borderStrong} ${focusBorder}`
-          : atPageHeight
-            ? `block w-full rounded-lg py-1 text-sm outline-none ${pageControlPadding} ${tooltips ? inputClasses(true) : ON_PAGE.search}`
-            : `block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`
-      }
+      className={searchLook(inline, atPageHeight, tooltips)}
       disabled={disabled}
       id={atPageHeight ? searchId : undefined}
       onChange={(event) => typed(event.target.value)}

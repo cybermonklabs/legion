@@ -209,8 +209,9 @@ const focusedReplyChainEntriesQuery = `
 		order by created_at, id`
 
 // readReplyWindow is the window's page of the replies a light walk (entriesQuery, seeded by
-// seed) reaches, read whole and with their side tables for who, as readReplyChain reads a whole
-// chain, and what the read answers of the page; no reply outside the page is read whole.
+// seed) reaches, read whole and with their side tables for who (readCommentsByID), as
+// readReplyChain reads a whole chain, and what the read answers of the page; no reply outside the
+// page is read whole, and a page of no reply reads none.
 func (s *server) readReplyWindow(ctx context.Context, q queryer, who model.Actor, entriesQuery, seed string, window replyWindow) ([]model.Comment, replyWindowAnswer, error) {
 	entries, err := readReplyEntries(ctx, q, entriesQuery, seed)
 	if err != nil {
@@ -219,16 +220,11 @@ func (s *server) readReplyWindow(ctx context.Context, q queryer, who model.Actor
 	ids, answer := window.cut(entries)
 	replies := []model.Comment{}
 	if len(ids) > 0 {
-		rows, err := q.Query(ctx, `select `+commentColumns+` from comments where id = any($1::uuid[]) order by created_at, id`, ids)
-		if err != nil {
-			return nil, replyWindowAnswer{}, err
-		}
-		if replies, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) }); err != nil {
+		if replies, err = s.readCommentsByID(ctx, q, who, ids); err != nil {
 			return nil, replyWindowAnswer{}, err
 		}
 	}
-	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, replies)
-	return hydrated, answer, err
+	return replies, answer, nil
 }
 
 // messageReplyEntriesQuery is every message under the root $1 at any depth, light: each one's

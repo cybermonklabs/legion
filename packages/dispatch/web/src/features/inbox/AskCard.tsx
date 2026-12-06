@@ -1,4 +1,4 @@
-import { type ReactNode, useContext, useId, useState } from "react";
+import { type ReactNode, useContext, useId, useMemo, useState } from "react";
 
 import type { DeclineAskInput, ReplyPageQuery, WriteBounds } from "../../api/client";
 import type {
@@ -279,11 +279,22 @@ function AskCardContent({
   // The thread's newest write the card shows, which the shared thread read mark watches and
   // reads through: the newest reply, unless the record's answer came after it (an answer is a
   // write like a reply).
-  const newestReply = (threadQuery.data?.replies ?? []).at(-1);
+  const firstReplies = threadQuery.data?.replies;
+  const newestReply = (firstReplies ?? []).at(-1);
   const recordedAnswer = completed?.state === "answered" ? completed.answer : null;
   const answerIsNewest =
     recordedAnswer !== null &&
     (newestReply === undefined || compareTimestamps(recordedAnswer.at, newestReply.created_at) > 0);
+  // Every reply the card holds, the earlier pages' first: one list while those pages' arrays stay
+  // the same, so the mark's own memo of it holds.
+  const earlierReplies = earlier?.replies;
+  const writes = useMemo(
+    () =>
+      earlierReplies === undefined
+        ? (firstReplies ?? undefined)
+        : [...earlierReplies, ...(firstReplies ?? [])],
+    [earlierReplies, firstReplies]
+  );
   // The mark the card makes, and with it which of the replies on screen are still unread: an
   // unread reply is never folded away. A card that marks nothing read reads nothing, so it takes
   // what its host passes, and folds by count alone where the host passes none.
@@ -292,10 +303,7 @@ function AskCardContent({
     newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
     owner: askRepliesOwner(displayedAsk),
     threadId: displayedAsk.id,
-    writes:
-      earlier === undefined
-        ? (threadQuery.data?.replies ?? undefined)
-        : [...earlier.replies, ...(threadQuery.data?.replies ?? [])],
+    writes,
   });
   const markNewest = threadRead.ref;
   const unreadReplies = unread ?? threadRead.unread;

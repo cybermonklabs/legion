@@ -164,15 +164,19 @@ function FirstLine({
     at = replacement.end;
   }
   whole += raw.slice(at);
-  const widthOf = (words: string) => {
-    if (box === undefined) return 0;
-    const withoutMarks = words.replaceAll(MARK, "");
-    return (
-      box.widthOf(withoutMarks, 0.875, unread ? 500 : undefined) +
-      (words.length - withoutMarks.length) * 0.875 * box.rem
-    );
-  };
-  const drawn = box === undefined ? whole : cutRowLine(whole, box.width - 60, widthOf);
+  // The two-line cut, a canvas measure at each step of its search, measured again only when the
+  // box, the words or their weight change.
+  const drawn = useMemo(() => {
+    if (box === undefined) return whole;
+    const widthOf = (words: string) => {
+      const withoutMarks = words.replaceAll(MARK, "");
+      return (
+        box.widthOf(withoutMarks, 0.875, unread ? 500 : undefined) +
+        (words.length - withoutMarks.length) * 0.875 * box.rem
+      );
+    };
+    return cutRowLine(whole, box.width - 60, widthOf);
+  }, [box, unread, whole]);
   let mark = 0;
   const painted: ReactNode[] = [];
   let from = 0;
@@ -223,7 +227,6 @@ export function ThreadRow({
   mark,
   reader,
   record,
-  text,
 }: {
   readonly artifacts?: readonly Artifact[];
   readonly box?: OneLineBox;
@@ -233,7 +236,6 @@ export function ThreadRow({
   readonly mark: string | undefined;
   readonly reader?: string;
   readonly record: ThreadRecord;
-  readonly text: RowText;
 }): ReactNode {
   const naming = useAgentText();
   const named = useMemo(
@@ -249,40 +251,40 @@ export function ThreadRow({
     named.replies === 0
       ? undefined
       : `· ${named.replies} ${named.replies === 1 ? THREADS_WORDS.row_reply : THREADS_WORDS.row_replies}`;
-  const widthOf = (words: string) => box?.widthOf(words, 0.75) ?? 0;
-  // The meta starts 28 px in. Its fixed parts include the first avatar and every 8 px gap.
-  const fixed =
-    20 +
-    8 +
-    others * 28 +
-    (more > 0 ? widthOf(`+${more}`) + 8 : 0) +
-    (replies === undefined ? 0 : widthOf(replies) + 8) +
-    (document === undefined ? 0 : 8);
-  const meta = rowMeta(
-    named.people[0] ?? "",
-    document,
-    box === undefined ? 0 : box.width - 60 - fixed,
-    widthOf
-  );
+  // The meta line's cut, measured again only when the box or the line's parts change.
+  const meta = useMemo(() => {
+    const widthOf = (words: string) => box?.widthOf(words, 0.75) ?? 0;
+    // The meta starts 28 px in. Its fixed parts include the first avatar and every 8 px gap.
+    const fixed =
+      20 +
+      8 +
+      others * 28 +
+      (more > 0 ? widthOf(`+${more}`) + 8 : 0) +
+      (replies === undefined ? 0 : widthOf(replies) + 8) +
+      (document === undefined ? 0 : 8);
+    return rowMeta(
+      named.people[0] ?? "",
+      document,
+      box === undefined ? 0 : box.width - 60 - fixed,
+      widthOf
+    );
+  }, [box, document, more, named.people, others, replies]);
   useRelativeTimeTick();
   const now = Date.now();
-  const kindRoom =
-    box === undefined
-      ? undefined
-      : wide
-        ? 224
-        : box.width - 116 - widthOf(formatAskAge(text.activity, now));
-  const kindText =
-    named.agent === undefined || kindRoom === undefined || box === undefined
-      ? named
-      : {
-          ...named,
-          agent: cutRowWords(
-            named.agent,
-            (value) =>
-              box.widthOf(`${THREADS_WORDS.kinds.message_to} ${value}`, 0.75, 600) <= kindRoom
-          ),
-        };
+  // The age the 30-second tick reads, which the kind's room leaves out of a narrow list's line.
+  const age = formatAskAge(named.activity, now);
+  // The kind's cut, measured again only when the box, the age or the row's words change.
+  const kindText = useMemo(() => {
+    if (named.agent === undefined || box === undefined) return named;
+    const kindRoom = wide ? 224 : box.width - 116 - box.widthOf(age, 0.75);
+    return {
+      ...named,
+      agent: cutRowWords(
+        named.agent,
+        (value) => box.widthOf(`${THREADS_WORDS.kinds.message_to} ${value}`, 0.75, 600) <= kindRoom
+      ),
+    };
+  }, [age, box, named, wide]);
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -350,11 +352,11 @@ export function ThreadRow({
               data-thread-activity=""
             >
               <time
-                dateTime={text.activity}
-                title={relativeTimeLabel(new Date(text.activity), now)}
+                dateTime={named.activity}
+                title={relativeTimeLabel(new Date(named.activity), now)}
                 {...authorText}
               >
-                {formatAskAge(text.activity, now)}
+                {age}
               </time>
             </span>
             {/* The mark stands right after the age at every width (content ROW-5), in a box at

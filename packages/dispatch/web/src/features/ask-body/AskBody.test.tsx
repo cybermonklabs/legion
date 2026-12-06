@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
+import { pictureRun, runsIn } from "../../__tests__/picture-runs";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
@@ -613,16 +614,7 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
 // --- Runs of pictures in a question (dispatch://INFRA-6935, content REC-19 and O2) ------------
 
 /** A question of four pictures, one under the other in its source: a run. */
-const PICTURE_RUN = ["one", "two", "three", "four"]
-  .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
-  .join("  \n");
-
-/** Each run of pictures `root` lays side by side, as the captions of its pictures in order. */
-function runsIn(root: Element): string[][] {
-  return Array.from(root.querySelectorAll("[data-picture-run]"), (run) =>
-    Array.from(run.children, (picture) => picture.getAttribute("data-picture-caption") ?? "")
-  );
-}
+const PICTURE_RUN = pictureRun(["one", "two", "three", "four"]);
 
 /** The question's run as each setting draws it: none laid side by side where the body hands no
  *  setting, the four in one row where it hands `side-by-side`. */

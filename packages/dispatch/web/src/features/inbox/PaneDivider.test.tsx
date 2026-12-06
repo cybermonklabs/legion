@@ -4,11 +4,12 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey, useUserPreference } from "../shell/userPreference";
 import {
   clampListWidth,
   columnTemplate,
   DEFAULT_LIST_WIDTH,
+  INBOX_SPLIT,
   LIST_MIN_WIDTH,
   PaneDivider,
   type PaneSplit,
@@ -128,9 +129,19 @@ const THREADS: PaneSplit = {
 const THREADS_KEY = userPreferenceStorageKey("alice", "issue.threads-list-width");
 
 /** A host's columns with its own split: the divider in a grid `grid` px wide where given, else
- *  in one happy-dom lays out nowhere. */
+ *  in one happy-dom lays out nowhere. The host keeps the reader's width under its split's own
+ *  preference itself, held to its split's floor, as Threads' view keeps its own
+ *  (`useUserPreference`, `clampListWidth`); one that hands no split keeps the Inbox's. */
 function HostColumns({ grid, split }: { grid?: number; split?: PaneSplit }): ReactNode {
-  const [width, setWidth] = useListWidth(split);
+  const kept = split ?? INBOX_SPLIT;
+  const [width, setWidth] = useUserPreference<number>(
+    kept.key,
+    (stored) =>
+      stored === null
+        ? kept.start
+        : clampListWidth(Number.parseFloat(stored), Number.POSITIVE_INFINITY, kept),
+    (value) => String(value)
+  );
   return (
     <div data-grid={grid === undefined ? undefined : String(grid)}>
       <PaneDivider onWidthChange={setWidth} split={split} width={width} />

@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { AskRead, AskThreadRow, CommentThreadRow, MessageRead } from "@legion/contracts";
+import type { AskRead, AskThreadRow, MessageRead } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
@@ -20,7 +20,7 @@ import changedBody from "./fixtures/comments-orphaned-changed.json";
 import deletedBody from "./fixtures/comments-orphaned-deleted.json";
 import noteBody from "./fixtures/messages-note.json";
 import { ThreadRow } from "./ThreadRow";
-import { fixtureRecord as record } from "./thread-fixtures";
+import { orphanedRow, fixtureRecord as record } from "./thread-fixtures";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 import { threadRow } from "./thread-row";
 
@@ -28,7 +28,7 @@ const KEY = "ACME-12";
 const WIDTH = 7;
 const widthOf: OneLineBox["widthOf"] = (text, size) => text.length * WIDTH * (size / 0.875);
 
-type Options = Partial<Omit<ComponentProps<typeof ThreadRow>, "record" | "text">> & {
+type Options = Partial<Omit<ComponentProps<typeof ThreadRow>, "record">> & {
   readonly published?: PublishedReferences;
   readonly width?: number;
 };
@@ -53,7 +53,6 @@ function drawRow(shown: ThreadRecord, options: Options = {}) {
               mark={undefined}
               {...props}
               record={shown}
-              text={threadRow(shown, { author: (actor) => actor.id, project: "ACME" })}
             />
           </ol>
         </NoTooltips>
@@ -317,13 +316,7 @@ test("GONE-1 and ROW-2: only a deleted anchor draws a state word, with no block 
       [deletedBody, "On deleted text"],
       [changedBody, undefined],
     ] as const) {
-      const shown = threadRecords({
-        ...body.thread,
-        comment: {
-          ...body.thread.comment,
-          anchor: { ...body.thread.comment.anchor, block_deleted: body.block_status === 404 },
-        },
-      } as CommentThreadRow)[0];
+      const shown = threadRecords(orphanedRow(body))[0];
       if (shown === undefined) throw new Error("No captured comment.");
       const view = drawRow(shown);
       expect(view.container.querySelector("[data-thread-state]")?.textContent).toBe(state);

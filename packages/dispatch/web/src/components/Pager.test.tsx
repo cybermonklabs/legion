@@ -10,7 +10,13 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
+import {
+  MOUSE_CSS,
+  PAGE_FINGER_CSS,
+  PAGE_MOUSE_CSS,
+  SIZE_CSS,
+  sizeUnder,
+} from "../__tests__/control-size";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { openList, pickNamed, rows } from "../__tests__/list-picks";
 import type { ControlSize, PageControlSize } from "./control-names";
@@ -160,13 +166,6 @@ test("a pick of the size a page holds sets nothing", async () => {
 });
 
 // --- Pages the server counts (dispatch://INFRA-6935, content PG-2, PG-8, O11 and O13) ---------
-
-/** Tailwind's preflight, which takes every element's padding to 0 under the utilities, then its
- *  definitions of what the page size draws with a coarse pointer (`min-h-9`) and, read after it
- *  as Tailwind orders its variants, what a fine pointer adds (`pointer-fine:min-h-7`), written
- *  without the media query happy-dom does not read, as `MOUSE_CSS` writes `md:`. */
-const PAGE_FINGER_CSS = `*{padding:0}${SIZE_CSS}.min-h-9{min-height:2.25rem}`;
-const PAGE_MOUSE_CSS = `${PAGE_FINGER_CSS}${String.raw`.pointer-fine\:min-h-7{min-height:1.75rem}`}`;
 
 function CountedPages({
   busy = false,

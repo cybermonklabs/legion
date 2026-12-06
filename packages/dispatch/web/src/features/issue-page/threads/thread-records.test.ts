@@ -23,6 +23,7 @@ import resolvedBody from "./fixtures/comments-resolved.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import noteBody from "./fixtures/messages-note.json";
+import { orphanedRow } from "./thread-fixtures";
 import { nodeLink, type ThreadRecord, threadRecords } from "./thread-records";
 
 // The pages the server answered at the stack base (fixtures/README.md).
@@ -360,14 +361,7 @@ test("the captured changed and deleted anchors keep the server's block-deleted f
   for (const capture of [changedBody, deletedBody]) {
     const row = capture.thread as CommentThreadRow;
     if (row.comment.anchor === null) throw new Error("The captured comment has no anchor.");
-    const source = {
-      ...row,
-      comment: {
-        ...row.comment,
-        anchor: { ...row.comment.anchor, block_deleted: capture.block_status === 404 },
-      },
-    };
-    const [record] = threadRecords(source);
+    const [record] = threadRecords(orphanedRow(capture));
     if (record?.kind !== "comment") throw new Error("The captured comment gave no comment record.");
     expect(record.quote).toBe(row.comment.anchor.quote);
     expect(record.root.anchor?.block_deleted).toBe(capture.block_status === 404);

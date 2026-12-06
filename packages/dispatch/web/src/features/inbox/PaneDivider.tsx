@@ -16,8 +16,9 @@
  *
  * Those numbers, the preference, the pane the line names and its name are the Inbox's split
  * (`INBOX_SPLIT`). Another host of a list beside a pane hands its own (`PaneSplit`) to the line,
- * to `useListWidth`, to `clampListWidth` and to `columnTemplate`: Threads' list beside its opened
- * record (dispatch://INFRA-6935, content LS-4). A host that hands none draws the Inbox's.
+ * to `clampListWidth` and to `columnTemplate`, and keeps the reader's width under its own
+ * preference itself: Threads' list beside its opened record (dispatch://INFRA-6935, content
+ * LS-4). A host that hands none draws the Inbox's.
  */
 
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
@@ -79,14 +80,11 @@ export function clampListWidth(
   return Math.min(Math.max(Math.round(width), floor), Math.max(floor, widest));
 }
 
-/** The list's width the reader set, kept for their browser under the split's preference. */
-export function useListWidth(split: PaneSplit = INBOX_SPLIT): [number, (next: number) => void] {
+/** The Inbox's list width the reader set, kept for their browser under its split's preference. */
+export function useListWidth(): [number, (next: number) => void] {
   return useUserPreference<number>(
-    split.key,
-    (stored) =>
-      stored === null
-        ? split.start
-        : clampListWidth(Number.parseFloat(stored), Number.POSITIVE_INFINITY, split),
+    INBOX_SPLIT.key,
+    (stored) => (stored === null ? INBOX_SPLIT.start : clampListWidth(Number.parseFloat(stored))),
     (value) => String(value)
   );
 }

@@ -386,13 +386,14 @@ func summarizeThreadRows(entries []threadEntry) (map[string]threadRowSummary, ma
 	slices.SortStableFunc(entries, func(a, b threadEntry) int { return a.at.Compare(b.at) })
 	summaries := make(map[string]threadRowSummary)
 	replies := make(map[string][]string)
-	written := make(map[string]bool)
+	type threadWriter struct{ thread, kind, id string }
+	written := make(map[threadWriter]bool)
 	for _, entry := range entries {
 		summary, held := summaries[entry.thread]
 		if !held {
 			summary.ReplyCount = new(int)
 		}
-		if writer := entry.thread + "\x00" + entry.author.Kind + "\x00" + entry.author.ID; !written[writer] {
+		if writer := (threadWriter{entry.thread, entry.author.Kind, entry.author.ID}); !written[writer] {
 			written[writer] = true
 			summary.Authors = append(summary.Authors, model.Actor{Kind: entry.author.Kind, ID: entry.author.ID})
 		}
@@ -540,14 +541,12 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	commentsRead := `select ` + commentColumns + `, ` + anchorBlockDeletedOf("comments") + `
-  from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
-   and issue_key = $2 and ask_id is null
-  order by created_at, id`
-	readArgs := []any{selected.ids(), key}
+	ids := selected.ids()
+	var commentsRead string
+	var readArgs []any
 	var summaries map[string]threadRowSummary
 	if page.rows {
-		entries, err := scanThreadEntries(ctx, pool, commentThreadEntriesQuery, selected.ids(), key)
+		entries, err := scanThreadEntries(ctx, pool, commentThreadEntriesQuery, ids, key)
 		if err != nil {
 			return commentThreadPage{}, err
 		}
@@ -556,7 +555,13 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 		commentsRead = `select ` + commentColumns + `, ` + anchorBlockDeletedOf("comments") + `
   from comments where id = any($1::uuid[]) and issue_key = $2 and ask_id is null
   order by created_at, id`
-		readArgs = []any{append(selected.ids(), pickedReplies(picked)...), key}
+		readArgs = []any{append(ids, pickedReplies(picked)...), key}
+	} else {
+		commentsRead = `select ` + commentColumns + `, ` + anchorBlockDeletedOf("comments") + `
+  from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
+   and issue_key = $2 and ask_id is null
+  order by created_at, id`
+		readArgs = []any{ids, key}
 	}
 	rows, err := pool.Query(ctx, commentsRead, readArgs...)
 	if err != nil {
@@ -807,21 +812,23 @@ var (
   order by picked.pos`
 )
 
-// askThreadStateFilter is the literal condition on the state the ask's node holds that state,
-// one of parseAskListState's values, names: nothing for all.
+// askThreadStateFilter is the condition on the state the ask's node holds that state, one of
+// parseAskListState's values, names, as an issue's ask list writes it (askStateCondition, the
+// state a literal): nothing for all.
 func askThreadStateFilter(state string) string {
-	if state == "all" {
+	condition := askStateCondition(state, false)
+	if condition == "" {
 		return ""
 	}
-	return " and " + askNodeStateOf("a") + " = '" + state + "'"
+	return " and " + condition
 }
 
 // askKinds are the conditions ?kind= names on the ask aliased a, one per kind the ask card draws
-// (askKind, packages/dispatch/web/src/features/inbox/AskFrameHead.tsx): an approval request is an
+// (askKind, packages/dispatch/web/src/features/inbox/ask-decision.ts): an approval request is an
 // ask of kind approval; a decision is any other ask that carries both block_id and the document
-// of that block (isDecisionAsk, web/src/features/inbox/ask-decision.ts), a question written as a
-// document's decision block; and a question is every other ask. block_artifact_id references
-// artifacts with no cascade, so an ask that carries it carries the document the card reads.
+// of that block (isDecisionAsk, in the same file), a question written as a document's decision
+// block; and a question is every other ask. block_artifact_id references artifacts with no
+// cascade, so an ask that carries it carries the document the card reads.
 var askKinds = map[string]string{
 	"question": "a.kind <> 'approval' and (a.block_id is null or a.block_artifact_id is null)",
 	"approval": "a.kind = 'approval'",
@@ -987,15 +994,8 @@ func (s *server) askThreadRows(ctx context.Context, who model.Actor, asks []mode
 			threadsOf[id] = append(threadsOf[id], thread)
 		}
 	}
-	rows, err := pool.Query(ctx, `select `+commentColumns+` from comments where id = any($1::uuid[]) order by created_at, id`, pickedReplies(picked))
+	read, err := s.readCommentsByID(ctx, pool, who, pickedReplies(picked))
 	if err != nil {
-		return nil, nil, err
-	}
-	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
-	if err != nil {
-		return nil, nil, err
-	}
-	if read, err = s.hydrateCommentSideTables(ctx, pool, who, read); err != nil {
 		return nil, nil, err
 	}
 	replies := make(map[string][]model.Comment, len(asks))

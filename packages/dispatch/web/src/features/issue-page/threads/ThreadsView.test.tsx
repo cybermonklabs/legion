@@ -21,7 +21,7 @@ import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
+import { routePagesQuery, threadEventsQuery } from "./thread-reads";
 import {
   answerThreads,
   drawThreads,
@@ -375,8 +375,8 @@ describe("load, failure, an older build and empty", () => {
       const { client } = drawn;
       await waitFor(() => {
         for (const queryKey of [
-          commentThreadsQuery(KEY).queryKey,
-          messageThreadsQuery(KEY, "in").queryKey,
+          routePagesQuery(KEY, { route: "comments" }, { narrowing: {}, person: "in" }).queryKey,
+          routePagesQuery(KEY, { route: "messages" }, { narrowing: {}, person: "in" }).queryKey,
           threadEventsQuery(KEY).queryKey,
           dashboardRepliesQuery(KEY).queryKey,
           ["user-state"],

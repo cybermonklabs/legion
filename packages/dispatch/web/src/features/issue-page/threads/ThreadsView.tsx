@@ -296,8 +296,8 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const splitBox = useRef<HTMLDivElement>(null);
   const splitHeight = useFootHeight(splitBox, split);
   // The list's width beside a record: the reader's, else the default for the column. The reader's
-  // is kept under Threads' own preference, as `useListWidth` keeps a host's; it is read here, not
-  // through `useListWidth`, because the default follows the column's width while nothing is kept.
+  // is kept under Threads' own preference, as `useListWidth` keeps the Inbox's under its own; it is
+  // read here, because the default follows the column's width while nothing is kept.
   // So a double-click on the divider keeps no width but takes the reader's away, and the default
   // follows the column again: a reset kept as the default's pixels held a list reset at 2560 px
   // to 904 px at 3840 px, where the default is a third of the column (content LS-4).

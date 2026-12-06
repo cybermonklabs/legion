@@ -225,64 +225,6 @@ export const routePagesQuery = (key: string, plan: RoutePlan, reads: RouteReads)
     retry: pageRetry,
   });
 
-/** All's comment pages with no narrowing, or Mine's with `author` the reader's login (R3, R4), as
- *  the route answers them: the cache `routePagesQuery` reads them into, typed as the route types
- *  its rows, for a reader that changes a row there. */
-export const commentThreadsQuery = (key: string, author?: string) =>
-  infiniteQueryOptions({
-    ...EVENT_FRESH,
-    initialPageParam: null as string | null,
-    queryKey: routePagesKey(key, { route: "comments" }, { author, narrowing: {}, person: "in" }),
-    queryFn: ({ pageParam }) =>
-      api.listCommentThreads(key, {
-        author,
-        before: pageParam ?? undefined,
-        limit: THREADS_PAGE,
-        person: "in",
-        replies: "row",
-      }),
-    getNextPageParam: (page) => page.before ?? undefined,
-    retry: pageRetry,
-  });
-
-/** The message pages with no narrowing of All and Mine (`person=in`) or of Agents (`person=none`,
- *  R5), as `commentThreadsQuery` is typed for the comment pages. */
-export const messageThreadsQuery = (key: string, person: "in" | "none", author?: string) =>
-  infiniteQueryOptions({
-    ...EVENT_FRESH,
-    initialPageParam: null as string | null,
-    queryKey: routePagesKey(key, { route: "messages" }, { author, narrowing: {}, person }),
-    queryFn: ({ pageParam }) =>
-      api.listMessageThreads(key, {
-        author,
-        before: pageParam ?? undefined,
-        limit: THREADS_PAGE,
-        person,
-        replies: "row",
-      }),
-    getNextPageParam: (page) => page.before ?? undefined,
-    retry: pageRetry,
-  });
-
-/** The ask pages with no narrowing of All, or of Mine with `author` the reader's login, as
- *  `commentThreadsQuery` is typed for the comment pages. */
-export const askThreadsQuery = (key: string, author?: string) =>
-  infiniteQueryOptions({
-    ...EVENT_FRESH,
-    initialPageParam: null as string | null,
-    queryKey: routePagesKey(key, { route: "asks" }, { author, narrowing: {}, person: "in" }),
-    queryFn: ({ pageParam }) =>
-      api.listAskThreads(key, {
-        author,
-        before: pageParam ?? undefined,
-        limit: THREADS_PAGE,
-        replies: "row",
-        thread: "1",
-      }),
-    getNextPageParam: (page) => page.before ?? undefined,
-    retry: pageRetry,
-  });
-
 /**
  * The events read the marks count from (R7): the `["events", key]` infinite query in the shape
  * that today's Activity tab (`features/activity/ActivityTab.tsx`) and the new page's history

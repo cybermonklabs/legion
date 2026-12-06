@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { pictureRun, runsIn } from "../../__tests__/picture-runs";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
@@ -344,16 +345,7 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
 });
 
 /** Four pictures of one paragraph, one under the other in their source: a run (content REC-19). */
-const PICTURE_RUN = ["one", "two", "three", "four"]
-  .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
-  .join("  \n");
-
-/** Each run of pictures `root` lays side by side, as the captions of its pictures in order. */
-function runsIn(root: Element): string[][] {
-  return Array.from(root.querySelectorAll("[data-picture-run]"), (run) =>
-    Array.from(run.children, (picture) => picture.getAttribute("data-picture-caption") ?? "")
-  );
-}
+const PICTURE_RUN = pictureRun(["one", "two", "three", "four"]);
 
 // dispatch://INFRA-6935, content O2: a reply's run of pictures stands each under the last unless
 // the card's host asks for runs side by side, which only Threads' opened record does.

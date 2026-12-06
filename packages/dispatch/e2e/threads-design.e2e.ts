@@ -576,27 +576,25 @@ test("c-built: the list's search narrows the list to the threads whose words hol
   const seed: LargestIssue = await seedLargestIssue();
   const listPath = `/issues/${seed.key}/threads`;
   const hits = searchHits(seed.threads, SEARCH_WORD);
-  const opened = await threadsPageAt({ browser, context, page }, test.info(), 1440);
-  const on = opened.page;
-  const reads: string[] = [];
-  on.on("request", (request) => {
-    const url = new URL(request.url());
-    if (request.method() === "GET" && url.pathname.startsWith("/api/"))
-      reads.push(`${url.pathname}${url.search}`);
-  });
-  /** Whether each of the three thread pages was read with `query`. */
-  const pagesRead = (query: Record<string, string>) =>
-    ["comments", "messages", "asks"].map((route) =>
-      reads.some((read) => {
-        const [path = "", search = ""] = read.split("?");
-        const params = new URLSearchParams(search);
-        return (
-          path === `/api/v1/issues/${seed.key}/${route}` &&
-          Object.entries(query).every(([name, value]) => params.get(name) === value)
-        );
-      })
-    );
-  try {
+  await onPageAt({ browser, context, page }, 1440, async (on) => {
+    const reads: string[] = [];
+    on.on("request", (request) => {
+      const url = new URL(request.url());
+      if (request.method() === "GET" && url.pathname.startsWith("/api/"))
+        reads.push(`${url.pathname}${url.search}`);
+    });
+    /** Whether each of the three thread pages was read with `query`. */
+    const pagesRead = (query: Record<string, string>) =>
+      ["comments", "messages", "asks"].map((route) =>
+        reads.some((read) => {
+          const [path = "", search = ""] = read.split("?");
+          const params = new URLSearchParams(search);
+          return (
+            path === `/api/v1/issues/${seed.key}/${route}` &&
+            Object.entries(query).every(([name, value]) => params.get(name) === value)
+          );
+        })
+      );
     await gotoThreads(on, allList(seed.key));
     await expect(
       control(threadsBar(on), CONTROL.searchBox),
@@ -685,9 +683,7 @@ test("c-built: the list's search narrows the list to the threads whose words hol
     await expectAddress(on, listPath, { choice: "all" });
     await on.reload();
     await expectCount(on, LARGEST_THREADS, "every page after Close search and a reload");
-  } finally {
-    await opened.close();
-  }
+  });
 });
 
 /** The four sorts of View's menu (`SF-9`), and the address each writes. */
@@ -703,9 +699,7 @@ test("c-built: the list's sort reorders the list", async ({ browser, context, pa
   test.setTimeout(LARGEST_ROW_MS);
   const seed = await seedLargestIssue();
   const listPath = `/issues/${seed.key}/threads`;
-  const opened = await threadsPageAt({ browser, context, page }, test.info(), 1440);
-  const on = opened.page;
-  try {
+  await onPageAt({ browser, context, page }, 1440, async (on) => {
     for (const sort of SORTS) {
       await gotoThreads(on, allList(seed.key));
       await expectRows(on, "All");
@@ -762,9 +756,7 @@ test("c-built: the list's sort reorders the list", async ({ browser, context, pa
         .slice(0, PAGE_ROWS)
         .map((thread) => thread.id)
     );
-  } finally {
-    await opened.close();
-  }
+  });
 });
 
 /** The kinds as the address writes them (`threads-route.test.ts`). */
@@ -790,9 +782,7 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
   test.setTimeout(LARGEST_ROW_MS);
   const seed = await seedLargestIssue();
   const listPath = `/issues/${seed.key}/threads`;
-  const opened = await threadsPageAt({ browser, context, page }, test.info(), 1440);
-  const on = opened.page;
-  try {
+  await onPageAt({ browser, context, page }, 1440, async (on) => {
     // The panel holds Kind, State and With, and no Unread.
     await gotoThreads(on, allList(seed.key));
     const panel = await openFilterPanel(on, threadsView(on));
@@ -942,9 +932,7 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
         `at ${width} px: every row after Clear filters and a reload`
       );
     }
-  } finally {
-    await opened.close();
-  }
+  });
 });
 
 // SLOW(>=2s): it writes 880 threads, then reads four threads in Threads and one in the Inbox.
@@ -955,36 +943,26 @@ test("c-built: the reply-order control reverses the open thread, and the choice 
 }) => {
   test.setTimeout(LARGEST_ROW_MS);
   const seed = await seedLargestIssue();
-  const opened = await threadsPageAt({ browser, context, page }, test.info(), 1440);
-  const on = opened.page;
-  /** The three replies and the box of the opened record, in the order they stand. */
-  const repliesAndBox = async () =>
-    verticalOrder({
-      box: recordTextboxes(on),
-      ...Object.fromEntries(
-        ORDER_REPLIES.map((words, index) => [
-          `reply ${index + 1}`,
-          openedRecord(on).getByText(words).first(),
-        ])
-      ),
-    });
-  try {
+  await onPageAt({ browser, context, page }, 1440, async (on) => {
     await gotoThreads(on, threadsPath(seed.key, seed.order.post, { choice: "all" }));
     await expect(openedRecord(on), "the reader's post opens").toBeVisible();
-    expect(await repliesAndBox(), "Oldest first").toEqual(["reply 1", "reply 2", "reply 3", "box"]);
+    expect(await replyOrder(on, recordTextboxes(on)), "Oldest first").toEqual([
+      "reply 1",
+      "reply 2",
+      "reply 3",
+      "box",
+    ]);
     await threadOrderControl(on).click();
     await expect(threadOrderControl(on), "the control reads Newest first").toHaveAccessibleName(
       `Thread order: ${SORT_ORDER.newest}`
     );
-    expect(await repliesAndBox(), "Newest first, the box beside the newest").toEqual([
-      "box",
-      "reply 3",
-      "reply 2",
-      "reply 1",
-    ]);
+    expect(
+      await replyOrder(on, recordTextboxes(on)),
+      "Newest first, the box beside the newest"
+    ).toEqual(["box", "reply 3", "reply 2", "reply 1"]);
     await on.reload();
     await expect(openedRecord(on), "the post after a reload").toBeVisible();
-    expect(await repliesAndBox(), "Newest first after a reload").toEqual([
+    expect(await replyOrder(on, recordTextboxes(on)), "Newest first after a reload").toEqual([
       "box",
       "reply 3",
       "reply 2",
@@ -1038,9 +1016,7 @@ test("c-built: the reply-order control reverses the open thread, and the choice 
         `${what} draws Newest first`
       ).toEqual(["reply 3", "reply 2", "reply 1"]);
     }
-  } finally {
-    await opened.close();
-  }
+  });
 });
 
 // SLOW(>=2s): it writes 880 threads, then reads the width rule at each width of R1.
@@ -1073,9 +1049,7 @@ test("c-built: New thread chooses an agent and sends to it", async ({ browser, c
   test.setTimeout(LARGEST_ROW_MS);
   const seed = await seedLargestIssue();
   await seedChooserAgents();
-  const opened = await threadsPageAt({ browser, context, page }, test.info(), 1440);
-  const on = opened.page;
-  try {
+  await onPageAt({ browser, context, page }, 1440, async (on) => {
     await gotoThreads(on, allList(seed.key));
     await newThreadButton(on).click();
     await expect(newThreadPanel(on), "New thread opens").toBeVisible();
@@ -1128,9 +1102,7 @@ test("c-built: New thread chooses an agent and sends to it", async ({ browser, c
       openedRecord(on).getByText("Started."),
       "the agent's reply comes back in the thread"
     ).toBeVisible();
-  } finally {
-    await opened.close();
-  }
+  });
 });
 
 /** R1's widths, in the record's order (content section 15). */
@@ -1160,6 +1132,20 @@ async function atEachWidth(
       );
     });
   }
+}
+
+/** The three `ORDER_REPLIES` of the opened record and `box`, in the order they stand on the page
+ *  (`REC-7`). */
+async function replyOrder(page: Page, box: Locator): Promise<string[]> {
+  return verticalOrder({
+    box,
+    ...Object.fromEntries(
+      ORDER_REPLIES.map((words, index) => [
+        `reply ${index + 1}`,
+        openedRecord(page).getByText(words).first(),
+      ])
+    ),
+  });
 }
 
 /** Runs `check` on a page at `width`, signed in as the reader with the new page on and with a
@@ -1776,22 +1762,12 @@ async function expectOneBox(
   ) {
     await foldControl(on).click();
   }
-  const parts = () =>
-    verticalOrder({
-      box: footBox(on),
-      ...Object.fromEntries(
-        ORDER_REPLIES.map((words, index) => [
-          `reply ${index + 1}`,
-          openedRecord(on).getByText(words).first(),
-        ])
-      ),
-    });
   expect
-    .soft(await parts(), `${at}: Oldest first`)
+    .soft(await replyOrder(on, footBox(on)), `${at}: Oldest first`)
     .toEqual(["reply 1", "reply 2", "reply 3", "box"]);
   await threadOrderControl(on).click();
   expect
-    .soft(await parts(), `${at}: Newest first`)
+    .soft(await replyOrder(on, footBox(on)), `${at}: Newest first`)
     .toEqual(["box", "reply 3", "reply 2", "reply 1"]);
   await threadOrderControl(on).click();
   await expect(threadOrderControl(on), `${at}: the order is back`).toHaveAccessibleName(
@@ -2586,9 +2562,7 @@ test.describe("the design and its states", () => {
     test.setTimeout(LARGEST_ROW_MS);
     const seed = await seedLargestIssue();
     const shapes = await seedDesignIssue();
-    const opened = await threadsPageAt({ browser, context, page }, test.info(), 390, true);
-    const on = opened.page;
-    try {
+    await onPageAt({ browser, context, page }, 390, async (on) => {
       await expectPointer(on, true);
 
       // One column at a time: the list, then the record in its place (PH-1).
@@ -2681,9 +2655,7 @@ test.describe("the design and its states", () => {
         .soft(Math.abs(indent - NAMED_INDENT), `a reply stands ${indent} px in from its entry`)
         .toBeLessThanOrEqual(1);
       await assertPageFits(on);
-    } finally {
-      await opened.close();
-    }
+    });
   });
 
   // SLOW(>=2s): it writes 880 threads and an empty issue, then forces each state at six widths.
@@ -2795,16 +2767,10 @@ test.describe("the design and its states", () => {
         const seed = await seedViews();
         const data = viewsDataWords(seed);
         const declared = new Set(DECLARED_WORDS);
-        const opened = await threadsPageAt(
-          { browser, context, page },
-          test.info(),
-          width,
-          width < 768
-        );
-        try {
+        await onPageAt({ browser, context, page }, width, async (on) => {
           for (const view of THREADS_VIEWS) {
             await test.step(`${view.name} at ${width} px`, async () => {
-              const drawn = await showView(opened.page, view, seed, width).then(
+              const drawn = await showView(on, view, seed, width).then(
                 () => true,
                 (error: unknown) => {
                   expect.soft(String(error), `${view.name} at ${width} px is drawn`).toBe("");
@@ -2812,7 +2778,7 @@ test.describe("the design and its states", () => {
                 }
               );
               if (!drawn) return;
-              const undeclared = (await viewWords(opened.page))
+              const undeclared = (await viewWords(on))
                 .flatMap((text) => wordsIn(text))
                 .filter((word) => !declared.has(word) && !/^\d+$/.test(word) && !data.has(word));
               expect
@@ -2821,12 +2787,10 @@ test.describe("the design and its states", () => {
                   `${view.name} at ${width} px: words not in the words file`
                 )
                 .toEqual([]);
-              await view.undo?.(opened.page);
+              await view.undo?.(on);
             });
           }
-        } finally {
-          await opened.close();
-        }
+        });
       });
     }
   });
@@ -2945,24 +2909,17 @@ test.describe("the design and its states", () => {
     await withIssuePage(context, READER);
     await page.setViewportSize(sizeAt(1440));
     await gotoThreads(page, threadsPath(seed.key, seed.records.ordered, { choice: "all" }));
-    const parts = () =>
-      verticalOrder({
-        box: footBox(page),
-        ...Object.fromEntries(
-          ORDER_REPLIES.map((words, index) => [
-            `reply ${index + 1}`,
-            openedRecord(page).getByText(words).first(),
-          ])
-        ),
-      });
-    expect(await parts(), "Oldest first").toEqual(["reply 1", "reply 2", "reply 3", "box"]);
-    await threadOrderControl(page).click();
-    expect(await parts(), "Newest first, the box next to the newest reply").toEqual([
-      "box",
-      "reply 3",
-      "reply 2",
+    expect(await replyOrder(page, footBox(page)), "Oldest first").toEqual([
       "reply 1",
+      "reply 2",
+      "reply 3",
+      "box",
     ]);
+    await threadOrderControl(page).click();
+    expect(
+      await replyOrder(page, footBox(page)),
+      "Newest first, the box next to the newest reply"
+    ).toEqual(["box", "reply 3", "reply 2", "reply 1"]);
   });
 
   // SLOW(>=2s): it seeds the state table's issue, then reads the read mark on the page's clock.

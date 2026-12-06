@@ -12,6 +12,7 @@ import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, textBoxes } from "../../__tests__/list-picks";
+import { pictureRun, runsIn } from "../../__tests__/picture-runs";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -1515,15 +1516,9 @@ test("the answer box lists the session a pick names, and Answer sends the refere
 // host that hands it nothing, and in rows in its question and its replies alike where its host -
 // Threads' opened record alone - hands it runs side by side.
 test("a card's runs of pictures stand each under the last by default, and its host's runs side by side reach its question and its replies", async () => {
-  const run = ["one", "two", "three", "four"]
-    .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
-    .join("  \n");
+  const run = pictureRun(["one", "two", "three", "four"]);
   const open = answeredAsk({ answer: null, question: run, state: "open" });
   const reply = { ...askReply("reply-1", "2026-10-08T03:00:00Z"), body: run };
-  const rows = (root: Element | null) =>
-    Array.from(root?.querySelectorAll("[data-picture-run]") ?? [], (box) =>
-      Array.from(box.children, (picture) => picture.getAttribute("data-picture-caption"))
-    );
   const four = ["one.png", "two.png", "three.png", "four.png"];
   const cases: [PictureRuns | undefined, string[][]][] = [
     [undefined, []],
@@ -1544,8 +1539,8 @@ test("a card's runs of pictures stand each under the last by default, and its ho
         expect(question()?.querySelectorAll("[data-dispatch-picture]")).toHaveLength(4);
         expect(replied()?.querySelectorAll("[data-dispatch-picture]")).toHaveLength(4);
       });
-      expect(rows(question())).toEqual(drawn);
-      expect(rows(replied())).toEqual(drawn);
+      expect(runsIn(question())).toEqual(drawn);
+      expect(runsIn(replied())).toEqual(drawn);
     } finally {
       view.unmount();
     }
