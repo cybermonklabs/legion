@@ -87,7 +87,7 @@ function componentsChange(input: IssueComponentsInput, after: IssueComponents): 
 }
 
 const architectureComponentsAction =
-  'Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** What both claim results say when the server answers `legion_managed_status`: on an issue
  *  Legion runs, its daemon owns the status. One copy, since the claim and the release

@@ -217,7 +217,7 @@ function executeAsk(args: Record<string, unknown>, fetchImpl: typeof fetch) {
 }
 
 const architectureComponentsGuidance =
-  'Project LEGION has an architecture model, but this issue is not linked to any of its current components. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Project LEGION has an architecture model, but this issue is not linked to any of its current components. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** A new issue's result as these fixtures' server answers it: the created line, then the
  *  not-made form a server that sends no related-item check result gets. */
@@ -227,7 +227,7 @@ const createdIssueLines = [
 ].join("\n");
 
 const architectureSourceUnavailableGuidance =
-  'Could not check whether project LEGION has an architecture model: architecture source network error. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Could not check whether project LEGION has an architecture model: architecture source network error. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** A project with no architecture source, as the list route answers it: `[]`. */
 function noSources(): Response {
@@ -4574,7 +4574,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       [
         createdIssueLines,
-        'Could not check whether project LEGION has an architecture model: NOT_FOUND: not found. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.',
+        "Could not check whether project LEGION has an architecture model: NOT_FOUND: not found. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.",
       ].join("\n")
     );
     expect(requests).toEqual([
