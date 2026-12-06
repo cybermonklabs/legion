@@ -22,8 +22,10 @@ import (
 // holds whatever the tool printed - so the view is a person's alone, writes nothing to the
 // database, and logs no frame's bytes. What it forwards it forgets.
 const (
-	// How long a viewer waits for the session's own replay before settling for the live frames.
-	// Mirrors AGENT_STREAM_REPLAY_TIMEOUT_MS in packages/contracts/src/agent-stream.ts.
+	// How long one request for the session's replay waits for its answer. A view whose first
+	// request ends unanswered holds the session's frames until a re-arm's request is answered
+	// (live_agent.go). Mirrors AGENT_STREAM_REPLAY_TIMEOUT_MS in
+	// packages/contracts/src/agent-stream.ts.
 	agentStreamReplayTimeout = 2 * time.Second
 	// How often an attached viewer re-arms the session. Well inside the session's own watch
 	// window (AGENT_STREAM_WATCH_TTL_MS), so a live viewer never lets it lapse.
@@ -33,10 +35,11 @@ const (
 	// been handed to the socket's stream (liveSocketStream, 64 frames), which is where a page that
 	// stops reading backs up next. A session publishes a message's snapshot at most every 100 ms
 	// and a view queues for up to agentStreamReplayTimeout before its first write, so 20 snapshots
-	// of 400 KiB fit; NATS's 1 MiB max_payload caps one frame, so a single frame always fits. A
-	// view whose session answered no replay in time queues until a re-arm's replay is answered. A
-	// view that fills it ends (behind) rather than losing a frame, and the page's subscribe
-	// rebuilds from the session's replay.
+	// of 400 KiB fit; NATS's 1 MiB max_payload caps one frame, so a single frame always fits. The
+	// budget is sized for that first wait alone: a view whose session answered no replay in time
+	// queues until a re-arm's replay is answered, at least agentStreamWatchInterval, and such a view
+	// of a busy session passes it within seconds. A view that fills it ends (behind) rather than
+	// losing a frame, and the page's subscribe rebuilds from the session's replay.
 	agentStreamBufferBytes = 8 << 20
 	// How long a view whose relay call failed waits before it ends (dropped), so a relay that keeps
 	// failing - a NATS connection that is reconnecting - is not asked again as fast as the page can
@@ -121,19 +124,20 @@ func (q *agentStreamQueue) release(size int) {
 	q.size -= size
 }
 
-// replayAnswer is how a session met a request for its replay (replayAgentStream).
+// replayAnswer is how a session met a request for its replay (replayAgentStream), in the order of
+// how much the answer tells: nobody there, somebody there who has not answered, an answer.
 type replayAnswer int
 
 const (
-	// replayAnswered: the session answered, with the history it can still replay or with an empty
-	// one.
-	replayAnswered replayAnswer = iota
 	// replayNoResponder: nobody listens on the session's control subject
 	// (agentstream.ErrNoResponder), as with a session whose plugin cannot stream.
-	replayNoResponder
+	replayNoResponder replayAnswer = iota
 	// replayUnanswered: the request ended with no answer, at agentStreamReplayTimeout or on a
 	// failure of the relay's own; somebody may be there and slow, or cut off from Dispatch.
 	replayUnanswered
+	// replayAnswered: the session answered, with the history it can still replay or with an empty
+	// one.
+	replayAnswered
 )
 
 // replayAgentStream asks the session for its history, reporting separately whether anyone

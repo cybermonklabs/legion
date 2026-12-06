@@ -201,8 +201,9 @@ type LiveAgentFrame struct {
 }
 
 // LiveEnded says Dispatch ended the subscription Sub: it fell behind or lost frames ("behind"), as
-// an agent view does when Dispatch's connection to the sessions is lost while it is open; or the
-// relay dropped its viewer ("dropped"). The page subscribes it again at once.
+// an agent view does when Dispatch's connection to the sessions is lost while it is open, or when
+// its session stops answering while the view holds its frames for a replay; or the relay dropped
+// its viewer ("dropped"). The page subscribes it again at once.
 type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
@@ -212,7 +213,8 @@ type LiveEnded struct {
 // liveEndedBehind is an ended frame's reason for a subscription that fell behind: an events
 // subscription the relay dropped, for a full buffer or a reset log, or one whose read failed; an
 // agent view whose buffer filled, or that was open when Dispatch's connection to the sessions was
-// lost, so the frames a session published until the connection came back never reached it.
+// lost, so the frames a session published until the connection came back never reached it, or
+// whose session stopped listening while the view held its frames for a replay that cannot come.
 const liveEndedBehind = "behind"
 
 // liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a connection

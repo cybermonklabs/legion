@@ -13,8 +13,14 @@ body: |-
   for an empty history, so a view opened again after a drop, or after it fell behind, showed new
   turns after the old ones with the turns between them neither shown nor marked. Now the view
   holds the session's frames and asks for the replay again at each re-arm, every 10 s, and sends
-  the replay, then the frames it held, once the session answers. A session that answers with an
-  empty history, and one nobody answers for, get their frames at once as before.
+  the replay, then the frames it held, once the session answers. Should the session stop
+  listening on its control subject instead, the view ends as `behind`, and the view the page
+  opens again is told that the session is not answering. A session that answers with an empty
+  history, and one nobody answers for, get their frames at once as before.
+
+  The agent live view's line for a session that is not answering also says "Records may be
+  missing." above turns the session had streamed to the view, since turns it took after those may
+  be in no transcript. A session that never streamed a turn to the view keeps the line it had.
 time: 2026-12-06T02:07:14Z
 custom:
     Issue: agent-view-ends-on-nats-loss

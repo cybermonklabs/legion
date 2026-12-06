@@ -149,6 +149,13 @@ export const NOT_ANSWERING_EMPTY_TEXT = `${NOT_ANSWERING_WHY} Nothing appears he
  *  (`silenceTexts`). */
 export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} Only the messages Dispatch keeps show here until it answers.`;
 
+/** The line above a transcript that holds turns the session streamed to this view, once the relay
+ *  says nobody answers: turns the session took after the last that reached the view may be in no
+ *  transcript at all - Dispatch ends a view whose session stops answering while the view waits
+ *  for its replay, and the view opened again hears that nobody answers - and nothing streams in
+ *  until it answers. Alone, or before the registry's sentence (`silenceTexts`). */
+export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
+
 /** What the transcript says, in its empty slot and above its turns alike, while the registry's
  *  last list holds the session as unresponsive - alone, or after the relay's text where the relay
  *  says the session is silent too (`silenceTexts`): why the list says so, and that the session has
@@ -191,23 +198,26 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
  * each, the relay's reason first, since it is the one that says nothing streams, and then the
  * registry's sentence: each source's words are its own, so neither is folded into the other's
  * and neither hides it. The relay's two texts differ in what they say shows until the session
- * answers: nothing, or what Dispatch keeps. `relaySilent` is the relay's last answer, not the
- * socket, which a reconnect leaves in place until the relay answers again, so a lost socket takes
- * back no text the view showed; and `listFact` is the registry's last list, so a failed read of it
- * takes back none either.
+ * answers: nothing, or what Dispatch keeps; above turns the session streamed to this view
+ * (`streamed`), it says instead that records may be missing. `relaySilent` is the relay's last
+ * answer, not the socket, which a reconnect leaves in place until the relay answers again, so a
+ * lost socket takes back no text the view showed; and `listFact` is the registry's last list, so a
+ * failed read of it takes back none either.
  */
 function silenceTexts(
   relaySilent: boolean,
+  streamed: boolean,
   listFact: ListFact | undefined
 ): SilenceTexts | undefined {
   const listed = listFact === undefined ? undefined : LIST_FACT_TEXT[listFact];
   if (!relaySilent) return listed === undefined ? undefined : { empty: listed, notice: listed };
+  const notice = streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE;
   if (listed === undefined) {
-    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice: NOT_ANSWERING_NOTICE };
+    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice };
   }
   return {
     empty: `${NOT_ANSWERING_EMPTY_TEXT} ${listed}`,
-    notice: `${NOT_ANSWERING_NOTICE} ${listed}`,
+    notice: `${notice} ${listed}`,
   };
 }
 
@@ -312,7 +322,7 @@ export function AgentConversationPage({
   // around without a reload, and the wording stays neutral until either says it is silent. A
   // resumed session answers with the conversation since its process started, so the empty
   // slot's text is also what a reader sees until such a session takes its next turn.
-  const texts = silenceTexts(responding === false, listFact);
+  const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
   // The model and thinking level the session runs now (INFRA-195), next to its title: what its
   // newest `settings` frame reports, or, for a session that reports none, the most recent
   // assistant turn's own model (LEGION-548), nothing guessed for a client that never sends one.

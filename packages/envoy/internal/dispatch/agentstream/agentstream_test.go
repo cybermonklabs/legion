@@ -283,7 +283,8 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 // until nats.go has subscribed again on a new connection, a frame a session publishes reaches no
 // subscription. A later call gets a fresh channel, which that loss leaves open. A close is a loss
 // too, also one that comes straight from connected, as nats.go closes a connection for a server
-// error it does not know.
+// error it does not know; and a connection closed for good has no life left, so every later call
+// gets a closed channel rather than one that a following of the closed connection would hold open.
 //
 // The cut ends the connection's read, after which nats.go waits a whole ReconnectWait before it
 // redials (doReconnect, nats.go v1.55.0): an hour, so no failed redial reports a second loss while
@@ -317,4 +318,9 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	closing := agentstream.NewNATS(direct).Disconnected()
 	direct.Close()
 	testwait.Receive(t, "the loss signal to close once the connection closed while it was up", closing)
+	select {
+	case <-agentstream.NewNATS(direct).Disconnected():
+	default:
+		t.Fatal("the loss signal of a source over a closed connection is open, want it closed: the connection has no life left")
+	}
 }

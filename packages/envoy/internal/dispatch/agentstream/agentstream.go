@@ -67,7 +67,8 @@ type Source interface {
 	// publishes reaches no subscription, so a viewer subscribed before the loss has lost frames
 	// its subscription never brings back. A caller takes the channel before it subscribes, so a
 	// loss between the two closes the channel it holds. A loss closes every channel handed out
-	// before the source learnt of it, and a later call returns a fresh one. A source with no
+	// before the source learnt of it, and a later call returns a fresh one, unless the connection
+	// is closed for good, when every later call returns a closed channel. A source with no
 	// connection to lose returns a channel that never closes, such as nil, which a select never
 	// picks.
 	Disconnected() <-chan struct{}
@@ -159,7 +160,7 @@ type NATS struct {
 
 // NewNATS returns a Source over conn. conn should be a connection of the relay's own (bus.Dial),
 // so a viewer's subscription cannot be lost to another component replacing a shared one. It has
-// bus follow conn's lives from now on (bus.CurrentLife), so no view waits for that registration.
+// bus follow conn's lives from now on (bus.CurrentLife), so a view finds conn followed already.
 func NewNATS(conn *nats.Conn) *NATS {
 	bus.CurrentLife(conn)
 	return &NATS{conn: conn}
@@ -167,10 +168,10 @@ func NewNATS(conn *nats.Conn) *NATS {
 
 // Disconnected is the channel closed when the current life of n's connection ends
 // (bus.CurrentLife): nats.go reports the connection reconnecting, disconnected or closed, the last
-// also straight from connected, as it closes it for a server error it does not know. nats.go
-// reports a loss before it redials, so the channel closes before any frame of the new connection
-// arrives unless the goroutine that closes it is not run for that long; a view holding it ends
-// either way.
+// also straight from connected, as it closes it for a server error it does not know. Over a
+// connection already closed it is closed from the start. nats.go reports a loss before it redials,
+// so the channel closes before any frame of the new connection arrives unless the goroutine that
+// closes it is not run for that long; a view holding it ends either way.
 func (n *NATS) Disconnected() <-chan struct{} {
 	return bus.CurrentLife(n.conn)
 }
