@@ -7,7 +7,7 @@ Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
 The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or `docs/testing.md`.
 A value's own arithmetic stays beside the value.
-The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
+The legs themselves, and the rows that run alone, are [ci.md](ci.md#why-envoys-go-tests-run-in-legs).
 
 ## What the unit step counts and skips
 
@@ -198,7 +198,7 @@ The slow half: the unit tests of every package of the envoy module, the containe
 matrix and the integration suite, all against this job's Postgres. Its format, generated-code,
 build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-checks'. The unit
 step runs in legs by area, beside a job of the other steps
-([below](ci.md#why-envoys-go-tests-run-in-legs)).
+([ci.md](ci.md#why-envoys-go-tests-run-in-legs)).
 
 ## Why envoy-go leg 5 installs Quint
 

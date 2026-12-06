@@ -21,7 +21,7 @@ internal/daemon on the real Oh My Pi, off the go-daemon cache family
 Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of internal/daemon's
 untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the package untagged
 is that matrix's step "Test the concurrent packages under the race detector", whose legs ci-ok
-reads through ci.yaml's daemon-go ([below](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
+reads through ci.yaml's daemon-go ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
 The `TAG_RUNS` entry of `.github/ci-gates/step-models-chain.py` holds `daemon_go_tests` to every
 file this job's step reads, so the merge queue runs `daemon-go` beside `step-models-chain`. On a
 pull request both are held back: requesting `step-models-chain` alone runs only the tagged job, so

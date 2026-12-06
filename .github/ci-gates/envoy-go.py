@@ -476,8 +476,9 @@ edge=$(../../{TAGGED_TESTS} natslive ./cmd/listener)
 # envoy-go-skips installs jj (./.github/actions/install-jj) and tests the package in a step of its
 # own with -v, which names each row in the log: a leg's go test -json report names no test that
 # passed, so a jj row that skipped would read as green there. The rows that need jj fail rather
-# than skip on GitHub Actions without it. As with the packages above, that step's package list
-# and the package's `elsewhere` line in .github/go-legs.yaml (hold_envoy_legs) are built from this
+# than skip on GitHub Actions without it. As with `.github/ci-gates/envoy-go-build.py#NOTE_AND_SPEC_PACKAGES`
+# and `.github/ci-gates/envoy-go-build.py#LISTENERWIRE_PACKAGES`, that step's package list and the
+# package's `elsewhere` line in `.github/ci-gates/envoy-go.py#LEG_ENTRIES` (hold_envoy_legs) are built from this
 # one list. The tool is deleted once the branches open when routes moved into files have adopted,
 # and this list and its step with it.
 ADOPTER_PACKAGES = ["cmd/dispatch-route-adopt"]
@@ -506,9 +507,10 @@ BACKEND_COUNT_TESTS = {
 # counter on the packages below, each narrowed to its planted and expected tests.
 DATABASE_SKIPS_TEST_PKGS = ["./internal/cipher/api/", "./cmd/cipherd/", "./internal/holdrecord/", "./internal/dispatch/api/",
                             "./internal/fold/"]
-# envoy's unit step and its race lane's envoy-go-race step run in legs. .github/go-legs.yaml's
-# packages/envoy entry lists the packages each leg runs, and each leg's step pipes them from
-# .github/scripts/go_legs.py, which first holds the file to `go list ./...`: every package of the
+# envoy's unit step and its race lane's envoy-go-race step run in legs. The packages/envoy entry
+# that `.github/scripts/go_legs.py#module_entry` joins from each job's LEG_ENTRIES and
+# .github/go-legs.yaml lists the packages each leg runs, and each leg's step pipes them from
+# .github/scripts/go_legs.py, which first holds the placements to `go list ./...`: every package of the
 # module in exactly one place, a leg of envoy-go, a leg of envoy-go-race or `elsewhere`, but those
 # `twice` names, which run in a leg of each. The unit step's legs are envoy-go-legs, a matrix job of
 # ci-job-envoy-go.yaml, and the job's other steps run beside them, each kind on a runner of its
@@ -623,7 +625,7 @@ UNIT_ALONE_SCRIPT = "\n".join(
 UNIT_SKIP_TESTS = (WEB_FIXTURE_TESTS + [t for ts in BACKEND_COUNT_TESTS.values() for t in ts]
                    + [t for ts in UNIT_ALONE_TESTS.values() for t in ts])
 # Each leg's packages in one go test through the skip counter, which counts the skips of the
-# table's packages among them (DATABASE_SKIPS_PKGS above says why one go test, and why a leg).
+# table's packages among them (`.github/scripts/ci_job_reads.py#DATABASE_SKIPS_PKGS` says why one go test, and why a leg).
 UNIT_TEST_SCRIPT = legs_script(
     ENVOY, ENVOY_PLAIN_JOB,
     f"{Path(DATABASE_SKIPS_SCRIPT).relative_to(ENVOY).as_posix()} --timeout {UNIT_TEST_TIMEOUT} "
@@ -700,7 +702,7 @@ RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(
 RACE_IMPOSSIBLE_ALONE_SCRIPT = race_impossible_script(RACE_IMPOSSIBLE_ALONE_RUN)
 # The envoy_go filter's gate: what job envoy-go reads. Its steps are in the jobs of the file it
 # calls (ENVOY_GO_FILE): the unit step in the legs of envoy-go-legs, each over the packages
-# .github/go-legs.yaml lists for it, and the job's other steps beside them in envoy-go-alone,
+# `.github/ci-gates/envoy-go.py#LEG_ENTRIES` lists for it, and the job's other steps beside them in envoy-go-alone,
 # envoy-go-race-impossible, envoy-go-skips and envoy-go-natslive. ci-ok reads them through the
 # result of ci.yaml's envoy-go, and no job of the file carries that id, so the gate names ci.yaml
 # as the file that holds it (`workflow=CI`) and each citation names one of those jobs.
@@ -775,7 +777,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     # --count-table, which runs them in one go test -json and counts the skips of the broker's
     # tree, its command and the writer hold's client among them (DATABASE_SKIPS_PKGS less
     # DEFAULT_EXCEPT; hold_envoy_legs holds each of those to a leg here). The Run names every
-    # package the unit legs run (ENVOY_UNIT_PACKAGES, from leg_run_packages): those go-legs.yaml
+    # package the unit legs run (ENVOY_UNIT_PACKAGES, from leg_run_packages): those LEG_ENTRIES
     # lists in them, and each package `go list ./...` prints that no place names, which leg 5, the
     # job `unlisted` names, runs - so a change to only such a package's test files starts this
     # job. Each leg runs the step over its own share, so the legs together compile and run those
@@ -802,7 +804,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     pinned_step(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY, UNIT_TEST_SCRIPT, [
         (ENVOY, [f"./{p}/" for p in ENVOY_UNIT_PACKAGES],
          f"database-skips.sh --count-table's go test -json -timeout {UNIT_TEST_TIMEOUT} over each unit leg's "
-         f"packages of {GO_LEGS}", {}),
+         "packages of envoy-go.py's LEG_ENTRIES", {}),
     ], workflow=ENVOY_GO_FILE),
     # Only what the natslive tag adds, one package at a time: the rig's own matrix, the one
     # test of internal/bus that needs a real server image, the auth service's check that the
@@ -828,7 +830,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
                             f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it and copies it"),
     (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),
     (GO_LEGS_SCRIPT, at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)),
-    (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
+    (GO_LEGS, f"{GO_LEGS_SCRIPT} reads the module's shared policy from it"),
     (".github/scripts/harness-pool.sh",
      f"{at(ENVOY_RACE_IMPOSSIBLE_JOB, RACE_IMPOSSIBLE_STEP, ENVOY_GO_FILE)} starts its go tests through it and waits for them"),
     (".github/scripts/harness_line_times.py",

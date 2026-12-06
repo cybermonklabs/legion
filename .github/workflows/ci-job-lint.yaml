@@ -29,7 +29,7 @@ on:
         required: true
       go_notices:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps, the
+          `.github/workflows/ci.yaml#go_notices`: the two notices steps, the
           release-path check and the boundary step below run when that filter matched.
         type: string
         required: true

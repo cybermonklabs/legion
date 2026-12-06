@@ -544,7 +544,8 @@ def envoy_client_dep(why):
 # claude_envoy_build does, and the build-input-list step
 # (packages/claude-envoy/tests/build-inputs.test.ts, which runs the build's two halves itself).
 # Those two steps are the whole of what the tooling-checks job does in this package, so a file
-# only the claude-envoy job's lint, typecheck or other tests read is in CLAUDE_ENVOY_JOB below,
+# only the claude-envoy job's lint, typecheck or other tests read is in
+# `.github/ci-gates/claude-envoy.py#CLAUDE_ENVOY_JOB`,
 # not here.
 VERIFY_BUILD_STEP = "Build, check and pack the Claude Code plugin as the release does"
 BUILD_INPUTS_STEP = "Check the Claude Code plugin's build input list covers what the build reads"
@@ -1299,7 +1300,7 @@ hold_supervise_table_tests()
 # none of those but the packages whose skips they count and those ENVOY_RACE_AND_PLAIN names; a
 # package added under a tree with no line in the race legs fails the hold, since `unlisted` would
 # run it plain), and the -run lists of
-# the plain step that runs what a race build cannot (RACE_IMPOSSIBLE_SCRIPT below) - and
+# the plain step that runs what a race build cannot (`.github/ci-gates/envoy-go.py#RACE_IMPOSSIBLE_SCRIPT`) - and
 # check-ci-filters.sh fails when ci.yaml's text for any of them differs from the text built here,
 # so a package added to the lane reaches all of them or the check goes red. internal/dispatch/pmdoc
 # is not in the lane: it runs plain only.

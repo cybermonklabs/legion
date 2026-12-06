@@ -15,7 +15,7 @@
 #     other test of agentmodels_omp_test.go, and RULES is keyed on the source file rather than on
 #     the test: with both of that file's tests in this job, no test of that file runs outside this
 #     job, so what the plugin-pack gate declares below is the whole truth about the file.
-#     hold_plugin_pack_tests(), below, is what holds that, rather than a reader noticing: it
+#     `.github/scripts/ci_job_reads.py#hold_plugin_pack_tests` is what holds that, rather than a reader noticing: it
 #     refuses a test of that file this list does not name, and a name this list holds that the
 #     package no longer declares.
 # Their reads - the lockfile, the two plugin packages, what their prepack reads, and skills/ - are

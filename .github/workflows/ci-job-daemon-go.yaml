@@ -26,13 +26,13 @@ name: CI job daemon-go
 # Each step runs in legs, all at the same time: daemon-go-legs runs the plain step, the race-
 # impossible step, the session client's left-setting test, the forced-order tests and Stage 1,
 # and daemon-go-race-legs the race step. Each leg runs its step over the packages
-# .github/go-legs.yaml lists for it, with the step's one text, so every leg of a kind runs in the
-# same mode, and .github/scripts/go_legs.py fails the step when that file does not run each
+# `.github/ci-gates/daemon-go.py#LEG_ENTRIES` lists for it, with the step's one text, so every leg of a kind runs in the
+# same mode, and .github/scripts/go_legs.py fails the step when the placements do not run each
 # package of the module exactly once. The two steps share no package,
 # so nothing orders the legs. ci-ok reads them through the caller's result, which GitHub makes out
 # of every job of this file: a leg that failed or was cancelled fails it, so no job here waits for
 # the legs only to pass their result on.
-# why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
+# why: ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
 # and every leg of a kind all of its kind's:
@@ -91,9 +91,9 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # The plain step's legs, each over its share of .github/go-legs.yaml's daemon-go packages; the
+  # The plain step's legs, each over its share of the daemon-go packages of `.github/ci-gates/daemon-go.py#LEG_ENTRIES`; the
   # last also runs the steps no leg splits.
-  # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
+  # why: ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
   daemon-go-legs:
     name: daemon-go (leg ${{ matrix.leg }})
     runs-on: ubuntu-24.04
@@ -169,7 +169,7 @@ jobs:
         uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -181,7 +181,7 @@ jobs:
       # The tmux runtime's tests drive a real tmux server and skip without one, and the daemon
       # supervises under tmux and refuses to start without it, which is also what the Stage 1
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
-      # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
+      # why: ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
         timeout-minutes: 5
         uses: ./.github/actions/install-tmux
@@ -225,12 +225,12 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
-      # Each leg runs the packages .github/go-legs.yaml lists for its number under daemon-go: every
+      # Each leg runs the packages `.github/ci-gates/daemon-go.py#LEG_ENTRIES` lists for its number under daemon-go: every
       # package of the module but the five the race legs test and internal/textcheck, whose tests
       # are the text-check job's, so each of the five runs once per run of the router, under the
       # detector, and the text checks run once too, in a job with no database. go_legs.py prints
-      # the leg's packages only once `go list ./...` and the file agree, every package in one
-      # place, so a package the file does not name fails every leg rather than run in none, and
+      # the leg's packages only once `go list ./...` and the placements agree, every package in one
+      # place, so a package the placements do not name fails every leg rather than run in none, and
       # `set -o pipefail` is what fails the step then rather than test what xargs got.
       #
       # The -skip is the text-check job's two tests of internal/supervise, the pure table pins
@@ -273,10 +273,10 @@ jobs:
       # `left-setting summary …`, which counts each server's cases and the client's logged
       # statements, without printing every test of every package the plain step runs.
       # The plain step skips the test by name, and
-      # .github/scripts/ci_job_reads.py builds both steps' texts from its SESSION_CLIENT_LEFT_TESTS,
+      # .github/ci-gates/daemon-go.py builds both steps' texts from its SESSION_CLIENT_LEFT_TESTS,
       # so the skip and the run cannot come to name different tests. It runs in leg 2 alone, the
-      # leg .github/go-legs.yaml lists internal/ompsessions in, so its build is the test build that
-      # leg's plain step compiled, and ci_job_reads.py refuses the list when that file moves the
+      # leg `.github/ci-gates/daemon-go.py#LEG_ENTRIES` lists internal/ompsessions in, so its build is the test build that
+      # leg's plain step compiled, and ci_job_reads.py refuses the list when those placements move the
       # package out of leg 2. The 10-minute -timeout is Go's own default written out, so that the
       # job's timeout-minutes counts it.
       - name: Test the session client under left settings
@@ -286,7 +286,7 @@ jobs:
 
       # The shape gate of internal/api again, stamped with HEAD's contract entries in main's merge
       # order (scripts/daemon-contract-order.sh), as every build of main that production runs is
-      # stamped: the plain step of the leg that runs internal/api (go-legs.yaml's leg 3) runs it
+      # stamped: the plain step of the leg that runs internal/api (LEG_ENTRIES' leg 3) runs it
       # unstamped, which numbers the entries by id, so these two steps run in that leg alone. On a
       # pull request the stamp is main's order with the branch's entries after it, the order main
       # takes if the branch merges next; in a merge group it is the order main takes. So the
@@ -322,7 +322,7 @@ jobs:
       # call-graph walk, under `//go:build !race`: it loads the launcher's whole program from source
       # and builds its call graph twice, which without the detector took about a minute at a 2.3 GB
       # peak, and the detector multiplies both. It, the forced-order tests and the Stage 1 proof
-      # run in plain leg 2 alone, internal/store's, whose packages go-legs.yaml sizes to end beside
+      # run in plain leg 2 alone, internal/store's, whose packages LEG_ENTRIES sizes to end beside
       # them.
       - name: Test what the race build cannot run
         if: matrix.leg == 2
@@ -374,13 +374,13 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The race step's legs, each over its share of .github/go-legs.yaml's daemon-go-race packages,
+  # The race step's legs, each over its share of the daemon-go-race packages of `.github/ci-gates/daemon-go.py#LEG_ENTRIES`,
   # beside the plain legs. Three of them run a group of internal/daemon's tests each, from
   # .github/go-legs/packages/daemon/internal/daemon.yaml, which go_legs.py prints as the leg's
   # own -run before the package: that package alone took 616 s on this runner where the four
   # other packages took 290 s together, and its tests wait rather than compute (the step's CPU
   # was 60.4% busy of four cores), so its legs are more test slots and not more cores.
-  # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs
+  # why: ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
   # (internal/classify's), and with what only internal/launcher's tests read: the user-namespace
@@ -452,7 +452,7 @@ jobs:
         uses: ./.github/actions/install-gotestsum
 
       # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -483,7 +483,7 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
-      # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
+      # why: ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
         timeout-minutes: 5
         uses: ./.github/actions/install-tmux
@@ -502,7 +502,7 @@ jobs:
       # service, that nothing here reads. legion-testpg picks the newest major under
       # /usr/lib/postgresql, so its check, which prints the server's version and pgvector's, is
       # the step's verdict that 18 with pgvector is the server the tests run on. It runs in leg 4
-      # alone, the race leg .github/go-legs.yaml gives internal/launcher. It took 15 s in job
+      # alone, the race leg `.github/ci-gates/daemon-go.py#LEG_ENTRIES` gives internal/launcher. It took 15 s in job
       # 141467141200 of run 46299134442, and its 5-minute bound holds the key's fetch, the update
       # and the install.
       - name: Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)

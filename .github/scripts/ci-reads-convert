@@ -982,8 +982,8 @@ def convert_filters(base_rev: str | None, branch_rev: str, report: list, whose: 
             report.append(f"CONFLICT filter {name}: {whose} patterns {' '.join(sorted({lost[f] for f in inside}))} "
                           f"selected {len(inside)} file(s) of its listed tree {' '.join(listed_trees[name])} the "
                           f"computed filter does not ({' '.join(inside[:5])}); which of them it selects is the "
-                          f"listed block's to say, so no read is written for them: change ci_ts_programs.py or "
-                          f"the imports if the job still reads them")
+                          f"listed block's to say, so no read is written for them: change the job's gate under "
+                          f".github/ci-gates or the imports if the job still reads them")
             for file in inside:
                 del lost[file]
         if not lost:

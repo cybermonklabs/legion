@@ -26,7 +26,8 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
     (".github/workflows/worker-image.yaml", "a called workflow rules 28 and 29 read for native waits"),
     (f"{SCRIPTS}/go_legs.py", "ci_job_reads.py imports it, and its import reads .github/go-legs.yaml"),
     (f"{SCRIPTS}/bun_test_record.py", "ci_job_reads.py imports the bun test wrapper's path and its upload action from it"),
-    (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's legs from it"),
+    (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's shared module policy from it, which "
+                             "go_legs.module_entry joins with the legs daemon-go.py's LEG_ENTRIES declares"),
     (f"{SCRIPTS}/ci-filters-generate.sh", "the changes job's wrapper the fixtures link in, which the fail-open and "
                                           "base-tree cases run"),
     (f"{SCRIPTS}/fetch-depth-if-shallow.sh", "the fixtures link it in beside ci-filters-generate.sh, which fetches a "

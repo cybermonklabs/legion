@@ -7,8 +7,9 @@ name: CI job dispatch-two-builds
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# The Go step runs behind an input of its own, which ci.yaml's calling job fills from the
-# `changes` output of the same name (dispatch_two_builds_go), whose filter is that step's reads.
+# The Go step runs behind an input of its own, which ci.yaml's calling job fills from the key of
+# the same name (dispatch_two_builds_go) of the `changes` job's scope and filter_verdicts outputs,
+# whose filter is that step's reads.
 # The step runs only the tests the twobuild tag adds, since envoy-go runs ./cmd/dispatch's
 # untagged ones, and its gate of its own holds envoy-go's filter to what this step reads rather
 # than to what the browser half reads. A step of a called workflow cannot read
@@ -36,7 +37,7 @@ on:
         required: true
       dispatch_two_builds_go:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.outputs.dispatch_two_builds_go`: the Go step below runs when
+          `.github/workflows/ci.yaml#dispatch_two_builds_go`: the Go step below runs when
           that filter matched.
         type: string
         required: true

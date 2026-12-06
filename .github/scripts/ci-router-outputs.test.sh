@@ -2035,8 +2035,8 @@ fi
 # Build the router fixture copy: adds exempt-report, own-report, flag-cancelled,
 # pr-report, references-report, pr-only, no-dispatch, after-no-dispatch to a copy of ci.yaml, the
 # first, second, fourth and fifth with their key lines marked outside ci-ok's accounting, and
-# the outputs own_report and flag_cancelled to the changes job of the copy of ci-job-ci-filters.yaml
-# and to that file's workflow_call outputs, which ci.yaml reads.
+# own-report and flag-cancelled each reading its own key of the changes job's shared scope and
+# filter_verdicts outputs in its `if:`; the copy of ci-job-ci-filters.yaml is unchanged.
 router_fixture_copy() {
   local dir=$1
   mkdir -p "$dir/.github/workflows"

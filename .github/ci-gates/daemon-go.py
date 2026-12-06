@@ -216,13 +216,13 @@ DAEMON_RACE_PACKAGES = ["internal/daemon", "internal/sessionproxy", "internal/la
 DAEMON_RACE_STEP = "Test the concurrent packages under the race detector"
 DAEMON_PLAIN_STEP = "Test the Go daemon"
 
-# daemon-go's tests run in legs. .github/go-legs.yaml lists the packages each leg runs, and each
-# leg's go test step pipes them from .github/scripts/go_legs.py, which first holds the file to
-# `go list ./...`: every package of the module in exactly one leg, or in `elsewhere`, the text
+# daemon-go's tests run in legs. `.github/ci-gates/daemon-go.py#LEG_ENTRIES` lists the packages each
+# leg runs, and each leg's go test step pipes them from .github/scripts/go_legs.py, which first
+# holds the placements to `go list ./...`: every package of the module in exactly one leg, or in `elsewhere`, the text
 # checks. The legs of a kind are one matrix job of ci-job-daemon-go.yaml, daemon-go-legs for the
 # plain step and daemon-go-race-legs for the race step, every leg with that step's one text, so
 # the mode (-race, -skip, -timeout) is the step's and no leg's own. DAEMON_PLAIN_JOB and
-# DAEMON_RACE_JOB name the two kinds' keys in go-legs.yaml; ci-ok reads every leg through
+# DAEMON_RACE_JOB name the two kinds' keys in LEG_ENTRIES; ci-ok reads every leg through
 # ci.yaml's daemon-go.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 DAEMON_PLAIN_JOB = "daemon-go"
@@ -274,8 +274,9 @@ DAEMON_RACE_SCRIPT = legs_script(DAEMON, DAEMON_RACE_JOB,
 # race step runs those packages and the plain step leaves them out, so without this step such a
 # test runs in no step of daemon-go. The first is internal/launcher's call-graph walk, under
 # `//go:build !race`, which loads the launcher's whole program from source and builds its call
-# graph twice. Built from the race step's own package list and the source, as the envoy step above
-# is, so a test added under `//go:build !race` or behind raceEnabled in one of those packages
+# graph twice. Built from the race step's own package list and the source, as the envoy step,
+# `.github/ci-gates/envoy-go.py#RACE_IMPOSSIBLE_SCRIPT`, is, so a test added under
+# `//go:build !race` or behind raceEnabled in one of those packages
 # changes this text and ci-job-daemon-go.yaml stops matching it.
 DAEMON_RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run"
 DAEMON_RACE_IMPOSSIBLE_PACKAGES = race_impossible_tests(DAEMON, daemon_race_packages())
@@ -297,7 +298,7 @@ DAEMON_STAMPED_GATE_SCRIPT = (
 # the plain step over every package of the module but the five concurrent ones and the text
 # checks, and the Stage 1 proof, which builds ./cmd/legion and boots it, in the legs of its job
 # daemon-go-legs, and the race step over those five in the legs of its job daemon-go-race-legs,
-# every leg at the same time (.github/go-legs.yaml lists each leg's packages). ci-ok reads the legs
+# every leg at the same time (`.github/ci-gates/daemon-go.py#LEG_ENTRIES` lists each leg's packages). ci-ok reads the legs
 # through the result of ci.yaml's daemon-go, which calls the file, so one gate holds all of it, and
 # names ci.yaml as the file that holds the job of that id (`workflow=CI`). The filter is
 # daemon_go_tests, the list that already stood for exactly this closure while it was aliased
@@ -337,7 +338,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     # pinned, as the envoy-go unit step's is: its packages come from .github/scripts/go_legs.py
     # through xargs, and it carries a -skip besides, neither of which is a form that check
     # reduces. Each Run names every package the legs of its kind run: the race Run the packages
-    # go-legs.yaml lists in them, and the plain Run those it lists in the plain legs and each
+    # LEG_ENTRIES lists in them, and the plain Run those it lists in the plain legs and each
     # package `go list ./...` prints that no place names, which the last plain leg, the job
     # `unlisted` names, runs (DAEMON_PLAIN_PACKAGES, from leg_run_packages), so a change to only
     # such a package's test files starts this job. Each leg runs the step over its own share, so
@@ -355,13 +356,13 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     # way_back_doc_test.go holds those copies to the guide.
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON, DAEMON_PLAIN_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_PLAIN_PACKAGES],
-         f"go test over each plain leg's packages of {GO_LEGS}, the supervise table's two pure pins and the "
+         "go test over each plain leg's packages of daemon-go.py's LEG_ENTRIES, the supervise table's two pure pins and the "
          f"session client's left-setting test skipped by name",
          {}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON, DAEMON_RACE_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_RACE_LEG_PACKAGES],
-         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack tests skipped by name",
+         "go test -race over each race leg's packages of daemon-go.py's LEG_ENTRIES, the plugin-pack tests skipped by name",
          {"race": True}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_RACE_IMPOSSIBLE_STEP, DAEMON, DAEMON_RACE_IMPOSSIBLE_SCRIPT, [
@@ -369,7 +370,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
         for under in DAEMON_RACE_IMPOSSIBLE_PACKAGES
     ], workflow=DAEMON_FILE),
     # The shape gate's second run, stamped with HEAD's merge order: the step's whole script is
-    # pinned (ci_job_reads.py's DAEMON_STAMPED_GATE_SCRIPT says why). What it compiles is
+    # pinned (daemon-go.py's DAEMON_STAMPED_GATE_SCRIPT says why). What it compiles is
     # internal/api's test build, which plain leg 3's step compiles too; the stamp changes the link
     # alone.
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_STAMPED_GATE_STEP, DAEMON, DAEMON_STAMPED_GATE_SCRIPT, [
@@ -385,7 +386,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     ], workflow=DAEMON_FILE),
 ], reads=reads(
     (GO_LEGS_SCRIPT, at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON_FILE)),
-    (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
+    (GO_LEGS, f"{GO_LEGS_SCRIPT} reads the module's shared policy from it"),
     (f"{GO_LEGS_GROUPS}/**", f"{GO_LEGS_SCRIPT} reads the groups of a split package's tests from "
                              f"{GO_LEGS_GROUPS}/<module>/<package>.yaml, one per leg that runs a share of it "
                              f"({at(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON_FILE)}, internal/daemon)"),

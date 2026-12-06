@@ -21,7 +21,7 @@
  *  of them are in a program, then a line for each tracked file in no program, each tracked file
  *  in two or more programs, each pair of tracked files in one directory whose names differ only
  *  in `.ts`, `.tsx` or `.d.ts`, and each difference between the programs and the `dispatch_ui`
- *  entries of `.github/scripts/ci_ts_programs.py`'s `PROGRAMS`. It exits 1 on any such line. A
+ *  entries of `.github/ci-gates/dispatch-ui.py`'s `PROGRAMS`. It exits 1 on any such line. A
  *  read that comes back empty or refused - a program with no root file, a project file the parse
  *  refuses (a missing one among them), no tracked file, an empty CI table, a git or python3 that
  *  fails - prints UNKNOWN and exits 1 too, since a census over nothing proves nothing. There is

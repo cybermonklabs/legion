@@ -182,11 +182,11 @@ at the end of every attempt (ci-ok-reconcile.sh says what it passes over and why
 only warns). `job.status` is this job's conclusion, and `always()` is what runs the step
 after the verdict, the "Judge every job of this run" step, failed. On a dispatch of any ref but
 exactly refs/heads/main the step is skipped: that run's verdict is not the head's ci-ok, so it
-sets no ci-ok of the head either (the next section says why). On a merge group's first attempt
+sets no ci-ok of the head either ([ci.md](ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own) says why). On a merge group's first attempt
 whose verdict failed it is skipped too: the hold step ends that job, and every ci-ok posted on
 that head is failure already.
 
-## Why a dispatched run off main reports under names of its own
+## How ci-ok.sh judges a request
 On a request (`needs.changes.outputs.requested_jobs`
 set), `.github/scripts/ci-ok.sh` judges in request mode rather than by `ALWAYS_RUN` and
 `SELECTED_BY`: it fails when `refusal` is set or `changes` did not succeed, requires every job in

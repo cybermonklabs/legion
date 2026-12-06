@@ -59,7 +59,7 @@ import-path order, so one long package that came late set the step's time. In me
   group's time.
 
 So each step runs in legs: one job per leg, all at the same time, each over the packages
-`.github/go-legs.yaml` lists for it, longest first. The first split ran the plain step in two legs:
+`.github/ci-gates/daemon-go.py#LEG_ENTRIES` lists for it, longest first. The first split ran the plain step in two legs:
 leg 1 was internal/store, whose 542 s set its time, beside the next three, each on a core of its
 own; leg 2 was the other 87 packages, about 880 s of package time over four cores, and ran alone
 the steps no leg splits: the race-impossible tests, the forced-order tests and Stage 1, 57 s in
@@ -99,17 +99,17 @@ The rules the legs keep:
   name as internal/daemon is in three race legs, one group of its tests in each of several legs
   of one job ([below](#why-internaldaemons-tests-run-in-three-legs)), every test in one group.
   `.github/scripts/go_legs.py`, which each leg's go test step runs for its packages, compares the
-  file with `go list ./...` first and fails the step, naming each, when a package is in two
+  placements with `go list ./...` first and fails the step, naming each, when a package is in two
   places, or when a place names no package. It also takes how many legs the job's matrix runs
-  (`strategy.job-total`) and fails when the file's legs are not exactly those, since a leg the
-  file has and the matrix does not launch runs in no job, and when a leg lists no package, since
-  xargs would then run go test on the module's root. A package the file names in no place runs in
+  (`strategy.job-total`) and fails when the placements' legs are not exactly those, since a leg the
+  placements have and the matrix does not launch runs in no job, and when a leg lists no package, since
+  xargs would then run go test on the module's root. A package the placements name in no place runs in
   the last leg of the job the module's `unlisted` names (daemon-go), and every leg warns, naming
   it: daemon-go runs in the merge queue and not on a pull request without its label, so a pull
   request that added a package and no line would otherwise pass its own run and fail every leg of
   the group, and the queue would rebuild every group behind it. An entry without `unlisted`, or
   one naming no job whose last leg runs whole packages, fails every leg. The gate's Run for the
-  plain legs names the module's packages as `go list ./...` prints them, not as the file lists them
+  plain legs names the module's packages as `go list ./...` prints them, not as the placements list them
   (`.github/scripts/ci_job_reads.py#leg_run_packages`), so a change to only an unlisted package's
   test files starts daemon-go too.
   `.github/scripts/go-legs.test.sh`, in the test job, holds those readings, and one case adds a
@@ -159,7 +159,7 @@ this job's Postgres service, its images and its command, and the merge group's p
   crash safety off (`fsync`, `full_page_writes` and `synchronous_commit`; job 139190707452) took
   **458.7 s**, and iowait fell from 6.5% to 0.5%. That is #5515's change, which every Postgres
   service now starts with on its `command:` line (.github/scripts/postgres-service-settings.sh),
-  and the 537 s this package takes in go-legs.yaml is a median with it.
+  and the 537 s this package takes in `.github/ci-gates/daemon-go.py#LEG_ENTRIES` is a median with it.
 - **The rest is test slots.** The tests' own times sum to 2,189 s over a 612 s package, a mean
   3.58 of the four slots `TestMain`'s `-parallel 4` gives, and the 65 tests that run alone sum
   69 s. More slots on the one runner did not help: at `-parallel 8` the package took 628.3 s
@@ -270,7 +270,7 @@ to bun.lock ran 1,083 s (median) of Go tests that could not see it. Fail-open wi
 and test, for the reason ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
 
 It runs in legs of .github/workflows/ci-job-daemon-go.yaml, all at the same time: the race
-step's legs and the plain step's, each over the packages .github/go-legs.yaml lists for it
+step's legs and the plain step's, each over the packages `.github/ci-gates/daemon-go.py#LEG_ENTRIES` lists for it
 (ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs). ci-ok reads every leg through ci.yaml's
-daemon-go ([below](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
+daemon-go ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
 

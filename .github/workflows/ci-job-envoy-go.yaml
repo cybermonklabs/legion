@@ -45,7 +45,7 @@ env:
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
-  # The unit step's legs, each over its share of .github/go-legs.yaml's envoy-go packages.
+  # The unit step's legs, each over its share of the envoy-go packages of `.github/ci-gates/envoy-go.py#LEG_ENTRIES`.
   # why: ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-legs:
     name: envoy-go (leg ${{ matrix.leg }})
@@ -159,7 +159,7 @@ jobs:
       # time, so one that starts late ends up to 20 minutes after its own start: the step's own
       # limit of 30 leaves a package that starts within the first 10 minutes its whole -timeout,
       # and so its dump, and no leg's packages sum to 40 minutes of package time
-      # (.github/go-legs.yaml's times), so each starts before then.
+      # (the times in `.github/ci-gates/envoy-go.py#LEG_ENTRIES`), so each starts before then.
       - name: Unit test envoy Go package
         timeout-minutes: 30
         run: |
@@ -611,9 +611,9 @@ jobs:
         working-directory: packages/envoy
       # The route adopter's rows run under git and under jj, and those that need jj fail rather
       # than skip on GitHub Actions without it, so jj is installed first. -v names each row in the
-      # log, which a leg's go test -json report does not; .github/go-legs.yaml puts the package
-      # `elsewhere`, with this job, so no leg runs it and this is its one run (ADOPTER_PACKAGES in
-      # .github/scripts/ci_job_reads.py). The package took 4.5 s in job 139022226359; the -timeout
+      # log, which a leg's go test -json report does not; `.github/ci-gates/envoy-go.py#LEG_ENTRIES` puts the package
+      # `elsewhere`, with this job, so no leg runs it and this is its one run
+      # (`.github/ci-gates/envoy-go.py#ADOPTER_PACKAGES`). The package took 4.5 s in job 139022226359; the -timeout
       # fires before the step's limit.
       - uses: ./.github/actions/install-jj
       - name: Test the route adopter under git and jj

@@ -38,7 +38,8 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs and the jobs e
                                          "imports it, so the isolated computed-header fixtures copy it"),
     (f"{SCRIPTS}/go_legs.py", "ci_job_reads.py imports it, and its import reads .github/go-legs.yaml"),
     (f"{SCRIPTS}/bun_test_record.py", "ci_job_reads.py imports the bun test wrapper's path and its upload action from it"),
-    (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's legs from it"),
+    (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's shared module policy from it, which "
+                             "go_legs.module_entry joins with the legs daemon-go.py's LEG_ENTRIES declares"),
     (f"{SCRIPTS}/ci_workflow_rules.py", "the rules check-ci-filters.sh imports"),
     (f"{SCRIPTS}/ci_report_rule.py", "the report rule check-ci-filters.sh imports"),
     (f"{SCRIPTS}/workflow_paths.py", "the path model the engine imports"),

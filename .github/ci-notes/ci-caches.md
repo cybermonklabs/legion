@@ -179,7 +179,7 @@ entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of
 What daemon-go builds is the test binary of every package, and the race build of the five packages
 daemon-go runs under the detector, whose objects are cache entries of their own. Those five are the
 list .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES holds, which check-ci-filters.sh holds
-daemon-go's race legs (.github/go-legs.yaml) to, so a package that joins or leaves the detector
+daemon-go's race legs (`.github/ci-gates/daemon-go.py#LEG_ENTRIES`) to, so a package that joins or leaves the detector
 there is the side the fill's command follows. The test binaries are compiled and never run (`go test
 -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj, Oh My Pi, uv,
 container images and a Postgres service, and the build cache this entry holds is what a compile

@@ -37,7 +37,7 @@ jobs:
   # same in every leg, with a warning (.github/ci-notes/ci-job-daemon-go.md says which is which).
   # ci-ok reads the legs through ci.yaml's envoy-go-race-docs, which calls this file. Each leg
   # carries the memory sampler and the cleanup detector, as the one job did.
-  # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
+  # why: ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
   envoy-go-race-docs-legs:
     name: envoy-go-race-docs (leg ${{ matrix.leg }})
     runs-on: ubuntu-24.04-arm
@@ -88,8 +88,8 @@ jobs:
           cache: false
       # go-envoy-race, restored only, as envoy-go-race restores it: it holds this job's race test
       # binary's objects and its modules, where go-envoy held the modules alone.
-      # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci-caches.md#the-envoy-race-lanes-family
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -132,7 +132,7 @@ jobs:
       # "Test what the race build cannot run at all or at full size", and the xid window rows in
       # envoy-go-alone's step "Test the xid window rows, the API's issue-list bound and the auth
       # service's storm, alone".
-      # Each leg runs the group of this package's tests .github/go-legs.yaml gives its number,
+      # Each leg runs the group of this package's tests `.github/ci-gates/envoy-go-race-docs.py#LEG_ENTRIES` gives its number,
       # piped from .github/scripts/go_legs.py into the go command as `-run=^(Name|...)$` before
       # the package: the names are anchored, so a test whose name begins with another's runs in
       # one leg only, and each test's subtests run with it. go_legs.py lists the package's tests

@@ -1,12 +1,13 @@
 # Fixtures for `.github/scripts/ci-scope.sh` and `.github/scripts/ci_router_outputs.py`
 
-Captured from `cybermonklabs/legion` on 2026-12-04 (the pull requests of a commit and
-`pull-fork-2653.json` on 2026-12-05) using read-only `gh api` GETs. Each JSON capture
+The pull-request captures are from `cybermonklabs/legion` on 2026-12-04 (the pull requests of a
+commit and `pull-fork-2653.json` on 2026-12-05), using read-only `gh api` GETs. Each such capture
 keeps only the fields the selector reads (`number`, `state`, `head.ref`, `head.sha`,
 `head.repo.full_name`, `base.ref`) through `--jq`, so no pull request body or comment lands in the
 repository. After a capture, `node_modules/.bin/biome format --write` formats each JSON file, as the
 lint job's whole-tree Biome check requires; the selector parses each answer with `jq`, so the layout
 changes nothing it decides.
+`probe-fromjson-jobs.json` is a capture of another kind, which "The fromJSON probe's jobs" describes.
 
 ## Live captures
 
@@ -185,11 +186,12 @@ shape the stand-in prints `pulls-page-two.json` and the other lists in.
 
 `fixture-jobs.yaml` is written by hand, not captured: jobs that `ci-scope.test.sh` and rule 29's
 cases in `check-ci-filters.test.sh` insert into a copy of `ci.yaml` before its `ci-ok` job, with
-`exempt-report`'s key line marked `# ci-ok: outside its accounting` and an output `exempt_report`
-added to the `changes` job of the copy of `ci-job-ci-filters.yaml` beside it, the file its
-`changes` job calls,
-in the flag shape (`${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}`)
-and handed on as that file's `workflow_call` output of the same name.
+`exempt-report`'s key line marked `# ci-ok: outside its accounting` and its own `if:` holding its
+caller-local formula
+(`fromJSON(needs.changes.outputs.scope || '{}').exempt_report && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').exempt_report`),
+which reads the `exempt_report` key of the `changes` job's shared `scope` and `filter_verdicts`
+outputs. Both harnesses copy `ci-job-ci-filters.yaml`, the file that `changes` job calls, unchanged,
+so its outputs are the shared ones `ci.yaml` reads.
 `ci-ok.test.sh` reads `exempt-report`'s `needs:` from it. `ci-router-outputs.test.sh` reads none of
 it: it builds its own fixture copy (`router_fixture_copy`), whose jobs of the same names hold other
 conditions (its `exempt-report` starts by the dispatch term with its own id, and its `pr-report` and
@@ -197,9 +199,9 @@ conditions (its `exempt-report` starts by the dispatch term with its own id, and
 one rule of which jobs a request may name, read off each job's own `if:` and `needs:`:
 
 - `exempt-report`: a job its key line marks outside ci-ok's accounting, which needs
-  `dispatch-browser`, a job a request may name, and starts on an output of its own with the
-  dispatch term. A request of it is accepted and
-  starts it and `dispatch-browser`; a request of any other job leaves its output off.
+  `dispatch-browser`, a job a request may name, and starts on its own key of the `scope` and
+  `filter_verdicts` outputs with the dispatch term. A request of it is accepted and
+  starts it and `dispatch-browser`; a request of any other job leaves its `scope` key off.
 - `pr-report`: needs `dispatch-browser-pr`, whose `if:` admits no `workflow_dispatch`, so a request
   of it is refused with `dispatch-browser-pr`'s reason.
 - `pr-only`: its `if:` admits `pull_request` alone, by a `github.event_name == 'pull_request'`
@@ -242,3 +244,21 @@ the selector to passing a branch name such as `fix+docs` whole.
 `ci_router_outputs.py` sets these from its `--pulls`, `--pull`, `--pulls-fail`, `--pull-fail` and
 `--gh-log` flags, and passes a `CI_SCOPE_GH_*` variable of its own environment on, the commit's and
 the open list's among them.
+
+## The fromJSON probe's jobs
+
+`probe-fromjson-jobs.json` is not a pull-request capture. Its own fields record its source: the jobs
+of seven workflow runs (`runs[].run_id`, `runs[].run_url`) of the probe commit
+`ba5c4918543b8518f18bdb18f216f37d0d166902` on the branch `probe/infra-8066-fromjson`, pushed at
+2026-12-06T11:37:25Z (`probe_commit`, `branch`, `pushed_at`). Its `capture_command` field records
+the read of each run:
+
+```bash
+gh api --paginate repos/cybermonklabs/legion/actions/runs/<id>/jobs?per_page=100
+```
+
+Each job keeps its `name`, `status`, `conclusion`, `started_at` and `completed_at`, and each of its
+steps its `name` and `conclusion`. `ci-router-outputs.test.sh` reads the file (`json_probe`, through
+`probe_selected`) for the expected outcome of its JSON job-condition rows: a probe job whose every
+conclusion is `success` reads as started, and one whose every conclusion is `skipped` as not
+started.

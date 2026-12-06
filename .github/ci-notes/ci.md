@@ -755,7 +755,7 @@ Resolve every `LEFT` item, not only conflict markers:
   Keep release-admission comments.
   Order native caller, `needs` and dispatch-input entries by bytewise job or key order, with blank lines between entries.
 - Native waits: put each original producer entry in the owner's `WAIT_IN_PLACE_PRODUCERS` wait step or owned called-workflow step.
-  Remove its obsolete file entry only when `ci-job-graph.jq#wait_producers`, given `{workflow, documents}`, derives the same producers.
+  Remove its obsolete file entry only when `.github/scripts/ci-job-graph.jq#wait_producers`, given `{workflow, documents}`, derives the same producers.
   An unmatched entry stays visible and exits 1.
   Do not add another producer reader or a producer-file override.
 - Historical tables: preserve each `TAG_RUNS` entry and its comment in the owning gate.
@@ -768,14 +768,14 @@ The following metadata families are report-only cases, not automatic carries:
   Resolve a new owner's mapping explicitly.
   Preserve optional empty collections and shared algorithms.
 - Release membership and flags: put admission and order on the original `ci.yaml` job keys.
-  Put both writer and reader flags in `dispatch-two-builds.py`'s `RELEASE_COMPARISON_FLAGS`.
+  Put both writer and reader flags in `.github/ci-gates/dispatch-two-builds.py#RELEASE_COMPARISON_FLAGS`.
   Preserve membership and diagnostic order.
-- References binding: put each original binding in `dispatch-references.py`'s `REFERENCES_LANES`.
+- References binding: put each original binding in `.github/ci-gates/dispatch-references.py#REFERENCES_LANES`.
   Preserve the lane, script, filters and refusal cases.
 - Bun cache request: put each proof job's `CI_SETUP_BUN_NO_CACHE=true` request in that job's own `env`.
   Preserve the action's non-main policy and both old/new `./base` controls.
 - CPU reports: put each original binding, role and order fact in `CPU_REPORT` in its existing owner.
-  The existing owners are `envoy-go.py`, `envoy-go-checks.py`, `envoy-go-race.py` and `test.py`.
+  The existing owners are `.github/ci-gates/envoy-go.py#CPU_REPORT`, `.github/ci-gates/envoy-go-checks.py#CPU_REPORT`, `.github/ci-gates/envoy-go-race.py#CPU_REPORT` and `.github/ci-gates/test.py#CPU_REPORT`.
   Resolve a new owner explicitly.
   Preserve report order and associations.
 
@@ -1169,7 +1169,7 @@ Two workflows make it:
     following does the same work with no second run of the suites at all.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
-    of every held-back output (`github.event_name != 'pull_request' || …`) is true, so each takes its
+    of every held-back caller's selection (`github.event_name != 'pull_request' || …`) is true, so each takes its
     paths filter's verdict, as on a merge group. ci-router-outputs.test.sh holds a review run's
     outputs equal to a merge group's for the same paths verdicts. This file's own ci-ok judges
     that run as `approval / ci-ok`, a name no ruleset reads.
@@ -1592,7 +1592,8 @@ minutes where the four without it took 7.3-14.9, set by daemon-go-race's first l
 took 19.5-21.5 minutes, its one step ending with cmd/listener under the detector.
 
 So each step runs in legs, one job per leg, all at the same time, each over the packages
-`.github/go-legs.yaml` lists for it under packages/envoy, longest first, by area, so that a change
+`.github/ci-gates/envoy-go.py#LEG_ENTRIES` or `.github/ci-gates/envoy-go-race.py#LEG_ENTRIES`
+lists for it under packages/envoy, longest first, by area, so that a change
 to one area's code can run that area's legs:
 
 - envoy-go's unit step, through `packages/envoy/scripts/database-skips.sh --count-table`, in five
@@ -1640,7 +1641,7 @@ texts and the legs' `-skip` are both built from:
   does, and each line's `-run` is derived from the race lane's packages and their files'
   `//go:build !race` and `raceEnabled`, as that step's are.
 
-It pulls no test image ([below](ci-job-envoy-go.md#why-envoy-go-alone-pulls-no-test-image)).
+It pulls no test image ([ci-job-envoy-go.md](ci-job-envoy-go.md#why-envoy-go-alone-pulls-no-test-image)).
 
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
@@ -1761,7 +1762,7 @@ workspace. Two jobs call that file
 envoy-infra-go runs the natslive files against real
 nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image, pulled first
 for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
-percentile as the one job it was), held back behind its `envoy_infra_go` output
+percentile as the one job it was), held back behind its caller's `envoy_infra_go` selection
 (.github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request). That step runs only
 the tests the tag adds, one call per package: envoy-infra-build's "Unit test envoy-infra" step
 runs every untagged test of core, seed and gcp, so each call takes its -run from

@@ -38,7 +38,7 @@ def run_jq(args: list, document) -> object:
 
 def classes(workflow, script: Path = SCRIPT) -> dict:
     """{selected_by, pull_request_only, always_run, unclassified, exempt, release_comparison} of
-    the workflow file, as ci-ok-classes.sh (`script`, beside the program it runs) prints them."""
+    the workflow file, as `script` (ci-ok-classes.sh, beside the program it runs) prints them."""
     try:
         done = subprocess.run([str(script), str(workflow)], capture_output=True, text=True, check=False)
     except OSError as error:

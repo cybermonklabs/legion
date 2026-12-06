@@ -39,9 +39,10 @@
 # workflow but ci.yaml may run on a merge group, the job TAG_RUNS pairs with a tag step that
 # passes -run must have a filter covering every file the tag step reads, every dorny/paths-filter
 # step of every workflow must hand the action exactly the generated file, after the step that
-# writes it, every output of the changes job must name that step and a filter the gates declare,
-# and open with its own flag (but for the list of matched filters, tool_fallback, filter_verdicts
-# and the scope step's two request outputs, each held to its one value), a step reading its filter
+# writes it, the changes job must hand on no per-job output and hold each shared output (scope,
+# schedule, the list of matched filters, filter_verdicts, ref_is_main and the scope step's two
+# request outputs) to its one value, each caller's selection must pair its own guarded scope flag
+# with the same key of filter_verdicts, a step reading its filter
 # out of that list must read it in its one shape and is the gate on that filter, a hand-written read that
 # matches no file is refused, every spec file the `references)` arm of
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
@@ -241,9 +242,10 @@ ask() {
 # those two lists to each other; no job here runs Bun, so that manifest is nothing the app gate
 # reads. The changes job calls ci-job-ci-filters.yaml beside ci.yaml as `job: changes`, as ci.yaml's
 # does: that file's changes job holds the steps, the scope step among them, and the file hands on
-# each of that job's outputs as a workflow_call output of the same name (router_outputs). Every
-# output but ref_is_main and the scope step's two request outputs opens with its own flag, as
-# ci.yaml's do and rule 19 requires. Its jobs have no native wait steps. Echoes the fixture root.
+# each of that job's outputs as a workflow_call output of the same name (router_outputs). Those
+# outputs are the shared scope and filter_verdicts aggregates, ref_is_main and the scope step's two
+# request outputs, and each job's `if:` reads its own key of scope and filter_verdicts, as ci.yaml's
+# callers do and rule 19 requires. Its jobs have no native wait steps. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -7957,9 +7959,9 @@ run_generate "$root"
 check "the filter keeps the line off the unread package's test" "$(contains "$(filter_of app)" '^!mod/lib/sub/\*\*/\*_test.go$')"
 
 # Rules 19 and 21: the changes job's one dorny/paths-filter step hands the action the file the
-# step before it computes, so every output of the job names that step and a computed filter, and
-# no paths-filter step of any workflow holds filters of its own; every filter-backed output opens
-# with its own flag, and the outputs that are no flag each have one value.
+# step before it computes, so the job's filter_verdicts output names that step, and no
+# paths-filter step of any workflow holds filters of its own; the job hands on no per-job output,
+# and each shared output has one value.
 
 echo "case: rule 19 refuses restored per-job exports"
 root=$(fixture output-per-job)
@@ -8741,8 +8743,8 @@ check "passes" "$(is "$status" 0)"
 check "  and refuses nothing" "$(is "$out" "")"
 
 # The fixture copy ci-scope.test.sh builds (testdata/ci-scope/fixture-jobs.yaml, exempt-report's key
-# line marked outside ci-ok's accounting and its output in the flag shape; ci-router-outputs.test.sh
-# builds its own), and
+# line marked outside ci-ok's accounting and its `if:` reading its own key of scope and
+# filter_verdicts; ci-router-outputs.test.sh builds its own), and
 # references-report, the condition dispatch://INFRA-7837 agreed for its report on
 # dispatch-references: !cancelled() beside a skip guard on its caller, a job the list does not reach.
 references_report=$(job_block references-report "[changes, dispatch-references]" \

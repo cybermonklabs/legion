@@ -66,7 +66,7 @@ readers' key and the commit; refill-superseded deletes the entry it replaced. It
 ubuntu-24.04 alone, envoy-smoke's runner. Its key holds no module-file hash, as go-envoy-test's
 holds none: the fill runs on every push, and Go's build cache is content-addressed. The scratch
 fill built the two test binaries with `go test -c`, which leaves out the compile of each test main
-([the section below](ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary)): the one stale package of each test on that entry was its test main
+([ci-caches.md](ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary)): the one stale package of each test on that entry was its test main
 (`internal/smoke.test` and `host.test`, `build ID mismatch`, read again with `go list -f
 '{{.StaleReason}}'` on a cache built the same way), and the fill's `-run '^$'` start compiles it
 too. The plugin's one stale package is the command itself, which no build installs. The entry holds no test result for a job to report as cached:

@@ -12,7 +12,7 @@ name: CI job dispatch-ui
 # asset checks and the clone gate; dispatch-ui-harness runs the contracts build, the dashboard's
 # typecheck, the census of the two packages' programs and the dashboard's e2e/__tests__ lane. The
 # caller's result is the result of both.
-# why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
+# why: ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of

@@ -9,13 +9,13 @@ name: CI job envoy-go-race
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
 # The race step runs in legs, all at the same time: envoy-go-race-legs runs it once per leg, each
-# over the packages .github/go-legs.yaml lists for that leg under envoy-go-race, with the step's one
-# text, and .github/scripts/go_legs.py fails the step when that file does not run each package of
+# over the packages `.github/ci-gates/envoy-go-race.py#LEG_ENTRIES` lists for that leg under envoy-go-race, with the step's one
+# text, and .github/scripts/go_legs.py fails the step when the placements do not run each package of
 # the module exactly once. The last leg also runs the forced-order steps, which run no leg's
 # packages. ci-ok reads the legs through the caller's result, which GitHub makes out of every job
 # of this file: a leg that failed or was cancelled fails it, so no job here waits for the legs
 # only to pass their result on.
-# why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
+# why: ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -41,8 +41,8 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # The race step's legs, each over its share of .github/go-legs.yaml's envoy-go-race packages.
-  # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
+  # The race step's legs, each over its share of the envoy-go-race packages of `.github/ci-gates/envoy-go-race.py#LEG_ENTRIES`.
+  # why: ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-race-legs:
     name: envoy-go-race (leg ${{ matrix.leg }})
     runs-on: ubuntu-24.04-arm
@@ -104,8 +104,8 @@ jobs:
         uses: ./.github/actions/install-gotestsum
       # go-envoy-race, restored only: the race objects of this lane's packages and the modules
       # they need, which ci-caches.yaml's envoy-race job builds on every push to main.
-      # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci-caches.md#the-envoy-race-lanes-family
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -134,9 +134,9 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      # Each leg runs the packages .github/go-legs.yaml lists for its number under envoy-go-race,
+      # Each leg runs the packages `.github/ci-gates/envoy-go-race.py#LEG_ENTRIES` lists for its number under envoy-go-race,
       # the packages of ENVOY_RACE_LANE's envoy-go-race (.github/scripts/ci_job_reads.py, which
-      # holds the two to one set). go_legs.py prints them only once `go list ./...` and the file
+      # holds the two to one set). go_legs.py prints them only once `go list ./...` and the placements
       # agree, every package in one place, and `set -o pipefail` fails the step when it refuses.
       # Legs 1 and 2 each run a group of cmd/listener's tests, and legs 5 and 6 a group of the
       # Dispatch store's: go_legs.py prints that group's anchored -run and the package, after it has

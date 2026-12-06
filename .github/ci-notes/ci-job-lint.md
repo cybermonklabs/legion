@@ -340,7 +340,7 @@ run builds golangci-lint once.
 Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the job to claim each go
 command a step starts. The version read, the install and the run are outside the simple form, so
 `.github/ci-gates/lint.go_notices.py#GATE` pins the step whole, to
-`.github/scripts/ci_job_reads.py#BOUNDARY_SCRIPT`, with one Run that stands for what golangci-lint
+`.github/ci-gates/lint.go_notices.py#BOUNDARY_SCRIPT`, with one Run that stands for what golangci-lint
 loads: a build (mode `build`) of those two patterns in packages/envoy, which loads their packages
 without their tests and runs nothing, as golangci-lint loads them with `run.tests` false. The gate
 reads the configuration and the pin file too, so a change to either selects the step. The cost of

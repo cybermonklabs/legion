@@ -1,5 +1,5 @@
 # The step of the tool-fallback-arm job the reads below cite, beside the fault step that job
-# shares with the one above: the reading of the Bun this runner holds, which the rig makes
+# shares with the tool-fallback job (`.github/ci-gates/tool-fallback.py#GATE`): the reading of the Bun this runner holds, which the rig makes
 # against the bun-linux-aarch64 row.
 TOOL_ARM_READ_STEP = "Read the Bun the release asset served"
 TOOL_ARM_WATCH_STEP = "Start the machine watch over both halves"

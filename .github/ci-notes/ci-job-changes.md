@@ -68,7 +68,7 @@ Keeping the grant on the caller also leaves the other caller, `ci-filters`, with
 Each output of the called `changes` job has an output of the same name under `on.workflow_call.outputs`, whose value is exactly `${{ jobs.changes.outputs.<name> }}`.
 `ci.yaml` still reads them as `needs.changes.outputs.<name>`.
 
-To add a job's selection rule, put its guarded scope/filter expression in that job's caller `if:` in `.github/workflows/ci.yaml`.
+To add a job's selection rule, put its guarded scope/filter expression in the `if:` of that job's caller in `.github/workflows/ci.yaml`.
 Add no per-job output to either output mapping in `.github/workflows/ci-job-ci-filters.yaml`.
 
 `.github/scripts/workflow_paths.py#router` follows the `changes` caller's local `uses:` and returns the host path, its `changes` job and those outputs.

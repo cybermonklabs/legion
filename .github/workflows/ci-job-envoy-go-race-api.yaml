@@ -36,7 +36,7 @@ jobs:
   # in two groups fails every leg; a test in none runs in the group go_legs.py places it in, the
   # same in every leg, with a warning (.github/ci-notes/ci-job-daemon-go.md says which is which).
   # ci-ok reads the legs through ci.yaml's envoy-go-race-api, which calls this file.
-  # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
+  # why: ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api-legs:
     name: envoy-go-race-api (leg ${{ matrix.leg }})
     runs-on: ubuntu-24.04-arm
@@ -88,8 +88,8 @@ jobs:
           token: ''
           cache: false
       # go-envoy-race, restored only, as envoy-go-race restores it.
-      # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci-caches.md#the-envoy-race-lanes-family
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -125,7 +125,7 @@ jobs:
       # run sets, and a subprocess helper), prints database_skips=UNKNOWN and runs nothing when either
       # database variable above is unset, and on a failed run prints the failed tests' output, a
       # timed-out binary's goroutine dump among it.
-      # Each leg runs the group of this package's tests .github/go-legs.yaml gives its number,
+      # Each leg runs the group of this package's tests `.github/ci-gates/envoy-go-race-api.py#LEG_ENTRIES` gives its number,
       # piped from .github/scripts/go_legs.py into the counter's go test as `-run=^(Name|...)$`
       # before the package: the names are anchored, so a test whose name begins with another's
       # runs in one leg only, and each test's subtests run with it. go_legs.py lists the
