@@ -126,7 +126,8 @@ jobs:
       # the repository that registers a cleanup. The detector is the runtime's own bookkeeping and
       # runs beside the race detector in this one run, so no job runs the package again plain for
       # the detector alone. What this run cannot judge, or judges only at a smaller size, envoy-go
-      # runs plain, under the cleanup detector as well: the room-memory bounds and the two
+      # runs plain, under the cleanup detector as well: the room-memory bounds, the upload past the
+      # decode cap, the settlement that stamps more blocks than ygo's default queue, and the two
       # render-reuse storms, which run in both at two sizes, in envoy-go-race-impossible's step
       # "Test what the race build cannot run at all or at full size", and the xid window rows in
       # envoy-go-alone's step "Test the xid window rows, the API's issue-list bound and the auth

@@ -880,7 +880,7 @@ the missing file's notice, the missing-file text for a section still off when a 
 the other on, the lost-`DISPATCH_URL` notice for Dispatch when `DISPATCH_TOKEN_FILE` is set and no
 server is named (below), or a section's own error (`Dispatch is off: <error>`,
 `Envoy is off: <error>`), then what a checkout's files hold that the session does not read (its
-`envoy` section, its `askgate` section as `askgate in <checkout file> is not read; set it in
+`envoy` section, its `askgate` or `askNudge` section as `<section> in <checkout file> is not read; set it in
 <session file>`, the file's own error while `DISPATCH_URL` replaces it, or its
 `.opencode/envoy.json`), then, for a session that opens a NATS connection (`nats` not `false`),
 that an Envoy that is on takes no inbound messages: `Envoy's inbound messages are off:
@@ -892,6 +892,19 @@ its own, so a section that does not parse never fails the Dispatch or Envoy read
 section or `enabled: true` leaves it on. A section that does not parse, or a file that cannot be
 read or is not JSON, leaves it on with an `error` naming the file and `askgate.enabled` and ending
 `AskGate stays on`. A checkout's `.envoy/envoy.json` cannot set it.
+`askNudgeSetting(file)` reads the session file's top-level `askNudge` section independently, with the same validation rules.
+`{"askNudge":{"enabled":false}}` turns pi-envoy's run-end self-check off.
+A missing file or section leaves it on.
+An invalid setting leaves the file switch on, with an `error` naming the file and `askNudge.enabled`.
+Both session switches return `SessionSwitchSetting` and use one parser.
+It does not change Dispatch, Envoy or AskGate settings.
+The caller supplies only the session's file, never a checkout's `.envoy/envoy.json`.
+`readEnvoyConfig` records a checkout's `askNudge` section in `checkout.askNudgeError`, not in `warnings`.
+`sessionSettings` includes it only in the startup notice, so Dispatch CLI calls print no notice for this section.
+pi-envoy also disables this check when `ENVOY_ASK_NUDGE=off`, regardless of the file setting.
+The plugin adds the effective state to each invalid-setting warning at startup.
+It says the check stays on only when neither form disables it.
+Otherwise, it says which form turns the check off.
 `sessionDispatchSettings(file, env, { cwd })` reads
 Dispatch alone, now: `{ dispatch, warnings, missing }`, Dispatch's resolution beside the files the
 read found and did not read and the missing-file record, for a command, which says the `warnings`
@@ -1336,6 +1349,7 @@ next one:
 | a token | answers every caller, and both schedules start over |
 | a pod session not registered yet | trades again 2 s later, doubling to 30 s, so the trade after a registration lands is at most 30 s away; that trade has its own 30 s |
 | no answer within 30 s, no connection, a 5xx, a 408 or a 429, a DPoP refusal, a 4xx naming no OAuth error, an answer that is not the grant's, an identity source that could not be read | trades again 15 s later, doubling to 5 minutes, the Go client's schedule |
+| a 503 with `Retry-After`, as the broker answers while it cannot read the key set of the identity's issuer | trades again after the larger of the row above's step and that wait, a wait above 60 s read as 60 s; no trade of the client, a `proxyPlaceholder` among them, goes sooner, and a live token in hand still answers every caller |
 | a refusal no trade cures | ends; a call before the next slot is told the same refusal with no trade |
 
 The loop logs through `console.warn`, as the Go client does: a pod session not registered yet
@@ -1983,8 +1997,9 @@ a signal ended, and 2 when it refuses its own arguments or cannot start.
 
 A CI job records its result of a check of the spec files with `dispatch result --project`, the
 one call that is no session's, run under `agent-secrets result-grant`, which gives it the airlock's
-placeholder of its run and no Dispatch credential; a session reads those results with `dispatch
-results --project`: [`docs/ci-results.md`](docs/ci-results.md) says how each works.
+placeholder of its run and no Dispatch credential; a session reads those results, and the results
+Dispatch's own read of a CI-results run writes, with `dispatch results --project`:
+[`docs/ci-results.md`](docs/ci-results.md) says how each works.
 
 `dispatch-session-state.ts` keeps one directory per session under `DISPATCH_STATE_DIR` (default
 `<XDG_STATE_HOME or ~/.local/state>/dispatch/sessions/<id>`): `state.json` carries what a
