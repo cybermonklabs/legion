@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The sign_off description and Legion skills keep a task in its current phase for a merge
+    of the base or parent evidence that needs the base tip. A queued pull request whose head
+    changed only by a base merge needs no new review round. The merger records its own
+    merge-head evidence, rerunning affected checks and carrying only unaffected passes.
+time: 2026-12-06T20:04:48Z
+custom:
+    Issue: base-merge-keeps-phase

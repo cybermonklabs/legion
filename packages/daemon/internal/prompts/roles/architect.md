@@ -202,9 +202,10 @@ has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the d
 `compare/<merge commit>...<head>`, says the rest.
 Then accept with `sign_off`, which moves the task to its next step, or, where your acceptance is
 its last step, starts the merger and the retro together, or send it back with
-`request_backward_move` (`issue`, `to` the phase of an earlier step of the task, and `reason`), a
-parent whose pass names an older base commit, or none, to `testing` (`implementing` where no tester
-step comes before acceptance); a parent's code fix goes to a child.
+`request_backward_move` (`issue`, `to` the phase of an earlier step of the task, and `reason`).
+A parent whose pass names an older base commit, or none, stays in `accepting` while its checks run on
+the head merged with the base tip, as the acceptance part of this prompt says.
+A parent's code fix goes to a child.
 A news task can name this child while you hold it in `accepting`: its news starts
 `The approved design of <tree> changed for <issue>, which you hold in accepting:` and names what
 changed in the root's approved design. Read each named section and check at the new version.

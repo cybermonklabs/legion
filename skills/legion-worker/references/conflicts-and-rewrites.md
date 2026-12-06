@@ -5,7 +5,9 @@ Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-f
 ## Reintegrating the base
 
 The implementer merges the base into the issue branch only when GitHub reports it `CONFLICTING`, the daemon's merge-forward message asks it (*The daemon's ask*, below), its own architect asks because of a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
-Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base"), so the implementer merges then only when the daemon's merge-forward message or the merger asks it.
+Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base").
+The implementer merges then only when the daemon's merge-forward message or the merger asks it, or its architect asks it in `accepting` or `reviewing`.
+The architect's ask is for a retarget, a head GitHub reports behind or conflicting, or a need only the base meets, such as a parent's check.
 Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
@@ -18,7 +20,10 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
 3. Push the merge as any code push and build the branch: a clean merge can change a function's signature under the branch's own callers.
    Run again each check the merge can reach (*Reading a merge of the base*, below), and record each other check again at the merge head as carried from its earlier pass, without running it (`skill://legion-worker/references/results.md#what-a-result-is`).
    A `ci_check` check is read again from its CI run at the merge head.
-   The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head (its role prompt, "A head that conflicts with its base").
+   In `merging`, the merger records each `before_merge` check with no `ci_check` at the pushed merge head itself, in its own step.
+   It carries an earlier pass only where the merge cannot affect that check, naming the earlier head and the reason.
+   It runs the affected checks again and reads `ci_check` evidence from CI.
+   It asks the implementer and the tester for no result and starts no new round.
 
 4. Post one PR comment with the Legion footer: `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.
 

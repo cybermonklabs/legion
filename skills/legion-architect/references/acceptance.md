@@ -24,7 +24,8 @@ Read, against the goal, every check and every requirement:
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
-  Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
+  After a change of base, ask its implementer on its role topic to merge the default branch forward while it stays in `accepting`.
+  Accept the head that merge leaves, with no move back for the merge.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
@@ -49,16 +50,23 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave it in `accepting`.
-Then start the last round: `request_backward_move` to `testing`, or to `implementing` where no tester step comes before your acceptance, its reason naming the children that closed and the checks of the parent that need their code.
-The tester sizes that round like any other; with no tester step before your acceptance, the implementer's evidence for those checks at its head is the round.
+Then ask the tester (the implementer where no tester step comes before your acceptance) on its role topic for the last round where the parent stands.
+Name the children that closed and the checks of the parent that need their code.
+That role runs those checks on the head merged with the base tip, in a checkout of its own.
+It pushes that merge nowhere and records each result at the head with that base commit.
+Nothing moves back for it.
+A check that fails there is a defect.
 The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back. Once the children close:
+If the pull request merged before its last round, move nothing back.
+Once the children close:
 
 1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
+
 2. Read each `ci_check` result in `dispatch results`.
+
 3. Post the results in the acceptance comment, then `sign_off`.
 
 ## After your sign-off

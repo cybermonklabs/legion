@@ -73,6 +73,7 @@ The controller holds no enqueue: it writes its own request, or a person's in the
 2. `gh api --paginate repos/<owner>/<repo>/pulls/<n>/reviews`:
    the head is approved when an `APPROVED` review's Legion footer names `<head sha>`, or, with no footer, its `commit_id` does (`skill://legion-worker/references/merge-gate.md`).
    Else enqueue nothing.
+   For a head changed only by a merge of the base after step 4, follow step 6 instead.
 
 3. Read the base's rules (`gh api --paginate repos/<owner>/<repo>/rules/branches/<base>`) and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`).
    On a `merge_queue` base whose setting is `COMMIT_MESSAGES`, enqueue nothing and open a `dispatch ask` on your root: only a person changes the setting.
@@ -84,7 +85,11 @@ The controller holds no enqueue: it writes its own request, or a person's in the
 
 5. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
 
-6. When the head moved after step 4, no review approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
+6. When the head moved after step 4, read what moved it (`git show --remerge-diff <merge>` for a merge of the base).
+   A head that differs only by a merge of the base stays queued.
+   Where GitHub took the entry out because its head changed, enqueue the new head again (steps 3 to 5) once the checks the base requires pass, with no new review.
+   If a rule of the base requires an approval of the last push, the reviewer gives its forward-merge approval of the new head first.
+   A head whose own code changed has no review that approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
 
 ## A re-run of your tree's CI run
 

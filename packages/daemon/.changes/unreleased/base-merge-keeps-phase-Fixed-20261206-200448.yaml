@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Architect and implementer instructions keep a task in its current phase when merging the
+    base forward. Parent checks that need a newer base run in a separate checkout while the
+    parent stays in accepting, without pushing that merge or starting an earlier phase.
+time: 2026-12-06T20:04:48Z
+custom:
+    Issue: base-merge-keeps-phase
