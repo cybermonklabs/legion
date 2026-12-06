@@ -5,12 +5,14 @@
 // first route in $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is
 // sent anywhere.
 //
-// A route with a `method` (an upper-case HTTP method, such as `GET`) answers only a `gh api` call
-// that sends that method, as gh picks it: the value of `-X`/`--method` (`-X PATCH`, `-XPATCH`,
-// `--method PATCH`, `--method=PATCH`), upper-cased; else POST when the call sends a body (a
-// `-f`/`--raw-field` or `-F`/`--field` field, or `--input`); else GET. Every other call its regex
-// matches, of another method or no `gh api` call at all, the route declines: it is no route, as
-// below, and goes on to no later route. A route without `method` answers every call it matches.
+// A route with a `method` (an upper-case HTTP method, such as `GET`, or a list of them, such as
+// `["GET", "PATCH"]`) answers only a `gh api` call that sends one of them, as gh picks the method:
+// the value of `-X`/`--method` (`-X PATCH`, `-XPATCH`, `--method PATCH`, `--method=PATCH`),
+// upper-cased; else POST when the call sends a body (a `-f`/`--raw-field` or `-F`/`--field` field,
+// or `--input`); else GET. Every other call its regex matches, of another method or no `gh api`
+// call at all, the route declines: it is no route, as below, and goes on to no later route. So one
+// endpoint's read and write that one answer serves are one route with both methods. A route
+// without `method` answers every call it matches.
 //
 // A call no route matches, or that its route declines, is the rig's fault, never GitHub's answer:
 // it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with git's reason after it, in
@@ -221,7 +223,9 @@ function noRoute(reason?: string): never {
 }
 // A route with a `method` declines a call of any other method: a write to a read's endpoint gets
 // neither the read's answer nor a later route's.
-if (!route || (route.method !== undefined && route.method !== method)) noRoute();
+const methods = route?.method === undefined ? undefined : [route.method].flat();
+if (!route || (methods !== undefined && (method === undefined || !methods.includes(method))))
+  noRoute();
 
 /** The pull request number a call names: `pulls/<n>` or `issues/<n>` in a path, a `gh pr`
  * argument, or a pull request URL; else the world's current one. */

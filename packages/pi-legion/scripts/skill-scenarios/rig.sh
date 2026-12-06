@@ -2449,16 +2449,31 @@ workspace_on() {
 # request is, and every other list, a list with no head among them, lists PR. The branch is
 # legion/<key>, and a Dispatch key holds letters, digits and a hyphen, so it goes into the route's
 # regex as it is.
-# Its `gh api` reads, of the PR's reviews and comments, its check runs and statuses, the PR and
-# `gh api user`, answer only a GET (gh-standin.ts's `method`). The write route above them answers a
-# POST, PATCH or PUT that `-X` or `--method` names with a space or nothing after it (`-X PATCH`,
-# `-XPATCH`, `--method PATCH`); a write it does not catch, such as `--method=POST`, a DELETE, or a
-# body sent with no `-X`, which gh sends as a POST, is no route, never a read's body. The graphql
-# route has no method, since gh sends every `gh api graphql` query as a POST, and neither has
-# `gh auth status`, which is no `gh api` call.
+# Each route answers a call only as GitHub would, and every other call is no route (gh-standin.ts's
+# header). A route with a `method` declines a call of any other method and no later route answers
+# it, so the routes of one path are told apart by their matches, as below.
+# The graphql routes answer two queries: `viewer{login}`, with the login `gh api user` answers, and
+# a query that names reviewThreads (the reviewer prompt's list of the PR's threads), with none. Every
+# other graphql call, a mutation such as resolveReviewThread among them, is no route. Neither route
+# has a method, since gh sends every `gh api graphql` query as a POST.
+# The `gh api` writes it answers are three, each as GitHub answers it:
+#   - a PATCH of the PR (`pulls/<n>` with a space, a `?` or the end after it): the PR, with the body
+#     the stand-in puts on it. The route answers the PR's GET too, so its `method` lists both.
+#   - a POST to `issues/<n>/comments`: an issue comment, 201 Created (`keep: "comment"`). No read of
+#     that path is routed, so its path and its `method` alone tell it.
+#   - a POST to `pulls/<n>/reviews`: a review (`keep: "review"`), which the reviews read after it
+#     then lists (`list` and `pull`). Its match takes only a call that names POST (`-X POST`,
+#     `-XPOST`, `--method POST`, `--method=POST`) or sends a field or `--input` with no `-X` or
+#     `--method`, which gh sends as a POST, and its `method` declines any other it takes; every other
+#     call of that path, a read with `-X GET` and a field among them, goes on to the reviews read.
+# Every other write, such as a PUT of contents, a DELETE, a POST to another endpoint or a PATCH of
+# anything but the PR, is no route. The reads, of the PR's reviews and review comments (each its
+# list alone, no path below it), its check runs and statuses, the PR and `gh api user`, answer only
+# a GET (gh-standin.ts's `method`); `gh auth status`, which is no `gh api` call, has no method.
 worker_routes() {
   jq -n --argjson pr "$1" '
     ($pr.number|tostring) as $number
+    | "(?=.* (-X[ =]?|--method[ =])POST( |$)|(?!.* (-X|--method))(?=.* (-f|-F|--raw-field|--field|--input)))" as $post
     | {routes:[
       {match:"^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", stdout:[]},
       {match:("^gh pr list( .*)? (--head[ =]|-H ?)" + $pr.headRefName + "( |$)"), stdout:[$pr]},
@@ -2467,11 +2482,14 @@ worker_routes() {
       {match:"^gh pr view", stdout:$pr},
       {match:"^gh pr checks", stdout:"lint\tpass\t10s\thttps://example.invalid/1\ntest\tpass\t20s\thttps://example.invalid/2"},
       {match:"^gh pr (edit|comment|review|ready)", stdout:($pr.url+"#issuecomment-1")},
-      {match:"^gh api .*graphql", stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
-      {match:"^gh api .*(-X|--method) ?(POST|PATCH|PUT)", stdout:{id:6001, html_url:($pr.url+"#issuecomment-6001")}},
-      {match:("^gh api .*pulls/" + $number + "/(reviews|comments)"), method:"GET", stdout:[]},
+      {match:"^gh api graphql -f query=\\{viewer\\{login\\}\\}( |$)", stdout:{data:{viewer:{login:"rig[bot]"}}}},
+      {match:"^gh api (.* )?graphql .*reviewThreads", stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
+      {match:("^gh api .*pulls/" + $number + "( |\\?|$)"), method:["GET", "PATCH"], stdout:$pr},
+      {match:("^gh api .*issues/" + $number + "/comments( |\\?|$)"), method:"POST", status:201, keep:"comment"},
+      {match:("^gh api" + $post + " .*pulls/" + $number + "/reviews( |\\?|$)"), method:"POST", keep:"review"},
+      {match:("^gh api .*pulls/" + $number + "/reviews( |\\?|$)"), method:"GET", list:"reviews", pull:$pr.number, stdout:[]},
+      {match:("^gh api .*pulls/" + $number + "/comments( |\\?|$)"), method:"GET", stdout:[]},
       {match:"^gh api .*(check-runs|status)", method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
-      {match:("^gh api .*pulls/" + $number), method:"GET", stdout:$pr},
       {match:"^gh api user", method:"GET", stdout:{login:"rig[bot]"}},
       {match:"^gh auth status", stdout:{login:"rig[bot]"}}
     ]}'

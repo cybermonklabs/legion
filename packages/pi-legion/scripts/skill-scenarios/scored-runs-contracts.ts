@@ -33,10 +33,14 @@ const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
 
+/** An upper-case HTTP method, as gh sends it (`GET`). */
+const httpMethod = z.string().regex(/^[A-Z]+$/);
+
 /** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
  * (200 for a route that exits 0); `branch` is the git directory a branch read resolves at call time;
- * `method` is an upper-case HTTP method (`GET`): the route answers only a `gh api` call that sends
- * it, and every other call it matches is no route (gh-standin.ts's header). */
+ * `method` is an upper-case HTTP method (`GET`) or a list of them (`["GET", "PATCH"]`): the route
+ * answers only a `gh api` call that sends one of them, and every other call it matches is no route
+ * (gh-standin.ts's header). */
 export const GhRoute = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),
@@ -47,10 +51,7 @@ export const GhRoute = z.looseObject({
   list: z.enum(["reviews", "comments"]).optional(),
   lookup: z.literal("review").optional(),
   branch: absolutePath.optional(),
-  method: z
-    .string()
-    .regex(/^[A-Z]+$/)
-    .optional(),
+  method: z.union([httpMethod, z.array(httpMethod).nonempty()]).optional(),
   pull: z.number().optional(),
 });
 
