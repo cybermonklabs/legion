@@ -361,6 +361,51 @@ async function inboxBaseline(
   );
 }
 
+/** Before a write must supply its own mark, observe the setup barrier's ordered event and actual
+ * mark handoff, then drain any read a setup mark left pending. A frame alone proves neither:
+ * a read already scheduled by the intake can include a write before that write's mark arrives. */
+async function inboxCaughtUp(reader: ReaderTab, key: string, login = "alice"): Promise<void> {
+  const began = Date.now();
+  await inboxBaseline([reader.frames], key, login);
+  const event = await sql(`
+    select id::text from events
+    where issue_key = ${sqlLiteral(key)} and type = 'issue.updated'
+      and payload->'changed' @> '["title"]'::jsonb
+    order by id desc limit 1
+  `);
+  expect(event, "the setup barrier's committed title event").toMatch(/^[1-9]\d*$/);
+  await byDeadline(
+    "the setup barrier passes the ordered event feed and the inbox mark intake",
+    began,
+    LOAD_MS,
+    async () => {
+      const marks = await getListEventMarks({ reader: personReader(login), kind: "inbox" });
+      if (marks.events === null) throw new Error("UNKNOWN: the inbox's mark log is null");
+      return {
+        ordered: reader.frames.events.some((frame) => frame.id === event),
+        handed: marks.events.includes(event),
+      };
+    },
+    ({ ordered, handed }) => ordered && handed
+  );
+  let reads = atLeastOne(await readerReads("inbox", "database", login), "setup inbox reads");
+  let unchangedSince = Date.now();
+  await byDeadline(
+    "the inbox drains setup reads before the measured write",
+    began,
+    LOAD_MS,
+    async () => {
+      const current = await readerReads("inbox", "database", login);
+      if (current !== reads) {
+        reads = current;
+        unchangedSince = Date.now();
+      }
+      return { reads: current, unchangedFor: Date.now() - unchangedSince };
+    },
+    ({ unchangedFor }) => unchangedFor >= NO_READ_WINDOW_MS
+  );
+}
+
 /** The contract's common source fixture: twenty listener sessions and five broker requests. */
 async function seedContractSources(): Promise<FakePendingRequest[]> {
   await setLiveSessions(
@@ -1017,6 +1062,7 @@ test("inbox: horizon held", async ({ browser }) => {
   const reader = await openReader(browser, "alice");
   try {
     await snapshotOf(reader.frames, "inbox", loaded);
+    await inboxCaughtUp(reader, shown.key);
     const held = await parked("other", { issue: other.key, type: "issue.updated" }, () =>
       patchIssue(other.key, { title: "Other errand, renamed" })
     );
@@ -1238,9 +1284,11 @@ test("inbox: promotion", async ({ browser }) => {
   const words = ["Anchor", "Bridge", "Cedar", "Dune", "Ember", "Fjord", "Glass"];
   const asks: Ask[] = [];
   const parents = [];
+  const children: Issue[] = [];
   for (const word of words) {
     const parent = await issue("CORE", `${word} plan`);
     const child = await issue("CORE", `${word} task`, { parent: parent.key });
+    children.push(child);
     parents.push(parent);
     asks.push(await createAsk(child.key, { question: `Ship the ${word} task?` }, asker));
   }
@@ -1251,6 +1299,7 @@ test("inbox: promotion", async ({ browser }) => {
     const newestFirst = asks.map((ask) => ask.id).reverse();
     expect(askIds(snapshot.body)).toEqual(newestFirst.slice(0, 5));
     expect(inboxBody(snapshot.body).total).toBe(7);
+    await inboxCaughtUp(reader, nth(children, 6).key);
     // The 7th row is the oldest ask, under the first parent; it pushes the 5th row out.
     const promoted = newestFirst[6];
     const pushed = newestFirst[4];
@@ -2425,8 +2474,20 @@ test("inbox: burst", async ({ browser }) => {
   // The first run measures the API seed; its observed complete duration sets the final setup guard.
   test.setTimeout(900_000);
   const sources = await seedBurstTree();
-  const r = await openReader(browser, "alice");
-  const m = await openReader(browser, "bob");
+  const orderedRestarts = new Map<Page, bigint>();
+  const recordFeed = async (page: Page) => {
+    page.on("websocket", (socket) => {
+      if (!isLiveSocketUrl(new URL(socket.url()))) return;
+      socket.on("framereceived", ({ payload }) => {
+        const frame = JSON.parse(String(payload)) as LiveServerFrame;
+        if (frame.type === "events_start" && !frame.replay_complete && /^\d+$/.test(frame.since)) {
+          orderedRestarts.set(page, BigInt(frame.since));
+        }
+      });
+    });
+  };
+  const r = await openReader(browser, "alice", "/", recordFeed);
+  const m = await openReader(browser, "bob", "/", recordFeed);
   const readers = [
     { tab: r, login: "alice" },
     { tab: m, login: "bob" },
@@ -2573,8 +2634,13 @@ test("inbox: burst", async ({ browser }) => {
         const body: { event_head: string } = await response.json();
         return {
           head: body.event_head,
-          delivered: readers.every(({ tab }) =>
-            tab.frames.events.some((frame) => frame.id === lastId)
+          // A 2501-event burst can overflow the 64-event live buffer and the 256-event replay.
+          // An incomplete restart then starts after the relay's published cursor, without
+          // replaying lastId as an event frame. Both are real ordered-feed progress.
+          delivered: readers.every(
+            ({ tab }) =>
+              tab.frames.events.some((frame) => frame.id === lastId) ||
+              (orderedRestarts.get(tab.page) ?? 0n) >= BigInt(lastId)
           ),
         };
       },
