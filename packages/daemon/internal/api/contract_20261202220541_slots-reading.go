@@ -38,6 +38,14 @@ package api
 // `state` is read as a plain string by every reader that types it, so no value strip is owed.
 // The band names the entry by this constant, and code that compares a contract with it reads
 // entryNumber(slotsReadingContract), the number this build gives the entry.
+//
+// Correction: the entry's fixture recorded `admission.slots.working` with its `count` alone,
+// though the reading serves an `oldest` for working holders as for each other state
+// (record.HolderStateOf dates a working holder by its oldest turn, start or task), and the band
+// drops it with the rest of `admission.slots`. The populated state the fixture was written from
+// held no working holder with a time; a waiting start dated by its row's queue time (LEGION-240's
+// checker, dispatch://INFRA-4333) serves the key, so the fixture now records
+// `admission.slots.working.oldest`. What the entry serves and to whom is unchanged.
 const slotsReadingContract = 20261202220541
 
 func init() {
