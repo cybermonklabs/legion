@@ -188,8 +188,8 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI's text-checks job runs it with the rest of the tools module.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
-It applies each map added since the merge base with `origin/main`.
-The head must equal that tree, except for the map's own directory.
+For each added map, it applies that map to the head's merge-base tree with `origin/main`.
+It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
