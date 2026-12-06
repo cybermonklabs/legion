@@ -234,7 +234,7 @@ neither Docker nor a running nats-server, but for the two health checks of the N
 in `packages/envoy/infra/core` and the smoke and host stacks; the tests that need a
 Postgres read its address from the environment (`LEGION_TEST_PG_DSN` for the daemon's). That
 Postgres is CI's: the pgvector row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL
-18.6), started as [docs/testing.md](docs/testing.md#the-server-legion_test_pg_dsn-names) shows; a
+18.6), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names) shows; a
 plan test can fail on another major. The suites that run the real Oh My Pi or Claude Code skip
 unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and the Bun ones print
 no line saying so; the Oh My Pi suites of `packages/pi-envoy` and `packages/pi-legion` that need

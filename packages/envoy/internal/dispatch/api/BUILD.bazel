@@ -53,10 +53,8 @@ go_library(
         "coverage.go",
         "credential_requests.go",
         "dashboard_builds.go",
+        "decision_entries.go",
         "decisions.go",
-        "decisions_cut.go",
-        "decisions_memo.go",
-        "decisions_versions.go",
         "decode_v2.go",
         "delivery.go",
         "delivery_live_diff.go",
@@ -112,6 +110,7 @@ go_library(
         "issue_patch.go",
         "issue_queries.go",
         "issue_rank.go",
+        "issue_references.go",
         "issue_refs.go",
         "issue_repo.go",
         "issue_resolved_fill.go",
@@ -134,6 +133,7 @@ go_library(
         "live_subscriptions.go",
         "maintenance.go",
         "markdown_round_trip.go",
+        "merge_window_tail.go",
         "message_corrections.go",
         "message_delivery.go",
         "message_queue_publish.go",
@@ -361,6 +361,7 @@ go_library(
         "route_api_v1_me_replies+get.go",
         "route_api_v1_me_state+get.go",
         "route_api_v1_me_threads_{id}_read+put.go",
+        "route_api_v1_merge-window_repos_{owner}_{name}_tail+get.go",
         "route_api_v1_messages_{id}+delete.go",
         "route_api_v1_messages_{id}+get.go",
         "route_api_v1_messages_{id}+patch.go",
@@ -689,6 +690,7 @@ go_library(
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
+        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/docs",
@@ -705,6 +707,7 @@ go_library(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -788,6 +791,7 @@ go_test(
         "anchors_test.go",
         "answer_ended_by_delete_test.go",
         "answer_node_test.go",
+        "answered_ask_kept_test.go",
         "answered_delivery_store_test.go",
         "answers_test.go",
         "api_codes_test.go",
@@ -911,6 +915,7 @@ go_test(
         "comment_body_party_route_test.go",
         "comment_delete_orphaned_insert_test.go",
         "comment_delete_renamed_version_test.go",
+        "comment_delete_retired_test.go",
         "comment_delete_settle_test.go",
         "comment_delete_suggestion_kind_test.go",
         "comment_delete_test.go",
@@ -955,6 +960,7 @@ go_test(
         "consented_token_test.go",
         "contract_test.go",
         "conversation_read_callers_test.go",
+        "conversion_approval_test.go",
         "copy_lock_order_test.go",
         "correction_events_other_posts_test.go",
         "coverage_test.go",
@@ -964,7 +970,11 @@ go_test(
         "decision_block_checks_test.go",
         "decision_block_route_guard_test.go",
         "decision_block_test.go",
-        "decisions_memo_test.go",
+        "decision_census_test.go",
+        "decision_entries_test.go",
+        "decision_heading_keep_test.go",
+        "decision_keep_test.go",
+        "decision_node_test.go",
         "decisions_test.go",
         "decode_v2_test.go",
         "delivery_bound_send_test.go",
@@ -1025,6 +1035,8 @@ go_test(
         "every_question_reaches_a_person_test.go",
         "excerpt_answers_test.go",
         "file_upload_precondition_test.go",
+        "file_upload_project_refusals_test.go",
+        "file_upload_refusals_test.go",
         "files_test.go",
         "github_app_installation_test.go",
         "going_answer_test.go",
@@ -1087,6 +1099,7 @@ go_test(
         "issue_pull_request_test.go",
         "issue_read_batch_test.go",
         "issue_read_count_statement_test.go",
+        "issue_references_link_kinds_test.go",
         "issue_refs_test.go",
         "issue_repo_grammar_test.go",
         "issue_repo_label_test.go",
@@ -1154,6 +1167,7 @@ go_test(
         "messages_test.go",
         "mixed_concurrency_stress_test.go",
         "module_source_test.go",
+        "move_resolvers_test.go",
         "near_copy_checks_test.go",
         "near_copy_replay_test.go",
         "new_issue_settings_test.go",
@@ -1272,6 +1286,7 @@ go_test(
         "read_classes_test.go",
         "read_only_token_test.go",
         "readers_first_test.go",
+        "reading_approval_test.go",
         "rebuild_test.go",
         "reference_excerpts_test.go",
         "reference_targets_citation_test.go",
@@ -1340,6 +1355,12 @@ go_test(
         "results_subject_test.go",
         "results_test.go",
         "results_token_test.go",
+        "retire_advice_test.go",
+        "retire_close_test.go",
+        "retire_document_test.go",
+        "retire_race_test.go",
+        "retire_threads_test.go",
+        "retire_walkers_test.go",
         "review_order_guard_test.go",
         "review_write_guard_test.go",
         "reviews_content_test.go",
@@ -1455,6 +1476,7 @@ go_test(
         "spec_form_workload_test.go",
         "spec_results_test.go",
         "spec_source_test.go",
+        "spec_tie_test.go",
         "spec_writer_file_upload_test.go",
         "spec_writer_route_guard_test.go",
         "spec_writer_test.go",
@@ -1488,6 +1510,8 @@ go_test(
         "thread_read_project_lock_test.go",
         "tree_depth_test.go",
         "typed_block_trees_test.go",
+        "typed_nodes_catch_up_test.go",
+        "types_creatable_test.go",
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
@@ -1544,6 +1568,8 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:bun_install_inputs",  # keep
+        "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
@@ -1556,6 +1582,9 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi-v2.json",  # keep
+        "//packages/contracts:srcs",  # keep
+        "//packages/envoy-client:dispatch_cli",  # keep
+        "//packages/envoy-client:srcs",  # keep
         "//packages/envoy/cmd/cipher:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/cipherd:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
@@ -1637,6 +1666,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/cireconcile",
+        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed",
         "//packages/envoy/internal/dispatch/delivery/deliverytest",
@@ -1666,6 +1696,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
@@ -1673,6 +1704,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",

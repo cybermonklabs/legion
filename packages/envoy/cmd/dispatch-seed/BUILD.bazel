@@ -69,6 +69,7 @@ go_test(
     embed = [":dispatch-seed_lib"],
     deps = [
         "//packages/envoy/internal/dispatch/answerswindow",
+        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",

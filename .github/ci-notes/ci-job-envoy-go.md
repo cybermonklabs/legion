@@ -2,7 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or `docs/testing.md`.
+The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
 The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
 
@@ -72,6 +72,18 @@ table's packages among those it runs, to counting no skip of the others and fail
 their failures, and to database_skips=NONE for a run that holds no package of the table.
 Each control stands beside a run the counter passes, and each run is narrowed with -run to
 the tests it is about.
+
+## Why the race-impossible step and job have these timeouts
+
+`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue and 35.9 s for upload past the decode cap.
+The sum is about 228 s, not a measured whole-binary duration.
+`api_pg_stat_test` measured up to 223 s.
+Eight minutes is twice the roughly 228 s allowance, rounded up, and `--test_timeout=480` enforces that test allowance.
+
+One measurement of the norace-target step took 322 s with its longest binary at 128 s, leaving about 194 s for compilation.
+The step's 12 minutes allow 8 minutes for testing and about 4 minutes for compilation.
+The job's 27 minutes cover about 2 minutes for setup and the second Postgres's 3-minute bound.
+They also cover the Bazel step's 12 minutes, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
 
 ## What the natslive step runs
 

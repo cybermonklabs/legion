@@ -21,10 +21,7 @@ import (
 //
 // This half of that guarantee does not read the guide. It reads reclaim_doc_extract.txt, this
 // package's own copy of the paragraph's two lists, which internal/textcheck's
-// TestTheReclaimExtractIsTheGuidesReclaimParagraph holds equal to the paragraph itself. The split
-// keeps docs/kubernetes.md out of this package's test data: a test that reads the guide needs the
-// guide in its Bazel target's data, so a documentation-only edit would rerun every test of that
-// target, and only a test that does not read the guide at all stays out of it.
+// TestTheReclaimExtractIsTheGuidesReclaimParagraph holds equal to the paragraph itself.
 //
 // Reading the paragraph's shape — which bullet is a path the operator removes, which word inside
 // an exemption's reason is not a path on any list, where the paragraph ends — is that other test's
@@ -47,8 +44,7 @@ import (
 // does not care which of the two lists carries a path, so a path moved from the delete list to the
 // exemptions, or the reverse, still passes. Both are a reader's job.
 const (
-	// reclaimExtract is read from this package's own directory, where the file sits beside the
-	// code it is about and is in the test's data through the package's all_files.
+	// reclaimExtract is read from this package's own directory.
 	reclaimExtract = "reclaim_doc_extract.txt"
 	// The two lines of it that open a list. The same two open the extract's lists for
 	// internal/textcheck's TestTheReclaimExtractIsTheGuidesReclaimParagraph, which keeps a parse

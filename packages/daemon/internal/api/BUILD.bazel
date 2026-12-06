@@ -44,6 +44,7 @@ go_library(
         "contract_20261202015637_task-branch-adoption.go",
         "contract_20261202111020_deployment-roles.go",
         "contract_20261202200044_branch-refused.go",
+        "contract_20261202213731_decisions-step-gone.go",
         "contract_20261202220541_slots-reading.go",
         "contract_20261203014205_guard-agent-kills.go",
         "contract_20261203053525_defect-calls.go",

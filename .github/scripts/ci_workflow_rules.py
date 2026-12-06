@@ -784,8 +784,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     path under runner.temp, github.workspace or ~ (RUNNER_REWRITTEN): the runner gives the
     container job's steps those as other paths than the saving job's, so the entry's version or
     the directory it unpacks into differs, and the restore never brings back what the fill saved.
-    The browser shard and alone jobs restored setup-bazel's caches under runner.temp and logged
-    "Cache not found" for every key the bare jobs of the same run restored (run 47506943674)."""
+    Setup-bazel's shared caches use the same absolute path in bare and container jobs."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:

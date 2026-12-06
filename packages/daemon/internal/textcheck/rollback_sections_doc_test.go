@@ -1,9 +1,6 @@
 package textcheck
 
-// This file reads the list of the migrations recorded above the phase entry, in the guide and in
-// the rollback files, and each rollback section an entry of it names. textcheck_test's data holds
-// the guide and the rollback files (//:docs/kubernetes.md and //:reads_daemon_textcheck in
-// BUILD.bazel), so a change to one of them reaches these tests.
+// Reads docs/kubernetes.md and docs/rollbacks/*.md.
 
 import (
 	"fmt"

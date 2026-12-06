@@ -19,11 +19,10 @@ import (
 // texts to the daemon's own constants, and none of them reads a text: each reads a copy committed
 // beside it - internal/api/waiting_line_contract_extract.txt,
 // internal/workflow/waiting_line_words_extract.txt, cmd/legion/awaiting_summary_extract.txt and
-// cmd/legion/waiting_line_block_extract.txt - because a test that reads a shipped text needs that
-// text in its Bazel target's data, and an edit of AGENTS.md or a guide page would then rerun every
-// test of that target. This file is the other half: it holds each copy to the text it was taken
-// from, and carries the one check no copy can carry. textcheck_test's data holds the four copies
-// and the texts, each by its label in BUILD.bazel, so a change to one of them reaches these tests.
+// cmd/legion/waiting_line_block_extract.txt.
+// This file is the other half. It reads those four copies and the texts and holds each copy to
+// its source text. It also checks the whole-file ban on claims of a position in the waiting line,
+// which no copy can carry.
 // Neither half alone is the guarantee: together they hold the shipped texts to the daemon's
 // constants.
 //
@@ -352,8 +351,7 @@ func TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock(t *testing.T) {
 // (positionClaims), as written or, for a Markdown file, as its rendered page shows it.
 // What it does not: whether what a file says instead is true, which stays a reader's to judge,
 // and a wrong wording nobody has written yet, since the list holds the phrases these texts used
-// and no more. internal/workflow keeps the same ban over the files of packages/daemon, which are
-// in its own target's data either way.
+// and no more. internal/workflow keeps the same ban over the files of packages/daemon.
 func TestNoShippedTextClaimsAPositionInTheWaitingLine(t *testing.T) {
 	for _, file := range waitingLineBandTexts {
 		if err := positionClaimsIn(file, shippedText(t, file)); err != nil {

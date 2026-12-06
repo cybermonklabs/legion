@@ -16,16 +16,12 @@ import (
 
 // The reclaim paragraph of docs/kubernetes.md is an operator's whole remedy for an issue volume
 // near full, and internal/runtime/sandbox holds every directory the renderer puts on that volume
-// to its two lists. That comparison is in two halves, because a test that reads the guide needs
-// the guide in its Bazel target's data, and a documentation-only edit would then rerun every test
-// of that target. The product half compares the renderer with
+// to its two lists. The product half compares the renderer with
 // internal/runtime/sandbox/reclaim_doc_extract.txt, a copy of the two lists committed beside it;
-// this half holds that copy to the paragraph itself, and checks the one thing only the lists can
-// say, that no delete-list path swallows a path the same paragraph exempts. textcheck_test's data
-// holds the guide and the copy (//:docs/kubernetes.md and
-// //packages/daemon/internal/runtime/sandbox:reclaim_doc_extract.txt in BUILD.bazel), so a change
-// to either reaches this test. Neither half alone is the guarantee: together they hold the
-// paragraph's two lists to the directories the renderer puts on the volume.
+// this half reads that copy and docs/kubernetes.md, holds the copy to the paragraph itself, and
+// checks that no delete-list path swallows a path the same paragraph exempts.
+// Neither half alone is the guarantee: together they hold the paragraph's two lists to the
+// directories the renderer puts on the volume.
 //
 // The two lists are read as lists: a delete-list path is a bullet's whole content, an exempt path
 // is the one a bullet opens with, and a path named later inside a bullet's prose is on neither

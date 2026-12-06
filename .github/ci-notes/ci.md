@@ -538,7 +538,9 @@ One step reads the input: the changes job's step "Keep the event fields this job
 It records `selects_as_pull_request` in the artifact `event-fields`: true on a `pull_request` event and on such a dispatch, whose `pull_request` field then holds the labels with no number and no base, and false on every other event, an approval's `pull_request_review` among them.
 It writes the step's outputs `pull_request` (true, or empty) and `labels` (the labels as JSON, `[]` off a pull request), and every gate that asks whether the run selects as a pull request reads those (the quality-report check's post step also reads the event's head repository).
 The label terms of the slow suites' outputs and `dispatch_browser_pr` read `steps.event.outputs`, and every job after `changes` reads the job's output `pull_request`, as `needs.changes.outputs.pull_request`, or through `ci-ok-changes` in a called workflow.
-No expression of ci.yaml or of a workflow it calls tests `github.event_name == 'pull_request'` or reads the event's labels, but the base step's `if:` and the concurrency keys.
+Of the gates, the base step's `if:` alone tests `github.event_name == 'pull_request'` without the `pull_request` output.
+Six conditions in lint and daemon-go test the event beside that output, so their pull-request work still runs when `changes` fails before writing it.
+No gate reads the event's labels directly; the concurrency keys test the event's name too, and key a pull request's runs on its number.
 Such a dispatch finds its base as any dispatch does (the commit `migration-base` names, else the merge base with main), and a dispatch of a branch has a concurrency group of its own, keyed on its ref.
 
 So such a dispatch does what that pull request's run does:
@@ -565,7 +567,7 @@ Those jobs are a strict subset of what an `every-job` dispatch runs, so the inpu
 
 `.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects what the same dispatch without the input selects.
 Over four answers of the tool and seven label lists, no list makes the dispatch run a slow suite the plain dispatch would not, change any other output, or start a job but the three only a pull request runs, and each selection is that pull request's.
-It also holds the refusals, the three jobs' starts, and that no other gate tests `github.event_name == 'pull_request'` or reads the event's labels.
+It also holds the refusals, the three jobs' starts, the base step's sole event-only condition, the six conditions that pair the event with the changes job's `pull_request` output, and the absence of direct event-label reads by gates.
 `bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
 `.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
 
@@ -1900,7 +1902,7 @@ CPU/Memory, or blocks its network access can cause this error."
 Read the job record beside it: a lost runner leaves one step `in_progress` and every step
 after it `pending`, and the job ends before its own `timeout-minutes` would have fired.
 Three wrong causes were offered for that one job before anyone ran that command
-(dispatch://INFRA-2605). `docs/testing.md` says the same for any job of this repository.
+(dispatch://INFRA-2605). `docs/testing/a-ci-job-that-failed-with-no-log-at-all.md` says the same for any job of this repository.
 
 BEFORE YOU PUT A BOUND ON A STEP OF THIS JOB: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
 A step the runner ends at its `timeout-minutes` leaves the same `outcome` behind it as a
@@ -2034,15 +2036,17 @@ its `job` input, names its artifacts, its read of its own jobs and its report
 
 ## What the tooling-checks job runs
 
-The steps of the old test job that a pull request runs: the Claude Code plugin's build, check
-and pack as the release runs them, the check that the plugin's build-input list covers what the
-build reads, the render check of every changelog fragment with the changie it installs, the
-guides' layout test (`//scripts:bun_test_semantic_line_breaks_guides`), and the lints and typechecks
-of `scripts/dispatch`, `scripts/github-apps`, `scripts/sessions` and `scripts/approval-eval`, with
-the typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and of the TypeScript drivers in
-`scripts/e2e` beside it — each a Bazel target of the `tooling-checks/tooling-checks` unit. They
-are builds, lints and typechecks, which a pull request runs whatever their time, and they come to
-1.0 minutes at the 90th percentile
+The steps a pull request runs: the Claude Code plugin's build, check and pack as the release
+runs them, the check that the plugin's build-input list covers what the build reads, the render
+check of every changelog fragment with the changie it installs, the guides' layout test
+(`//scripts:bun_test_semantic_line_breaks_guides`), the typecheck of the guide checker and its tests
+(`//scripts:typecheck_guide_layout`, using `scripts/tsconfig.guide-layout.json`), and the lints
+and typechecks of `scripts/dispatch`, `scripts/github-apps`, `scripts/sessions` and
+`scripts/approval-eval`, with the typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and
+of the TypeScript drivers in `scripts/e2e` beside it.
+Each is a Bazel target of the `tooling-checks/tooling-checks` unit.
+They are builds, lints and typechecks, which a pull request runs whatever their time, and they
+come to 1.0 minutes at the 90th percentile
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 The job shares `ci-job-test.yaml` with the test job
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and fails open as that job does
@@ -2591,10 +2595,10 @@ documents package's target runs under Go's cleanup detector (`GODEBUG=checkfinal
 cleanup. The rows of that run that a load on the runner can fail (the xid window tests, the xid
 rig, the API's issue-list bound and the auth service's restart storm) run alone in
 `envoy-go-alone`.
-The 1 MB bound stays here: its heap ratio reads only its own process's allocations, its CPU ratio,
-which load on the cores can move, read 1.1 times the work against its bound of 3 while the step's
-four go test commands ran at once (job 145210735110, before the step ran Bazel targets), and the
-test binary runs it, a serial test, before any parallel test of its package starts. The API's
+The 1 MB bound stays here: its heap ratio reads only its own process's allocations, and its CPU
+ratio measured 1.1 times the work against its bound of 3 with all four test binaries running at
+once.
+The test binary runs it, a serial test, before any parallel test of its package starts. The API's
 mention sender claim model is out of the race build too, and runs in a job of its own,
 `envoy-go-claim-model`; the API's source guards, and `one_expression_guard_test.go` beside them,
 carry that tag as well and run in `text-checks`. `.github/scripts/go_name_lists.py` (rule 3)
@@ -2609,11 +2613,12 @@ That is safe because none of their tests holds a bound on the wall clock, and th
 on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
 its own test process, so no other test runs in that process while the row reads its heap or its
 thread's CPU time. Each target keeps its own test log and events file, `-test.run`, GODEBUG and
-database URL, and runs under the step's 8-minute `--test_timeout`, twice the longest target's run
-(the job's comment gives the figures), and `bazel test` names each target that failed and fails
-the step if any did. One step keeps the job within the 27 minutes it had when the four were go
-test commands started at once: as two steps, the pg-stat target's 223 s would follow the other
-targets' instead of running beside them.
+database URL, and runs under the step's 8-minute `--test_timeout`.
+The test, step and job timeouts are derived in
+[the workflow's timing note](ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts).
+`bazel test` names each target that failed and fails the step if any did.
+Running all four targets in one step lets the pg-stat target's 223 s run beside the others
+rather than after them.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 
@@ -2638,7 +2643,9 @@ It then starts one sampler per service, with a round trip on each path every 200
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
-The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per target) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window; where two such windows of one package overlap, as the two `internal/dispatch/api` commands of envoy-go-race-impossible's step did when they ran at once before the step ran Bazel targets, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test; a row still ambiguous or unmatched makes the reader exit 1.
+The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per target) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window.
+Where two such windows of one package overlap, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test.
+A row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
 The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
@@ -2740,7 +2747,7 @@ not changed paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), 
 fires before the runner cancels this job at its 32-minute ceiling, so a hung test prints the dump
 that names it. The gcp natslive tests pull no image and fetch nothing: they run helm, nats-server,
 the config reloader and the exporter, at the versions the clustered hub runs, from gcp_test's
-runfiles (built from the modules packages/envoy/infra/go.mod's `tool` block pins, and helm from
+runfiles (built from the modules pinned by the `tool` block of packages/envoy/infra/go.mod, and helm from
 MODULE.bazel's release archive), and render the bundled chart from the path in the hub's
 registration. The per-target compile runs in the lint
 job's notices step.
@@ -2811,10 +2818,11 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-No job of this lane installs Bun. pmdoc's Go tests read committed fixtures without Bun; the
-fixture check and the differential that uses the browser editor run in envoy-go-build.
-The delivery, bus, natscred and auth service tests run NATS in the test process
-(internal/testnats), so no job here needs a container runtime of its own.
+Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
+TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
+Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
+browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
+in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
 kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
@@ -2846,9 +2854,9 @@ the slowest package of the race lane - 1773 s of the 1842 s the first step of en
 spent on main at 14d907b6 (job 123461966609) - and sharing a 30-minute step with the other
 five groups left it no headroom: that step died on go test's own deadline at job 123503246603.
 Its own filter is the closure of this one package, not packages/envoy/**, so a change
-elsewhere in the module does not start this job. No Bun: no test file here runs it, and no
-job of this lane installs it. It runs under -race because a read that walks a live document
-without its lock races the room's peers, which no ordinary run shows
+elsewhere in the module does not start this job. No Bun: no test file here runs it. It runs
+under -race because a read that walks a live document without its lock races the room's
+peers, which no ordinary run shows
 (`packages/envoy/internal/dispatch/docs/live_read_race_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
 LEGION-499).
 

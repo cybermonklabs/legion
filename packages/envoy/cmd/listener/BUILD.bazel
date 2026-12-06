@@ -337,6 +337,7 @@ go_test(
         "self_health_role_lane_order_test.go",
         "self_health_role_lane_test.go",
         "send_maybe_stored_test.go",
+        "send_request_bound_test.go",
         "send_role_no_source_test.go",
         "send_role_repeat_test.go",
         "send_route_acceptance_test.go",

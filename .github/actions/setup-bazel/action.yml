@@ -84,10 +84,10 @@ runs:
     # names it, fails every `bazel test --config=ci` of the job. The AppArmor wiki's answer is this
     # sysctl; the runner is a throwaway VM. No `|| true`: a runner that refuses it fails here,
     # before any Bazel command, rather than at the job's first test.
-    # The same step makes the mount point of .bazelrc's `test:ci
-    # --sandbox_tmpfs_path=/run/legion-test`, the memory filesystem linux-sandbox gives each test
-    # there (the launcher's tests lay their roles out in it): linux-sandbox mounts over a directory
-    # the runner holds and makes none, so a test of a job without it would fail at its mount.
+    # The same step makes the mount point for the memory filesystem each test gets.
+    # The ci configuration declares it with `test:ci --sandbox_tmpfs_path=/run/legion-test`
+    # for the launcher's test layouts. linux-sandbox mounts over
+    # an existing directory and makes no mount point, so a job without it would fail at its mount.
     # World-writable and sticky, as /tmp is, so a run where Bazel ignores the flag
     # (processwrapper-sandbox, local) still finds a directory it may write.
     # A job in a `container:` (.github/workflows/dispatch-browser.yaml's shard and alone jobs;

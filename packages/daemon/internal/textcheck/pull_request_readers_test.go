@@ -1,10 +1,6 @@
 package textcheck
 
-// The list of every reader of an issue's pull request stands here, beside the list of the readers
-// of phase.RoleFor (role_for_readers_test.go), for the same reason: it reads every Go file of
-// packages/daemon, test files included, for the test names the list points at, and
-// textcheck_test's data holds them (//packages/daemon:tree in BUILD.bazel), so a change to any of
-// them reaches it.
+// Reads packages/daemon/**/*.go, including test files.
 
 import (
 	"go/ast"

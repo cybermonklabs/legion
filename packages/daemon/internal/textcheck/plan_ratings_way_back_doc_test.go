@@ -1,11 +1,6 @@
 package textcheck
 
-// This test reads the plan record's migration through migrations.WayBack, which reads the
-// store's migrations as the other ways back of this package do, and internal/store's
-// plan_ratings_way_back_test.go, which runs that migration's way back, reads no text outside its
-// package. The guide and the rollback files are read here, and textcheck_test's data holds them
-// (//:docs/kubernetes.md and //:reads_daemon_textcheck in BUILD.bazel), so a change to one of them
-// reaches this test.
+// Reads docs/kubernetes.md and docs/rollbacks/*.md.
 
 import "testing"
 

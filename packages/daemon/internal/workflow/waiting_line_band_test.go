@@ -20,12 +20,10 @@ import (
 // written out on a single line. (INFRA-1100.)
 //
 // Four of the five texts outside packages/daemon are read out of waiting_line_words_extract.txt,
-// the copy of their sentences committed beside this package, and never out of the files themselves:
-// a test that reads a shipped text needs that text in its Bazel target's data, and an edit of a
-// docs or skill page would then rerun every test of that target. Each quotation is held to the
-// constant its file was held to, so a constant renamed in the daemon fails here whatever those
-// texts say, which is the half of
-// this check that had to stay with the product. What keeps the copy the texts' own, holds it to
+// the copy of their sentences committed beside this package, and never out of the files themselves.
+// Each quotation is held to the constant its file was held to, so a constant renamed in the
+// daemon fails here whatever those texts say, which is the half of this check that had to stay
+// with the product. What keeps the copy the texts' own, holds it to
 // cover every file of that list, and carries the ban over them, is internal/textcheck's
 // TestTheWaitingLineWordsExtractIsWhatTheShippedTextsSay and
 // TestNoShippedTextClaimsAPositionInTheWaitingLine (INFRA-1413).
@@ -36,7 +34,7 @@ import (
 // record.WaitingLineBand, with a tree root's own first phase placed at the moment its gate
 // opened, and never the position that placement gives an issue, which depends on what else waits
 // (record.Waiting, record/project.go). The ban is what that rule needed. It runs over the files
-// of packages/daemon this test reads, which are in its target's data either way; over the texts
+// of packages/daemon this test reads; over the texts
 // outside it, a ban is a whole-file negative that no excerpt can prove, and internal/textcheck
 // is where it runs.
 //

@@ -199,6 +199,7 @@ jobs:
         //packages/claude-envoy:bun_test_build_inputs
         //.github/scripts:release_push_fold_check
         //scripts:bun_test_semantic_line_breaks_guides
+        //scripts:typecheck_guide_layout
         //scripts/dispatch:lint
         //scripts/dispatch:typecheck
         //scripts/github-apps:lint
@@ -228,8 +229,9 @@ jobs:
       # (release.yaml's $CLAUDE_ENVOY_VERSION_ARGS covers scripts/build-inputs.txt); every
       # changelog fragment of every listed package rendered (`release-push.sh fold-check`, in the
       # checkout: nothing renders a fragment between the merge and the release that first ships
-      # it); the guides' semantic line breaks; and the lint and typecheck of each script directory
-      # that is no workspace. The Bun targets run on Bazel's own Bun and install.
+      # it); the guides' semantic line breaks and their scripts' typecheck; and the lint and
+      # typecheck of each script directory that is no workspace. The Bun targets run on Bazel's
+      # own Bun and install.
       - name: Run the reached tooling checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

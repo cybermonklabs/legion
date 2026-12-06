@@ -1310,7 +1310,7 @@ for bad in 'lane:envoy_go' '[1]' '{"lane:envoy_go": true}' '"lane:envoy_go"'; do
   check "  saying it is no JSON array of label names" "$(contains "$err" 'which is no JSON array of label names')"
 done
 
-echo "case: no gate of ci.yaml or a workflow it calls reads the event's pull request or labels but through the changes job"
+echo "case: only the base gate reads the event's pull_request alone; six conditions pair it with changes.pull_request, and no gate reads the event's labels"
 # Every gate but the base step's `if:` reads whether the run selects as a pull request from the
 # changes job's event step (its outputs, or the job's pull_request output), so the input reaches
 # each one; the base step's `if:` reads the event's name, and finds a dispatch's base the same way

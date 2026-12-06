@@ -1,0 +1,33 @@
+# Containers a test starts
+
+Every container a test or a proof script starts carries a CPU limit and a memory limit sized to its work, and is removed when the test stops, except kind's node containers (`scripts/e2e/README.md` says why) and the Pulumi containers of `packages/envoy/infra/host/live_test.go`, whose released `Listener` component has no CPU or memory inputs.
+Tests and the live proofs run on shared dev boxes as well as on CI runners, and an unlimited server can take every core and all the memory of a host that other work shares.
+
+Under Bazel a Go test starts no container for a PostgreSQL, PgBouncer or SeaweedFS server.
+The server comes from an archive the build checks by its sha256:
+an `itest_service` the target's `go_test` names in `services` (`bazel/go/defs.bzl`: `//bazel/postgres:server`, `//bazel/seaweedfs:server`), or a program the test starts itself from its runfiles, whose runfiles path the target's `env` names (`$(rlocationpath ...)`), as `internal/ompsessions`' PostgreSQL 16 and PgBouncer, the broker `storetest`'s `ownServer`, `internal/launcher`'s `TestPGDisk` and `internal/tests3`'s SeaweedFS do.
+Such a program missing from the runfiles, as under a plain `go test`, skips the test outside CI and fails it on GitHub Actions, naming it.
+Envoy's `testpg.URL` starts a container only for a run outside Bazel that is given no server.
+The rules below are for the containers tests still start.
+
+- In Go, set `Resources.NanoCPUs` and `Resources.Memory` in the container's host configuration:
+  through `testcontainers.WithHostConfigModifier` for a `Run`, or as the request's
+  `HostConfigModifier` for a `GenericContainer` (`packages/envoy/internal/testpg/testpg.go` is one).
+  `WithHostConfigModifier` replaces any modifier an earlier option set, so a test that needs a host
+  configuration of its own sets the limits in that same modifier.
+
+- A test binary that starts itself again as a helper process links no testcontainers-go.
+  That library's package init reads every process on the machine, which cost 7.6 to 11.5 s and 600 to 910 MB of allocation at each start of `internal/daemon`'s test binary on a box that ran 13,000 to 20,000 processes, and the binary pays it at each of its starts.
+  Such a test drives its container through the docker CLI, with `--cpus` and `--memory` on the command that starts it, as `packages/daemon/internal/ompsessions` does for the PostgreSQL 16 and PgBouncer it starts.
+  `TestThisTestBinaryLinksNoTestcontainers` in the daemon's `cmd/legion`, `internal/daemon` and `internal/testnats` calls `internal/testbinary`'s `LinksNoTestcontainers`, which fails when the library is linked again;
+  `.github/scripts/testcontainers_links.py` holds every command and every self-starting test binary of both modules to the same rule in CI and names the import chain.
+  A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:
+  set `TESTCONTAINERS_HOST_OVERRIDE` to the host as the container reaches it (the bridge gateway, `host.docker.internal`).
+  The fixture dials its ports there and publishes them on every interface of the host, as testcontainers-go does for the envoy module's tests under the same variable.
+
+- In a script, `docker run` takes `--cpus` and `--memory` before the image.
+  A Postgres whose data directory is a `tmpfs` mount counts that data against its memory limit.
+  `scripts/e2e/README.md` lists each proof's containers and their limits.
+
+- Remove a container with its anonymous volumes: `docker rm -f -v`, since the Postgres images
+  declare a `VOLUME` that a plain `docker rm -f` leaves on the host.
