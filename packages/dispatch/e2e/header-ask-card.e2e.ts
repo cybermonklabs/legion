@@ -3077,6 +3077,10 @@ interface Surface {
   rows?: (width: number) => readonly string[];
 }
 
+/** The name of R1's Inbox list among the surfaces: the list the overflow audit reads the phone
+ *  Reply row's cut name on with a finger (`readCutAgentName`). */
+const INBOX_LIST = "the Inbox list";
+
 /** Every surface of R1 (the plan's surface inventory), as `seedR1Shapes` made them, and beside
  *  them the Inbox's list grouped by nothing and Done, the two lists that draw what R1's list
  *  does not - a row's priority tag, and a row of Done; each audit reads them all, and the
@@ -3125,7 +3129,7 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
   return [
     {
       landmarks: () => [{ selector: "[data-inbox-row]" }],
-      name: "the Inbox list",
+      name: INBOX_LIST,
       open: inboxList("/?assignee=everyone", questionRow),
       rows: () => listed,
     },
@@ -3756,6 +3760,69 @@ async function findings(
           }
           return right;
         };
+        // A finger has no hover, so a tooltip gives a cut line back to nobody who reads with one:
+        // under touch (`any-pointer: coarse`, the `iphone` project) a cut line gives its words to
+        // assistive technology instead, in the accessibility tree of the row that holds it
+        // (rule 4; INFRA-6758's architect's ruling,
+        // dispatch://INFRA-6758/comment/d705571e-f0d8-49c9-9475-a2f06f99b2f8).
+        const touch = matchMedia("(any-pointer: coarse)").matches;
+        // What a screen reader says in place of the words an element holds: its label, where the
+        // element is a control, a link, an image or a heading. Elsewhere - a list item, a
+        // landmark, a group - a label names the part, and the words inside it are read too.
+        const relabelled = [
+          "a[href], button, input, select, textarea, summary, img, h1, h2, h3, h4, h5, h6",
+          ...[
+            "button",
+            "checkbox",
+            "heading",
+            "img",
+            "link",
+            "menuitem",
+            "menuitemcheckbox",
+            "menuitemradio",
+            "option",
+            "radio",
+            "switch",
+            "tab",
+            "treeitem",
+          ].map((role) => `[role='${role}']`),
+        ].join(", ");
+        // The words of `node` in the accessibility tree: none under `aria-hidden` or in what is
+        // not drawn at all, and an element's label where it stands in place of what it holds.
+        const heard = (node: Node): string => {
+          if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+          if (!(node instanceof Element) || node.getAttribute("aria-hidden") === "true") return "";
+          const { display, visibility } = getComputedStyle(node);
+          if (display === "none" || visibility === "hidden") return "";
+          const labelledBy = node.getAttribute("aria-labelledby");
+          const label =
+            labelledBy === null
+              ? node.getAttribute("aria-label")
+              : labelledBy
+                  .split(/\s+/)
+                  .map((id) => document.getElementById(id)?.textContent ?? "")
+                  .join(" ");
+          if (label !== null && label.trim() !== "" && node.matches(relabelled)) {
+            return ` ${label} `;
+          }
+          return [...node.childNodes].map(heard).join("");
+        };
+        const rowParts = parts.join(", ");
+        // Whether a cut line gives its whole words back to its reader: with a pointer as a
+        // tooltip, on the line itself, around it, or on what it holds; under touch in the
+        // accessibility tree of the row that holds it, wherever in that row they stand.
+        const givenBack = (element: Element, words: string): boolean => {
+          if (touch) {
+            const row = element.closest(rowParts) ?? element.closest(roots) ?? element;
+            return (
+              row.closest("[aria-hidden='true']") === null &&
+              heard(row).replace(/\s+/g, " ").includes(words)
+            );
+          }
+          return [element.closest("[title]"), ...element.querySelectorAll("[title]")].some((each) =>
+            (each?.getAttribute("title") ?? "").replace(/\s+/g, " ").includes(words)
+          );
+        };
         for (const element of elements) {
           if (element instanceof SVGElement || !drawn(element)) continue;
           if (element.scrollWidth - element.clientWidth <= 1) continue;
@@ -3763,20 +3830,11 @@ async function findings(
           const over = Math.round(reach(element) - (edge + element.clientWidth));
           if (over <= 1) continue;
           const style = getComputedStyle(element);
-          // A cut line: it ends in "…", and its whole text is its tooltip (rule 4), on the line
-          // itself, around it, or on what it holds.
+          // A cut line: it ends in "…", and gives its whole words back (rule 4).
           const words = (element.textContent ?? "").replace(/\s+/g, " ").trim();
-          const tooltips = [element.closest("[title]"), ...element.querySelectorAll("[title]")]
-            .map((each) => (each?.getAttribute("title") ?? "").replace(/\s+/g, " "))
-            .filter((tooltip) => tooltip.includes(words));
-          if (
-            style.textOverflow === "ellipsis" &&
-            style.overflowX !== "visible" &&
-            words !== "" &&
-            tooltips.length > 0
-          ) {
-            continue;
-          }
+          const cut =
+            style.textOverflow === "ellipsis" && style.overflowX !== "visible" && words !== "";
+          if (cut && givenBack(element, words)) continue;
           // A code block that scrolls in its own box (rule 10).
           const code = element.closest("pre");
           if (code !== null && ["auto", "scroll"].includes(getComputedStyle(code).overflowX)) {
@@ -3789,7 +3847,9 @@ async function findings(
             if (lastRight >= edge + element.clientWidth + over - 0.5) continue;
           }
           report(
-            `${nameOf(element)}: draws ${over} px past its box ${element.clientWidth} px wide`
+            `${nameOf(element)}: draws ${over} px past its box ${element.clientWidth} px wide${
+              cut && touch ? ", cut, with its words not in its row's accessibility tree" : ""
+            }`
           );
         }
       }
@@ -3813,6 +3873,38 @@ async function findings(
       typed: TYPED_PARTS,
     }
   );
+}
+
+/** The phone's Reply row of R1's seeds, on the Inbox list the overflow audit has just read with a
+ *  finger at 390 px: its line one gives way in the name of the agent that replied, beside the
+ *  issue's key, and a finger has no hover, so the name's tooltip shows nothing there. The name
+ *  ends in an ellipsis where it is cut, and the row gives the whole name to assistive technology:
+ *  its accessibility tree holds it (rule 4; INFRA-6758's architect's ruling,
+ *  dispatch://INFRA-6758/comment/d705571e-f0d8-49c9-9475-a2f06f99b2f8). The phone's Agent row
+ *  draws the same name with no key beside it, which leaves the name room to stand whole there. */
+async function readCutAgentName(page: Page, reply: R1Seeds["reply"]): Promise<void> {
+  const row = page.locator(`[data-inbox-row="${reply.rowId}"]`).filter({ visible: true }).first();
+  await expect(row, "the phone Reply row is drawn").toBeVisible();
+  const softly = expect.configure({ soft: true });
+  const name = row.locator("[data-agent-name] [data-name-cut]").first();
+  await softly
+    .poll(
+      () =>
+        name.evaluate((run) => ({
+          cut: run.scrollWidth > run.clientWidth,
+          ending: getComputedStyle(run).textOverflow,
+          words: (run.textContent ?? "").trim(),
+        })),
+      {
+        message: `the phone Reply row at 390 px: the name "${reply.name}" is cut, and ends in an ellipsis`,
+      }
+    )
+    .toEqual({ cut: true, ending: "ellipsis", words: reply.name });
+  await softly
+    .poll(() => row.ariaSnapshot(), {
+      message: `the phone Reply row at 390 px: its accessibility tree holds the agent's whole name "${reply.name}"`,
+    })
+    .toContain(reply.name);
 }
 
 /** The script checks that read every element of the audited parts: c-quality's gap and text-size
@@ -3878,6 +3970,7 @@ for (const width of WIDTHS) {
       test.slow();
       const seeds = await seedR1Shapes();
       await at(page, width);
+      const touch = test.info().project.use.hasTouch === true;
       for (const surface of surfaces(page, seeds)) {
         if (surface.glueOnly === true && check !== "glued") continue;
         await settle(page, surface);
@@ -3887,6 +3980,11 @@ for (const width of WIDTHS) {
             `${surface.name} at ${width} px`
           )
           .toEqual([]);
+        // With touch, the phone Reply row's cut name is read apart on the list just read: its
+        // way back is its row's accessibility tree, not a tooltip.
+        if (check === "overflow" && width === 390 && touch && surface.name === INBOX_LIST) {
+          await readCutAgentName(page, seeds.reply);
+        }
       }
     });
   }

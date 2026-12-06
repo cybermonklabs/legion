@@ -824,6 +824,9 @@ export interface R1Seeds {
   listed: readonly string[];
   longDashboard: OpenAskSeed;
   question: OpenAskSeed;
+  /** The reader's Reply row: the id it is drawn under (`data-inbox-row`), and the name of the
+   *  agent that replied, which the phone's row cuts at 390 px beside the issue's key. */
+  reply: { name: string; rowId: string };
   root: string;
 }
 
@@ -871,6 +874,8 @@ export async function seedR1Shapes(): Promise<R1Seeds> {
     listed,
     longDashboard,
     question,
+    // `seedThreadRows` answers the reader's comment as `THREAD_SESSION`, the one listed session.
+    reply: { name: THREAD_SESSION.title, rowId: threads.reply.rowId },
     root,
   };
 }
