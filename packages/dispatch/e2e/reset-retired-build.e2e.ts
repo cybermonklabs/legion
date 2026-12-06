@@ -18,6 +18,11 @@
  *  what it reads is the reset every row of this suite starts from, which it runs itself and which
  *  no other layer runs. Its own `finally` writes back the values it read before the retire, so a
  *  failure of the reset leaves no later row a retired build.
+ *
+ *  @stack real
+ *  The row stays on the real stack for the reason its exemption in e2e/no-browser-rows.ts gives:
+ *  its claim is `resetDatabase()` itself and the served build it puts back, in the database the
+ *  harness's real Dispatch migrated, which that server reads its build from.
  */
 
 import { sql } from "./psql";

@@ -10,6 +10,11 @@
  *  This row runs the reset that every row of this suite starts from, and reads how many rows each
  *  table holds. It drives no browser, and it stands on a named exemption in
  *  `e2e/no-browser-rows.ts`: what it reads is that reset, which no other layer runs.
+ *
+ *  @stack real
+ *  The row stays on the real stack for the reason its exemption in e2e/no-browser-rows.ts gives:
+ *  its claim is `resetDatabase()` itself and the rows it keeps, in the database the harness's real
+ *  Dispatch migrated.
  */
 
 import { sql } from "./psql";

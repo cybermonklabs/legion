@@ -21,6 +21,11 @@
  *  The row drives no browser, and it stands on a named exemption in `e2e/no-browser-rows.ts`:
  *  what it reads is the reset every row of this suite starts from (`resetDatabase`), which it
  *  runs itself and which no other layer runs.
+ *
+ *  @stack real
+ *  The row stays on the real stack for the reason its exemption in e2e/no-browser-rows.ts gives:
+ *  its claim is `resetDatabase()` itself, which empties a table of the database the harness's real
+ *  Dispatch migrated that no list names.
  */
 
 import { sql } from "./psql";
