@@ -38,8 +38,18 @@ const KEYS = {
 
 export type Chord = keyof typeof KEYS;
 
-/** `text` typed one character at a time at the selection, each offered to the input rules
- *  first, as a keyboard does; each transaction takes `time` when it is given. */
+export function keyEvent(chord: Chord): KeyboardEvent {
+  return new window.KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    ...KEYS[chord],
+  });
+}
+
+/** `text` typed one character at a time at the selection as ProseMirror's keypress listener
+ *  does: every `handleTextInput` first, then its own `insertText` over the selection when none
+ *  takes it, as a keyboard does; each transaction takes `time` when it is given. happy-dom does
+ *  not deliver a synthetic keypress to that listener, so the harness makes the calls itself. */
 export function typeText(view: EditorView, text: string, time?: number): void {
   for (const character of text) {
     const { from, to } = view.state.selection;
@@ -72,8 +82,9 @@ export async function microtasks(): Promise<void> {
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  /** Presses one of `KEYS`' chords in the editor, as a reader does: the history keymap takes
-   *  Mod-z first, and the collab keymap when that one declines. */
+  /** Presses one of `KEYS`' chords in the editor, offering its keydown to the view and its
+   *  plugins as a reader's key does: Mod-z takes ProseMirror history first in local mode; in
+   *  shared mode it takes Yjs first, falling back to ProseMirror on an empty stack. */
   press(chord: Chord): void;
   depths(): { history: number; yjs: number };
   /** The two redo depths: prosemirror-history's (`redoDepth`) and the Y.UndoManager's redo
@@ -122,14 +133,7 @@ export async function withMarksEditor(
         }),
         handle,
         press: (chord) => {
-          const event = new window.KeyboardEvent("keydown", {
-            bubbles: true,
-            cancelable: true,
-            ...KEYS[chord],
-          }) as unknown as KeyboardEvent;
-          // What ProseMirror's own keydown listener does with the event: offer it to every
-          // plugin's handleKeyDown in order. happy-dom does not deliver a synthetic keydown to
-          // that listener, so the harness makes the call itself.
+          const event = keyEvent(chord);
           view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
         },
         view,

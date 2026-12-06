@@ -57,7 +57,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 21. Asks whose content breaks the ask's rule.
     `src/lib.ts` installs no `typedBlockRemarkPlugin`: its typed-block step is `remarkLiveTypedBlocks` from `./read-only-directives`, the `'live'` mode of the parse list's typed-block step (59), after the mark plugins.
-    `src/lib.ts` calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs `./ask-content-plugin`'s `brokenAskInputGuards` (`view.setProps(brokenAskInputGuards)`) and `keepUnselectedAskBlocks` (`.use(keepUnselectedAskBlocks)`).
+    `src/lib.ts` calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs `./ask-content-plugin`'s `keepUnselectedAskBlocks` (`.use(keepUnselectedAskBlocks)`) and its `brokenAskInputGuards` through the view's direct props, composed as kinds 65 and 66 describe.
     `src/lib-headless.ts` builds its schema through `createProofSchema` (`./proof-schema.ts`), which calls `relaxAskContentCheck` after building the schema, and `src/lib-headless.ts`'s `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` take the body through `retypedBody`, which requires the typed node's content to match it, so a block is never retyped into an ask it cannot be.
@@ -196,13 +196,26 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
 
-65. `src/lib.ts` installs `pasteDefaultAttrsCtx` from `./clipboard-paste` right before `clipboardPastePlugin` and, with a block schema, sets it to the attributes that schema marks `server` (`serverAttributes`), each with a comment saying why, so a paste of text holds each at its default, as an upload of the same text stores it.
+65. The insert menu, the table menu, the table repair and the pending picture.
+    `src/lib.ts` calls `relaxTableContentCheck(schema)` from `./table-repair` after `relaxAskContentCheck` and before binding the shared document, and installs `.use(tableRepairPlugin)`.
+    It installs `.use(tableMenuPlugin)`, `.use(insertMenuPlugin)` and `.use(fileIntakePlugin)`.
+    The direct `handleKeyDown` asks `menuKeyDown` before shared Undo and the ask guard.
+    The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
+    `src/lib.ts` re-exports `EditorInsertHost`, `FileInsertion`, `PendingPicture` and `RetryPlace`.
+    `src/lib.css` positions and styles the editor menu and its gutter buttons.
 
-66. The editor's property of a person's transaction (INFRA-4848, R1).
-    `src/lib.ts` installs `typedEmailLinksPlugin` from `./typed-email-links` right after `typedLeafMarksPlugin` (67), after the link schema, the commonmark preset and `configureDispatchLinks`, with a comment saying why, so the live editor keeps the links on email addresses in the textblocks each person's transaction touches; `src/lib-headless.ts` does not, since the headless engine takes no person's transaction.
+66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
+    `CreateProofEditorOptions.undo` defaults to `'local'`; `'shared'` installs `sharedUndoBatchPlugin` and composes the direct `handleKeyDown` and `handleDOMEvents.beforeinput` props to give shared Undo priority over the ask guards.
+    In `adopt`, the editor makes its `EditorUndoManager`, passes it to `yUndoOpts` immediately before connecting, and then moves the collab plugins to the front of the view and `prosePluginsCtx`.
+    The handle's `destroy` releases the manager after disconnecting the collab service.
+
+67. `src/lib.ts` installs `pasteDefaultAttrsCtx` from `./clipboard-paste` right before `clipboardPastePlugin` and, with a block schema, sets it to the attributes that schema marks `server` (`serverAttributes`), each with a comment saying why, so a paste of text holds each at its default, as an upload of the same text stores it.
+
+68. The editor's property of a person's transaction (INFRA-4848, R1).
+    `src/lib.ts` installs `typedEmailLinksPlugin` from `./typed-email-links` right after `typedLeafMarksPlugin` (69), after the link schema, the commonmark preset and `configureDispatchLinks`, with a comment saying why, so the live editor keeps the links on email addresses in the textblocks each person's transaction touches; `src/lib-headless.ts` does not, since the headless engine takes no person's transaction.
     `setMarkdown` and `setDocumentJSON` put that module's load meta (`typedEmailLinksKey`, `LOAD`) beside `DOCUMENT_LOAD_META` (60) on the transaction they dispatch, each with a comment saying why, so a load changes no word.
 
-67. A person's marks and redo key (INFRA-4848, R4).
+69. A person's marks and redo key (INFRA-4848, R4).
     `src/lib.ts` installs `typedLeafMarksPlugin` from `./typed-leaf-marks` right after the commonmark preset and before `typedEmailLinksPlugin`, which reads each transaction's words in the document with those marks taken off, and `redoKey` from `./redo-key` right after `history`, each with a comment saying why, so a person's transaction marks text alone, never an inline node that is not text, the redo key redoes the last undo, whichever undo history took it, and a press of the redo key with nothing left to redo changes nothing.
     `src/dispatch-action-bar.ts`'s `offersActions` offers nothing for a range that holds no text (`holdsText`, imported from `./typed-leaf-marks`), and `ActionBarController.act` asks it for every view, editable or not, so a comment, suggestion or ask over an image or a footnote reference alone is refused as over an empty range; the comments of `offersActions`, `act` and `commentOnSelection` say so.
     `src/tests/dispatch-action-bar-position.test.ts`'s view double's document declares `nodesBetween`, which reports text, with a comment saying why.

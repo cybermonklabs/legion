@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -212,8 +213,9 @@ func blockPointers(logger *slog.Logger, artifactID, markdown string, blocks []mo
 // indexUnrenderedVersion indexes one document version with no rendering, written at versionAt, in
 // a transaction holding the document owner's lock: its references alone, their short ids resolved
 // for the version's writer (versionWriterOf). It indexes no blocks, so it leaves the document owed
-// to the forms queue (blocksIndexed false), and marks the document's mentions owed an excerpt
-// (refs.ClearExcerpts) for the excerpt reconciliation, which reads the document itself.
+// to the forms queue (blocksIndexed false), and owes the document's excerpts whole, in one row
+// (refs.OweExcerpts, replaceVersionRefs), for the excerpt reconciliation, which reads the document
+// itself, or the block-index pass, whichever records the version first.
 func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string) (model.ReferenceChanges, error) {
 	writer, err := versionWriterOf(ctx, tx, artifactID, version)
 	if err != nil {
@@ -225,8 +227,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
 // located in its version, records excerpts on them by the record rule (refs.RecordExcerpts,
-// queued with refs.QueueRecordExcerpts; nil: marks them owed without moving the document's
-// freshness, refs.ClearExcerpts), and counts the targets moved, which its blocks and their
+// queued with refs.QueueRecordExcerpts), and counts the targets moved, which its blocks and their
 // mentions moved, as well. A document mention shows the block holding it as its excerpt, so a
 // target whose served answer the record moves is counted beside the ones whose edges the version
 // inserted or deleted (refs.ExcerptsMoved, worked out here by the record rule before the
@@ -234,7 +235,15 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // the caller queued the version's block index in tx first and that index won the revision fence,
 // which is what lets the reconciliation, queued after it, settle the document's row of the forms
 // queue in the statement that settles the whole grammar's (refs.Replacement.SettlingForms);
-// whether excerpts is nil decides only whether the excerpts are recorded or marked owed.
+// whether excerpts is nil decides only whether the excerpts are recorded or owed.
+//
+// A nil excerpts is a version whose excerpts the write cannot cut: it owes the document's excerpts
+// whole, in one row (refs.OweExcerpts), writes none of its mention rows, and moves no freshness,
+// so the pass that records the version writes each mention row once where its cut changed. While
+// a live server process reads the owed state from each refs row alone (fleetOwesExcerptsByRow,
+// read here in tx before the write), it also sets each mention row null (refs.ClearExcerpts), as
+// that build's own version write does, so that build serves no excerpt of an older version and its
+// reconciliation finds the document.
 func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
@@ -244,7 +253,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		replacement = replacement.SettlingForms()
 	}
 	counted := slices.Concat(replacement.Changed(), moved)
-	writeExcerpts := func(b *store.WriteBatch) { refs.ClearExcerpts(b, artifactID) }
+	var writeExcerpts func(b *store.WriteBatch)
 	if excerpts != nil {
 		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
 		if err != nil {
@@ -252,6 +261,17 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		}
 		counted = append(counted, recorded...)
 		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
+	} else {
+		byRow, err := fleetOwesExcerptsByRow(ctx, tx)
+		if err != nil {
+			return model.ReferenceChanges{}, err
+		}
+		writeExcerpts = func(b *store.WriteBatch) {
+			refs.OweExcerpts(b, artifactID, version)
+			if byRow {
+				refs.ClearExcerpts(b, artifactID)
+			}
+		}
 	}
 	changes, err := refs.CountedChanges(ctx, tx, counted)
 	if err != nil {
@@ -262,6 +282,24 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		writeExcerpts(b)
 		return nil
 	})
+}
+
+// fleetOwesExcerptsByRow reports whether any live server process (processes.ExcerptsOwedByRow,
+// read through db, the version write's transaction) is of a build that reads the excerpts a
+// document owes from each of its refs rows alone: one of a build before the owed row
+// (reference_excerpt_owed), which registers no excerpts_owed_by_document. Such a process serves a
+// mention's stored excerpt while its row's excerpt_version is set, whatever the document's owed
+// row says, and its reconciliation lists a document only by a null row, so a version that owes its
+// document whole sets each mention row null as well while one lives (replaceVersionRefs). A
+// process of that build that registers after this read owes the document's rows in its first
+// MarkStaleExcerpts pass only when that pass sees this version: its walk reads without locks, so a
+// pass that reads before this write commits leaves the rows stamped, and that process serves the
+// older stamped excerpts until the block-index pass this write queues records the version. That
+// window is short and of the same class as a rollback's (refs.StoredExcerpts). Once no process of
+// that build can serve, the gate reads false on every write and the release after this one can
+// delete it with ClearExcerpts' call.
+func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, error) {
+	return processes.ExcerptsOwedByRow(ctx, db)
 }
 
 // planBlockIndex plans the block index of version, one version of a document with its block
@@ -537,8 +575,9 @@ func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask
 }
 
 // ExcerptsOwedChannel is the Postgres notification channel every artifact mention left owed an
-// excerpt announces itself on at commit (refs_excerpts_owed_notify, migration 0153): the channel
-// whose pglisten.Hub wake the server passes to RunReferenceExcerptReconciliation.
+// excerpt announces itself on at commit (refs_excerpts_owed_notify, migration 0153), and every
+// document owed its excerpts whole that holds a mention (refs.OweExcerpts): the channel whose
+// pglisten.Hub wake the server passes to RunReferenceExcerptReconciliation.
 const ExcerptsOwedChannel = "dispatch_excerpts_owed"
 
 // referenceExcerptBatch is how many documents one reconciliation pass reads, and
@@ -571,17 +610,18 @@ var referenceExcerptSchedule = excerptSchedule{minGap: 2 * time.Second, retryBas
 // done twice for one result - and, because each pass claims nothing, the same documents twice.
 const referenceExcerptLease = "reference-excerpts"
 
-// RunReferenceExcerptReconciliation stores the excerpts of every document some of whose mentions
-// are owed one (refs.DriftedExcerptsAt): every mention indexed before migration 0092, each one
-// rebuild-refs inserts, and each a version write could not cut. It is a woken loop
-// (duty.RunWoken) under the reference-excerpts lease: one pass at start, then a pass when wake is
-// signalled - in the server, the pglisten.Hub wake on ExcerptsOwedChannel, which every mention
-// left owed announces through a trigger on refs, and which the hub also signals after each
-// successful LISTEN, so what was written while the listener had no connection is caught up then -
-// and when a pass asks for one: at once while a full batch leaves documents it can still record,
-// and when the earliest document it deferred falls due (refs.NextExcerptRetry). Passes start at
-// least two seconds apart. With nothing owed and nothing deferred it holds no timer and makes no
-// statement. A nil wake leaves the loop with its start and its own due times.
+// RunReferenceExcerptReconciliation stores the excerpts of every document that owes some
+// (refs.DriftedExcerptsAt): every mention indexed before migration 0092, each one rebuild-refs
+// inserts, and each document a version write could not cut, owed whole (refs.OweExcerpts). It is
+// a woken loop (duty.RunWoken) under the reference-excerpts lease: one pass at start, then a pass
+// when wake is signalled - in the server, the pglisten.Hub wake on ExcerptsOwedChannel, which
+// every mention left owed announces through a trigger on refs, and every document owed whole
+// through the owe's own notify, and which the hub also signals after each successful LISTEN, so
+// what was written while the listener had no connection is caught up then - and when a pass asks
+// for one: at once while a full batch leaves documents it can still record, and when the earliest
+// document it deferred falls due (refs.NextExcerptRetry). Passes start at least two seconds apart.
+// With nothing owed and nothing deferred it holds no timer and makes no statement. A nil wake
+// leaves the loop with its start and its own due times.
 //
 // A document the pass cannot read or record is deferred, one minute after its first failure and
 // doubling to six hours (refs.DeferExcerptsAt), so it neither holds the loop at two seconds nor
