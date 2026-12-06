@@ -13,8 +13,10 @@ on:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
         description: >-
-          The commit main pointed at before the push this run tests. A run on main must name it;
-          a run on another branch that names none compares with the branch's merge base with main.
+          The commit main pointed at before the push this run tests. A run on main must name it.
+          With none, a run on another branch compares envoy-go-build's migrations and
+          text-checks' move registry with the branch's merge base with main, and the clone gate
+          of dispatch-ui compares the head's clone baseline with the head's own.
         type: string
         required: false
       every-job:

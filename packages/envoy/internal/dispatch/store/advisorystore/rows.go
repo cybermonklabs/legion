@@ -179,7 +179,7 @@ const (
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
 	// priorityMembersSQL calls the function that spells the lock's key, priority_members_lock
-	// (migration 20261203101732), as every writer of priority_members takes it.
+	// (migration 20261203101732), as every writer of priority_members and issue_resolved takes it.
 	priorityMembersSQL = `select public.priority_members_lock()`
 )
 
@@ -400,8 +400,8 @@ var (
 	}
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Every write of priority_members: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit) and each batch of the boot fill (store.FillPriorityMembers) takes it before it reads a source row.",
-		Why:           "A recompute reads the parents and the advances facts of a whole subtree, which any issue's reparent or any priority's fact can change, so every recompute must read after every writer committed before it.",
+		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of either boot fill (store.FillPriorityMembers, store.FillIssueResolved) takes it before it reads a source row.",
+		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
 	}

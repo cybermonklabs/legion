@@ -468,9 +468,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
 // lock before any owner lock (delivery.UpsertPullRequestHead); and the priority members' lock
-// comes after every lock a transaction takes, since its deferred triggers take it at the commit
-// and the fill's batch takes no other. dispatch-store.md states it between its order markers
-// (TestTheStoreNoteStatesThePublishedOrder).
+// comes after every lock a transaction takes, since the deferred triggers of priority_members and
+// issue_resolved take it at the commit and each boot fill's batch takes no other.
+// dispatch-store.md states it between its order markers (TestTheStoreNoteStatesThePublishedOrder).
 var Order = []string{
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,

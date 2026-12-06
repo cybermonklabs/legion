@@ -220,8 +220,8 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 	return t
 }
 
-// LockPriorityMembers takes the lock every writer of priority_members takes before it reads a
-// source row, through the function that spells its key.
+// LockPriorityMembers takes the lock every writer of priority_members and issue_resolved takes
+// before it reads a source row, through the function that spells its key.
 func LockPriorityMembers() Take { return take(&PriorityMembers, Exclusive, Transaction, "") }
 
 // LockMergeWindowPostBudget takes the lock of installation's rolling post budget.
