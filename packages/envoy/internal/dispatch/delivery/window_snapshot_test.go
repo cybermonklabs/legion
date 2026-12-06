@@ -42,6 +42,7 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 
 // Negative control: a loader that drops pull_request_window_facts.queue_head gives QueueHead "".
 func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
 	base := h.Origin.SHA("main")
@@ -77,6 +78,7 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 // Negative control: with windowSubject keeping only an approved, queued or reviews-unread pull
 // request, #2 is not in the snapshot, Needed asks nothing about it, and #1 passes.
 func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 3, "A")
