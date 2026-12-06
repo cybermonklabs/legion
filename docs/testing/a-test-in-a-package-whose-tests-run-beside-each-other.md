@@ -5,10 +5,13 @@ another tag included, since it runs in some lane), calls `t.Parallel()` as its f
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
-  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd`
-  and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
-  agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "[A test in
-  Dispatch's smaller packages runs beside the others](a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others)" below, with `internal/dispatch/refs`;
+  `internal/session`, `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`,
+  `cmd/cipherd` and `internal/cipher/natscallout`, the agent-secrets client's
+  `internal/cipherclient`, the agent-secrets helper's `internal/cipher/helper`, and the 20 smaller
+  packages of "[A test in Dispatch's smaller packages runs beside the others](a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others)" below, with
+  `internal/dispatch/refs`;
+
+- in the envoy-infra module: `infra/core` (`packages/envoy/infra/core`);
 
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
@@ -24,5 +27,5 @@ go test starts no parallel test until every serial one has run, so a test with n
 
 Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`, or the file that declares `TestMain` in seven daemon packages:
 `main_test.go`, and `workspace_test.go` in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every `_test.go` file of the package and fails naming each test that breaks the rule, and how.
-The daemon module's packages call the same check, since that module requires this one.
+The daemon module's and the envoy-infra module's packages call the same check, since each module requires this one.
 A package that comes to run its tests beside each other adds itself to the list above and that test.
