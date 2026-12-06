@@ -1051,10 +1051,10 @@ func leakCheckToken(apps appauth.Tokens, repository ghrepo.Repository) func(cont
 }
 
 // launchMarks is the seam between the Kubernetes runtime, which prepareSandbox builds before the
-// workflow opens, and the workflow's queue of a gateway_class row (D5 of dispatch://INFRA-7650):
-// the runtime's launch tells it of each gateway-class mark it could not write before its try
-// failed (sandbox.Options.LaunchMarkRefused), and the boot binds it to the workflow's queue the
-// moment the workflow is open (plan.launchMarks, daemon.run), before the runtime is built. A daemon
+// workflow opens, and the workflow's queue of a gateway_class row: the runtime's launch tells it of
+// each gateway-class mark it could not write before its try failed
+// (sandbox.Options.LaunchMarkRefused), and the boot binds it to the workflow's queue the moment the
+// workflow is open (plan.launchMarks, daemon.run), before the runtime is built. A daemon
 // under `runtime: kubernetes` always opens the workflow (config's checkKubernetesKeys refuses a
 // file that names no dispatch_url), so only a boot that skipped the bind leaves it unbound, and an
 // unbound holder logs each word it drops.

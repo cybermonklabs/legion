@@ -302,16 +302,16 @@ type launch struct {
 	// Nil when this launch builds the pod itself.
 	kept *keptPod
 	// gatewayMark is the gateway-class mark and fencing counter the launch decided for its pod
-	// template (D2 of dispatch://INFRA-7650): the create of its Sandbox's from a read of its target
-	// (readGatewayMark), and its own template's by D4's rule over a read of the Sandbox
-	// (writeLaunchTemplate), rendered by podTemplate on the template's metadata alone.
+	// template: the create of its Sandbox's from a read of its target (readGatewayMark), and its
+	// own template's by decideMark's rule over a read of the Sandbox (writeLaunchTemplate),
+	// rendered by podTemplate on the template's metadata alone.
 	gatewayMark gatewayMark
 }
 
 // gatewayMark is the gateway-class label and fencing counter rendered on a pod template
-// (podTemplate, D2 of dispatch://INFRA-7650): high adds labelGatewayClass=gatewayClassHigh, and
-// seq is the decimal value of gatewayClassSeqAnnotation (0 for an issue key with no record, 1 or
-// more for a recorded issue, and the running daemon's boot id for the project controller's pod).
+// (podTemplate): high adds labelGatewayClass=gatewayClassHigh, and seq is the decimal value of
+// gatewayClassSeqAnnotation (0 for an issue key with no record, 1 or more for a recorded issue, and
+// the running daemon's boot id for the project controller's pod).
 type gatewayMark struct {
 	high bool
 	seq  int64
@@ -786,7 +786,7 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // Every issue pod and controller pod also carries gatewayClassSeqAnnotation with the fencing
 // counter the launch read (launch.gatewayMark), and labelGatewayClass=gatewayClassHigh when
 // high, on the pod template alone: never through podKind.labels, which also reach the Sandbox, its
-// Secrets and the controller's volume claim template (D2 of dispatch://INFRA-7650).
+// Secrets and the controller's volume claim template.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)

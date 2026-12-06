@@ -1,10 +1,9 @@
 package daemon
 
 // A gateway_class row whose write landed and whose finish did not commit runs again once its lease
-// lapses, with the daemon still running, and writes what the record needs then (state table rows
-// 19 and 20 of dispatch://INFRA-7650): the whole daemon over the real Sandbox runtime and the
-// package's Kubernetes stand-in, with the daemon's database connection under the row's finish
-// ended as broken_connection_test.go ends one.
+// lapses, with the daemon still running, and writes what the record needs then: the whole daemon
+// over the real Sandbox runtime and the package's Kubernetes stand-in, with the daemon's database
+// connection under the row's finish ended as broken_connection_test.go ends one.
 
 import (
 	"context"
@@ -71,13 +70,14 @@ func terminateWaitingBackends(t *testing.T, pool *store.Pool, application string
 }
 
 // A row of the boot's scan for a marked Sandbox of a key with no record takes the label and the
-// counter off (row 20), or, where a first P1 record of the key committed before the row ran, raises
-// the record past the template's counter and takes the label off (row 19); its write lands, and the
-// test ends the daemon's database connection under the finish that would commit the row's end, so
-// the row keeps its lease. In row 20 a first P0 record of the key commits after that, whose own row
-// finds no counter on the template and writes the label. When the boot's row runs again after its
-// lease lapses, with the daemon still running and no second boot, it reads the Sandbox and the record
-// again, and the Sandbox ends with the record's class at a counter of at least the record's.
+// counter off, or, where a first P1 record of the key committed before the row ran, raises the
+// record past the template's counter and takes the label off; its write lands, and the test ends
+// the daemon's database connection under the finish that would commit the row's end, so the row
+// keeps its lease. Where the key had no record before the row ran, a first P0 record of the key
+// commits after that, whose own row finds no counter on the template and writes the label. When
+// the boot's row runs again after its lease lapses, with the daemon still running and no second
+// boot, it reads the Sandbox and the record again, and the Sandbox ends with the record's class at
+// a counter of at least the record's.
 func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -87,8 +87,8 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 		before, after *record.Priority
 		wantLabel     string
 	}{
-		{name: "row 20: a first P0 record after the landed removal", after: new(record.P0), wantLabel: "high"},
-		{name: "row 19: a first P1 record before the row ran", before: new(record.P1), wantLabel: ""},
+		{name: "a first P0 record after the landed removal", after: new(record.P0), wantLabel: "high"},
+		{name: "a first P1 record before the row ran", before: new(record.P1), wantLabel: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -376,12 +376,11 @@ const (
 )
 
 // gatewayClassSeqAnnotation is the decimal fencing counter written beside labelGatewayClass on the
-// pod template of every issue pod and controller pod (D2 of dispatch://INFRA-7650): the record's
-// gateway_class_seq counter (1 or more) for a recorded issue, 0 for an issue key with no record of
-// this project, and the running daemon's boot id for the controller's pod. Agent Sandbox copies
-// template annotations onto the pod in place, so a counter update replaces no pod. It is internal
-// to the daemon's fencing of gateway-class writes, appears in no API answer, and no drift reader
-// reads it.
+// pod template of every issue pod and controller pod: the record's gateway_class_seq counter (1 or
+// more) for a recorded issue, 0 for an issue key with no record of this project, and the running
+// daemon's boot id for the controller's pod. Agent Sandbox copies template annotations onto the
+// pod in place, so a counter update replaces no pod. It is internal to the daemon's fencing of
+// gateway-class writes, appears in no API answer, and no drift reader reads it.
 const gatewayClassSeqAnnotation = "legion.dev/gateway-class-seq"
 
 // labelVolume marks the claim template of an issue's kept volume with the one value volumeKept:

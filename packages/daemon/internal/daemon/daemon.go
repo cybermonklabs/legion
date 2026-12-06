@@ -939,16 +939,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
 				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
 		}
-		// The gateway-class mark's step of the boot (D8 of dispatch://INFRA-7650), under a runtime
-		// that writes the mark (gatewayClassWriter): once the listing has applied, the runtime is
-		// told this boot's id, the counter of every write of the controller's mark, and the rows of
-		// the Sandboxes whose mark differs from their target's are queued (queueGatewayClassBoot).
+		// The gateway-class mark's step of the boot, under a runtime that writes the mark
+		// (gatewayClassWriter): once the listing has applied, the runtime is told this boot's id,
+		// the counter of every write of the controller's mark, and the rows of the Sandboxes whose
+		// mark differs from their target's are queued (queueGatewayClassBoot).
 		// Supervision launches nothing before its start, after attach, so the runtime knows the id
 		// before the controller's first launch. The step reads the cluster's API server and the
 		// store, and every failure of it is waited out as an unreachable dependency is, logged at
 		// each attempt: a boot whose marks it cannot read is a boot that does not go on. Then the
 		// boot's own runner of the gateway-class lane starts (startGatewayClassLane), before the
-		// roots' catch-up, so a change of a record runs its row within R3's 30 seconds of its commit
+		// roots' catch-up, so a change of a record runs its row within 30 seconds of its commit
 		// however long that catch-up runs; it runs on ctx, as the outbox attach builds runs to the
 		// daemon's stop, and workflow.stop ends it on every return before then.
 		if marks, writes := gatewayClassWriter(cfg, s.runtime); writes && err == nil {
@@ -3454,14 +3454,13 @@ func podStarts(cfg config.Config, clock supervise.Clock) *supervise.PodStarts {
 	return supervise.NewPodStarts(clock)
 }
 
-// gatewayClassWriter is the runtime's write of the gateway-class mark (D7 and D8 of
-// dispatch://INFRA-7650): rt itself under `runtime: kubernetes`, where rt writes it
-// (runtime.GatewayClassWriter, the Sandbox runtime), and none otherwise. tmux runs every role in a
-// pane of the host's, with no pod template to mark, so under it the boot queues no row for the
-// mark, no launch tells of one, no runner of the gateway-class lane of its own starts, and a
-// gateway_class row that PutIssue queued finishes with no act (outbox.gatewayClass). Every part of
-// the daemon that writes or queues the mark reads this one rule, as the idle release reads
-// idleRelease, so none decides otherwise.
+// gatewayClassWriter is the runtime's write of the gateway-class mark: rt itself under
+// `runtime: kubernetes`, where rt writes it (runtime.GatewayClassWriter, the Sandbox runtime), and
+// none otherwise. tmux runs every role in a pane of the host's, with no pod template to mark, so
+// under it the boot queues no row for the mark, no launch tells of one, no runner of the
+// gateway-class lane of its own starts, and a gateway_class row that PutIssue queued finishes with
+// no act (outbox.gatewayClass). Every part of the daemon that writes or queues the mark reads this
+// one rule, as the idle release reads idleRelease, so none decides otherwise.
 func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil, false

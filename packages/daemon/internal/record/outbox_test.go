@@ -469,7 +469,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStateAdmission: "",
 		OutboxKindStateBoot:      "",
 		// A gateway-class row patches a Sandbox pod template's label and fencing counter and starts
-		// no turn (dispatch://INFRA-7650), so a project's pause never holds it.
+		// no turn, so a project's pause never holds it.
 		OutboxKindGatewayClass: "",
 	}
 	for _, lane := range OutboxLanes() {

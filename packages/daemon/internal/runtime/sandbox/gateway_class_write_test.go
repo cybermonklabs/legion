@@ -33,20 +33,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// D4's rule, for a row's write (WriteGatewayClass), over one Sandbox each: rule (a) for an issue
-// with a record, a set (P0) and a removal (P1), over a template counter absent, lower, equal and
-// higher than the record's, each patch testing the uid and the counter it read, or the
+// decideMark's rule, for a row's write (WriteGatewayClass), over one Sandbox each: rule (a) for an
+// issue with a record, a set (P0) and a removal (P1), over a template counter absent, lower, equal
+// and higher than the record's, each patch testing the uid and the counter it read, or the
 // resourceVersion where the template carried none; rule (b) for a key with no record, the label and
 // the counter taken off together with the uid, counter and resourceVersion tests and no record
 // created; rule (c) for the controller, high at the boot's id wherever its template lacks the label,
 // whatever its counter. A raise that answers a stored counter above the template's writes that
 // counter without raising it again, and a test that fails because another write landed between
 // the read and the patch is followed by a read of the Sandbox and the record that writes only a
-// still-newer counter. The launch's template (D5 step 1) and its step 2 decide by rule (a) as a
-// row does: a counter above the record's, or an equal one with another label, raises the record
-// and writes at the raised counter, and an equal one with the label agreeing raises nothing. A
-// want of no rule, the zero value each error path of a want's read answers, is refused with an
-// error, deciding no write and raising nothing.
+// still-newer counter. The launch's template (writeLaunchTemplate) and its step 2 decide by rule
+// (a) as a row does: a counter above the record's, or an equal one with another label, raises the
+// record and writes at the raised counter, and an equal one with the label agreeing raises
+// nothing. A want of no rule, the zero value each error path of a want's read answers, is refused
+// with an error, deciding no write and raising nothing.
 func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-rule"
@@ -282,8 +282,9 @@ func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 // project, the controller at the boot's id, a Sandbox named by its name, and a marked repository
 // cache's and image probe's Sandbox. It logs one line per attempt and leaves every other label and
 // annotation of the template, the Sandbox's own labels and its operatingMode as they were, and
-// starts no pod. It also holds the state table's rows 7, 9, 10, 12, 14, 19 and 20
-// (dispatch://INFRA-7650).
+// starts no pod. It also holds a write over a Suspended Sandbox, a refusal, a Sandbox gone at the
+// patch or made again under its name after a refusal, and a removal racing a first record of its
+// key.
 func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-label"
@@ -443,7 +444,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 		wantTemplateMark(t, g, sandboxName, false, "1")
 	})
 
-	t.Run("a Suspended Sandbox (state table row 7)", func(t *testing.T) {
+	t.Run("a Suspended Sandbox stays Suspended with no pod", func(t *testing.T) {
 		t.Parallel()
 		key, sandboxName, labels := markTargetOf(t, "issue")
 		g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "1")})
@@ -460,7 +461,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 	})
 
 	for name, answer := range map[string]string{"a 403": "forbidden", "a 422 of an admission policy": "admission-denied"} {
-		t.Run("a refusal, "+name+" (state table row 9)", func(t *testing.T) {
+		t.Run("a refusal, "+name+", leaves the template as it was", func(t *testing.T) {
 			t.Parallel()
 			var logs testlog.Buffer
 			key, sandboxName, labels := markTargetOf(t, "issue")
@@ -503,7 +504,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 		}
 	})
 
-	t.Run("a refusal, then the Sandbox made again under its name (state table row 14)", func(t *testing.T) {
+	t.Run("a refusal, then the Sandbox made again under its name, sends the new Sandbox nothing", func(t *testing.T) {
 		t.Parallel()
 		var logs testlog.Buffer
 		key, sandboxName, labels := markTargetOf(t, "issue")
@@ -540,17 +541,17 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 		}
 	})
 
-	t.Run("a removal and a first high record on one Sandbox (state table row 12)", func(t *testing.T) {
+	t.Run("a removal and a first high record on one Sandbox", func(t *testing.T) {
 		t.Parallel()
 		for _, counter := range []string{"", "0", "2"} {
 			t.Run("at counter "+cmp.Or(counter, "-1"), func(t *testing.T) {
 				t.Parallel()
-				rowTwelve(t, counter)
+				removalAndFirstHighRecord(t, counter)
 			})
 		}
 	})
 
-	t.Run("a marked template whose key got a first P1 record before the run (state table row 19)", func(t *testing.T) {
+	t.Run("a marked template whose key got a first P1 record before the run", func(t *testing.T) {
 		t.Parallel()
 		key, sandboxName, labels := markTargetOf(t, "spawn")
 		g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, gatewayClassHigh, "2")}, withoutController())
@@ -564,7 +565,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 		}
 	})
 
-	t.Run("a second call after a landed removal, a first P0 record between (state table row 20)", func(t *testing.T) {
+	t.Run("a second call after a landed removal, a first P0 record between", func(t *testing.T) {
 		t.Parallel()
 		key, sandboxName, labels := markTargetOf(t, "spawn")
 		g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, gatewayClassHigh, "2")}, withoutController())
@@ -581,16 +582,16 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 	})
 }
 
-// rowTwelve is the state table's row 12 over a template that carries the label at counter
-// ("" for none): a target with no record takes the label and the counter off in one patch that
-// tests the uid, the counter read and the resourceVersion read; a first high record's row at
-// counter 1, run before the removal, after it, and between the removal's read and its patch, and
-// the record's row held between its read and its patch while the removal lands, each end at the
-// record's class with the template's counter never older than the record's; and a template rewrite
-// with the same counter between the removal's read and its patch fails the removal, which then
-// reads the record and writes nothing.
-func rowTwelve(t *testing.T, counter string) {
-	const uid = "uid-sandbox-row-12"
+// removalAndFirstHighRecord holds a removal and a first high record on one Sandbox whose template
+// carries the label at counter ("" for none): a target with no record takes the label and the
+// counter off in one patch that tests the uid, the counter read and the resourceVersion read; a
+// first high record's row at counter 1, run before the removal, after it, and between the
+// removal's read and its patch, and the record's row held between its read and its patch while the
+// removal lands, each end at the record's class with the template's counter never older than the
+// record's; and a template rewrite with the same counter between the removal's read and its patch
+// fails the removal, which then reads the record and writes nothing.
+func removalAndFirstHighRecord(t *testing.T, counter string) {
+	const uid = "uid-sandbox-removal"
 	key, sandboxName, labels := markTargetOf(t, "spawn")
 	target := runtime.GatewayClassTarget{Issue: key, SandboxUID: uid}
 	marked := func(t *testing.T) (*rig, *testlog.Buffer) {
@@ -821,13 +822,14 @@ func TestAMarkWriteIsSentOnceThroughTheRealClient(t *testing.T) {
 // Every attempt of a row's write ends in one line of its own, read from testlog.Buffer: each send
 // is one attempt with the mark's fields, each fresh write reads the Sandbox and the record before
 // it sends, so no send repeats an earlier request, and no generic resend line is logged; a write
-// that lands logs every field of R5; an overloaded answer, and a failed test, each log a Warn line
-// saying that a fresh write follows; a refusal logs one and leaves the write due; a Sandbox gone
-// before the fresh write logs that line. No line says whose write a template holds: every line is
-// one of the mark's six. The create of D5 step 0 and the launch's steps 1 to 3 log theirs the
-// same way: a create answered 503, then created afresh after a read by its name; a template write
-// answered 504, then written again; a pass of step 2 answered 504, 504 and then a failed test, then
-// its own outcome; and step 3's write-back of its last pass's mark, which reads the Sandbox alone.
+// that lands logs the Sandbox, its uid, the issue, the value, the counter and the cause; an
+// overloaded answer, and a failed test, each log a Warn line saying that a fresh write follows; a
+// refusal logs one and leaves the write due; a Sandbox gone before the fresh write logs that line.
+// No line says whose write a template holds: every line is one of the mark's six. The create of a
+// launch's Sandbox (createSandbox) and the launch's steps 1 to 3 log theirs the same way: a create
+// answered 503, then created afresh after a read by its name; a template write answered 504, then
+// written again; a pass of step 2 answered 504, 504 and then a failed test, then its own outcome;
+// and step 3's write-back of its last pass's mark, which reads the Sandbox alone.
 func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-attempts"
@@ -962,7 +964,7 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		lines := check(t, a, markWrittenLine)
 		if len(lines) == 1 && (lines[0].str("sandbox") != a.name || lines[0].str("uid") != uid || lines[0].str("issue") != a.key ||
 			lines[0].str("value") != gatewayClassHigh || lines[0].str("counter") != "2" || lines[0].str("cause") != "own P0") {
-			t.Errorf("the line is %v, want every field of R5", lines[0])
+			t.Errorf("the line is %v, want the Sandbox, its uid, the issue, the value, the counter and the cause", lines[0])
 		}
 	})
 	t.Run("a patch applied and answered 504", func(t *testing.T) {
@@ -1439,7 +1441,7 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 // logs the pod whose own label differs from its template's and writes nothing for it, finds a
 // Sandbox the informer's cache does not hold yet, and leaves every record's counter as it was; the
 // rows of the Sandboxes whose label or counter no write of their record put there raise their
-// records past their templates when they run (state table rows 13 and 15).
+// records past their templates when they run.
 func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 	t.Parallel()
 	const boot int64 = 9

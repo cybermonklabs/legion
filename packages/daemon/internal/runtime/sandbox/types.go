@@ -206,20 +206,20 @@ type Store interface {
 	// project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 	// GatewayClass is what this project's record says of issue's gateway class, its cause and its
-	// fencing counter (D3 of dispatch://INFRA-7650). Scoped to project, so another project's record
-	// of the same key and an issue with no record read as unrecorded (Recorded false, High false,
-	// Seq 0). The read writes nothing.
+	// fencing counter. Scoped to project, so another project's record of the same key and an issue
+	// with no record read as unrecorded (Recorded false, High false, Seq 0). The read writes
+	// nothing.
 	GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error)
 	// GatewayClasses is the gateway class, cause and fencing counter of every issue recorded under
-	// project, keyed by issue key (D3 and D8 of dispatch://INFRA-7650). The read writes nothing.
+	// project, keyed by issue key. The read writes nothing.
 	GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error)
 	// RaiseGatewayClass raises the fencing counter of issue under project past templateSeq when no
-	// write of this record could have produced the template's mark (D4 and D6 of
-	// dispatch://INFRA-7650): under the row's lock, it sets the counter to templateSeq + 1 when the
-	// stored counter is below templateSeq, or equal to templateSeq while the stored class differs
-	// from templateHigh; otherwise it changes nothing. It never changes the issue's priority or
-	// class, and for a missing record or another project's record it writes nothing and answers the
-	// unrecorded zero value (Recorded false, High false, Seq 0).
+	// write of this record could have produced the template's mark: under the row's lock, it sets
+	// the counter to templateSeq + 1 when the stored counter is below templateSeq, or equal to
+	// templateSeq while the stored class differs from templateHigh; otherwise it changes nothing.
+	// It never changes the issue's priority or class, and for a missing record or another
+	// project's record it writes nothing and answers the unrecorded zero value (Recorded false,
+	// High false, Seq 0).
 	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)
 }
 
@@ -583,10 +583,10 @@ type Options struct {
 	// (internal/daemon's launchRounds). nil tells nobody.
 	LaunchTook runtime.LaunchTook
 	// LaunchMarkRefused is the daemon's word that a launch's try fails with the gateway-class mark
-	// of its pod still due (D5 of dispatch://INFRA-7650): Kubernetes refused a write of the mark the
-	// launch made, or its answer was lost, and no later write of the launch landed it. The writes
-	// are the create of the launch's Sandbox, its pod template, a pass of its mark's writes, and
-	// the write-back of that pass's mark before the write that starts the pod. relaunch calls it
+	// of its pod still due: Kubernetes refused a write of the mark the launch made, or its answer
+	// was lost, and no later write of the launch landed it. The writes are the create of the
+	// launch's Sandbox, its pod template, a pass of its mark's writes, and the write-back of that
+	// pass's mark before the write that starts the pod. relaunch calls it
 	// once, before the try fails and before any pod starts, with the launch's target (the issue's
 	// key, or the controller, whose launch names no issue) and the uid of the Sandbox it wrote,
 	// none for a create that left no Sandbox the launch read. The daemon queues a gateway_class row
@@ -595,7 +595,7 @@ type Options struct {
 	// it what a launch did. nil tells nobody.
 	LaunchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
 	// LaunchAfterTemplate and LaunchBeforeRunning are the live proof's two holds of a launch that
-	// builds its pod (c-kind-mark case 5, scripts/e2e/gateway-class-kind.sh): relaunch calls the
+	// builds its pod (caseOverlap of scripts/e2e/gateway-class-kind.sh's driver): relaunch calls the
 	// first once its pod template has landed and before the first read of its mark's passes, and
 	// the second once a pass found nothing to write and before the write that sets the Sandbox
 	// Running, each with the launch's target and the uid of its Sandbox, and goes on once the call

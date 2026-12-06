@@ -26,14 +26,13 @@ import (
 // launchUID is the uid of the Sandbox a launch test seeds.
 const launchUID = "uid-sandbox-launch"
 
-// The state table of a launch and a change of the record (dispatch://INFRA-7650's plan, rows 1 to
-// 6, 4a, 4b, 4c, 8, 18, 21, 22, 23 and 24), each read from the pod the rig's controller stand-in
-// creates, which takes the template's labels at its creation, and from the Sandbox's template,
-// with the lines of the mark's writes: wherever the record's class changes around a launch that
-// builds its pod, the pod is created with the class of the launch's last read of the record, or a
-// newer one that the change's own row wrote, and the launch reads the record no more after its
-// last pass. A read of the record that fails fails the try before the write that starts the pod,
-// and leaves no pod.
+// Each order of a launch and a change of the record, read from the pod the rig's controller
+// stand-in creates, which takes the template's labels at its creation, and from the Sandbox's
+// template, with the lines of the mark's writes: wherever the record's class changes around a
+// launch that builds its pod, the pod is created with the class of the launch's last read of the
+// record, or a newer one that the change's own row wrote, and the launch reads the record no more
+// after its last pass. A read of the record that fails fails the try before the write that starts
+// the pod, and leaves no pod.
 func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 	t.Parallel()
 	directions := []struct {
@@ -44,7 +43,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		{"a demotion", p0(1), p1(2)},
 	}
 	for _, d := range directions {
-		t.Run("row 1, "+d.name+" before the launch's first read", func(t *testing.T) {
+		t.Run(d.name+" before the launch's first read", func(t *testing.T) {
 			t.Parallel()
 			l := newMarkLaunch(t, rootSpec(t), issueSeed(t, classLabel(d.from), "1"))
 			l.record(d.to)
@@ -58,7 +57,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 			if byRow {
 				writer = "the change's row writes it"
 			}
-			t.Run("rows 2 and 3, "+d.name+" between step 1's read and step 2's first read, "+writer, func(t *testing.T) {
+			t.Run(d.name+" between step 1's read and step 2's first read, "+writer, func(t *testing.T) {
 				t.Parallel()
 				l := newMarkLaunch(t, rootSpec(t), issueSeed(t, classLabel(d.from), "1"))
 				l.record(d.from)
@@ -79,7 +78,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 				l.wantLines(t, markWrittenLine, fmt.Sprintf(markUnneededLine, 2))
 			})
 		}
-		t.Run("row 4, "+d.name+" after step 2's last read and before step 3", func(t *testing.T) {
+		t.Run(d.name+" after step 2's last read and before step 3", func(t *testing.T) {
 			t.Parallel()
 			l := newMarkLaunch(t, rootSpec(t), issueSeed(t, classLabel(d.from), "1"))
 			l.record(d.from)
@@ -103,7 +102,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 			if byRow {
 				writer = "the change's row writes it"
 			}
-			t.Run("row 4a, "+d.name+" between a pass of step 2 and its write, "+writer, func(t *testing.T) {
+			t.Run(d.name+" between a pass of step 2 and its write, "+writer, func(t *testing.T) {
 				t.Parallel()
 				// The launch reads to at step 2's first pass and decides to write it; the change
 				// back to from's class, at a newer counter, commits before that write.
@@ -134,7 +133,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 			})
 		}
 		for _, timing := range []string{"before step 3", "after step 3, before the pod is created"} {
-			t.Run("row 4b, "+d.name+", a row that read the older record let go "+timing, func(t *testing.T) {
+			t.Run(d.name+", a row that read the older record let go "+timing, func(t *testing.T) {
 				t.Parallel()
 				// The row reads the Sandbox at from's class and the older record at to's class,
 				// counter 2, and is held before its patch; the superseding change back to from's
@@ -169,7 +168,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 				l.wantTemplate(t, newer.High, "3")
 			})
 		}
-		t.Run("row 4c, "+d.name+" written by its row before step 1's write", func(t *testing.T) {
+		t.Run(d.name+" written by its row before step 1's write", func(t *testing.T) {
 			t.Parallel()
 			l := newMarkLaunch(t, rootSpec(t), issueSeed(t, classLabel(d.from), "1"))
 			l.record(d.to)
@@ -191,7 +190,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 			// The row's line, then step 2's: step 1 kept the newer mark and logged none.
 			l.wantLines(t, markWrittenLine, fmt.Sprintf(markUnneededLine, 2))
 		})
-		t.Run("row 5, "+d.name+" after step 3, while the launch waits for its pod", func(t *testing.T) {
+		t.Run(d.name+" after step 3, while the launch waits for its pod", func(t *testing.T) {
 			t.Parallel()
 			l := newMarkLaunch(t, rootSpec(t), issueSeed(t, classLabel(d.from), "1"))
 			l.record(d.from)
@@ -211,7 +210,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		})
 	}
 
-	t.Run("row 6, the Sandbox is Suspended at step 1 on every path that reaches it", func(t *testing.T) {
+	t.Run("the Sandbox is Suspended at step 1 on every path that reaches it", func(t *testing.T) {
 		t.Parallel()
 		name := SandboxName(rootToken)
 		for path, tc := range map[string]struct {
@@ -271,7 +270,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		}
 	})
 
-	t.Run("row 8, a change while a launch keeps a live pod", func(t *testing.T) {
+	t.Run("a change while a launch keeps a live pod", func(t *testing.T) {
 		t.Parallel()
 		l := newMarkLaunch(t, rootSpec(t), nil)
 		l.record(p1(1))
@@ -298,7 +297,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		"a first P0 record below the template's counter": p0(1),
 		"a P0 record at the template's counter":          p0(2),
 	} {
-		t.Run("row 18, a held removal let go after step 2's last pass, "+name, func(t *testing.T) {
+		t.Run("a held removal let go after step 2's last pass, "+name, func(t *testing.T) {
 			t.Parallel()
 			l := newMarkLaunch(t, rootSpec(t), issueSeed(t, gatewayClassHigh, "2"))
 			held := l.g.holdMarkWrite(l.name, 1)
@@ -325,7 +324,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		})
 	}
 
-	t.Run("row 21, a first P1 record under a template marked at counter 2", func(t *testing.T) {
+	t.Run("a first P1 record under a template marked at counter 2", func(t *testing.T) {
 		t.Parallel()
 		l := newMarkLaunch(t, rootSpec(t), issueSeed(t, gatewayClassHigh, "2"))
 		l.record(p1(1))
@@ -340,7 +339,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		}
 	})
 
-	t.Run("row 22, a key with no record under a template marked at counter 2", func(t *testing.T) {
+	t.Run("a key with no record under a template marked at counter 2", func(t *testing.T) {
 		t.Parallel()
 		for name, change := range map[string]string{"and no record after it": "", "and a first P0 record before step 2, step 2 writing it": "step 2", "and a first P0 record before step 2, its row writing it": "row"} {
 			t.Run(name, func(t *testing.T) {
@@ -371,7 +370,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		}
 	})
 
-	t.Run("row 23, the controller's Suspended Sandbox lost its label at this boot's counter", func(t *testing.T) {
+	t.Run("the controller's Suspended Sandbox lost its label at this boot's counter", func(t *testing.T) {
 		t.Parallel()
 		l := newMarkLaunch(t, controllerSpec(t), controllerSeed(t, "", fmt.Sprint(testGatewayClassBoot)))
 		l.run(t)
@@ -382,7 +381,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		}
 	})
 
-	t.Run("row 24, a removal lands after a template write that changed nothing", func(t *testing.T) {
+	t.Run("a removal lands after a template write that changed nothing", func(t *testing.T) {
 		t.Parallel()
 		l := newMarkLaunch(t, rootSpec(t), nil)
 		l.record(p0(1))
@@ -458,10 +457,10 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 
 // A launch whose write of the mark Kubernetes refuses ends its try before any pod starts, reads
 // the record no more, logs Kubernetes' answer, and calls its refused-mark callback once with its
-// target and the uid of the Sandbox it wrote (state table row 9a): the refusal of step 1's
-// template, of step 2's patch, of step 3's write-back after a removal took the last pass's mark
-// off, and that write-back failing its test because another write landed first; and the same two
-// first rows for the controller's launch, whose target is the controller.
+// target and the uid of the Sandbox it wrote: the refusal of step 1's template, of step 2's patch,
+// of step 3's write-back after a removal took the last pass's mark off, and that write-back failing
+// its test because another write landed first; and the same two first rows for the controller's
+// launch, whose target is the controller.
 func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 	t.Parallel()
 	// The refusal is read here once: the answers below are given on the launch's goroutine, where a
@@ -809,7 +808,7 @@ func TestTheCreateOfASandboxCarriesTheMarkOfItsRead(t *testing.T) {
 				t.Errorf("the launch logged the lines of a write %v, want none", written)
 			case tc.high && (len(written) != 1 || written[0].str("uid") != string(l.g.sandbox(l.name).UID) ||
 				written[0].str("value") != gatewayClassHigh || written[0].str("counter") != tc.counter || written[0].str("cause") != tc.cause):
-				t.Errorf("the launch logged the lines of a write %v, want one, the create's, with every field of R5", written)
+				t.Errorf("the launch logged the lines of a write %v, want one, the create's, with its uid, value, counter and cause", written)
 			}
 			l.wantPod(t, tc.high)
 		})
@@ -834,9 +833,9 @@ func TestTheCreateOfASandboxCarriesTheMarkOfItsRead(t *testing.T) {
 	}
 }
 
-// markLaunch is one launch of the mark's launch tests (D5 of dispatch://INFRA-7650): a rig whose
-// runtime logs JSON lines to logs and reads its records through store, the hooks of the live proof
-// set to holds a test arms, and the calls of the refused-mark callback.
+// markLaunch is one launch of the mark's launch tests: a rig whose runtime logs JSON lines to logs
+// and reads its records through store, the hooks of the live proof set to holds a test arms, and
+// the calls of the refused-mark callback.
 type markLaunch struct {
 	g     *rig
 	logs  *testlog.Buffer
@@ -1150,7 +1149,7 @@ func jsonPatchOf(body string) ([]jsonPatchOp, bool) {
 	return ops, true
 }
 
-// templatePatched is whether body writes the whole pod template (D5 step 1).
+// templatePatched is whether body writes the whole pod template (writeLaunchTemplate).
 func templatePatched(body string) bool {
 	ops, ok := jsonPatchOf(body)
 	return ok && slices.Contains(patchAdds(ops), "/spec/podTemplate")

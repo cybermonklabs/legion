@@ -18,7 +18,7 @@ import (
 )
 
 // Every pod-template builder of the runtime puts labelGatewayClass=high on the pod template alone
-// and only where D1 says: the project controller's pod always (in gVisor, in a microVM, and in the
+// and only on these pods: the project controller's pod always (in gVisor, in a microVM, and in the
 // roles-dir form), and an issue pod whose store record resolves to P0. Every issue pod carries the
 // counter annotation gatewayClassSeqAnnotation with the counter read (0 for no record), and the
 // controller's pod carries the running boot's id; repository-cache pods and image-probe pods carry
@@ -299,7 +299,7 @@ func mustToken(t *testing.T, project, issue string, role claim.Role) claim.Token
 
 // PodDrift and IssuePodDrift read neither labelGatewayClass nor gatewayClassSeqAnnotation: adding
 // or removing the mark and changing or removing its counter on a running pod's template produces
-// no drift reason (D9).
+// no drift reason.
 func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 	t.Parallel()
 

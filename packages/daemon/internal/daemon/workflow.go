@@ -143,10 +143,10 @@ type workflowRuntime struct {
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
 	// gatewayClassLane is the boot's own outbox runner of the gateway-class lane alone
-	// (startGatewayClassLane, D7 of dispatch://INFRA-7650), which runs from right after the boot's
-	// listing has applied, before the roots' catch-up and attach; nil where the runtime writes no
-	// mark (gatewayClassWriter) or before the boot started it. The records' wake of a row of that
-	// lane reaches it (wakeOutbox), and the outbox attach builds leaves the lane to it.
+	// (startGatewayClassLane), which runs from right after the boot's listing has applied, before
+	// the roots' catch-up and attach; nil where the runtime writes no mark (gatewayClassWriter) or
+	// before the boot started it. The records' wake of a row of that lane reaches it (wakeOutbox),
+	// and the outbox attach builds leaves the lane to it.
 	// stopGatewayClassLane ends it and waits for it to return (stop).
 	gatewayClassLane     atomic.Pointer[outbox]
 	stopGatewayClassLane func()
@@ -1062,17 +1062,16 @@ func (w *workflowRuntime) stampRecordedBoot() {
 // (queueGatewayClassBoot), with the number of rows it queued.
 const gatewayClassBootLine = "legion workflow boot queued a gateway-class write for each Sandbox whose mark differs from its target's"
 
-// queueGatewayClassBoot is the boot's step of the gateway-class mark (D8 of
-// dispatch://INFRA-7650), which run takes once the boot's listing has applied (reconcile) and
-// before the roots' catch-up. It tells marks the id of this boot, the one recordBoot recorded and
-// takeBoot hands run later, which every write of the controller's mark carries from then on, and
-// asks it for each Sandbox of the project whose mark differs from what its target wants, with the
-// uid it read. That is the runtime's first word of the boot's id, and it comes before supervision
-// launches anything: the controller's launch is supervision's start, after attach (run). It then
-// queues one gateway_class row for each difference in one transaction (enqueueGatewayClass), and
-// raises no record's counter, since each row raises it when it runs (D4), and it logs one line with
-// their count. A read or a queue that fails is its error, and run tries the step again as it tries
-// its other boot probes.
+// queueGatewayClassBoot is the boot's step of the gateway-class mark, which run takes once the
+// boot's listing has applied (reconcile) and before the roots' catch-up. It tells marks the id of
+// this boot, the one recordBoot recorded and takeBoot hands run later, which every write of the
+// controller's mark carries from then on, and asks it for each Sandbox of the project whose mark
+// differs from what its target wants, with the uid it read. That is the runtime's first word of
+// the boot's id, and it comes before supervision launches anything: the controller's launch is
+// supervision's start, after attach (run). It then queues one gateway_class row for each
+// difference in one transaction (enqueueGatewayClass), and raises no record's counter, since each
+// row raises it when it runs (RaiseGatewayClass), and it logs one line with their count. A read or
+// a queue that fails is its error, and run tries the step again as it tries its other boot probes.
 func (w *workflowRuntime) queueGatewayClassBoot(ctx context.Context, marks runtime.GatewayClassWriter) error {
 	differences, err := marks.GatewayClassDifferences(ctx, w.bootRecord)
 	if err != nil {
@@ -1113,11 +1112,11 @@ func (w *workflowRuntime) enqueueGatewayClass(ctx context.Context, targets ...ru
 	})
 }
 
-// startGatewayClassLane starts the boot's own outbox runner of the gateway-class lane alone (D7 of
-// dispatch://INFRA-7650): run starts it once the boot's listing has applied and its step of the
-// mark has queued its rows (queueGatewayClassBoot), before the roots' catch-up, whose attempt is
-// bounded at an hour (catchUpAttemptBound), so a change of a record that the listing or a later
-// fact commits reaches its pod within R3's 30 seconds of its commit however long the catch-up runs.
+// startGatewayClassLane starts the boot's own outbox runner of the gateway-class lane alone: run
+// starts it once the boot's listing has applied and its step of the mark has queued its rows
+// (queueGatewayClassBoot), before the roots' catch-up, whose attempt is bounded at an hour
+// (catchUpAttemptBound), so a change of a record that the listing or a later fact commits reaches
+// its pod within 30 seconds of its commit however long the catch-up runs.
 // It sweeps at once and every outboxSweep, as the outbox attach builds does, and the records' wake
 // of a row of its lane reaches it (wakeOutbox). That outbox leaves the lane to it (attach), so each
 // lane has one runner, and no row of another kind runs before attach. Its rows write through marks

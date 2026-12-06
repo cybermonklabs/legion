@@ -116,7 +116,7 @@ const (
 	// RetroAfterCloseBound after the retro's start (RetroBound): it ends a retro nobody reported.
 	OutboxKindRetroBound OutboxKind = "retro_bound"
 	// OutboxKindGatewayClass writes or removes the gateway-class mark and its fencing counter on
-	// one Sandbox pod template (GatewayClass, dispatch://INFRA-7650).
+	// one Sandbox pod template (GatewayClass).
 	OutboxKindGatewayClass OutboxKind = "gateway_class"
 )
 
@@ -176,11 +176,11 @@ const (
 // finishRefused), and the rows after it run.
 //
 // The gateway-class lane (LaneGatewayClass) runs the writes of the gateway-class mark and its
-// fencing counter onto a Sandbox pod template (gateway_class, dispatch://INFRA-7650). It is a lane
-// of its own so a mark update waits behind no launch, suspend or seed of the lifecycle lane and no
-// Dispatch write of the board lane; it starts no turn, so a project's pause never holds it. Rows
-// targeting an issue of this project are keyed by that issue, and rows targeting the controller,
-// another project's issue or a Sandbox by name are keyed by the bare project key (GatewayClassKey).
+// fencing counter onto a Sandbox pod template (gateway_class). It is a lane of its own so a mark
+// update waits behind no launch, suspend or seed of the lifecycle lane and no Dispatch write of the
+// board lane; it starts no turn, so a project's pause never holds it. Rows targeting an issue of
+// this project are keyed by that issue, and rows targeting the controller, another project's issue
+// or a Sandbox by name are keyed by the bare project key (GatewayClassKey).
 type OutboxLane string
 
 const (

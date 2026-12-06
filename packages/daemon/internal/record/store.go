@@ -403,13 +403,12 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // first, and it is empty at every other phase. So each write records in the column the role of
 // the step the issue stands at as that write left it.
 //
-// gateway_class_seq is the fencing counter of the issue's gateway-class mark (D6 of
-// dispatch://INFRA-7650). It is named nowhere in the insert column list, so every newly recorded
-// issue starts at the column's default 1. In the update set it is raised by one only when $55 is
-// true (PutIssue found the stored row's StartsNow differs from the written issue's); otherwise the
-// column keeps its stored value unchanged so a copy read before another writer never writes it
-// back. Its only other writer is store.Store.RaiseGatewayClass, which also holds the row's lock
-// (`for update`).
+// gateway_class_seq is the fencing counter of the issue's gateway-class mark. It is named nowhere
+// in the insert column list, so every newly recorded issue starts at the column's default 1. In the
+// update set it is raised by one only when $55 is true (PutIssue found the stored row's StartsNow
+// differs from the written issue's); otherwise the column keeps its stored value unchanged so a
+// copy read before another writer never writes it back. Its only other writer is
+// store.Store.RaiseGatewayClass, which also holds the row's lock (`for update`).
 var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,

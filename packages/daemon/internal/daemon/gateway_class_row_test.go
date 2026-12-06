@@ -1,8 +1,8 @@
 package daemon
 
-// The run of a gateway_class outbox row (D6 and D7 of dispatch://INFRA-7650): one write of its
-// target's mark through the runtime (runtime.GatewayClassWriter), whose answer the run acts on in
-// the transaction that finishes the row, and the key every row of the kind is written under.
+// The run of a gateway_class outbox row: one write of its target's mark through the runtime
+// (runtime.GatewayClassWriter), whose answer the run acts on in the transaction that finishes the
+// row, and the key every row of the kind is written under.
 
 import (
 	"context"
@@ -318,7 +318,7 @@ func (s *finishFails) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int6
 // only what it found and did; a runtime that writes no mark finishes the row with no act; a row
 // that names no uid makes no request and queues one naming the uid it read, due at once; and a row
 // whose finish did not commit after a refusal finds, at its next run, the Sandbox it was for gone
-// once it was made again under its name, and sends that new Sandbox nothing (state table row 17).
+// once it was made again under its name, and sends that new Sandbox nothing.
 func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -403,8 +403,8 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 	})
 
 	// Each follow-up is a fresh write: it reads the Sandbox by the uid its row names and the
-	// record, decides by D4, and logs what it found and did, never what became of the try before
-	// it. The first try of each row is refused (403).
+	// record, decides by the Sandbox runtime's decideMark, and logs what it found and did, never
+	// what became of the try before it. The first try of each row is refused (403).
 	t.Run("each follow-up is a fresh write", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -581,35 +581,56 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 	})
 }
 
-// Two triggers that read the same Sandbox uid after refused writes share one queued follow-up.
-// The second refusal must not delay the follow-up the first refusal already queued.
+// A trigger queued for a pinned target whose refused write already queued a follow-up joins that
+// follow-up rather than adding a row, and takes the earlier of the two due times, so it runs at
+// once; its own refusal then leaves one follow-up a pace after that run.
 func TestGatewayClassRefusedTriggersKeepOneQueuedRow(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
+	target := record.GatewayClass{Issue: key, SandboxUID: "uid-1"}
+	pinned := runtime.GatewayClassTarget(target)
 	rig := newGatewayRowRig(t)
 	rt := fake.NewRuntime()
 	rig.runner.marks = rt
 	rt.ScriptGatewayClassWrite(runtime.GatewayClassTarget{Issue: key},
-		runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: "uid-read"}, nil)
+		runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: target.SandboxUID}, nil)
 
-	started := rig.clock.Now()
-	rig.queue(t, record.GatewayClass{Issue: key, SandboxUID: "uid-first-trigger"})
+	t0 := rig.clock.Now()
+	rig.queue(t, target)
 	rig.drain(t)
-	rig.clock.advance(time.Second)
-	rig.queue(t, record.GatewayClass{Issue: key, SandboxUID: "uid-second-trigger"})
-	rig.drain(t)
-
-	if calls := rt.CallsOf("WriteGatewayClass"); len(calls) != 2 {
-		t.Fatalf("two triggers made %d writes, want two refused writes", len(calls))
+	if calls := rt.CallsOf("WriteGatewayClass"); len(calls) != 1 || calls[0].GatewayClass != pinned {
+		t.Fatalf("the first trigger made the writes %+v, want one pinned to %+v", calls, pinned)
 	}
 	rows := gatewayRows(t, rig.pool)
+	if len(rows) != 1 || rows[0].target != target || rows[0].leased || !rows[0].nextAt.Equal(t0.Add(gatewayClassPace)) {
+		t.Fatalf("the first refusal left %+v, want one unleased follow-up of %+v due at %s", rows, target, t0.Add(gatewayClassPace))
+	}
+
+	rig.clock.advance(time.Second)
+	t1 := rig.clock.Now()
+	rig.queue(t, target)
+	rows = gatewayRows(t, rig.pool)
+	if len(rows) != 1 || rows[0].target != target || !rows[0].nextAt.Equal(t1) {
+		t.Fatalf("the trigger queued beside the follow-up left %+v, want one row of %+v due at the earlier %s", rows, target, t1)
+	}
+
+	rig.drain(t)
+	calls := rt.CallsOf("WriteGatewayClass")
+	if len(calls) != 2 || calls[0].GatewayClass != pinned || calls[1].GatewayClass != pinned {
+		t.Fatalf("the two triggers made the writes %+v, want two pinned to %+v", calls, pinned)
+	}
+	rows = gatewayRows(t, rig.pool)
 	if len(rows) != 1 {
-		t.Fatalf("two refused triggers left %d gateway_class rows: %+v, want one queued follow-up", len(rows), rows)
+		t.Fatalf("the second refusal left %d gateway_class rows: %+v, want one queued follow-up", len(rows), rows)
 	}
 	follow := rows[0]
-	if follow.target != (record.GatewayClass{Issue: key, SandboxUID: "uid-read"}) ||
-		follow.leased || follow.attempts != 0 || !follow.nextAt.Equal(started.Add(gatewayClassPace)) {
-		t.Fatalf("coalesced follow-up = %+v, want uid-read unleased and due at %s", follow, started.Add(gatewayClassPace))
+	if follow.target != target || follow.leased || follow.attempts != 0 || !follow.nextAt.Equal(t1.Add(gatewayClassPace)) {
+		t.Fatalf("the follow-up is %+v, want %+v unleased, at no attempt, due at %s", follow, target, t1.Add(gatewayClassPace))
+	}
+
+	rig.drain(t)
+	if calls := rt.CallsOf("WriteGatewayClass"); len(calls) != 2 {
+		t.Fatalf("a further sweep at %s made %d writes, want the two before it: the follow-up is not due", t1, len(calls))
 	}
 }
 

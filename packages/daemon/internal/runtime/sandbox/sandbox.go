@@ -330,8 +330,8 @@ type Runtime struct {
 	// the daemon tells the runtime once it has recorded its boot, through GatewayClassDifferences.
 	// It is the fencing counter every write of the project controller pod's gateway-class mark
 	// carries (gatewayClassSeqAnnotation), so each daemon boot writes a newer counter than any
-	// earlier boot (D2 of dispatch://INFRA-7650). Zero means unset; a controller launch, and a
-	// write of the controller's mark, fails until a positive id is set.
+	// earlier boot. Zero means unset; a controller launch, and a write of the controller's mark,
+	// fails until a positive id is set.
 	gatewayClassBoot atomic.Int64
 	// marks is the REST client of the gateway-class mark's requests (Options.MarkClient, or the
 	// one New builds, markClient): each sent once, its answer returned to the writer.

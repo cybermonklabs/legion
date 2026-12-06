@@ -40,8 +40,8 @@ import (
 )
 
 // steps names each write as the relaunch sequence reads: "create sandbox", "suspend", "write
-// template" (the whole pod template a launch writes while its Sandbox is Suspended, D5 step 1 of
-// dispatch://INFRA-7650), "write mark" (a write of the gateway-class mark alone), "run", "create
+// template" (the whole pod template a launch writes while its Sandbox is Suspended,
+// writeLaunchTemplate), "write mark" (a write of the gateway-class mark alone), "run", "create
 // secret", "update secret", "delete secret", and "record addresses", the role's address record
 // written before its generation starts (recordAddresses).
 func steps(t *testing.T, writes []action, sandboxName string) []string {

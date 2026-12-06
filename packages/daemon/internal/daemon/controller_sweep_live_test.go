@@ -162,8 +162,8 @@ func TestTheControllerOrphanSweepLive(t *testing.T) {
 	}
 	// The driver launches the controller as the daemon's keeper does, and the launch writes the
 	// controller's gateway-class mark at the running boot's id, which it refuses to write before the
-	// runtime knows one (dispatch://INFRA-7650). The daemon tells it at its boot, once it has
-	// recorded the boot, so the driver records one and tells it the same way.
+	// runtime knows one. The daemon tells it at its boot, once it has recorded the boot, so the
+	// driver records one and tells it the same way.
 	boot, err := st.RecordBoot(ctx, cfg.Project, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("record the driver's boot: %v", err)

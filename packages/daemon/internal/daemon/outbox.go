@@ -1229,10 +1229,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 }
 
 // gatewayClassPace is how long after a write of the gateway-class mark that Kubernetes refused,
-// or whose answer was lost, the row that writes it again is due (D7 of dispatch://INFRA-7650): a
-// fixed pace, whatever the number of tries before it, never the outbox's backoff
-// (record.RetryBackoff), whose climb to 64 seconds would hold a mark past R3's 30 seconds once the
-// refusal ends.
+// or whose answer was lost, the row that writes it again is due: a fixed pace, whatever the number
+// of tries before it, never the outbox's backoff (record.RetryBackoff), whose climb to 64 seconds
+// would hold a mark past the 30 seconds within which it follows its record once the refusal ends.
 const gatewayClassPace = 5 * time.Second
 
 // gatewayClass runs one write of its target's mark through the runtime (marks), which reads the
@@ -1300,11 +1299,11 @@ func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, f
 	}
 }
 
-// gatewayClassRow is the gateway_class outbox row that writes target's mark, due at at (D6 of
-// dispatch://INFRA-7650), keyed by record.GatewayClassKey under project, the daemon's Dispatch
-// project key: the issue where target is an issue of the project, and the bare project key for the
-// controller, an issue of another project and a Sandbox named by its name. So the project's own
-// outbox runs every such row, and projectRecords.Enqueue refuses none of them (ownsKey).
+// gatewayClassRow is the gateway_class outbox row that writes target's mark, due at at, keyed by
+// record.GatewayClassKey under project, the daemon's Dispatch project key: the issue where target
+// is an issue of the project, and the bare project key for the controller, an issue of another
+// project and a Sandbox named by its name. So the project's own outbox runs every such row, and
+// projectRecords.Enqueue refuses none of them (ownsKey).
 func gatewayClassRow(project string, target runtime.GatewayClassTarget, at time.Time) (record.OutboxRow, error) {
 	payload := record.GatewayClass(target)
 	return record.NewOutboxRow(record.GatewayClassKey(project, payload), payload, at)

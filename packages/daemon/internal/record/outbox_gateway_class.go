@@ -8,8 +8,7 @@ import (
 )
 
 // GatewayClass reconciles the gateway-class mark (`legion.dev/gateway-class`) and its fencing
-// counter annotation (`legion.dev/gateway-class-seq`) on one Sandbox pod template
-// (dispatch://INFRA-7650).
+// counter annotation (`legion.dev/gateway-class-seq`) on one Sandbox pod template.
 //
 // Exactly one target is set:
 //   - Issue names a Dispatch issue key, of this project or of another project (an operator's spawn).
@@ -63,11 +62,11 @@ func (g GatewayClass) Validate() error {
 }
 
 // GatewayClassKey is the outbox key (OutboxRow.Issue) of a gateway_class row for target under
-// project, the daemon's bare Dispatch project key (D6 of dispatch://INFRA-7650): the issue key
-// itself where target is an issue of project (claim.KeyOfProject, as pause.StopKey decides), and
-// project otherwise — for the controller, for an issue of another project and for a Sandbox named
-// by its name. The outbox runs only the rows whose key names its own project (dueRowsSQL's
-// split_part scope), and projectRecords.Enqueue refuses any row keyed by another project's issue.
+// project, the daemon's bare Dispatch project key: the issue key itself where target is an issue of
+// project (claim.KeyOfProject, as pause.StopKey decides), and project otherwise — for the
+// controller, for an issue of another project and for a Sandbox named by its name. The outbox runs
+// only the rows whose key names its own project (dueRowsSQL's split_part scope), and
+// projectRecords.Enqueue refuses any row keyed by another project's issue.
 func GatewayClassKey(project string, target GatewayClass) string {
 	if target.Issue != "" && claim.KeyOfProject(project, target.Issue) {
 		return target.Issue

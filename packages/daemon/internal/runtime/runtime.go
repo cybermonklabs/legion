@@ -664,13 +664,12 @@ type IssueVolumeReader interface {
 // GatewayClassWriter writes the gateway-class mark (the pod-template label
 // `legion.dev/gateway-class: high` and its fencing counter annotation) on one Sandbox's pod
 // template, and finds at a daemon's boot every Sandbox of the project whose mark differs from what
-// its target wants (D4, D7 and D8 of dispatch://INFRA-7650). The daemon's run of a gateway_class
-// outbox row calls WriteGatewayClass and acts on its answer in the transaction that finishes the
-// row: a refused write queues a follow-up naming the uid the write read, and an unpinned one a row
-// naming the uid it read, so every patch of a row is fenced to one Sandbox. The daemon's boot calls
-// GatewayClassDifferences once its listing has applied and queues one row per difference. The
-// Sandbox runtime implements it; tmux, whose processes run in no pod, implements nothing here, and
-// under it a row finishes with no act.
+// its target wants. The daemon's run of a gateway_class outbox row calls WriteGatewayClass and acts
+// on its answer in the transaction that finishes the row: a refused write queues a follow-up naming
+// the uid the write read, and an unpinned one a row naming the uid it read, so every patch of a row
+// is fenced to one Sandbox. The daemon's boot calls GatewayClassDifferences once its listing has
+// applied and queues one row per difference. The Sandbox runtime implements it; tmux, whose
+// processes run in no pod, implements nothing here, and under it a row finishes with no act.
 type GatewayClassWriter interface {
 	// WriteGatewayClass makes one write of target's mark: it reads target's Sandbox from the API
 	// server, then what target wants (the record of its issue, or the boot's id for the

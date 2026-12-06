@@ -38,11 +38,11 @@ var (
 	markCounterPath = templateAnnotationsPath + "/" + labelPatchEscape.Replace(gatewayClassSeqAnnotation)
 )
 
-// The lines a write of the mark ends each attempt with (R5 of dispatch://INFRA-7650). Each names
-// what its writer saw and keeps no state of it, so no line says whose write a template holds: a
-// write that lands, a refusal or a lost answer (each saying that a fresh write of the target
-// follows, the writer's own at once after a failed test or after an overload's backoff, else the
-// caller's follow-up), a template that already carries what the target wants, or the Sandbox gone.
+// The lines a write of the mark ends each attempt with. Each names what its writer saw and keeps no
+// state of it, so no line says whose write a template holds: a write that lands, a refusal or a
+// lost answer (each saying that a fresh write of the target follows, the writer's own at once after
+// a failed test or after an overload's backoff, else the caller's follow-up), a template that
+// already carries what the target wants, or the Sandbox gone.
 const (
 	markWrittenLine    = "sandbox runtime: wrote the gateway-class mark"
 	markRefusedLine    = "sandbox runtime: Kubernetes refused the gateway-class mark's write; a fresh write of the target follows"
@@ -58,7 +58,7 @@ const (
 // templateMark is the gateway-class mark a Sandbox's pod template carries, as read: its label's
 // value where it has the label, and its counter annotation as written (seqText, which a patch's
 // test names) and as a number. A template with no counter, or one whose value is no number, reads
-// as counter -1, below every counter a daemon write carries (D2 of dispatch://INFRA-7650).
+// as counter -1, below every counter a daemon write carries.
 type templateMark struct {
 	label    string
 	labelled bool
@@ -67,7 +67,6 @@ type templateMark struct {
 	counted  bool
 }
 
-// markOf is the mark s's pod template carries.
 func markOf(s *sandbox) templateMark {
 	m := templateMark{seq: -1}
 	m.label, m.labelled = s.Spec.PodTemplate.Metadata.Labels[labelGatewayClass]
@@ -78,11 +77,10 @@ func markOf(s *sandbox) templateMark {
 	return m
 }
 
-// high is whether the template carries the mark: the label with the one value gatewayClassHigh.
 func (m templateMark) high() bool { return m.labelled && m.label == gatewayClassHigh }
 
 // agrees is whether the template's label is the one class high asks for: the label high, or no
-// label of the key at all, since every pod but a high one carries none (R2).
+// label of the key at all, since every pod but a high one carries none.
 func (m templateMark) agrees(high bool) bool {
 	if high {
 		return m.high()
@@ -90,7 +88,7 @@ func (m templateMark) agrees(high bool) bool {
 	return !m.labelled
 }
 
-// markRule is which of D4's three rules decides a target's write (dispatch://INFRA-7650).
+// markRule is which of decideMark's three rules decides a target's write.
 type markRule int
 
 const (
@@ -127,7 +125,7 @@ func (w markWant) high() bool {
 }
 
 // counter is the counter the target wants: the boot's id for the controller, the record's
-// counter for an issue with one, and 0 for a target with no record (D2).
+// counter for an issue with one, and 0 for a target with no record.
 func (w markWant) counter() int64 {
 	if w.rule == markByController {
 		return w.boot
@@ -135,8 +133,8 @@ func (w markWant) counter() int64 {
 	return w.class.Seq
 }
 
-// cause is why the target wants its class, for R5's line: the record's (runtime.GatewayClass.Cause,
-// "no record" for a target with none), or the controller.
+// cause is why the target wants its class, for the write's lines: the record's
+// (runtime.GatewayClass.Cause, "no record" for a target with none), or the controller.
 func (w markWant) cause() string {
 	if w.rule == markByController {
 		return "controller"
@@ -144,7 +142,7 @@ func (w markWant) cause() string {
 	return w.class.Cause()
 }
 
-// markOp is what D4's rule decides over one read of a template (decideMark).
+// markOp is what decideMark decides over one read of a template.
 type markOp int
 
 const (
@@ -160,14 +158,14 @@ const (
 	markRaise
 )
 
-// markWrite is one decision of D4's rule: its op, and for markSet the class and counter it writes.
+// markWrite is one decision of decideMark: its op, and for markSet the class and counter it writes.
 type markWrite struct {
 	op   markOp
 	high bool
 	seq  int64
 }
 
-// value is the label the write leaves, for R5's line: high, or removed where it leaves none.
+// value is the label the write leaves, for the write's lines: high, or removed where it leaves none.
 func (w markWrite) value() string {
 	if w.op == markSet && w.high {
 		return gatewayClassHigh
@@ -175,7 +173,7 @@ func (w markWrite) value() string {
 	return "removed"
 }
 
-// counter is the counter the write leaves, for R5's line: its value, or removed by rule (b).
+// counter is the counter the write leaves, for the write's lines: its value, or removed by rule (b).
 func (w markWrite) counter() string {
 	if w.op == markRemove {
 		return "removed"
@@ -183,7 +181,7 @@ func (w markWrite) counter() string {
 	return strconv.FormatInt(w.seq, 10)
 }
 
-// decideMark is D4's rule for want over the template mark m (dispatch://INFRA-7650): every writer
+// decideMark is the rule that decides the write of want over the template mark m: every writer
 // of the mark reads the Sandbox from the API server first and then what its target wants, and
 // decides here.
 //
@@ -296,13 +294,13 @@ type markAttempt struct {
 }
 
 // writeMark is the one write of the mark every writer calls, over s, the Sandbox as the writer
-// read it from the API server, and want, what its target wants as read after s (D4 of
-// dispatch://INFRA-7650): it decides by D4's rule and raises the record through the Store where
-// rule (a) says (markDecision), sends the one patch the decision needs once (sendMark), and ends
-// the attempt with its line. After a removal by rule (b) lands, it reads the record of want's key
-// again and, where a record exists now, goes on by rule (a) over the template the removal
-// returned, so a record that appeared since its read is written, and none is created. It answers
-// its last attempt; its error is an invalid rule, or a read or raise of the record that failed.
+// read it from the API server, and want, what its target wants as read after s: it decides by
+// decideMark's rule and raises the record through the Store where rule (a) says (markDecision),
+// sends the one patch the decision needs once (sendMark), and ends the attempt with its line. After
+// a removal by rule (b) lands, it reads the record of want's key again and, where a record exists
+// now, goes on by rule (a) over the template the removal returned, so a record that appeared since
+// its read is written, and none is created. It answers its last attempt; its error is an invalid
+// rule, or a read or raise of the record that failed.
 func (r *Runtime) writeMark(ctx context.Context, s *sandbox, want markWant) (markAttempt, error) {
 	for {
 		m := markOf(s)
@@ -337,7 +335,7 @@ func (r *Runtime) writeMark(ctx context.Context, s *sandbox, want markWant) (mar
 	}
 }
 
-// markDecision is D4's decision for want over the template mark m (decideMark), with the raise of
+// markDecision is decideMark's decision for want over the template mark m, with the raise of
 // the record past m that rule (a) asks for made through the Store: it answers the write to make, a
 // set at the counter the raise answered in place of a raise, and what the target wants after the
 // raise, no record where the raise found none. It rejects unset or unknown rules before deciding
@@ -447,7 +445,6 @@ func markFields(name, uid string, want markWant) []any {
 	return fields
 }
 
-// classValue is a class as the lines name it.
 func classValue(high bool) string {
 	if high {
 		return gatewayClassHigh
@@ -470,7 +467,7 @@ func (r *Runtime) sendMark(ctx context.Context, s *sandbox, ops []jsonPatchOp) (
 }
 
 // readMarkSandbox reads the Sandbox name from the API server through the mark client, never from
-// the informer, whose copy may lag a launch's patch (D7): the Sandbox, or false where the API
+// the informer, whose copy may lag a launch's patch: the Sandbox, or false where the API
 // server holds none. A row's read is sent once; a launch's (launching) is sent again while the API
 // server answers it overloaded (resend), as every read of a launch is, since a read carries no
 // mark a later change could leave stale.
@@ -525,19 +522,18 @@ func (r *Runtime) gatewayBoot() (int64, error) {
 	return boot, nil
 }
 
-// controllerSandboxName is the project controller's Sandbox.
 func (r *Runtime) controllerSandboxName() string {
 	return SandboxName(claim.ControllerToken(r.project))
 }
 
-// WriteGatewayClass makes one write of target's mark, the write of a gateway_class row (D7 of
-// dispatch://INFRA-7650). It takes no pod turn, so a launch that holds the turn never holds it.
-// Each pass reads, in this order: target's Sandbox from the API server (issueSandboxName's for an
-// issue key, the controller's, or the one named), where none, one being deleted, or one of another
-// uid than target names is gone; the key, an issue key itself and a Sandbox name mapped again as
-// the boot maps one (sandboxIssueKey), so a record that appeared since is found; and the record of
-// that key after the Sandbox. Then it writes by D4's rule for the target's kind (writeMark). A
-// Suspended Sandbox is written the same way: its template alone, its operatingMode untouched.
+// WriteGatewayClass makes one write of target's mark, the write of a gateway_class row. It takes
+// no pod turn, so a launch that holds the turn never holds it. Each pass reads, in this order:
+// target's Sandbox from the API server (issueSandboxName's for an issue key, the controller's, or
+// the one named), where none, one being deleted, or one of another uid than target names is gone;
+// the key, an issue key itself and a Sandbox name mapped again as the boot maps one
+// (sandboxIssueKey), so a record that appeared since is found; and the record of that key after
+// the Sandbox. Then it writes by decideMark's rule for the target's kind (writeMark). A Suspended
+// Sandbox is written the same way: its template alone, its operatingMode untouched.
 //
 // A target that names no uid makes no patch: it answers unpinned with the uid read, so every patch
 // of a row is fenced to the Sandbox one read pinned. A patch that failed its test is a fresh write
@@ -688,16 +684,16 @@ func (r *Runtime) issueWant(ctx context.Context, key string) (markWant, error) {
 	return markWant{rule: markByRecord, issue: key, class: gc}, nil
 }
 
-// issueKeys are the exact issue keys a long issue label may stand for (D8 of
-// dispatch://INFRA-7650): the project's records and its stored claims, read once, when a label
-// first needs them. A scan hands in the records it read already.
+// issueKeys are the exact issue keys a long issue label may stand for: the project's records and
+// its stored claims, read once, when a label first needs them. A scan hands in the records it read
+// already.
 type issueKeys struct {
 	records map[string]runtime.GatewayClass
 	claims  []string
 	read    bool
 }
 
-// sandboxIssueKey is the exact issue key the issue Sandbox s is of, or "" where none maps (D8): its
+// sandboxIssueKey is the exact issue key the issue Sandbox s is of, or "" where none maps: its
 // legion.dev/issue label, which holds the exact key for a key of up to 63 characters (labelValue);
 // past that, the project's record, then the stored claim, then the key its Secrets carry
 // (annotationIssue), whose labelValue is the label. A 63-character key that reads as labelValue's
@@ -775,17 +771,17 @@ func hashedLabel(label string) bool {
 	return strings.Trim(label[cut+1:], "0123456789abcdef") == ""
 }
 
-// GatewayClassDifferences is the boot's scan of the project's Sandboxes (D8 of
-// dispatch://INFRA-7650). It sets bootID as the counter of every later write of the controller's
-// mark, then lists the project's Sandboxes and pods through the API server, not the informers,
-// which may not have synced yet, and answers, by Sandbox name, one target for each Sandbox whose
-// template's mark differs from what its target wants, each naming the uid read:
+// GatewayClassDifferences is the boot's scan of the project's Sandboxes. It sets bootID as the
+// counter of every later write of the controller's mark, then lists the project's Sandboxes and
+// pods through the API server, not the informers, which may not have synced yet, and answers, by
+// Sandbox name, one target for each Sandbox whose template's mark differs from what its target
+// wants, each naming the uid read:
 //
 //   - the controller's, wherever its template lacks the label or carries a counter below bootID;
 //   - an issue Sandbox mapped to an exact key with a record (sandboxIssueKey), by its key, where its
 //     label differs from the record's class or its counter is above the record's, which a way back
 //     and a roll forward that kept the templates' counters leave, and which the row's raise of the
-//     record mends (D4);
+//     record mends (markDecision);
 //   - a repository cache's or the image probe's Sandbox, an issue Sandbox that maps to no key, and
 //     one that maps to a key with no record of this project, where its template carries the label:
 //     by its key where it has one, else by its name.
@@ -892,7 +888,6 @@ func (r *Runtime) warnPodMark(pod *corev1.Pod, byUID map[types.UID]*sandbox) {
 	}
 }
 
-// labelShown is a label's value as the pod line names it, none where there is no label.
 func labelShown(value string, labelled bool) string {
 	if !labelled {
 		return "none"

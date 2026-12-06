@@ -1,9 +1,9 @@
 package daemon
 
 // A launch whose write of the gateway-class mark Kubernetes refused, or whose answer was lost,
-// tells the daemon of its target before its try fails (sandbox.Options.LaunchMarkRefused, D5 of
-// dispatch://INFRA-7650), and the daemon queues the row that writes the mark at its own pace,
-// whatever becomes of the launch and its budget (state table row 9a).
+// tells the daemon of its target before its try fails (sandbox.Options.LaunchMarkRefused), and the
+// daemon queues the row that writes the mark at its own pace, whatever becomes of the launch and
+// its budget.
 
 import (
 	"context"

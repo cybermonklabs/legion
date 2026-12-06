@@ -21,7 +21,7 @@ import (
 const gatewayClassRelease = "the release that marks pods with their gateway class"
 
 // The runtime's read of one issue's gateway class, and of every issue of a project, agrees with
-// record.Issue.StartsNow on every stored record, carries the cause R5's log line names (own
+// record.Issue.StartsNow on every stored record, carries the cause a mark write's line names (own
 // priority, resolved priority and its source issue) and a counter of at least 1, and reads a
 // missing issue or another project's record as not recorded (Recorded false, High false, Seq 0).
 func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {

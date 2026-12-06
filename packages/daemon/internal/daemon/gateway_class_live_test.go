@@ -3,7 +3,7 @@
 // The gateway-class mark's live proof's driver (scripts/e2e/gateway-class-kind.sh, which builds it
 // with `-tags e2e`, owns the throwaway kind cluster, the Postgres and the NATS server it runs
 // against, and runs it once from the checkout and once from each of three scratch copies that plant
-// a fault, its negative controls). It is check c-kind-mark of dispatch://INFRA-7650.
+// a fault, its negative controls). It runs the script's check c-kind-mark.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // whole-daemon harness (startDaemonLoggingFor), booted from the `controller: daemon` legion.yaml
@@ -576,12 +576,12 @@ func (r *markLive) caseInheritedPriority(t *testing.T) {
 	}
 }
 
-// caseOverlap is case 5: four launches, each held at one of M3's two holds while a change of its
-// issue's record commits. Held before step 2's last read (LaunchAfterTemplate), the pod is created
-// with the changed mark, as its first watch event shows; held after it (LaunchBeforeRunning) and
-// released only once the change's own row has logged its run, the pod carries the changed mark
-// within 30 seconds of the commit, and the launch logs no read of the record after the hold. The
-// four run at once, each on an issue of its own.
+// caseOverlap is case 5: four launches, each held at one of the launch's two holds while a change
+// of its issue's record commits. Held before step 2's last read (LaunchAfterTemplate), the pod is
+// created with the changed mark, as its first watch event shows; held after it
+// (LaunchBeforeRunning) and released only once the change's own row has logged its run, the pod
+// carries the changed mark within 30 seconds of the commit, and the launch logs no read of the
+// record after the hold. The four run at once, each on an issue of its own.
 func (r *markLive) caseOverlap(t *testing.T) {
 	for _, launch := range []struct {
 		name, point string
@@ -1518,7 +1518,7 @@ func (r *markLive) awaitWritten(t *testing.T, name string, since time.Time, high
 
 // awaitRowRun waits, for 30 seconds, for the line of the run of a change's row on Sandbox name
 // committed at committed: its write of high, or its line that the template already carries the
-// mark the record needs (D7).
+// mark the record needs (the Sandbox runtime's WriteGatewayClass).
 func (r *markLive) awaitRowRun(t *testing.T, name string, committed time.Time, high bool) (markLogLine, bool) {
 	t.Helper()
 	return r.until2(t, markBound, func() (markLogLine, bool) {

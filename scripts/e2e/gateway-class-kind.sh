@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The gateway-class mark's live proof on a throwaway kind cluster: check c-kind-mark of
-# dispatch://INFRA-7650. Legion's daemon labels the pod template of its project controller's pod,
-# and of each issue pod whose issue its record resolves to P0, `legion.dev/gateway-class: high`,
-# keeps it in step with the record and writes it nowhere else. The driver
+# The gateway-class mark's live proof on a throwaway kind cluster: check c-kind-mark. Legion's
+# daemon labels the pod template of its project controller's pod, and of each issue pod whose issue
+# its record resolves to P0, `legion.dev/gateway-class: high`, keeps it in step with the record and
+# writes it nowhere else. The driver
 # (packages/daemon/internal/daemon/gateway_class_live_test.go, built with -tags e2e) boots the whole
 # daemon as `legion start` does, from the `controller: daemon` legion.yaml its own loader reads,
 # with `runtime: kubernetes` on this cluster, so the daemon's own Sandbox runtime makes every pod

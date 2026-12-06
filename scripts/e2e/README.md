@@ -1752,7 +1752,7 @@ bash scripts/e2e/gateway-class-kind.sh     # → "gateway class kind e2e: PASS i
 gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=gateway-class-kind     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
-Check `c-kind-mark` of dispatch://INFRA-7650: the daemon labels the pod template of its controller's pod, and of each issue pod whose issue its record resolves to P0, `legion.dev/gateway-class: high`, keeps the label in step with the record, and puts it nowhere else.
+Check `c-kind-mark`: the daemon labels the pod template of its controller's pod, and of each issue pod whose issue its record resolves to P0, `legion.dev/gateway-class: high`, keeps the label in step with the record, and puts it nowhere else.
 Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `kubectl`, `curl`, `jq`, `zstd`, `diff` and a tar that supports `--zstd`;
 it installs kind and takes its node image as `shared-clone-kind.sh` does, and its pods run the worker image of the checkout's own commit, by digest, as `shared-clone-kind.sh`'s do, so `.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`, for that script's reason.
 Its cluster is [`lib/kind-sandbox.sh`](#libkind-sandboxsh)'s, `legion-gateway-class-<pid>`, deleted on any exit with the Postgres (the CI's pinned pgvector, `max_connections=300`, a database for each driver) and the NATS servers ([`lib/nats-image.sh`](#libnats-imagesh)'s image, one for each driver) it starts beside it on the kind network.

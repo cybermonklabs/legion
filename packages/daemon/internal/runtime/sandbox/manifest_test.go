@@ -206,7 +206,7 @@ func manifestCases(t *testing.T) map[string]manifestCase {
 	return map[string]manifestCase{
 		"root": {spec: rootSpec(t)},
 		// root-p0 is root whose issue record resolves to P0: its pod template carries
-		// labelGatewayClass=high beside its fencing counter annotation (D1, D2).
+		// labelGatewayClass=high beside its fencing counter annotation.
 		"root-p0": {
 			spec: rootSpec(t),
 			gatewayClass: runtime.GatewayClass{

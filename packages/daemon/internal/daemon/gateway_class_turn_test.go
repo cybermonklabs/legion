@@ -1,8 +1,7 @@
 package daemon
 
-// A write of the gateway-class mark changes a Sandbox's pod template alone (R4 of
-// dispatch://INFRA-7650): a role in a turn goes on in that same turn, and nothing reaches its claim
-// or its pod (state table row 11).
+// A write of the gateway-class mark changes a Sandbox's pod template alone: a role in a turn goes
+// on in that same turn, and nothing reaches its claim or its pod.
 
 import (
 	"context"

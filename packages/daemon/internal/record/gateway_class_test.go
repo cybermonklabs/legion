@@ -233,7 +233,7 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 		})
 	}
 
-	t.Run("GatewayClassKey follows D6's project-scope rule", func(t *testing.T) {
+	t.Run("GatewayClassKey keys an issue of the project by the issue and every other target by the project", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			project string

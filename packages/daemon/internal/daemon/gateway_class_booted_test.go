@@ -1,12 +1,12 @@
 package daemon
 
-// The gateway-class mark (dispatch://INFRA-7650) as the whole daemon keeps it: booted through this
-// package's whole-daemon harness (run, as `legion start` calls it) under `runtime: kubernetes`, on a
-// real Postgres and JetStream, over liveProof's Dispatch stand-in (liveDispatch) and the package's
-// fake runtime, which stands in for the Sandbox runtime's write of the mark
-// (runtime.GatewayClassWriter) and records each call. Every step is judged by what the fake was
-// asked, the daemon's own log and GET /legion/v1/state, and the outbox sweep is set to an hour
-// (overrides.outboxSweep), so only the commit's own wake can run a row in the test's time.
+// The gateway-class mark as the whole daemon keeps it: booted through this package's whole-daemon
+// harness (run, as `legion start` calls it) under `runtime: kubernetes`, on a real Postgres and
+// JetStream, over liveProof's Dispatch stand-in (liveDispatch) and the package's fake runtime,
+// which stands in for the Sandbox runtime's write of the mark (runtime.GatewayClassWriter) and
+// records each call. Every step is judged by what the fake was asked, the daemon's own log and GET
+// /legion/v1/state, and the outbox sweep is set to an hour (overrides.outboxSweep), so only the
+// commit's own wake can run a row in the test's time.
 
 import (
 	"context"
@@ -33,11 +33,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// markBound is R3's bound on a running pod's mark after a change of its record: the write of a
+// markBound is the bound on a running pod's mark after a change of its record: the write of a
 // change's row is asked within it of the row's commit.
 const markBound = 30 * time.Second
 
-// markRestartBound is R3's bound on the mark after a start of the daemon: the restart's writes are
+// markRestartBound is the bound on the mark after a start of the daemon: the restart's writes are
 // asked within it of the restart's first /readyz 200.
 const markRestartBound = 2 * time.Minute
 
@@ -310,11 +310,12 @@ func (r *markBoot) requireResolved(key, own, resolved string) {
 
 // With the roots' catch-up held at the boot (overrides.holdCatchUp), the gateway-class lane runs:
 // the boot's listing commits a demotion of an issue whose Sandbox carries the mark and a promotion
-// of another, and the fake runtime is asked each write within R3's 30 seconds of the commit that
-// queued its row while the catch-up is still held; the rows of the boot's own step of the mark
-// (D8) run in that hold too; and no row of another kind runs before attach, which the hold keeps
-// off: the boot's state event stays queued, nothing is launched and the listener is told nothing.
-// Once the hold lets the catch-up go, the boot ends as every boot does and the state event goes out.
+// of another, and the fake runtime is asked each write within 30 seconds (markBound) of the commit
+// that queued its row while the catch-up is still held; the rows of the boot's own step of the mark
+// (queueGatewayClassBoot) run in that hold too; and no row of another kind runs before attach,
+// which the hold keeps off: the boot's state event stays queued, nothing is launched and the
+// listener is told nothing. Once the hold lets the catch-up go, the boot ends as every boot does
+// and the state event goes out.
 func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	t.Parallel()
 	r := newMarkBoot(t)
@@ -420,10 +421,11 @@ func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	})
 }
 
-// The gateway-class mark follows each change of an issue's record within R3's 30 seconds, on the
-// whole daemon, with only the commit's wake to run a row (the sweep at an hour):
+// The gateway-class mark follows each change of an issue's record within 30 seconds (markBound),
+// on the whole daemon, with only the commit's wake to run a row (the sweep at an hour):
 //
-//   - the boot writes the controller's mark at its boot's id (D8's step, the fake's differences);
+//   - the boot writes the controller's mark at its boot's id (queueGatewayClassBoot, the fake's
+//     differences);
 //   - an own P1 to P0 event writes the mark, and the event back to P1 writes it again;
 //   - the two events of internal/intake/testdata/dispatch-resolved/resolved-only.json, with their
 //     keys changed to a child of a root of the project, set an inherited P0 and take it away, each
