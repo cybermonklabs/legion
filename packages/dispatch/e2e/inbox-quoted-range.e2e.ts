@@ -1,3 +1,6 @@
+/** @stack real the pane draws each document from its live room with the comment's mark lit in it,
+ *  and the anchor the server orphans when another session deletes the quoted words is what the pane
+ *  falls back to */
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import {
   createArtifactComment,

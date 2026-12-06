@@ -36,7 +36,6 @@ concurrency:
   group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-# The job reads and writes nothing.
 permissions: {}
 
 jobs:

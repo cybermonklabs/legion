@@ -177,13 +177,15 @@ func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c
 // names as `replaces` (claim.RegisterResponse.Replaces): the session c abandoned when it last
 // forgot one (supervise.Claim.Abandoned), and "" where c abandoned none, where the abandoned
 // session is the one registering now (a relaunch that found no file abandoned it and its agent
-// registered it again), or where an operator's release freed its names
+// registered it again), where an operator's release freed its names
 // (supervise.AbandonedSession.Released), after which another claim may register that session
-// and the messages sent to it are that claim's. c is the claim as the machine left it once it
-// accepted the registration. The record stays until the claim's next forget, so each later
-// registration of the claim names the same session again.
+// and the messages sent to it are that claim's, or where the abandoned session was another agent's
+// than the one c records now (supervise.AbandonedSession.OfAnotherAgent): the agent registering
+// is new on its step and the earlier agent's unread messages are not its own to take. c is the
+// claim as the machine left it once it accepted the registration. The record stays until the
+// claim's next forget, so each later registration of the claim names the same session again.
 func replacedSession(c supervise.Claim, session string) string {
-	if a := c.Abandoned; a.Session != session && a.Released.IsZero() {
+	if a := c.Abandoned; a.Session != session && a.Released.IsZero() && !a.OfAnotherAgent(c.SessionAgent) {
 		return a.Session
 	}
 	return ""

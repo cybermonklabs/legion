@@ -3440,83 +3440,81 @@ function NarrowedByControlRow(): ReactNode {
   return (
     <>
       <ControlRow
-        chips={
-          narrowed ? (
-            <button key="type" onClick={() => setNarrowed(false)} type="button">
-              Remove Type: question filter
-            </button>
-          ) : undefined
-        }
-        trigger={
-          <button data-control={CONTROL.panelTrigger} type="button">
-            Filter
-          </button>
-        }
+        chips={narrowed ? [{ label: "Type: question", remove: () => setNarrowed(false) }] : []}
+        trigger={{
+          children: () => null,
+          count: narrowed ? 1 : 0,
+          label: "Filter",
+          onOpenChange: () => undefined,
+          open: false,
+        }}
       />
       <List rows={narrowed ? ids(9, 4) : ids(12)} />
     </>
   );
 }
 
+/** The width the control row and its chips are laid out at: past the bar's 640 px, so the chip
+ *  stands in the bar's line, where the reader presses it, and not behind **Filter**'s badge. */
+const BAR_WIDTH = 1280;
+
 /**
  * The reader takes the only narrowing of `NarrowedByControlRow` off from the keyboard, with the
- * control row 60 px down the page and 104 px tall, its Filter trigger on its first line, 44 px
- * tall, and the window scrolled to `scrolled`. Expects the focus on Filter, the scrolls into view
- * and of the window to be `moves`, in order, and Filter's top at the window's top once the press
+ * control row 60 px down the page, `BAR_WIDTH` px wide and 104 px tall, its Filter trigger on its
+ * first line, 44 px tall, and the window scrolled to `scrolled`. Expects the focus on Filter, the
+ * window to scroll by `moves`, in order, and Filter's top at the window's top once the press
  * is done.
  */
 async function expectChipsHandOff({
   moves: expected,
   scrolled,
 }: {
-  readonly moves: unknown[];
+  readonly moves: readonly number[];
   readonly scrolled: number;
 }): Promise<void> {
   const user = userEvent.setup();
-  const view = render(<NarrowedByControlRow />);
-  // Every scroll into view and every scroll of the window, in order: a scroll into view moves the
-  // window the least that shows the element whole, as `{ block: "nearest" }` does.
-  const moves: unknown[] = [];
-  const scrolls = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element,
-    options?: boolean | ScrollIntoViewOptions
-  ) {
-    moves.push({ of: this.textContent, options, scroll: "into view" });
-    const box = this.getBoundingClientRect();
-    if (box.top < 0) setScrollY(window.scrollY + box.top);
-    else if (box.bottom > VIEWPORT_HEIGHT)
-      setScrollY(window.scrollY + box.bottom - VIEWPORT_HEIGHT);
-  });
-  const scrollBy = window.scrollBy;
-  window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
-    moves.push({ by: typeof x === "number" ? y : x.top, scroll: "window" });
-    scrollBy(x as number, y as number);
-  }) as typeof window.scrollBy;
-  // The page's placing port, which a browser reads as `document.documentElement.clientHeight` -
-  // the window, less a horizontal scrollbar it has none of here - and happy-dom lays out as 0. The
-  // landing measures the window against it (readers-place.ts's placeInView).
+  const listBoxes = Element.prototype.getBoundingClientRect;
+  let unmount: (() => void) | undefined;
+  let restoreScrolls: (() => void) | undefined;
   const root = document.documentElement;
   const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
-  Object.defineProperty(root, "clientHeight", { configurable: true, get: () => VIEWPORT_HEIGHT });
   try {
+    // The row, its chips' box and its chip `BAR_WIDTH` px wide, as the bar reads them when it lays
+    // its line out; every other box as the list's layout above gives it.
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const box = listBoxes.call(this);
+      return this.closest(`[data-control="${CONTROL.controlRow}"]`) === null
+        ? box
+        : new DOMRect(box.x, box.y, BAR_WIDTH, box.height);
+    };
+    unmount = render(<NarrowedByControlRow />).unmount;
+    // Happy-dom reports a zero-height root port. Use the window's height as a browser does
+    // when there is no horizontal scrollbar, so `placeInView` measures the right box.
+    Object.defineProperty(root, "clientHeight", { configurable: true, get: () => VIEWPORT_HEIGHT });
+    const nativeScroll = spyOn(Element.prototype, "scrollIntoView");
+    restoreScrolls = () => nativeScroll.mockRestore();
+    const moves = watchWindowScrolls();
+
     const row = document.querySelector(`[data-control="${CONTROL.controlRow}"]`);
-    const filter = screen.getByRole("button", { name: "Filter" });
+    const filter = screen.getByRole("button", { name: /^Filter\b/ });
     if (row === null) throw new Error("no control row is drawn");
-    row.getBoundingClientRect = () => new DOMRect(0, 60 - window.scrollY, 100, 104);
+    row.getBoundingClientRect = () => new DOMRect(0, 60 - window.scrollY, BAR_WIDTH, 104);
     filter.getBoundingClientRect = () => new DOMRect(0, 60 - window.scrollY, 100, 44);
     setScrollY(scrolled);
     screen.getByRole("button", { name: "Remove Type: question filter" }).focus();
 
     await user.keyboard("{Enter}");
     expect(filter).toHaveFocus();
-    expect(moves).toEqual(expected);
+    expect(nativeScroll).not.toHaveBeenCalled();
+    expect<readonly number[]>(moves).toEqual(expected);
     expect(filter.getBoundingClientRect().top).toBe(0);
   } finally {
-    scrolls.mockRestore();
+    restoreScrolls?.();
     if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
     else Object.defineProperty(root, "clientHeight", port);
+    Element.prototype.getBoundingClientRect = listBoxes;
     disarm();
-    view.unmount();
+    unmount?.();
   }
 }
 
@@ -3532,13 +3530,12 @@ async function expectChipsHandOff({
 test("the control row's chips hand-off shows its landing whole again after the anchor puts the row back where the commit found it", async () => {
   await expectChipsHandOff({
     moves: [
-      // The landing goes through readers-place.ts's placeInView, which measures the browser's own
-      // `scrollIntoView({ block: "nearest" })` and scrolls the page by (0, dy): up the 20 px
-      // above the window's top, which show Filter whole.
-      { by: -20, scroll: "window" },
+      // The landing, through placeInView, scrolls up by the 20 px above the window's top.
+      -20,
       // The anchor puts the row back where the commit found it, 20 px above the window's top.
-      { by: 20, scroll: "window" },
-      { by: -20, scroll: "window" },
+      20,
+      // The landing shows Filter whole again.
+      -20,
     ],
     scrolled: 80,
   });
@@ -3554,10 +3551,11 @@ test("the control row's chips hand-off shows a landing wholly out of sight at it
   await expectChipsHandOff({
     moves: [
       // The landing, through placeInView as above: up the 140 px above the window's top.
-      { by: -140, scroll: "window" },
+      -140,
       // The anchor puts the row back where the commit found it, 140 px above the window's top.
-      { by: 140, scroll: "window" },
-      { by: -140, scroll: "window" },
+      140,
+      // The landing shows Filter whole again.
+      -140,
     ],
     scrolled: 200,
   });

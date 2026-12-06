@@ -233,8 +233,6 @@ else
 fi
 
 echo "case: a traced run prints no term"
-# A committed rule's hit and a term in a path, so the trace would pass through the matching and the
-# masking of both.
 root=$(fixture term-traced)
 printf 'https://listener.%s.%s\n' "$internal" "$private_host_suffix" > "$root/docs/notes.md"
 mkdir -p "$root/docs/${planted^^}"

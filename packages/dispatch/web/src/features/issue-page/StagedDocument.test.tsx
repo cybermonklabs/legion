@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
+import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -12,6 +13,7 @@ import {
   createQueryClient,
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
+import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
@@ -500,5 +502,32 @@ test("the box of a closed issue's document carries the kept mark only while its 
   } finally {
     staged.view.unmount();
     sizes.restore();
+  }
+});
+
+// The coverage marks of a requirement are the Spec panel's alone (`ProofDocument`'s
+// `requirementCoverage`): the outline's editor of a document draws a requirement as the typed
+// block's own view draws it, with no slot for a mark.
+test("the outline's editor of a document draws a requirement with no slot", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  try {
+    await admitAndSync(fake, 1, false);
+    await waitFor(() => expect(staged.handed.at(-1), "no editor was handed over").toBeDefined());
+    const nodeViews = fake.editors.at(-1)?.viewProps.nodeViews as Record<
+      string,
+      ((node: ProseMirrorNode) => NodeView) | undefined
+    >;
+    const drawn = nodeViews.requirement?.(
+      requirementSchema.node("requirement", { blockId: "r1" }, [
+        requirementSchema.node("paragraph", null, [
+          requirementSchema.text("The page draws each requirement once."),
+        ]),
+      ])
+    ).dom as HTMLElement | undefined;
+    expect(drawn?.dataset.blockId, "the editor drew no requirement").toBe("r1");
+    expect(drawn?.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
+  } finally {
+    staged.view.unmount();
   }
 });

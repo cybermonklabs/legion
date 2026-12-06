@@ -1,3 +1,4 @@
+/** @stack real live document edits with the server's anchor state read back */
 import type { Comment } from "../web/src/api/types";
 
 import { createIssue, createProject, listComments } from "./api";

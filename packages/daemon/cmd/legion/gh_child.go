@@ -115,9 +115,7 @@ var ghChildTestEnviron []string
 // GH_FORCE_TTY, CLAUDE_CONFIG_DIR and DOCKER_CONFIG, which only `gh skills` and `gh attestation
 // verify oci://` read and no Legion caller runs through `legion gh`, and LEGION_GH_STEP_FILE and
 // LEGION_GH_DEADLINE, which a caller hands this command for itself (runGh), among them. A caller's
-// GH_DEBUG is not gh's: runGhChild, where it reads gh's standard error, and the guard's in-process
-// visibility read (ghGuardRead) each hand gh one of their own (ghDebugValue, ghDebugged), and take
-// the lines it adds out of it.
+// GH_DEBUG never reaches gh: the relay observes requests without changing gh's output.
 //
 // dir is the directory gh is handed (ghChildEnviron's GH_CONFIG_DIR), never the caller's
 // GH_CONFIG_DIR, so the token read is the one gh sends. It is read only where TokenChildKeeps reads
@@ -153,8 +151,11 @@ var ghChildNames = map[string]bool{
 	"GIT_TERMINAL_PROMPT": true,
 	"GIT_AUTHOR_NAME":     true, "GIT_AUTHOR_EMAIL": true, "GIT_COMMITTER_NAME": true, "GIT_COMMITTER_EMAIL": true,
 	"LEGION_GH_PATH": true, "LEGION_GH_OWNERS_DIR": true,
-	leakguard.CheckVar: true, leakguard.CheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
+	ghconfig.SessionRESTBudgetVariable: true,
+	leakguard.CheckVar:                 true, leakguard.CheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
 	"LEGION_ROLE": true, "LEGION_ISSUE": true,
+	"DISPATCH_HOST": true, "DISPATCH_SESSION_ID": true, "ENVOY_SESSION_ID": true,
+	"CLAUDE_CODE_SESSION_ID": true, "CLAUDE_CODE_CHILD_SESSION": true,
 }
 
 // ghForcedGitConfig is what the git gh runs gets on its command line after the runtime's pairs,

@@ -2702,6 +2702,20 @@ shows both). A `429` that the Azure token endpoint answers and the proxy forward
 it keeps its call line at INFO, which names its answer id and its status, and writes no refusal
 line.
 
+Each forwarded call also records `upstream_status`, the status that the service answered.
+A transport failure has no upstream status.
+The existing `status` field remains the status given to the caller.
+Each GET to `api.github.com` also records `cache`:
+
+- `stored`: no entry matched, and the proxy stored the answer.
+- `revalidated`: the proxy sent its stored validator, and GitHub answered `304`.
+- `changed`: the proxy sent its stored validator, and GitHub answered another status.
+- `none`: the request bypassed the cache, its answer could not be stored, or its transport failed, even after sending a stored validator.
+
+POSTs and calls to other hosts have no `cache` field.
+To count charged GitHub GETs, count calls where `upstream_status` exists and is not `304`, excluding `/rate_limit`.
+A transport failure counts nothing.
+
 Each credential the broker mints for a grant writes `broker: a token was minted for a call` at
 INFO: each token a minter makes on a release, one for each slot of its value (so one for each
 account of a GitHub App's installations), and each access token the proxy gets at an exchange.
@@ -2867,6 +2881,48 @@ On the API port and the edge, an answer that no refusal line records names its i
 `agent-secrets` prints the id of a `429` and of a failure as well. For a `502 MINT_FAILED`, read
 the `broker: mint failed` line instead ([Health and logs](#health-and-logs)). It names the secret
 as `name` and holds no answer id, so find it by that name and the time of the answer.
+
+### GitHub conditional cache
+
+The proxy checks each cached answer with GitHub before it uses that answer.
+It sends `If-None-Match` with the stored `ETag`.
+When no `ETag` exists, it sends `If-Modified-Since` with the stored `Last-Modified`.
+On a `304`, the caller gets the stored `200` and body, with the headers updated from the `304`.
+Thus a revalidated call records `status=200` and `upstream_status=304`.
+A caller's own conditional headers pass through unchanged and bypass cache reads and writes.
+
+A `Cache-Control: no-store` request still revalidates a matching entry.
+On a `304`, it receives the updated headers, but the stored entry stays unchanged.
+If that request gets another status, the proxy removes the old entry and stores no replacement.
+
+Entries match the exact token after the credential swap, path, query, and representation headers.
+The representation headers include `Accept`, `Accept-Encoding`, `X-GitHub-Api-Version`, and each header that the answer's `Vary` names.
+The cache retains request data only as SHA-256 hashes, never plaintext credentials.
+A newly minted token cannot match the old token's entries.
+
+Each broker process keeps its own in-memory cache, with no shared or persistent state.
+One 64 MiB budget covers stored entries, unfinished response buffers, pinned snapshots, and temporary gzip inspection memory.
+Charges include body capacity, stored headers, request and `Vary` digests, both ordering indices, and fixed entry overhead.
+The cache removes the least recently used stored entry first when it needs room.
+When in-flight allocations alone fill the budget, the response streams without being stored.
+
+An entry expires 60 minutes after storage, even if later requests revalidate it.
+Expiry follows storage order, independently of the access order used for eviction.
+Only complete `200` answers with an `ETag` or `Last-Modified` and bodies of at most 2 MiB can be stored.
+Answers with `Set-Cookie` or `Vary: *` are not stored.
+Answers whose headers or as-received body bytes contain the current request's credential bytes are also not stored.
+For gzip, the proxy checks both the received bytes and the decoded bytes for the current request's credentials.
+The proxy does not decode application encodings such as base64 to search for credentials.
+A `304` that changes the body's encoding requires the same inspection before the cache keeps the updated headers.
+Decoded gzip content must also be at most 2 MiB.
+Decode failures, unsupported encodings, and multiple content encodings prevent storage.
+Inspection uses a bounded decoded window over the retained compressed bytes, not a second complete body.
+The caller's status, headers, and streamed bytes do not change, even when inspection fails.
+Explicit gzip stays compressed, including on a `304` replay.
+The transport still decodes gzip automatically when it requested compression on the caller's behalf.
+Requests and answers with `Cache-Control: no-store`, and requests to `/rate_limit`, bypass storage.
+Larger answers stream without being retained whole.
+A changed answer that cannot be stored removes the old entry.
 
 ### The value read
 

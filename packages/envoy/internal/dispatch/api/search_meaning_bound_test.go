@@ -1226,8 +1226,8 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 }
 
 // TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction holds R1 over the statements a
-// search at a cut runs, searchAsOfQuery and searchAsOfMeaningQuery, as
-// TestEverySearchStatementRunsInsideItsBoundedTransaction holds it over search's own: each text,
+// search at a cut runs, searchAsOfQuery, searchAsOfMeaningQuery and searchAsOfMeaningScopedQuery,
+// as TestEverySearchStatementRunsInsideItsBoundedTransaction holds it over search's own: each text,
 // for each of the 32 sets of kinds and for a search that ranks first and one that reads whole,
 // runs inside a transaction that, after its begin, ran both its bound and the 1 s check that the
 // client is still connected. The bound is the server's 15 s for a keyword statement, and 9 s for
@@ -1235,20 +1235,24 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 // other 6 s (searchBoundsAtACut). At a cut beginSearchScan sends each setting in an
 // Exec of its own, so the two are read across the setting statements after the begin
 // (unboundedBecause, apart). The store binds each statement at a cut to the cut (asof.Bind), so the
-// text the tracer records is the bound one, which this test makes the same way.
+// text the tracer records is the bound one, which this test makes the same way. The embeddings
+// project_key fill is recorded done, so a meaning search at the cut naming the project runs the
+// scoped statement (meaningStatementAtACut).
 //
-// For every set it runs four searches at the cut naming the kinds that set ranks: keywords only
-// and meaning, each with no filter, which ranks first, and narrowed by its author, which reads
-// whole. searchNoKind's four run through runSearch with that set and the cut in their parameters
-// and on their context, since no request names that set. Each search is held to the one text it
-// names, run once, and the test ends by requiring that each of the 128 texts ran inside its
-// bounded transaction.
+// For every set it runs six searches at the cut naming the kinds that set ranks: keywords only,
+// meaning, and meaning naming the project, each with no filter, which ranks first, and narrowed by
+// its author, which reads whole. searchNoKind's six run through runSearch with that set and the
+// cut in their parameters and on their context, since no request names that set. Each search is
+// held to the one text it names, run once, and the test ends by requiring that each of the 192
+// texts ran inside its bounded transaction.
 func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	statements := &backendStatements{}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
-	issue := createInteractionIssue(t, handler, "CUTR1", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	const project = "CUTR1"
+	issue := createInteractionIssue(t, handler, project, "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	recordEmbeddingProjectKeyFill(t, database, true)
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	awaitBackgroundWrites(t, served)
@@ -1257,23 +1261,28 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	fillTextVersionsPast(t, database, cut)
 	versions := store.TextVersions{Cut: cut.Time()}
 
-	// The four readings of a set: the keyword or the meaning statement, built for a search that
-	// ranks first or for one that reads whole.
+	// The six readings of a set: the keyword, the meaning or the scoped meaning statement, built
+	// for a search that ranks first or for one that reads whole.
 	type reading struct {
-		name                string
-		meaning, ranksFirst bool
+		name                        string
+		meaning, ranksFirst, scoped bool
 	}
 	readings := []reading{
-		{"keyword ranking first", false, true},
-		{"keyword reading whole", false, false},
-		{"meaning ranking first", true, true},
-		{"meaning reading whole", true, false},
+		{"keyword ranking first", false, true, false},
+		{"keyword reading whole", false, false, false},
+		{"meaning ranking first", true, true, false},
+		{"meaning reading whole", true, false, false},
+		{"meaning of one project ranking first", true, true, true},
+		{"meaning of one project reading whole", true, false, true},
 	}
 	sets := len(searchStatementsByKinds)
 	textOf := func(set searchKinds, of reading) string {
 		statement := searchAsOfQuery(versions, of.ranksFirst, set)
 		if of.meaning {
 			statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
+		}
+		if of.scoped {
+			statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set)
 		}
 		bound, err := asof.Bind(statement, cut)
 		if err != nil {
@@ -1328,11 +1337,13 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 		name := func(of reading) string { return fmt.Sprintf("set %d, %s", set, of.name) }
 		if set == searchNoKind {
 			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit}
-			keywords, keywordsWhole, meaningWhole := every, every, every
+			keywords, keywordsWhole, meaningWhole, scoped, scopedWhole := every, every, every, every, every
 			keywords.keywordsOnly = true
 			keywordsWhole.keywordsOnly, keywordsWhole.author = true, "alice"
 			meaningWhole.author = "alice"
-			for index, parameters := range []searchParameters{keywords, keywordsWhole, every, meaningWhole} {
+			scoped.project = project
+			scopedWhole.project, scopedWhole.author = project, "alice"
+			for index, parameters := range []searchParameters{keywords, keywordsWhole, every, meaningWhole, scoped, scopedWhole} {
 				searches = append(searches, searchAtACut{name(readings[index]) + ", which no request names", direct(parameters), textOf(set, readings[index])})
 			}
 			continue
@@ -1347,6 +1358,8 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			searchAtACut{name(readings[1]), over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}, "author": {"alice"}})), textOf(set, readings[1])},
 			searchAtACut{name(readings[2]), over("/api/v1/search", query(url.Values{})), textOf(set, readings[2])},
 			searchAtACut{name(readings[3]), over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), textOf(set, readings[3])},
+			searchAtACut{name(readings[4]), over("/api/v1/search", query(url.Values{"project": {project}})), textOf(set, readings[4])},
+			searchAtACut{name(readings[5]), over("/api/v1/search/results", query(url.Values{"project": {project}, "author": {"alice"}})), textOf(set, readings[5])},
 		)
 	}
 
