@@ -3,7 +3,6 @@ import type {
   AskThreadRow,
   CommentThreadPage,
   IdempotencyLandedCode,
-  InboxThreadKind,
   MessageThreadPage,
 } from "@legion/contracts";
 import {

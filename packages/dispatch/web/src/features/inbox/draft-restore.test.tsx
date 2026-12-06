@@ -205,9 +205,9 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
     "live",
     {
       // The session list and the reader's agent states are the shell's reads, which the unit
-      // network answers empty (`network.ts`); the session's stored messages are the view's own.
+      // network answers empty (`network.ts`); the session's conversation is the view's own.
       draw: () => {
-        answerRequests(http.get("/api/v1/agents/:session/messages", () => Response.json([])));
+        answerRequests(http.get("/api/v1/agents/:session/conversation", () => Response.json([])));
         return <ReadersLiveView />;
       },
       // The box's accessible name is its placeholder, which names the delivery mode.

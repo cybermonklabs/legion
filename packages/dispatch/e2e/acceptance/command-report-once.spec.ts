@@ -14,7 +14,10 @@ import { contextOptions, input, origin } from "./live-stack";
 
 const session = input("SEND_ROW_OMP");
 const liveURL = new URL(`/agents/${encodeURIComponent(session)}/live`, origin).href;
-const messagesURL = new URL(`/api/v1/agents/${encodeURIComponent(session)}/messages`, origin).href;
+const conversationURL = new URL(
+  `/api/v1/agents/${encodeURIComponent(session)}/conversation`,
+  origin
+).href;
 const replyLabel = "Reply via Dispatch";
 const replayLoads = 10;
 const timeout = 25_000;
@@ -31,6 +34,8 @@ interface ShellFixture {
 
 async function send(page: Page, body: string): Promise<string> {
   await page.getByTestId("agent-composer").locator("textarea").fill(body);
+  const messagesURL = new URL(`/api/v1/agents/${encodeURIComponent(session)}/messages`, origin)
+    .href;
   const [posted] = await Promise.all([
     page.waitForResponse(
       (response) => response.url() === messagesURL && response.request().method() === "POST"
@@ -53,7 +58,7 @@ async function storedReply(
   await expect
     .poll(
       async () => {
-        const response = await page.request.get(messagesURL);
+        const response = await page.request.get(conversationURL);
         await expect(response).toBeOK();
         const rows: AgentConversationRead[] = await response.json();
         id = rows
@@ -499,7 +504,7 @@ async function seedWithInterveningSend(browser: Browser) {
       storedReply(page, commandId, (body) => body === report, "gated shell report"),
       storedReply(page, interveningId, (body) => body.trim() !== "", "/model reply"),
     ]);
-    const response = await page.request.get(messagesURL);
+    const response = await page.request.get(conversationURL);
     await expect(response).toBeOK();
     const rows: AgentConversationRead[] = await response.json();
     const commandRead = rows.find(({ message }) => message.id === commandId);
