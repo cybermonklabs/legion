@@ -10,7 +10,7 @@ record its step rests on, and the sections stand in the order its steps run. A v
 arithmetic stays beside the value, and a comment inside a step's body stays beside its command, in
 the script that body is in.
 In this text "this job" is a run of a harness, whose steps run as a runner ran the job's
-(`.github/ci/jobs/steps.sh`), each install action whole (`.github/ci/jobs/composite-action.test.py`),
+(`.github/ci/jobs/steps.sh`), each install action whole (`tools/cmd/ci-composite`),
 and .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
 says what the proof is and why it is permanent.
 
@@ -31,6 +31,15 @@ what the step did, or because what the step read is gone:
 - install-jj's mise reads GitHub's API with no token, since a Bazel test holds none;
 - the machine watch (`.github/scripts/disk_watch.py`), a sampler that gated nothing, and the ci-ok
   report left with the jobs.
+
+Both harness targets hold the Bazel-built `//tools/cmd/ci-composite` binary in their data.
+Their CI_COMPOSITE variable is its rootpath, relative to the runfiles copy that bazel/sh/harness.sh runs from.
+No proof compiles or installs its interpreter at runtime.
+The command runs real Bash step bodies and propagates GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT.
+Its tests exercise those files, expression precedence and contexts, failure()/always(), continue-on-error, unsupported-input refusals, and the Bun ZIP install and cache-hit paths.
+Each rig server records its own PID before waiting for its port.
+On success or failure, the shell harness signals only those recorded origin/fault PIDs whose current command lines still name this job's rig directory, and waits for them to end.
+The stop-fault verb still clears proxy variables without stopping the servers early.
 
 ## The job's budget, and the bound every install step carries
 

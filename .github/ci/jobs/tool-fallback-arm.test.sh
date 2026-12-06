@@ -9,14 +9,15 @@
 #     the fault, from its ghcr copy, each faulted install read beside the 504 that sent it there;
 #   - tool-fallback-arm-bazel: setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64 and
 #     bazel-diff-aarch64), proved the same way.
-# Each install action runs whole, as the runner runs it (steps.sh and composite-action.test.py,
-# beside this file); .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof says what
+# Each install action runs whole, as the runner runs it (steps.sh and the Bazel-built
+# tools/cmd/ci-composite command); .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof says what
 # this half proves, and .github/ci-notes/ci-job-tool-fallback.md's first lines where a run of these
 # targets departs from the jobs' steps.
 #
 # It fetches from GitHub's release assets, ghcr.io and npm on purpose: a member of R13's exception
 # class, a test whose subject is a live fetch, listed so in bazel/fetch/targets.json.
 #
+# Off Bazel, build tools/cmd/ci-composite first and set CI_COMPOSITE to its absolute path.
 # Run from the repository root of an arm64 Linux machine: .github/ci/jobs/tool-fallback-arm.test.sh
 # CI runs it as //.github/ci/jobs:tool_fallback_arm_test, in the pattern set of the arm64
 # configuration (.github/ci/configurations.json) from tool-fallback-arm; harness.sh runs it from a

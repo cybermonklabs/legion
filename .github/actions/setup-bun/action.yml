@@ -59,7 +59,7 @@ description: >-
   The tool fallback proofs (//.github/ci/jobs:tool_fallback_test and :tool_fallback_arm_test),
   which prove what this action installs when the release asset serves nothing, run it outside
   GitHub Actions with a stand-in of oven-sh/setup-bun that reads no Actions cache at all
-  (.github/ci/jobs/composite-action.test.py), so no Bun a cache restored reaches a case of theirs.
+  (tools/cmd/ci-composite/setupbun.go), so no Bun a cache restored reaches a case of theirs.
 
 runs:
   using: composite

@@ -20,6 +20,12 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The Go command's real shell cleanup test sources this job runner.
+exports_files(
+    ["steps.sh"],
+    visibility = ["//tools/cmd/ci-composite:__pkg__"],
+)
+
 # The tool list every install action reads, and the script that fetches from it.
 filegroup(
     name = "ci_tools",
@@ -885,7 +891,7 @@ job_steps_test(
 )
 
 # The tool fallback proof on x86_64: each install action of .github/actions run whole, as the
-# runner runs it (composite-action.test.py, through steps.sh), behind the fault the rig
+# runner runs it (the Bazel-built ci-composite command, through steps.sh), behind the fault the rig
 # (.github/scripts/ci-tools-proof.sh) starts in front of the release hosts, with the eight installs
 # that have nowhere to go and the eighteen corrupted payloads of the tool-fallback job it replaced
 # (tool-fallback.test.sh says what it runs). Its check that prints every row beside the two call
@@ -900,7 +906,6 @@ harness_test(
     timeout = "long",
     src = "tool-fallback.test.sh",
     data = [
-        "composite-action.test.py",
         "steps.sh",
         ":action_install_changie",
         ":action_install_crane",
@@ -919,7 +924,11 @@ harness_test(
         "//.github/scripts:tool-fallback-nowhere-controls.sh",
         "//.github/scripts:tool-fallback-package-blobs.sh",
         "//.github/scripts:tool-fallback-row-call-sites.sh",
+        "//tools/cmd/ci-composite",
     ],
+    # harness.sh copies _main into its working directory, so use a rootpath
+    # relative to that copy, not a guessed rules_go output path or runtime go run.
+    env = {"CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)"},
     tags = ["requires-network"],
 )
 
@@ -933,7 +942,6 @@ harness_test(
     timeout = "long",
     src = "tool-fallback-arm.test.sh",
     data = [
-        "composite-action.test.py",
         "steps.sh",
         ":action_install_changie",
         ":action_install_crane",
@@ -942,7 +950,9 @@ harness_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":ci_tools_proof",
+        "//tools/cmd/ci-composite",
     ],
+    env = {"CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)"},
     tags = ["requires-network"],
 )
 

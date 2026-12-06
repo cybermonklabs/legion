@@ -748,7 +748,7 @@ It runs on a pull request, a merge group and a dispatch, which is every event th
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
 The live proof of the second source every tool install of this repository has: it faults the hosts the first sources are on, installs every tool through the source .github/ci-tools.yaml names for it, and then serves eighteen corrupted payloads and reads the refusal of every one of them.
-It is two targets, `//.github/ci/jobs:tool_fallback_test` in an x86-64 shard and `:tool_fallback_arm_test` in an arm64 one, each a harness that runs the steps of the jobs it replaced (tool-fallback, and tool-fallback-arm with tool-fallback-arm-bazel) as a runner runs a job's steps, each install action whole (`.github/ci/jobs/steps.sh` and `.github/ci/jobs/composite-action.test.py`).
+It is two targets, `//.github/ci/jobs:tool_fallback_test` in an x86-64 shard and `:tool_fallback_arm_test` in an arm64 one, each a harness that runs the steps of the jobs it replaced (tool-fallback, and tool-fallback-arm with tool-fallback-arm-bazel) as a runner runs a job's steps, each install action whole (`.github/ci/jobs/steps.sh` and the Go command in `tools/cmd/ci-composite`).
 .github/ci-notes/ci-job-tool-fallback.md holds the derivation of each step and case, and says in its first lines where a run of the targets departs from the jobs' steps.
 
 It is permanent rather than a scaffold.
@@ -757,7 +757,7 @@ This repository's own principle is that testing means booting and running it, so
 
 Once the fault is up, no step of the proof needs a GitHub release host to answer.
 Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm, PyPI or get.pulumi.com — or, for the Pulumi CLI, whose primary is get.pulumi.com and whose second source is the release asset, the origin serving that release's own staged bytes; the bytes the corrupted cases serve were staged before the fault; and the one case about a binary a third party installed seeds mise's install directory from that staged payload rather than downloading one inside the fault.
-The remote cache keeps the result green on every other day: each target holds .bun-version, the manifest, the helper beside it and the actions it installs with (the x86-64 one every file under .github/actions), and not the worker image's Dockerfile, so a change that reaches none of them is served the result a run already passed, and only a change to what the proof reads runs it again.
+The remote cache keeps the result green on every other day: each target holds .bun-version, the manifest, the helper beside it, the Bazel-built ci-composite binary and the actions it installs with (the x86-64 one every file under .github/actions), and not the worker image's Dockerfile, so a change that reaches none of them is served the result a run already passed, and only a change to what the proof reads runs it again.
 Both fetch from the network on purpose: they are members of R13's exception class (bazel/fetch/targets.json), and the cache serves their results whole.
 .github/scripts/ci-tools-proof.sh is the rig both harnesses drive, and .github/scripts/ci-tools-proof.test.sh holds its ladder-report verb to logs of its own.
 The copies this proof reads are filled by the changes job (#what-the-changes-job-copies-and-why-the-order-is-the-point), which every shard needs, so the copy of a new row lands before either target reads it.
@@ -765,7 +765,7 @@ The copies this proof reads are filled by the changes job (#what-the-changes-job
 WHAT THIS PROOF DRIVES, AND WHAT IT ONLY REASONS ABOUT.
 Everything a case is read on is driven here: the fault, the origin that stands in for all four sources, the corrupted payloads, and the removals each case makes before it.
 One thing is not: oven-sh/setup-bun, the Node action .github/actions/setup-bun's second step pins, which no Bazel test runs.
-The harness runs a stand-in of it in its place, `.github/ci/jobs/composite-action.test.py#setup_bun_release`, which keeps a Bun of the pinned version already at ~/.bun/bin/bun, as that action does, and otherwise downloads the release asset that action downloads, and which reads no Actions cache at all, so every case is a reading of an install and none of a cache.
+The harness runs a stand-in of it in its place, `tools/cmd/ci-composite/setupbun.go#setupBunRelease`, which keeps a Bun of the pinned version already at ~/.bun/bin/bun, as that action does, and otherwise downloads the release asset that action downloads, and which reads no Actions cache at all, so every case is a reading of an install and none of a cache.
 So what this proof does not drive is that action's own download code; what it drives is the release asset's bytes, setup-bun's second source, and the digest check after either, which are this repository's.
 
 READING THIS PROOF WHEN IT IS RED.

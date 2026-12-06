@@ -3,9 +3,9 @@
 # .github/ci-tools.yaml names when the first source does not serve the bytes, and that no
 # unverified byte is ever installed (dispatch://INFRA-1873), on an x86_64 machine.
 # It runs the steps of the tool-fallback job this target replaced, in their order: each install
-# action of .github/actions runs whole, as the runner runs it (steps.sh and composite-action.test.py,
-# beside this file), behind the fault .github/scripts/ci-tools-proof.sh starts in front of GitHub's
-# release hosts and get.helm.sh (.github/scripts/ci-fault-proxy.py), and the rig's verbs read each
+# action of .github/actions runs whole, as the runner runs it (steps.sh and the Bazel-built
+# tools/cmd/ci-composite command), behind the fault .github/scripts/ci-tools-proof.sh starts in
+# front of GitHub's release hosts and get.helm.sh (.github/scripts/ci-fault-proxy.py), and the rig's verbs read each
 # install. Its order is:
 #   - the package holds the blob of every mirrored row, and every row has a reader;
 #   - `stage` fetches the correct bytes of every row a case serves while the network is whole, and
@@ -24,12 +24,13 @@
 # first lines say where this run departs from the job's steps: the negative control installs with
 # this tree's actions and dead ports, the docker provider plugin's install is the one command its
 # deleted action ran, setup-bazel restores no Actions cache, and oven-sh/setup-bun, a Node action,
-# runs as composite-action.test.py's stand-in.
+# runs as ci-composite's stand-in.
 #
 # It fetches from GitHub's release assets, ghcr.io, npm, PyPI, get.pulumi.com and get.helm.sh on
 # purpose: a member of R13's exception class, a test whose subject is a live fetch, listed so in
 # bazel/fetch/targets.json.
 #
+# Off Bazel, build tools/cmd/ci-composite first and set CI_COMPOSITE to its absolute path.
 # Run from the repository root of an x86_64 Linux machine: .github/ci/jobs/tool-fallback.test.sh
 # CI runs it as //.github/ci/jobs:tool_fallback_test, in the pattern set of the x86-64
 # configuration (.github/ci/configurations.json) from tool-fallback; harness.sh runs it from a copy

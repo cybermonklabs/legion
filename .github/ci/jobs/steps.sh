@@ -23,20 +23,19 @@
 #       for --continue-on-error, which leaves its outcome `failure` and the job going.
 #
 #   uses [the options of step] <action directory> [<input>=<value>...]
-#       A step that runs that composite action of .github/actions (composite-action.test.py,
-#       beside this file).
+#       A step that runs that composite action of .github/actions with the Bazel-built
+#       ci-composite command (CI_COMPOSITE, the target's rootpath in its copied runfiles).
 #
 #   output <id> <name>     what the step of that id wrote to GITHUB_OUTPUT under that name
 #   outcome <id>           success or failure, the result of the step of that id
 #   now                    the whole number of seconds since the epoch, as the old jobs' mark
 #                          steps wrote it before each install with nowhere to go
 #
-# The job's end, on every exit, success or not: it stops every server a step started in the
-# background (the rig's origin and fault proxy, whose command lines name the job's RUNNER_TEMP),
-# as a runner ends a job's processes when the job ends.
+# The job's end, on every exit, success or not: it stops and waits for the rig's origin and
+# fault proxy, using only their recorded PIDs after checking that their current command lines
+# still name this job's own rig directory.
 
 declare -gA STEP_OUTPUTS=() STEP_OUTCOMES=()
-JOB_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 job_start() {
   local id=$1 base
@@ -51,11 +50,35 @@ job_start() {
   echo "::group::job $id: RUNNER_TEMP=$RUNNER_TEMP HOME=$HOME"
 }
 
+# A recorded PID may already have exited. Never signal a reused PID belonging to another job.
+_job_owns_server() {
+  local pid=$1 argument
+  [[ $pid =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || return 1
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  while IFS= read -r -d '' argument; do
+    [[ $argument != "$RUNNER_TEMP/ci-tools-proof/"* ]] || return 0
+  done < "/proc/$pid/cmdline"
+  return 1
+}
+
 job_end() {
-  local status=$?
-  # Every process a step left running whose command line names this job's directory: the rig
-  # starts its origin and its fault proxy with paths under $RUNNER_TEMP/ci-tools-proof.
-  pkill -f -- "$RUNNER_TEMP/" 2>/dev/null || true
+  local status=$? server pid
+  local -a owned=()
+  for server in origin fault; do
+    if [ -r "$RUNNER_TEMP/ci-tools-proof/$server.pid" ]; then
+      read -r pid < "$RUNNER_TEMP/ci-tools-proof/$server.pid" || continue
+      if _job_owns_server "$pid"; then
+        kill "$pid" 2>/dev/null || true
+        owned+=("$pid")
+      fi
+    fi
+  done
+  for pid in "${owned[@]}"; do
+    # The rig's children may have been reparented when its step ended. wait
+    # reaps a child we own; otherwise wait for this exact process to disappear.
+    wait "$pid" 2>/dev/null || true
+    while _job_owns_server "$pid"; do sleep 0.05; done
+  done
   echo "::endgroup::"
   exit "$status"
 }
@@ -161,7 +184,7 @@ uses() {
       *) break ;;
     esac
   done
-  step "${options[@]}" -- python3 "$JOB_LIB_DIR/composite-action.test.py" "$@"
+  step "${options[@]}" -- "${CI_COMPOSITE:?set CI_COMPOSITE to the built ci-composite command}" "$@"
 }
 
 output() {

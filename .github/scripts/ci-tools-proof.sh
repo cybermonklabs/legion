@@ -32,6 +32,8 @@
 #       from the payload `stage` wrote, and it decides for every request, from the control file
 #       `corrupt` writes, whether to serve the row whole or with one byte changed.
 #       It logs every path it serves, the row it belongs to and whether it corrupted it.
+#       Its exact process ID is written to $RUNNER_TEMP/ci-tools-proof/origin.pid before
+#       waiting for the port, so the shell harness also cleans up a start that fails.
 #
 #   stage
 #       Fetches the correct bytes of every row a case serves, through
@@ -85,6 +87,8 @@
 #       `probe` and `installed-bun --expect-refused` read it from; neither job gives this step an
 #       id, so a step output would have no reader.
 #       Its log is $RUNNER_TEMP/ci-tools-proof/fault.log.
+#       Its exact process ID is written to $RUNNER_TEMP/ci-tools-proof/fault.pid before
+#       waiting for the port, for the shell harness's job-end cleanup.
 #
 #   stop-fault
 #       The same four proxy variables, emptied in $GITHUB_ENV and printed. The steps after it
@@ -662,6 +666,7 @@ origin_start() {
   rm -f "$port_file"
   python3 "$work/origin.py" "$root/.github/ci-tools.yaml" "$payload" "$control" "$origin_log" "$port_file" \
     > "$work/origin.stderr" 2>&1 &
+  echo "$!" > "$work/origin.pid"
   wait_for_file "$port_file" "the origin"
   local base
   base="http://127.0.0.1:$(cat "$port_file")"
@@ -1070,6 +1075,7 @@ start_fault() {
   : > "$fault_log"
   python3 "$root/.github/scripts/ci-fault-proxy.py" --mode fail --hosts "$FAULT_HOSTS" \
     --port 0 --port-file "$port_file" > "$fault_log" 2>&1 &
+  echo "$!" > "$work/fault.pid"
   wait_for_file "$port_file" "the fault proxy"
   local proxy
   proxy="http://127.0.0.1:$(cat "$port_file")"
