@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { DocumentJSON } from "../src/document-json";
 
 export interface MathCanonicalRow {
   source: string;
@@ -16,6 +17,13 @@ export interface MathCanonicalData {
   canonical: MathCanonicalRow[];
   edges: { edge: string; space: boolean }[];
   dollars_before_a_formula: { markdown: string; reads: [string, string][]; written: string }[];
+  boundaries: {
+    name: string;
+    tree: DocumentJSON;
+    canonical: DocumentJSON;
+    written: string;
+    browser_written?: string;
+  }[];
 }
 
 // Go writes these rows from pmdoc's canonical-source and property tests and holds the files to them.

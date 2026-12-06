@@ -1,0 +1,464 @@
+package pmdoc
+
+import (
+	"slices"
+	"strings"
+)
+
+// A formula's source can leave a `\text{` group open, which KaTeX refuses as an unclosed group.
+// The parsers' scan for a formula's closing dollar holds a `\text{` group to the brace that
+// balances it anywhere later on its line (heldTextGroups, closingDollar), so a `}` written after
+// the formula on that line would close the group around the closing dollar and merge the formula
+// with what follows it. formulaBoundaries reads a textblock's lines as that scan reads them and
+// keeps each such group open. A prose or image-alt `}` that would close one is written `\}`,
+// which preserves its value. A `}` in bytes the writer cannot escape without changing their
+// node (another formula's source, a code span, raw HTML, a link or image destination or title, or
+// text written as its own link) writes the group's `\text{` as `\text {`, which neither scan holds
+// and KaTeX reads as the same command, and the later node keeps its bytes. That source is the one
+// Go's read of a room, its tree write and the read-back of its rendering all give the formula: no
+// other source changes, and none changes on a line that needs neither.
+//
+// A text brace kept from closing a group that a later brace then writes apart is written as it
+// is, since it closes that group as written, and the braces after it are read on against the
+// groups below. That is what a scan of the line written so decides again, so the decision is its
+// own fixed point. A line feed or a hard break written as one ends the scan's line; a soft break,
+// and any break in a table cell or in a heading that writes its breaks as spaces, does not. Each
+// brace is read once and each list of kept braces is joined in constant time, so the scan is
+// linear in the line.
+
+// boundaryBlock is how a textblock's inline nodes are written (formulaBoundaries): cell is whether
+// they stand in a table cell, heading whether they are an ATX heading's, and lineBreaks whether a
+// hard break or a line feed among them ends the written line, which it does but in a cell and in a
+// heading of a level that writes its breaks as spaces.
+type boundaryBlock struct{ cell, heading, lineBreaks bool }
+
+// textblockBoundaries is the boundaryBlock of textblock, a paragraph or heading whose inline nodes
+// are children; cell is whether it stands in a table cell.
+func textblockBoundaries(textblock *Node, children []*Node, cell bool) boundaryBlock {
+	if textblock.Type != "heading" {
+		return boundaryBlock{cell: cell, lineBreaks: !cell}
+	}
+	spaces := HeadingLevel(textblock) >= 3
+	return boundaryBlock{cell: cell, heading: spaces || !holdsHardBreak(children), lineBreaks: !cell && !spaces}
+}
+
+// textBrace is the `}` at offset in a text node's text or an image node's written alt text.
+type textBrace struct {
+	node   *Node
+	offset int
+}
+
+// formulaWriting is what formulaBoundaries decides for a textblock's inline nodes: spaced holds,
+// by a formula's index among them, the offsets in its source of each `{` whose `\text` is written
+// `\text `, and escaped is each text `}` written `\}`, in the order they are written.
+type formulaWriting struct {
+	spaced      map[int][]int
+	escaped     []textBrace
+	explicitWWW map[*Node]bool
+}
+
+// boundaryOpener is a `{` the scan of a line holds open, at offset at in the source of
+// nodes[formula], or of no formula where formula is -1. held is whether it opens a `\text{` group
+// its formula leaves open at a backslash the dollar scan reads as the start of a pair. first and
+// last are the list, in boundaryScan.braces, of the text braces kept from closing it, -1 when none.
+type boundaryOpener struct {
+	formula, at int
+	held        bool
+	first, last int
+}
+
+// boundaryBrace is a text `}` kept from closing a held group, next the brace after it in its
+// opener's list, and escaped whether its line ended with it still kept.
+type boundaryBrace struct {
+	textBrace
+	next    int
+	escaped bool
+}
+
+type boundaryScan struct {
+	block       boundaryBlock
+	stack       []boundaryOpener
+	braces      []boundaryBrace
+	spaced      map[int][]int
+	www         []*Node
+	explicitWWW map[*Node]bool
+	// reading is whether a formula stands before the scan's place on its line. Both parsers start
+	// the held-group scan at a line's first formula, so braces before it pair with none of a
+	// formula's.
+	reading bool
+}
+
+// formulaBoundaries is how the line scan writes nodes, a textblock's inline nodes whose formulas
+// hold their canonical sources and whose empty formulas are left out, as block says they are
+// written.
+func formulaBoundaries(nodes []*Node, block boundaryBlock) formulaWriting {
+	explicit := boundaryWWWNodes(nodes, block)
+	writing := scanFormulaBoundaries(nodes, block, explicit)
+	writing.explicitWWW = explicit
+	return writing
+}
+
+// boundaryWWWNodes selects only brace-bearing www links in a line where those braces interact
+// with an incomplete formula group. Such a link uses the existing explicit-link spelling, as
+// the browser writes it, so its label and destination contribute the same braces to both scans.
+// A contextual `\text {` is considered in its unspaced comparison form for this spelling
+// decision only, keeping the link's spelling stable after a read. The parser's held-group test
+// and the scan that rewrites source still use only the exact `\text{` form.
+func boundaryWWWNodes(nodes []*Node, block boundaryBlock) map[*Node]bool {
+	candidate, formula := false, false
+	for _, node := range nodes {
+		candidate = candidate || node.Type == "text" && strings.ContainsAny(node.Text, "{}") && isBareWWWLink(node, node.Marks, block.cell)
+		formula = formula || node.Type == "math_inline" && strings.Contains(MathSource(node), `\text`)
+	}
+	if !candidate || !formula {
+		return nil
+	}
+	comparison := nodes
+	copied := false
+	for index, node := range nodes {
+		if node.Type != "math_inline" {
+			continue
+		}
+		source := MathSource(node)
+		if !strings.Contains(source, `\text {`) {
+			continue
+		}
+		if !copied {
+			comparison, copied = slices.Clone(nodes), true
+		}
+		comparison[index] = &Node{Type: node.Type, Attrs: node.Attrs, Marks: node.Marks, Children: mathText(strings.ReplaceAll(source, `\text {`, `\text{`))}
+	}
+	return scanFormulaBoundaries(comparison, block, nil).explicitWWW
+}
+
+func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*Node]bool) formulaWriting {
+	if !opensTextGroupIn(nodes) {
+		return formulaWriting{}
+	}
+	s := boundaryScan{block: block}
+	// escaped is whether the text just read ends in a backslash run that takes the next code
+	// point, which the next text reads on with only where no syntax is written between them.
+	escaped := false
+	for index, node := range nodes {
+		after := escaped && index > 0 && writtenMarksEqual(nodes[index-1], node)
+		escaped = false
+		switch node.Type {
+		case "text":
+			if !explicitWWW[node] && writtenAsIs(node, block.cell) {
+				if s.reading && strings.ContainsAny(node.Text, "{}") && isBareWWWLink(node, node.Marks, block.cell) {
+					s.www = append(s.www, node)
+				}
+				s.verbatim(node.Text)
+			} else {
+				escaped = s.text(node, node.Text, after)
+			}
+		case "math_inline":
+			s.formula(index, node)
+		case "html":
+			value, _ := node.Attrs["value"].(string)
+			s.verbatim(value)
+		case "image":
+			if s.reading {
+				src, _ := node.Attrs["src"].(string)
+				alt, _ := node.Attrs["alt"].(string)
+				title, _ := node.Attrs["title"].(string)
+				context := inlineContext{tableCell: block.cell, heading: block.heading, math: true}
+				s.text(node, imageAlt(alt, context), false)
+				s.verbatim("](" + escapeImageSource(src, block.cell) + titleSuffix(title, block.cell) + ")")
+			}
+		case "footnote_reference":
+			if s.reading {
+				label, _ := node.Attrs["label"].(string)
+				s.verbatim(escapeFootnoteLabel(label))
+			}
+		case "hardbreak":
+			if block.lineBreaks && node.Attrs["isInline"] != true {
+				s.endLine()
+			}
+		}
+		if link, ok := writtenDestination(node, block.cell, explicitWWW[node]); ok && s.reading && (index+1 == len(nodes) || !containsSameMark(nodes[index+1].Marks, link)) {
+			href, _ := link.Attrs["href"].(string)
+			title, _ := link.Attrs["title"].(string)
+			s.verbatim(escapeLinkDestination(href, block.cell) + titleSuffix(title, block.cell))
+		}
+	}
+	s.endLine()
+	writing := formulaWriting{spaced: s.spaced, explicitWWW: s.explicitWWW}
+	for _, brace := range s.braces {
+		if brace.escaped {
+			writing.escaped = append(writing.escaped, brace.textBrace)
+		}
+	}
+	return writing
+}
+
+// withFormulaBoundaries is nodes, as formulaBoundaries takes them, with each formula's `\text{`
+// groups that formulaBoundaries writes apart written `\text {`, and whether any is; nodes itself
+// where none is.
+func withFormulaBoundaries(nodes []*Node, block boundaryBlock) ([]*Node, bool) {
+	spaced := formulaBoundaries(nodes, block).spaced
+	if len(spaced) == 0 {
+		return nodes, false
+	}
+	out := slices.Clone(nodes)
+	for index, offsets := range spaced {
+		out[index] = spacedFormula(nodes[index], offsets)
+	}
+	return out, true
+}
+
+// spacedFormula is formula with a space written before each `{` of its source at offsets.
+func spacedFormula(formula *Node, offsets []int) *Node {
+	slices.Reverse(offsets)
+	source := MathSource(formula)
+	var out strings.Builder
+	out.Grow(len(source) + len(offsets))
+	written := 0
+	for _, at := range offsets {
+		out.WriteString(source[written:at])
+		out.WriteByte(' ')
+		written = at
+	}
+	out.WriteString(source[written:])
+	return &Node{Type: formula.Type, Attrs: formula.Attrs, Marks: formula.Marks, Children: mathText(out.String())}
+}
+
+// opensTextGroupIn reports whether a formula among nodes holds a `\text{`, which only a line
+// holding one can leave open.
+func opensTextGroupIn(nodes []*Node) bool {
+	for _, node := range nodes {
+		if node.Type == "math_inline" && strings.Contains(MathSource(node), `\text{`) {
+			return true
+		}
+	}
+	return false
+}
+
+// writtenAsIs reports whether a text node is written as its bytes are, which no escape can be
+// added to: a code span's text, or a link written as its own text (writtenAsLink).
+func writtenAsIs(node *Node, cell bool) bool {
+	return HasMark(node, "inlineCode") || writtenAsLink(node, cell)
+}
+
+// writtenAsLink reports whether a text node is a link written as its own text, an autolink or a
+// bare URL, with no destination after it.
+func writtenAsLink(node *Node, cell bool) bool {
+	return node.Type == "text" && (isAngleURLLink(node, node.Marks, cell) || isBareURLLink(node, node.Marks, cell) || isBareWWWLink(node, node.Marks, cell))
+}
+
+// writtenDestination is the link mark node carries whose destination and title are written after
+// it, where node is no text written as its own link.
+func writtenDestination(node *Node, cell, explicitWWW bool) (Mark, bool) {
+	for _, mark := range node.Marks {
+		if mark.Type == "link" {
+			return mark, explicitWWW || !writtenAsLink(node, cell)
+		}
+	}
+	return Mark{}, false
+}
+
+// writtenMarksEqual reports whether the writer writes no syntax between two adjacent nodes'
+// texts: both are texts whose written marks are equal.
+func writtenMarksEqual(left, right *Node) bool {
+	if left.Type != "text" || right.Type != "text" {
+		return false
+	}
+	leftMarks, _ := renderedMarks(left.Marks)
+	rightMarks, _ := renderedMarks(right.Marks)
+	return marksEqual(leftMarks, rightMarks)
+}
+
+// text reads prose or an image's written alt text, which the writer can escape without changing
+// its value. escaped says whether the bytes before it take its first code point.
+func (s *boundaryScan) text(node *Node, value string, escaped bool) bool {
+	for start := 0; ; {
+		end := len(value)
+		if s.block.lineBreaks {
+			if at := strings.IndexByte(value[start:], '\n'); at >= 0 {
+				end = start + at
+			}
+		}
+		if s.reading {
+			escaped = textGroupBraces(value[start:end], escaped, func(at int, char byte) {
+				if char == '{' {
+					s.open()
+				} else {
+					s.close(textBrace{node, start + at})
+				}
+			})
+		}
+		if end == len(value) {
+			return s.reading && escaped
+		}
+		s.endLine()
+		escaped, start = false, end+1
+	}
+}
+
+// verbatim reads bytes the writer writes as they are.
+func (s *boundaryScan) verbatim(value string) {
+	for start := 0; s.reading; {
+		end := len(value)
+		if s.block.lineBreaks {
+			if at := strings.IndexByte(value[start:], '\n'); at >= 0 {
+				end = start + at
+			}
+		}
+		textGroupBraces(value[start:end], false, func(_ int, char byte) {
+			if char == '{' {
+				s.open()
+			} else {
+				s.close(textBrace{})
+			}
+		})
+		if end == len(value) {
+			return
+		}
+		s.endLine()
+		start = end + 1
+	}
+}
+
+// formula reads the source of formula, nodes[index]: its own braces pair among themselves first,
+// and each `\text{` group it leaves open is held where the dollar scan holds it and Read keeps
+// the source in canonical form (canonicalFormula).
+func (s *boundaryScan) formula(index int, formula *Node) {
+	source := MathSource(formula)
+	if source == "" {
+		return
+	}
+	s.reading = true
+	own := 0
+	textGroupBraces(source, false, func(at int, char byte) {
+		switch {
+		case char == '{':
+			s.stack = append(s.stack, boundaryOpener{formula: index, at: at, first: -1, last: -1})
+			own++
+		case own > 0:
+			s.stack = s.stack[:len(s.stack)-1]
+			own--
+		default:
+			s.close(textBrace{})
+		}
+	})
+	for _, child := range formula.Children {
+		if child.Type != "text" || len(child.Marks) != 0 {
+			return
+		}
+	}
+	for top := len(s.stack) - own; top < len(s.stack); top++ {
+		opener := &s.stack[top]
+		opener.held = opensTextGroup(source, opener.at) && !oddBackslashesBefore(source, opener.at-len(`\text`))
+	}
+}
+
+// open reads a `{` of no formula's source.
+func (s *boundaryScan) open() {
+	s.stack = append(s.stack, boundaryOpener{formula: -1, first: -1, last: -1})
+}
+
+// close reads a `}`: brace where it is a text's, which the writer can escape, and the zero
+// textBrace where it is not.
+func (s *boundaryScan) close(brace textBrace) {
+	top := len(s.stack) - 1
+	if top >= 0 && s.stack[top].held {
+		for _, link := range s.www {
+			if s.explicitWWW == nil {
+				s.explicitWWW = make(map[*Node]bool)
+			}
+			s.explicitWWW[link] = true
+		}
+		s.www = s.www[:0]
+	}
+	switch {
+	case top < 0:
+	case !s.stack[top].held:
+		s.stack = s.stack[:top]
+	case brace.node != nil:
+		s.braces = append(s.braces, boundaryBrace{textBrace: brace, next: -1})
+		opener := &s.stack[top]
+		opener.first, opener.last = s.join(opener.first, opener.last, len(s.braces)-1, len(s.braces)-1)
+	default:
+		s.closeHeld(-1, -1)
+	}
+}
+
+// closeHeld closes the held opener on top of the stack with a brace the writer cannot escape, read
+// after the kept text braces first..last. That opener's `\text` is written apart, so the first
+// brace it kept, or else this one, closes it as written, and each brace after that is read on
+// against the openers below, which each is kept from or closes in turn.
+func (s *boundaryScan) closeHeld(first, last int) {
+	for top := len(s.stack) - 1; top >= 0; top-- {
+		opener := &s.stack[top]
+		if opener.held {
+			first, last = s.join(opener.first, opener.last, first, last)
+			if s.spaced == nil {
+				s.spaced = make(map[int][]int)
+			}
+			s.spaced[opener.formula] = append(s.spaced[opener.formula], opener.at)
+		}
+		s.stack = s.stack[:top]
+		if first < 0 {
+			return
+		}
+		if first = s.braces[first].next; first < 0 {
+			last = -1
+		}
+	}
+}
+
+// join is the list first..last followed by the list after..afterLast.
+func (s *boundaryScan) join(first, last, after, afterLast int) (int, int) {
+	if first < 0 {
+		return after, afterLast
+	}
+	if after >= 0 {
+		s.braces[last].next = after
+		last = afterLast
+	}
+	return first, last
+}
+
+// endLine ends the scan's line: each text brace still kept is written `\}`.
+func (s *boundaryScan) endLine() {
+	for _, opener := range s.stack {
+		for brace := opener.first; brace >= 0; brace = s.braces[brace].next {
+			s.braces[brace].escaped = true
+		}
+	}
+	s.stack, s.reading = s.stack[:0], false
+	s.www = s.www[:0]
+}
+
+// comparableInlineSource gives a canonical source a context-independent comparison spelling.
+// Only an unclosed, entered `\text{` opener gains a space, as formulaBoundaries may write it.
+// Comparing both sides this way keeps a source still being typed when a concurrent edit adds or
+// removes the later completing brace. Complete held groups and every other source byte still
+// compare exactly.
+func comparableInlineSource(source string) string {
+	if !strings.Contains(source, `\text{`) {
+		return source
+	}
+	var pending []int
+	textGroupBraces(source, false, func(at int, char byte) {
+		if char == '{' {
+			pending = append(pending, at)
+		} else if len(pending) > 0 {
+			pending = pending[:len(pending)-1]
+		}
+	})
+	var out strings.Builder
+	written := 0
+	for _, at := range pending {
+		if opensTextGroup(source, at) && !oddBackslashesBefore(source, at-len(`\text`)) {
+			out.WriteString(source[written:at])
+			out.WriteByte(' ')
+			written = at
+		}
+	}
+	if written == 0 {
+		return source
+	}
+	out.WriteString(source[written:])
+	return out.String()
+}

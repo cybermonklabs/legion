@@ -341,10 +341,42 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 	return true
 }
 
+// escapesBrace reports whether the text `}` at offset in node is the next of the braces the run
+// writes `\}` (escapedBraces), which the writing reaches in order.
+func (r *renderer) escapesBrace(node *Node, offset int) bool {
+	if len(r.escapedBraces) == 0 || r.escapedBraces[0].node != node || r.escapedBraces[0].offset != offset {
+		return false
+	}
+	r.escapedBraces = r.escapedBraces[1:]
+	return true
+}
+
+// imageAltWithBoundaries retains imageAlt's spelling and adds only the protective escapes the
+// line scan requires. Those escapes preserve the alt value, as they preserve prose text.
+func (r *renderer) imageAltWithBoundaries(node *Node, alt string, context inlineContext) string {
+	written := imageAlt(alt, context)
+	if len(r.escapedBraces) == 0 || r.escapedBraces[0].node != node {
+		return written
+	}
+	var out strings.Builder
+	from := 0
+	for len(r.escapedBraces) > 0 && r.escapedBraces[0].node == node {
+		at := r.escapedBraces[0].offset
+		out.WriteString(written[from:at])
+		out.WriteByte('\\')
+		from = at
+		r.escapedBraces = r.escapedBraces[1:]
+	}
+	out.WriteString(written[from:])
+	return out.String()
+}
+
 // writeInlineNodes writes nodes in spelling for writeInlineRun, recording each text `<` it writes
 // as it is (angleOpener).
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
+	writing := formulaBoundaries(nodes, boundaryBlock{cell: context.tableCell, heading: context.heading, lineBreaks: !context.tableCell && !context.heading})
+	r.escapedBraces, spelling.boundaries = writing.escaped, &writing
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	for index, n := range nodes {
@@ -359,7 +391,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// Every delimiter a mark closes or opens with ends in punctuation, a symbol or a space,
 			// which a www URL may follow, so the link is written again only where no mark closed or
 			// opened before it: the first writing wrote nothing and changed no state to take back.
-			bareHere := wwwBare
+			bareHere := wwwBare && !writing.explicitWWW[n]
 			var next, following []Mark
 			var common int
 			var flankFirst bool
@@ -466,7 +498,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			src, _ := n.Attrs["src"].(string)
 			alt, _ := n.Attrs["alt"].(string)
 			title, _ := n.Attrs["title"].(string)
-			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
+			r.writeSyntax("![" + r.imageAltWithBoundaries(n, alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, escapePipes)
@@ -693,7 +725,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		width := utf8.RuneLen(char)
 		context.textLineStart = textLineStart
 		context.afterMarker = position.afterMarker
-		escape := needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset)
+		escape := needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset) || char == '}' && r.escapesBrace(node, byteOffset)
 		if lineStart >= 0 && r.heldLineStart == nil {
 			switch lineStartOf(value, lineStart, byteOffset, char, escape) {
 			case lineStartEscaped:

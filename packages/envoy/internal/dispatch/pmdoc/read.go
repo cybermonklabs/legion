@@ -183,6 +183,8 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs,
 		// source the editor holds as typed (`a `, `x\`) reads as the formula its rendering reads
 		// back as; one whose canonical source is empty reads as no formula (readChildren).
 		n.Children, _ = canonicalFormula(n, cell)
+	} else if n.Type == "paragraph" || n.Type == "heading" {
+		n.Children, _ = withFormulaBoundaries(n.Children, textblockBoundaries(n, n.Children, cell))
 	}
 	return n, nil
 }

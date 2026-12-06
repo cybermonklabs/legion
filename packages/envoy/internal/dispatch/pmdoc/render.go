@@ -51,6 +51,10 @@ type renderer struct {
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
+	// escapedBraces is each text `}` of the inline run being written that is written `\}`, so no
+	// `\text{` group a formula on its line leaves open closes around the formula's closing dollar
+	// (formulaBoundaries), in writing order.
+	escapedBraces []textBrace
 	// footnoteLineAt is where the last footnote definition's first line begins in the markdown,
 	// and footnoteLabel is its label as written, so that the line is read after a reference to it.
 	footnoteLineAt int
@@ -1057,9 +1061,10 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 
 // asWritten is doc as its markdown writes it: without the marks the rendering does not write
 // (renderedMarkTypes), with each inline formula's source in its canonical form
-// (CanonicalInlineSource) and with adjacent text runs under equal marks merged (writtenTree, which is
-// what StripAnchorMarks copies), with each line break its textblocks hold in the one form markdown
-// carries, and with each U+0000 as U+FFFD (nulsWrittenTree). The U+0000s are written last, once
+// (CanonicalInlineSource) as its line writes it (formulaBoundaries) and with adjacent text runs
+// under equal marks merged (writtenTree, which is what StripAnchorMarks copies), with each line
+// break its textblocks hold in the one form markdown carries, and with each U+0000 as U+FFFD
+// (nulsWrittenTree). The U+0000s are written last, once
 // every merge is decided, so each decision is taken on the values as they are: two runs whose
 // links differ only in a U+0000 and a U+FFFD stay two runs. The browser editor holds two more line
 // breaks. A soft line break it keeps from a paste (a hard break with isInline) it draws as a
@@ -1117,7 +1122,8 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // childrenAsWritten is node's children as asWritten writes them, and whether that is node's own
 // slice. Each child is written (writtenTree), and adjacent text runs whose written marks are equal
 // merge into one that keeps the first's attributes and children. A paragraph or heading's children
-// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite).
+// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite), and
+// their formulas' sources as their lines write them (withFormulaBoundaries).
 // Nothing here writes a U+0000, which nulsWrittenTree writes after every one of these decisions is
 // taken, so each is taken on the values as they are: two runs whose links differ only in a U+0000
 // and a U+FFFD stay two runs.
@@ -1175,6 +1181,13 @@ func childrenAsWritten(node *Node, lineBreaks, cell bool) ([]*Node, bool) {
 	if textblock && holdsLineBreakToWrite(out) {
 		out = writtenLineBreaks(out)
 		kept = false
+	}
+	// Every reading of a textblock, with its line breaks written or not, writes its formulas'
+	// sources as the line they are written on needs (formulaBoundaries).
+	if node.Type == "paragraph" || node.Type == "heading" {
+		if spaced, changed := withFormulaBoundaries(out, textblockBoundaries(node, out, cell)); changed {
+			out, kept = spaced, false
+		}
 	}
 	return out, kept
 }

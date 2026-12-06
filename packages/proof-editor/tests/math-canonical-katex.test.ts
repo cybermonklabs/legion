@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { DocumentJSON } from "../src/document-json";
 import { canonicalInlineSource } from "../src/math";
 import { renderFormula } from "../src/math-katex";
 import { withDomWindow } from "./dom-window";
@@ -76,5 +77,31 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
         .sort()
     );
     expect(compared).toBeGreaterThan(0);
+    console.info(
+      `KaTeX canonical exceptions (${exceptions.length}): ${exceptions.map((source) => JSON.stringify(source)).join(", ")}`
+    );
+  });
+});
+
+test("KaTeX rejects both contextual spellings of every rewritten incomplete group", async () => {
+  const sources = (tree: DocumentJSON): string[] =>
+    tree.type === "math_inline"
+      ? [(tree.content ?? []).map((child) => child.text ?? "").join("")]
+      : (tree.content ?? []).flatMap(sources);
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    let changed = 0;
+    for (const row of mathCanonicalData.boundaries) {
+      const before = sources(row.tree);
+      const after = sources(row.canonical);
+      for (const [index, source] of before.entries()) {
+        if (source === after[index]) continue;
+        expect(after[index].replaceAll("\\text {", "\\text{")).toBe(source);
+        expect(drawn(target, source)).toBeNull();
+        expect(drawn(target, after[index])).toBeNull();
+        changed++;
+      }
+    }
+    expect(changed).toBeGreaterThan(0);
   });
 });

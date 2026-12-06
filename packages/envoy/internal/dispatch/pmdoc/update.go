@@ -465,10 +465,10 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node, cell bool) bool {
 }
 
 // sameFormulaSource reports whether an inline formula element holds node's source as Read reads
-// it: the same canonical source (CanonicalInlineSource, a cell's where cell says the formula stands
-// in a table cell) in unmarked text, if not the same characters. The editor keeps a source as a
-// person typed it (`a `) where Read gives its canonical form (`a`), so a write of the tree it read
-// leaves a source the person is still typing alone.
+// it: the same canonical source (CanonicalInlineSource), including the contextual spelling of
+// an unclosed text-group opener (comparableInlineSource). Both sides use the comparison spelling,
+// so adding or removing a later completing brace does not rewrite a source still being typed.
+// Complete held groups and all other source bytes must still agree.
 func sameFormulaSource(element *crdt.YXmlElement, node *Node, cell bool) bool {
 	ychildren := element.Children()
 	if len(ychildren) == 1 && len(node.Children) == 1 {
@@ -485,7 +485,9 @@ func sameFormulaSource(element *crdt.YXmlElement, node *Node, cell bool) bool {
 			return false
 		}
 	}
-	return CanonicalInlineSource(held, cell) == CanonicalInlineSource(MathSource(node), cell)
+	held = CanonicalInlineSource(held, cell)
+	wanted := CanonicalInlineSource(MathSource(node), cell)
+	return held == wanted || comparableInlineSource(held) == comparableInlineSource(wanted)
 }
 
 // equalYTextPText reports whether the delta text would hand back is nodes: it is

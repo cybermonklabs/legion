@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
+import { documentFromJSON } from "../src/document-json";
 import { createHeadlessProof } from "../src/lib-headless";
 import { canonicalInlineSource } from "../src/math";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -139,5 +140,69 @@ test("inline dollar tries and their writing read as Pandoc reads them", async ()
     expect([markdown, inline(doc)]).toEqual([markdown, want]);
     expect([markdown, engine.serializeMarkdown(doc)]).toEqual([markdown, written]);
     expect(inline(engine.parseMarkdown(written))).toEqual(inline(doc));
+  }
+});
+
+// The shared boundary rows compare complete trees, including surrounding marks and later nodes.
+// Two writes retain every protective prose escape and every contextual source spelling.
+test("held text groups stop at every written formula boundary", async () => {
+  const engine = await creatingEngine();
+  for (const { name, tree, canonical, written, browser_written } of mathCanonicalData.boundaries) {
+    const original = documentFromJSON(engine.schema, tree);
+    const before = original.toJSON();
+    const want = withoutIds(documentFromJSON(engine.schema, canonical).toJSON());
+    // The existing writers pad table columns differently. Keep formula bytes and escapes in
+    // the comparison, ignoring only column padding and delimiter-row dash widths.
+    const spelling = (value: string) =>
+      original.firstChild?.type.name === "table"
+        ? value
+            .split("\n")
+            .map((line) => {
+              const padded = line.replace(/[ \t]*\|[ \t]*/g, "|");
+              return /^\|(?:[:-]+\|)+$/.test(padded) ? padded.replace(/-+/g, "-") : padded;
+            })
+            .join("\n")
+        : value;
+    let current = original;
+    for (let pass = 0; pass < 2; pass++) {
+      const actual = engine.serializeMarkdown(current);
+      expect([name, spelling(actual)]).toEqual([name, spelling(browser_written ?? written)]);
+      current = engine.parseMarkdown(actual);
+      expect([name, withoutIds(current.toJSON())]).toEqual([name, want]);
+    }
+    expect(original.toJSON()).toEqual(before);
+  }
+});
+
+test("soft breaks keep the formula boundary on the same written line", async () => {
+  const engine = await creatingEngine();
+  for (const row of mathCanonicalData.boundaries) {
+    if (row.name !== "later formula" && row.name !== "prose after formula") continue;
+    const original = documentFromJSON(engine.schema, row.tree);
+    const canonical = documentFromJSON(engine.schema, row.canonical);
+    const insert = (doc: ProseMirrorNode, space: boolean) => {
+      const children: ProseMirrorNode[] = [];
+      doc.firstChild?.forEach((child, _offset, index) => {
+        if (index === 1)
+          children.push(
+            space
+              ? engine.schema.text(" ")
+              : engine.schema.nodes.hardbreak.create({ isInline: true })
+          );
+        children.push(child);
+      });
+      return doc.copy(Fragment.from(doc.firstChild?.copy(Fragment.fromArray(children))));
+    };
+    const live = insert(original, false);
+    const before = live.toJSON();
+    const want = withoutIds(insert(canonical, true).toJSON());
+    const written = row.written.replace("$ ", "$  ");
+    let current = live;
+    for (let pass = 0; pass < 2; pass++) {
+      expect(engine.serializeMarkdown(current)).toBe(written);
+      current = engine.parseMarkdown(written);
+      expect(withoutIds(current.toJSON())).toEqual(want);
+    }
+    expect(live.toJSON()).toEqual(before);
   }
 });

@@ -189,6 +189,9 @@ type runSpelling struct {
 	flanking                              bool
 	bareEmails                            bool
 	pairBackslash, tildeBackslash         bool
+	// boundaries selects brace-bearing www links whose destination must be written so the Go
+	// and browser boundary scans see the same bytes (boundaryWWWNodes).
+	boundaries *formulaWriting
 }
 
 // markOrder is the order writeInlineNodes opens a text's marks in, after those written open before
@@ -496,7 +499,7 @@ func writesBareEmail(nodes []*Node) bool {
 }
 
 func spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
-	marks := writtenMarks(node, escapePipes, wwwBare)
+	marks := writtenMarks(node, escapePipes, wwwBare && (spelling.boundaries == nil || !spelling.boundaries.explicitWWW[node]))
 	if spelling.bareEmails && isBareEmailLink(node, marks) {
 		marks = withoutMark(marks, "link")
 	}

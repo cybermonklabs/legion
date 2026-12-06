@@ -558,44 +558,59 @@ func verbRegions(source string) map[int]int {
 }
 
 // heldTextGroups indexes balanced `\text{…}` groups as Pandoc reads them, in bytes. It deliberately
-// knows nothing of verb tokens: backslash runs and their following character alone escape braces.
-// Each group's start is the backslash of its `\text`, whether or not a backslash before that one
-// escapes it, and its end is just past its closing brace; a reader holds a group only at a
-// backslash it reads as the start of a pair (unescapedDollars, closingDollar).
+// knows nothing of verb tokens: backslash runs and their following character alone escape braces
+// (textGroupBraces). Each group's start is the backslash of its `\text`, whether or not a
+// backslash before that one escapes it, and its end is just past its closing brace; a reader
+// holds a group only at a backslash it reads as the start of a pair (unescapedDollars,
+// closingDollar).
 func heldTextGroups(source string) map[int]int {
 	if !strings.Contains(source, `\text{`) {
 		return nil
 	}
 	var groups map[int]int
 	var pending []int
-	escaped := false
+	textGroupBraces(source, false, func(at int, char byte) {
+		if char == '{' {
+			pending = append(pending, at)
+			return
+		}
+		if len(pending) == 0 {
+			return
+		}
+		open := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if opensTextGroup(source, open) {
+			if groups == nil {
+				groups = make(map[int]int)
+			}
+			groups[open-len(`\text`)] = at + 1
+		}
+	})
+	return groups
+}
+
+// textGroupBraces calls brace with the offset of each `{` and `}` of source that heldTextGroups
+// counts: a run of backslashes and the code point after it count nothing. escaped is whether a
+// run of backslashes just before source takes its first code point, and the answer whether one
+// at its end takes the code point after it.
+func textGroupBraces(source string, escaped bool, brace func(at int, char byte)) bool {
 	for index, char := range source {
-		if char == '\\' {
+		switch {
+		case char == '\\':
 			escaped = true
-			continue
-		}
-		if escaped {
+		case escaped:
 			escaped = false
-			continue
-		}
-		switch char {
-		case '{':
-			pending = append(pending, index)
-		case '}':
-			if len(pending) == 0 {
-				continue
-			}
-			open := pending[len(pending)-1]
-			pending = pending[:len(pending)-1]
-			if open >= len(`\text`) && source[open-len(`\text`):open] == `\text` {
-				if groups == nil {
-					groups = make(map[int]int)
-				}
-				groups[open-len(`\text`)] = index + 1
-			}
+		case char == '{' || char == '}':
+			brace(index, byte(char))
 		}
 	}
-	return groups
+	return escaped
+}
+
+// opensTextGroup reports whether the `{` at open in source follows `\text`, as the brace that
+// opens a held group does (heldTextGroups).
+func opensTextGroup(source string, open int) bool {
+	return open >= len(`\text`) && source[open-len(`\text`):open] == `\text`
 }
 
 type inlineDollar struct {

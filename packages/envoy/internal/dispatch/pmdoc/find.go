@@ -1541,7 +1541,7 @@ type textLocation struct {
 func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	var texts []yTextNode
 	var locations []textLocation
-	if _, err := yFragmentLocations(frag, "", nil, false, 1, 0, &texts, &locations); err != nil {
+	if _, err := yFragmentLocations(frag, "", nil, false, 1, 0, &texts, &locations, nil); err != nil {
 		return nil, err
 	}
 
@@ -1603,7 +1603,7 @@ func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 // depth while reading, as Read does, and text depth only for text that Read keeps for validateNode
 // to check. Its refusals precede any refusal from aligning texts with locations. cell is whether
 // frag stands in a table cell, where an inline formula's canonical source is a cell's.
-func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFormula, cell bool, depth, pos int, texts *[]yTextNode, locations *[]textLocation) (int, error) {
+func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFormula, cell bool, depth, pos int, texts *[]yTextNode, locations *[]textLocation, sources map[*crdt.YXmlElement]string) (int, error) {
 	start := pos
 	for _, child := range frag.Children() {
 		switch current := child.(type) {
@@ -1655,7 +1655,11 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFor
 					continue
 				}
 				if plain {
-					if source := CanonicalInlineSource(held, cell); source != held {
+					source, contextual := sources[current]
+					if !contextual {
+						source = CanonicalInlineSource(held, cell)
+					}
+					if source != held {
 						if err := treeDepthError(depth + 1); err != nil {
 							return 0, err
 						}
@@ -1681,7 +1685,15 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFor
 			if name == "math_inline" || name == "math_block" {
 				innerFormula = &yFormula{element: current, Range: Range{From: pos}}
 			}
-			size, err := yFragmentLocations(&current.YXmlFragment, innerBlock, innerFormula, cell || tableCellNode(name), depth+1, pos+boundaryTokens(name)/2, texts, innerLocations)
+			innerSources := sources
+			if locations != nil && (name == "paragraph" || name == "heading") {
+				var err error
+				innerSources, err = yContextualFormulaSources(current, cell, depth)
+				if err != nil {
+					return 0, err
+				}
+			}
+			size, err := yFragmentLocations(&current.YXmlFragment, innerBlock, innerFormula, cell || tableCellNode(name), depth+1, pos+boundaryTokens(name)/2, texts, innerLocations, innerSources)
 			if err != nil {
 				return 0, err
 			}
@@ -1698,6 +1710,44 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFor
 		}
 	}
 	return pos - start, nil
+}
+
+// yContextualFormulaSources is the sources Read gives the formulas of textblock. Only a
+// textblock holding a formula with a `\text{` candidate needs the sibling-context read.
+func yContextualFormulaSources(textblock *crdt.YXmlElement, cell bool, depth int) (map[*crdt.YXmlElement]string, error) {
+	var formulas []*crdt.YXmlElement
+	contextual := false
+	for _, child := range textblock.Children() {
+		element, ok := child.(*crdt.YXmlElement)
+		if !ok || element.NodeName != "math_inline" {
+			continue
+		}
+		source, _, _, err := yFormulaSource(element)
+		if err != nil {
+			return nil, err
+		}
+		if active.Load().dropsFormula(source) {
+			continue
+		}
+		formulas = append(formulas, element)
+		contextual = contextual || strings.Contains(source, `\text{`)
+	}
+	if !contextual {
+		return nil, nil
+	}
+	read, err := readElement(textblock, readTextInTransaction, depth, false, cell)
+	if err != nil {
+		return nil, err
+	}
+	sources := make(map[*crdt.YXmlElement]string, len(formulas))
+	index := 0
+	for _, node := range read.Children {
+		if node.Type == "math_inline" {
+			sources[formulas[index]] = MathSource(node)
+			index++
+		}
+	}
+	return sources, nil
 }
 
 // yElementDepthError checks the elements among frag's children and below, whose depths start at

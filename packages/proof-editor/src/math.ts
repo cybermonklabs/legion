@@ -26,9 +26,11 @@ interface MathLiteral extends Literal {
 declare module "mdast" {
   interface PhrasingContentMap {
     math_inline: MathLiteral;
+    dispatchMathBrace: Literal & { type: "dispatchMathBrace" };
   }
   interface RootContentMap {
     math_block: MathLiteral;
+    dispatchMathBrace: Literal & { type: "dispatchMathBrace" };
   }
 }
 
@@ -205,25 +207,35 @@ function heldTextGroups(source: string): Map<number, number> | undefined {
   if (!source.includes("\\text{")) return undefined;
   const groups = new Map<number, number>();
   const pending: number[] = [];
-  let escaped = false;
+  textGroupBraces(source, false, (index, code) => {
+    if (code === 123) {
+      pending.push(index);
+    } else if (pending.length > 0) {
+      const open = pending.pop() as number;
+      if (opensTextGroup(source, open)) groups.set(open - 5, index + 1);
+    }
+  });
+  return groups;
+}
+
+/** The braces heldTextGroups counts: a backslash run and its following code point count nothing. */
+function textGroupBraces(
+  source: string,
+  escaped: boolean,
+  brace: (at: number, code: number) => void
+): boolean {
   for (let index = 0; index < source.length; ) {
     const code = source.codePointAt(index) as number;
-    const width = code > 0xffff ? 2 : 1;
-    if (code === 92) {
-      escaped = true;
-    } else if (escaped) {
-      escaped = false;
-    } else if (code === 123) {
-      pending.push(index);
-    } else if (code === 125 && pending.length > 0) {
-      const open = pending.pop() as number;
-      if (open >= 5 && source.slice(open - 5, open) === "\\text") {
-        groups.set(open - 5, index + 1);
-      }
-    }
-    index += width;
+    if (code === 92) escaped = true;
+    else if (escaped) escaped = false;
+    else if (code === 123 || code === 125) brace(index, code);
+    index += code > 0xffff ? 2 : 1;
   }
-  return groups;
+  return escaped;
+}
+
+function opensTextGroup(source: string, at: number): boolean {
+  return at >= 5 && source.slice(at - 5, at) === "\\text";
 }
 
 interface InlineDollar {
@@ -324,14 +336,26 @@ export function mathCreatable(schema: BlockSchema | undefined): boolean {
 
 /**
  * Omits erased inline formulas, and those whose canonical source is empty, from a Markdown write
- * without changing the live source editor.
+ * without changing the live source editor. A textblock with a held-group candidate writes a soft
+ * break as its visible space before the boundary scan, so that break cannot end the context.
  */
 export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
   if (doc.isLeaf) return doc;
+  let group = false;
+  if (doc.isTextblock) {
+    for (let index = 0; index < doc.childCount && !group; index++) {
+      const child = doc.child(index);
+      group = child.type.name === "math_inline" && child.textContent.includes("\\text");
+    }
+  }
   let children: ProseMirrorNode[] | undefined;
   for (let index = 0; index < doc.childCount; index++) {
     const child = doc.child(index);
-    const next = emptyInlineFormula(child) ? null : withoutEmptyInlineMath(child);
+    const next = emptyInlineFormula(child)
+      ? null
+      : group && child.type.name === "hardbreak" && child.attrs.isInline === true
+        ? doc.type.schema.text(" ")
+        : withoutEmptyInlineMath(child);
     if (next === child) {
       children?.push(child);
       continue;
@@ -343,6 +367,267 @@ export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
     if (next !== null) children.push(next);
   }
   return children === undefined ? doc : doc.copy(Fragment.fromArray(children));
+}
+
+interface MathWriteNode {
+  type: string;
+  value?: string;
+  children?: MathWriteNode[];
+  url?: string;
+  title?: string | null;
+  alt?: string | null;
+  identifier?: string;
+  depth?: number;
+}
+
+interface BoundaryOpen {
+  formula?: MathWriteNode;
+  at: number;
+  held: boolean;
+  first: number;
+  last: number;
+}
+
+interface BoundaryBrace {
+  node: MathWriteNode;
+  at: number;
+  next: number;
+  escaped: boolean;
+}
+
+// Only serializer-owned image nodes enter this map. The default image writer keeps its own
+// escaping; its label's safe() call adds these context-dependent escapes without changing alt.
+const escapedImageAltBraces = new WeakMap<object, Set<number>>();
+
+function hasTextGroupCandidate(node: MathWriteNode): boolean {
+  if (node.type === "math_inline") return node.value?.includes("\\text") === true;
+  for (const child of node.children ?? []) {
+    if (hasTextGroupCandidate(child)) return true;
+  }
+  return false;
+}
+
+/**
+ * Writes only the serializer's mdast, never the live document. Each textblock gets one scan,
+ * through its marks, and each table cell a separate scan. This is pmdoc's formulaBoundaries:
+ * prose braces can be escaped; a brace in another node's bytes instead spaces the earlier
+ * incomplete `\text{`. Complete groups use exactly heldTextGroups' brace rule.
+ */
+function writeMathBoundaries(root: MathWriteNode): void {
+  function walk(node: MathWriteNode, cell: boolean): void {
+    cell ||= node.type === "tableCell";
+    if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
+      if (!hasTextGroupCandidate(node)) return;
+      const lineBreaks = !cell && (node.type !== "heading" || (node.depth ?? 1) <= 2);
+      const scan = new MathBoundaryScan(cell, lineBreaks);
+      scan.walk(node);
+      scan.finish(node);
+    } else {
+      for (const child of node.children ?? []) walk(child, cell);
+    }
+  }
+  walk(root, false);
+}
+
+class MathBoundaryScan {
+  private readonly stack: BoundaryOpen[] = [];
+  private readonly braces: BoundaryBrace[] = [];
+  private readonly spaced = new Map<MathWriteNode, number[]>();
+  private reading = false;
+
+  constructor(
+    private readonly cell: boolean,
+    private readonly lineBreaks: boolean
+  ) {}
+
+  walk(node: MathWriteNode): void {
+    switch (node.type) {
+      case "math_inline":
+        this.formula(node);
+        return;
+      case "text":
+        this.bytes(node.value ?? "", node);
+        return;
+      case "inlineCode":
+      case "html":
+        this.bytes(node.value ?? "");
+        return;
+      case "break":
+        if (this.lineBreaks) this.endLine();
+        return;
+      case "image":
+        this.bytes(node.alt ?? "", node);
+        this.bytes(`](${node.url ?? ""} "${node.title ?? ""}")`);
+        return;
+      case "footnoteReference":
+        this.bytes(`[^${node.identifier ?? ""}]`);
+        return;
+      case "link": {
+        const text = node.children?.length === 1 ? node.children[0] : undefined;
+        const value = text?.type === "text" ? text.value : undefined;
+        const url = node.url ?? "";
+        const autolink =
+          !node.title &&
+          value !== undefined &&
+          (value === url || `mailto:${value}` === url) &&
+          /^[a-z][a-z+.-]*:/i.test(url) &&
+          !/[<>\s]/u.test(url);
+        if (autolink) {
+          this.bytes(`<${url}>`);
+          return;
+        }
+        for (const child of node.children ?? []) this.walk(child);
+        this.bytes(`](${url} "${node.title ?? ""}")`);
+        return;
+      }
+      default:
+        for (const child of node.children ?? []) this.walk(child);
+    }
+  }
+
+  private bytes(value: string, text?: MathWriteNode): void {
+    let start = 0;
+    for (;;) {
+      const newline = this.lineBreaks ? value.indexOf("\n", start) : -1;
+      const end = newline < 0 ? value.length : newline;
+      if (this.reading) {
+        textGroupBraces(value.slice(start, end), false, (at, code) => {
+          if (code === 123) this.stack.push({ at: -1, held: false, first: -1, last: -1 });
+          else this.close(text, start + at);
+        });
+      }
+      if (newline < 0) return;
+      this.endLine();
+      start = end + 1;
+    }
+  }
+
+  private formula(node: MathWriteNode): void {
+    const source = canonicalInlineSource(node.value ?? "", this.cell);
+    node.value = source;
+    if (source === "") return;
+    this.reading = true;
+    let own = 0;
+    textGroupBraces(source, false, (at, code) => {
+      if (code === 123) {
+        this.stack.push({ formula: node, at, held: false, first: -1, last: -1 });
+        own++;
+      } else if (own > 0) {
+        this.stack.pop();
+        own--;
+      } else {
+        this.close();
+      }
+    });
+    for (let top = this.stack.length - own; top < this.stack.length; top++) {
+      const opener = this.stack[top];
+      opener.held =
+        opensTextGroup(source, opener.at) && backslashesBefore(source, opener.at - 5) % 2 === 0;
+    }
+  }
+
+  private close(node?: MathWriteNode, at = 0): void {
+    const opener = this.stack[this.stack.length - 1];
+    if (opener === undefined) return;
+    if (!opener.held) {
+      this.stack.pop();
+      return;
+    }
+    if (node !== undefined) {
+      const index = this.braces.length;
+      this.braces.push({ node, at, next: -1, escaped: false });
+      if (opener.first < 0) opener.first = index;
+      else this.braces[opener.last].next = index;
+      opener.last = index;
+      return;
+    }
+    // A later unescapable brace forces the opener apart. Its first kept prose brace now
+    // closes it, and the remaining list and trigger are read against the openers below.
+    let first = -1;
+    while (this.stack.length > 0) {
+      const open = this.stack.pop() as BoundaryOpen;
+      if (open.held) {
+        if (open.first >= 0) {
+          if (first >= 0) this.braces[open.last].next = first;
+          first = open.first;
+        }
+        const formula = open.formula as MathWriteNode;
+        let offsets = this.spaced.get(formula);
+        if (offsets === undefined) {
+          offsets = [];
+          this.spaced.set(formula, offsets);
+        }
+        offsets.push(open.at);
+      }
+      if (first < 0) return;
+      first = this.braces[first].next;
+    }
+  }
+
+  private endLine(): void {
+    for (const opener of this.stack) {
+      for (let brace = opener.first; brace >= 0; brace = this.braces[brace].next)
+        this.braces[brace].escaped = true;
+    }
+    this.stack.length = 0;
+    this.reading = false;
+  }
+
+  finish(root: MathWriteNode): void {
+    this.endLine();
+    for (const [formula, offsets] of this.spaced) {
+      const source = formula.value ?? "";
+      const parts: string[] = [];
+      let written = 0;
+      for (const at of offsets.reverse()) {
+        parts.push(source.slice(written, at), " ");
+        written = at;
+      }
+      parts.push(source.slice(written));
+      formula.value = parts.join("");
+    }
+    const escapes = new Map<MathWriteNode, number[]>();
+    for (const brace of this.braces) {
+      if (!brace.escaped) continue;
+      if (brace.node.type === "image") {
+        let offsets = escapedImageAltBraces.get(brace.node);
+        if (offsets === undefined) {
+          offsets = new Set();
+          escapedImageAltBraces.set(brace.node, offsets);
+        }
+        offsets.add(brace.at);
+        continue;
+      }
+      let offsets = escapes.get(brace.node);
+      if (offsets === undefined) {
+        offsets = [];
+        escapes.set(brace.node, offsets);
+      }
+      offsets.push(brace.at);
+    }
+    function split(parent: MathWriteNode): void {
+      let children: MathWriteNode[] | undefined;
+      for (const [index, child] of (parent.children ?? []).entries()) {
+        const offsets = escapes.get(child);
+        if (offsets === undefined) {
+          split(child);
+          children?.push(child);
+          continue;
+        }
+        children ??= parent.children?.slice(0, index) ?? [];
+        const value = child.value ?? "";
+        let written = 0;
+        for (const at of offsets) {
+          if (at > written) children.push({ type: "text", value: value.slice(written, at) });
+          children.push({ type: "dispatchMathBrace", value: "}" });
+          written = at + 1;
+        }
+        if (written < value.length) children.push({ type: "text", value: value.slice(written) });
+      }
+      if (children !== undefined) parent.children = children;
+    }
+    if (escapes.size > 0) split(root);
+  }
 }
 
 /**
@@ -517,6 +802,43 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
   data.toMarkdownExtensions ??= [];
   data.toMarkdownExtensions.push({
     handlers: {
+      root: (node, _parent, state, info) => {
+        const writeImage = state.handlers.image;
+        state.handlers.image = Object.assign(
+          (...args: Parameters<typeof writeImage>) => {
+            const [image, parent, imageState, imageInfo] = args;
+            const offsets = escapedImageAltBraces.get(image);
+            if (offsets === undefined) return writeImage(image, parent, imageState, imageInfo);
+            const safe = imageState.safe;
+            imageState.safe = (value, config) => {
+              const written = safe.call(imageState, value, config);
+              if (imageState.stack[imageState.stack.length - 1] !== "label") return written;
+              const parts: string[] = [];
+              let sourceAt = -1;
+              let from = 0;
+              for (let at = 0; at < written.length; at++) {
+                if (written.charAt(at) !== "}") continue;
+                sourceAt = (value ?? "").indexOf("}", sourceAt + 1);
+                if (!offsets.has(sourceAt)) continue;
+                parts.push(written.slice(from, at), "\\");
+                from = at;
+              }
+              if (parts.length === 0) return written;
+              parts.push(written.slice(from));
+              return parts.join("");
+            };
+            try {
+              return writeImage(image, parent, imageState, imageInfo);
+            } finally {
+              imageState.safe = safe;
+            }
+          },
+          { peek: () => "!" }
+        );
+        writeMathBoundaries(node as unknown as MathWriteNode);
+        return state.containerFlow(node, info);
+      },
+      dispatchMathBrace: Object.assign(() => "\\}", { peek: () => "\\" }),
       math_inline: (node, _parent, state) => {
         // The canonical source reads back as itself; the live editor keeps the source as typed.
         const cell = state.stack.includes("tableCell");
