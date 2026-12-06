@@ -90,6 +90,15 @@ const pairScale = 0.0025
 // fourth's and the fifth's the issues and the recorded mentions they count.
 const oldSchemaScale = 0.001
 
+// issueSessionsScale is the smallest scale whose seed finishes for
+// TestSeedPopulatesIssueSessionsThroughTheTrigger: newSizes first rounds the big project's
+// 8,000 issues up to two here, giving the "children per parent" report a parent to count. It
+// writes four (issue, session) pairs, equal to main's group by, rather than the 40 at 0.001.
+// At 0.00018 and 0.0001 the pairs still agree (four and two), but the report fails on a null
+// maximum because no issue has children. The chosen scale seeds four issues, eight documents,
+// 38 versions and 256 events, keeping the trigger test out of testScale's larger corpus.
+const issueSessionsScale = 0.0001875
+
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
 // everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
 // of its own for each check would seed a database to read one data set each time. The two seeds
@@ -281,13 +290,13 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 	t.Logf("issue_sessions holds %d pairs; main's group by over the seeded events reads %d", stored, logged)
 }
 
-// TestSeedPopulatesIssueSessionsThroughTheTrigger seeds, at testScale, a fresh database migrated to
-// this head on an empty log (storetest.Open, the state Seed's own migration of an empty database
-// leaves), so 20261204124952 wrote no progress row of the issue_sessions fill: the seed's COPY into
-// events writes every (issue, session) pair through 20261204124951's insert trigger, and no boot of
-// a server on the seeded database has a fill to run. The seed is held to issue_sessions_fill holding
-// no row and to issue_sessions equalling main's group by over events, with more than 0 pairs
-// (checkSeededPairs).
+// TestSeedPopulatesIssueSessionsThroughTheTrigger seeds, at issueSessionsScale, a fresh
+// database migrated to this head on an empty log (storetest.Open, the state Seed's own migration
+// of an empty database leaves), so 20261204124952 wrote no progress row of the issue_sessions fill.
+// The seed's COPY into events writes every (issue, session) pair through 20261204124951's insert
+// trigger, and no boot of a server on the seeded database has a fill to run. The seed is held to
+// issue_sessions_fill holding no row and to issue_sessions equalling main's group by over events,
+// with more than 0 pairs (checkSeededPairs).
 //
 // Control: a second database, seeded at once beside the first (seedAtOnce), with
 // events_issue_sessions_inserted disabled, holds no pair, and the check must fail it.
@@ -298,7 +307,7 @@ func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
 		`alter table events disable trigger events_issue_sessions_inserted`); err != nil {
 		t.Fatalf("disable events_issue_sessions_inserted on the control's database: %v", err)
 	}
-	seedAtOnce(t, testScale, seeded, control)
+	seedAtOnce(t, issueSessionsScale, seeded, control)
 	checkSeededPairs(t, seeded)
 	explaintest.RequireControlFails(t, "a seed with events_issue_sessions_inserted disabled", "the control",
 		"a seed whose COPY writes the pairs through the trigger from one that writes none", nil,
