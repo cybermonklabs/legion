@@ -6,6 +6,7 @@ import { type ReactNode, useMemo } from "react";
 import { api } from "../../api/client";
 import { GITHUB } from "../../api/queries";
 import { StatusGlyph } from "../../components/StatusGlyph";
+import { textNodes } from "./text-nodes";
 
 /** A pull request's address and its source span. One parser serves Markdown and list projections. */
 export interface PullRequestReference {
@@ -201,15 +202,10 @@ export function linkifyPullRequests(root: HTMLElement): void {
     link.setAttribute(REFERENCE, reference.href);
     link.setAttribute(WRITTEN, written);
   }
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.parentElement?.closest("a, code, pre, [data-row-reference]") == null
-    )
-      texts.push(node);
-  }
+  const texts = textNodes(
+    root,
+    (node) => node.parentElement?.closest("a, code, pre, [data-row-reference]") == null
+  );
   for (const node of texts) {
     const references = pullRequestReferences(node.data);
     if (references.length === 0) continue;

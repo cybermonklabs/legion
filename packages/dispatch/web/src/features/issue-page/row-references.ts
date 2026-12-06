@@ -15,6 +15,7 @@ import {
   parseNodeReference,
   referenceHref,
 } from "../refs/routes";
+import { textNodes } from "../refs/text-nodes";
 import { readTextReferences, type TextReading } from "../refs/text-references";
 import { chipName } from "./first-line";
 import { documentWord } from "./node-row-chip";
@@ -535,16 +536,10 @@ export function linkRowReferences(
       nameReference(element, { reference, route, written }, naming, issue, style);
     }
   }
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.parentElement?.closest(`a, code, pre, [${ROW_REFERENCE}]`) == null
-    ) {
-      texts.push(node);
-    }
-  }
+  const texts = textNodes(
+    root,
+    (node) => node.parentElement?.closest(`a, code, pre, [${ROW_REFERENCE}]`) == null
+  );
   for (const text of texts) {
     const value = text.data;
     const found = rowReferences(value, issues, ambiguous);

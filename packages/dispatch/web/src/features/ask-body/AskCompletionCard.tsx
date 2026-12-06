@@ -293,23 +293,57 @@ function SettledBlockLink({
   );
 }
 
-function AnsweredAsk({
+function RecordQuestion({
   agentNames,
-  answers,
-  approvalState,
-  artifactSlug,
   ask,
-  documentLink,
-  edits,
   frame,
-  markRef,
   marks,
-  onChangeAnswer,
   palette,
   pictureRuns,
   renderText,
   sourceLine,
+  surface,
 }: {
+  agentNames: AgentNames;
+  ask: AskWithTrees;
+  frame: AskFrame;
+  marks: TextMarks | undefined;
+  palette: AskPalette;
+  pictureRuns: PictureRuns | undefined;
+  renderText: AskTextRenderer;
+  sourceLine: ReactNode;
+  surface: "answered-ask" | "resolved-ask";
+}): ReactNode {
+  const tones = TONES[palette];
+  return (
+    <>
+      {sourceLine}
+      {frame === "block" ? null : (
+        <div className={`${RECORD_QUESTION} ${tones.ink}`} {...marks?.authorText}>
+          {renderText({
+            markdown: ask.question,
+            pictureRuns,
+            source: textSourceOf("ask", ask.id, ask.issue_key),
+            surface,
+            tree: ask.question_tree,
+          })}
+        </div>
+      )}
+      {sourceLine === undefined ? (
+        <p className={`mt-1 text-xs ${tones.quiet}`}>
+          <AskAgent
+            actor={ask.author}
+            agentNames={agentNames}
+            inline
+            unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+          />
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function AnsweredAsk(props: {
   agentNames: AgentNames;
   answers: AskAnswerWithTrees[];
   approvalState?: ReactNode;
@@ -326,6 +360,21 @@ function AnsweredAsk({
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
+  const {
+    agentNames,
+    answers,
+    approvalState,
+    artifactSlug,
+    ask,
+    documentLink,
+    edits,
+    frame,
+    markRef,
+    marks,
+    onChangeAnswer,
+    palette,
+    renderText,
+  } = props;
   // A read that carries no `answer` key at all - an approval answered at a revision, whose
   // record the card draws from the ask alone - is the same as one that answers with none.
   const answer = ask.answer ?? null;
@@ -348,28 +397,7 @@ function AnsweredAsk({
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        {sourceLine}
-        {frame === "block" ? null : (
-          <div className={`${RECORD_QUESTION} ${tones.ink}`} {...marks?.authorText}>
-            {renderText({
-              markdown: ask.question,
-              pictureRuns,
-              source: textSourceOf("ask", ask.id, ask.issue_key),
-              surface: "answered-ask",
-              tree: ask.question_tree,
-            })}
-          </div>
-        )}
-        {sourceLine === undefined ? (
-          <p className={`mt-1 text-xs ${tones.quiet}`}>
-            <AskAgent
-              actor={ask.author}
-              agentNames={agentNames}
-              inline
-              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
-            />
-          </p>
-        ) : null}
+        <RecordQuestion {...props} surface="answered-ask" />
         {/* What the question was about stands under the question, not over who asked it (the
             design's Part 2, 9.2 orders 4, 5 and 6; step 9's review, fix 3). A settled block
             ask keeps its "Open in document", as the open one does: the record says what was
@@ -476,18 +504,7 @@ function AnsweredAsk({
   );
 }
 
-function ResolvedAsk({
-  agentNames,
-  ask,
-  documentLink,
-  edits,
-  frame,
-  marks,
-  palette,
-  pictureRuns,
-  renderText,
-  sourceLine,
-}: {
+function ResolvedAsk(props: {
   agentNames: AgentNames;
   ask: AskWithTrees & { resolution: AskResolution };
   documentLink: boolean;
@@ -499,6 +516,7 @@ function ResolvedAsk({
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
+  const { agentNames, ask, documentLink, edits, frame, marks, palette, renderText } = props;
   const { resolution } = ask;
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
@@ -509,28 +527,7 @@ function ResolvedAsk({
     <article className={`text-sm ${frame === "block" ? "mt-3" : ""}`} data-testid={`ask-${ask.id}`}>
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        {sourceLine}
-        {frame === "block" ? null : (
-          <div className={`${RECORD_QUESTION} ${tones.ink}`} {...marks?.authorText}>
-            {renderText({
-              markdown: ask.question,
-              pictureRuns,
-              source: textSourceOf("ask", ask.id, ask.issue_key),
-              surface: "resolved-ask",
-              tree: ask.question_tree,
-            })}
-          </div>
-        )}
-        {sourceLine === undefined ? (
-          <p className={`mt-1 text-xs ${tones.quiet}`}>
-            <AskAgent
-              actor={ask.author}
-              agentNames={agentNames}
-              inline
-              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
-            />
-          </p>
-        ) : null}
+        <RecordQuestion {...props} surface="resolved-ask" />
         {/* What the question was about stands under the question (fix 3, as above), with the
             block ask's own "Open in document" (the triage's item 16). */}
         <div className="mt-2 empty:hidden">

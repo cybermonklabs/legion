@@ -12,7 +12,7 @@ import type { FilterChip } from "../../../components/filter-chips";
 import { MultiSelect } from "../../../components/MultiSelect";
 import type { SegmentedPart } from "../../../components/SegmentedControl";
 import { useNestedPanels } from "../../../components/useNestedPanels";
-import { PhoneShape, phoneControl } from "../../inbox/phone-controls";
+import { PhoneSearchOpen, PhoneShape, phoneControl } from "../../inbox/phone-controls";
 import { useAgentText } from "../../refs/AgentName";
 import {
   THREAD_CHOICES,
@@ -402,20 +402,12 @@ function ThreadsPhoneBar({
   return (
     <header className="flex h-11 min-w-0 items-center gap-1" data-threads-phone-bar="">
       {searching ? (
-        <>
-          <div className="flex min-w-0 flex-1">{row.search}</div>
-          <button
-            aria-label={THREADS_WORDS.close_search}
-            className={phoneControl}
-            onClick={() => {
-              flushSync(onCloseSearch);
-              searchButton.current?.focus();
-            }}
-            type="button"
-          >
-            <PhoneShape shape="close" />
-          </button>
-        </>
+        <PhoneSearchOpen
+          closeLabel={THREADS_WORDS.close_search}
+          onCloseSearch={onCloseSearch}
+          searchBox={row.search}
+          searchButton={searchButton}
+        />
       ) : (
         <>
           <span

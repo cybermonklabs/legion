@@ -24,6 +24,7 @@ import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
 import { type ReferenceStyle, ReferenceStyleContext } from "../refs/reference-style";
 import { issueOfRoute, parseNodeReference } from "../refs/routes";
+import { textNodes } from "../refs/text-nodes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
@@ -373,17 +374,10 @@ export function withoutDirectiveLines(text: string): string {
  *  that held nothing else is drawn as none. Run again after every paint; it finds nothing to do
  *  twice. */
 function dropDirectiveLines(root: HTMLElement): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.data.includes(":::") &&
-      node.parentElement?.closest("code, pre") == null
-    ) {
-      texts.push(node);
-    }
-  }
+  const texts = textNodes(
+    root,
+    (node) => node.data.includes(":::") && node.parentElement?.closest("code, pre") == null
+  );
   for (const text of texts) {
     const kept = withoutDirectiveLines(text.data);
     if (kept === text.data) continue;
