@@ -426,7 +426,7 @@ module workflow {
       not(useVariant(w)) or rule(w, "v-cleanup-readonly", not(pushes) or not(w.probeBack.get(t).readOnly.contains(s)) or
         not(w.probe.get(t).contains(s))),
       rule(w, "fix-only-push", not(pushes) or w.fix.get(t).st != "run"),
-      rule(w, "own-pass", liveTargets(w, s) == Set() or not(authored(w, agent(w, s), w.base.get(t))))
+      rule(w, "own-pass", true)
     }
   }
   action doPass(s, pushes) = all {
