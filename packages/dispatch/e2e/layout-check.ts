@@ -298,8 +298,40 @@ export async function loadRetryingNetworkChange(
   }
 }
 
+/** Puts the pointer on a point of the page that holds no link, chosen in the document drawn now,
+ *  and fails when no candidate point is free of one. A state is acted on with the pointer, which
+ *  would otherwise rest where it clicked through every later load and width: a reference link
+ *  drawn under it opens the hover card (`RefPreview.tsx`), whose prefetch the next load cuts off,
+ *  so the recording keeps an answer with no body, and the reading measures the card with the
+ *  page. It moves the pointer only at a load, so a state's reading keeps the pointer where the
+ *  state's own action left it. */
+async function parkPointer(page: Page): Promise<void> {
+  const point = await page.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const height = document.documentElement.clientHeight;
+    const candidates: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [width - 1, 0],
+      [0, height - 1],
+      [width - 1, height - 1],
+      [Math.floor(width / 2), height - 1],
+      [Math.floor(width / 2), 0],
+    ];
+    for (const [x, y] of candidates) {
+      const element = document.elementFromPoint(x, y);
+      if (element === null || element.closest("a[href]") === null) return { x, y };
+    }
+    return undefined;
+  });
+  if (point === undefined) {
+    throw new Error("no corner or edge point of the page is free of a link to rest the pointer on");
+  }
+  await page.mouse.move(point.x, point.y);
+}
+
 /** Loads `address` fresh and waits until `route` has settled, reading requests in flight from
- *  `inFlight`. The layout sheet is already in every document the page loads
+ *  `inFlight`, with the pointer off every link of the document before the load and of the one
+ *  after it (`parkPointer`). The layout sheet is already in every document the page loads
  *  (`installLayoutSheet`), so a document the page replaces on its own after the load has it too,
  *  and the settle wait follows the page to that document. */
 async function loadSettled(
@@ -308,6 +340,7 @@ async function loadSettled(
   address: string,
   inFlight: InFlightRequests
 ): Promise<void> {
+  await parkPointer(page);
   await loadRetryingNetworkChange(
     () => page.goto(address),
     async () =>
@@ -317,6 +350,7 @@ async function loadSettled(
         ?.failure()?.errorText
   );
   await waitForRouteSettled(page, route, inFlight);
+  await parkPointer(page);
 }
 
 /** Reads the settled page: the pinned faces loaded in the document that is current now, then
