@@ -171,7 +171,7 @@ func personApproval(gate record.DesignGate) *Approval {
 // approves that step, and KeptDecisionsTask asks only of a step a person approves
 // (record.TakesStep). basis says the approval may be the one an ancestor's approval opened the
 // step on (Decision.Basis): a news item's may, since the news tells a version a basis opened as it
-// tells one a person approved (the workflow's basisWords), and the kept approval is a person's
+// tells one a person approved, and the kept approval is a person's
 // (admit's keepStaleApproval). It reads no fact of the tree beside that word: whether the tree
 // still holds a gate row for step to tell an audience of is the news's to read, beside what the
 // audience's told row holds.

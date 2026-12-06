@@ -30,7 +30,7 @@ import (
 // that holds it, rather than reading one step of several by chance.
 var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/admit/admit.go", fn: "Admission.phaseWorkersOf"}: {calls: 1, tests: []string{"TestControllerTickNamesTheSilentIssues"}},
-	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:      {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
+	{file: "internal/admit/stalled.go", fn: "TreeStalledNotice"}:      {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
 	{file: "internal/api/architect.go", fn: "server.taskOfAgent"}:     {calls: 1, tests: []string{"TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"}},
 	{file: "internal/api/handoff_position.go", fn: "completingTask"}:  {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
@@ -73,7 +73,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/store.go", fn: "WorkingRoles"}: {calls: 1, tests: []string{
 		"TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice", "TestArchitectUnchangedByAWorkersCompletionAtAdmitted",
 		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestASettlementTellsTheRoleOfTheStepAStopEnded"}},
-	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape"}},
+	{file: "internal/workflow/architect_start.go", fn: "carriedPhase"}: {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape"}},
 	{file: "internal/workflow/catch_up.go", fn: "readyStep"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},

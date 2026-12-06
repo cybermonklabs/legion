@@ -306,20 +306,9 @@ func TestAPersonsReviewThatQuotesTheReviewersFooterDoesNotMoveItsCommit(t *testi
 }
 
 // reviewedPartOf is the part of a later round's task that names head as the commit the
-// reviewer's newest recorded review read.
+// reviewer's newest recorded review read: the start of the task's last line (reviewround.Ending).
 func reviewedPartOf(head string) string {
-	return " " + reviewround.CommitLabel + ": " + head + "."
-}
-
-// handoffPartOf is the sentence, with its leading space, that a task names the handoff record of
-// word at version on issue with, filled in from the one copy of it that handoff_line_extract.txt
-// holds, read as TestTheHandoffLineExtractIsTheSentenceTheTaskWrites reads it (handoffSentence),
-// which holds it equal to what task writes. So a test of a whole task reads the line from that
-// copy and keeps no copy of its own.
-func handoffPartOf(t *testing.T, issue, word string, version int) string {
-	t.Helper()
-	filled := strings.NewReplacer("{word}", word, "{version}", strconv.Itoa(version), "{issue}", issue)
-	return " " + filled.Replace(handoffSentence(t))
+	return "\n" + reviewround.CommitLabel + ": " + head + "."
 }
 
 // endsNamingNoCommit says whether task ends with the daemon's sentence naming no commit,
@@ -329,14 +318,13 @@ func endsNamingNoCommit(task string, entry int64) bool {
 	return strings.HasSuffix(task, reviewedPartOf("none")+reviewEntryPartOf(entry)) && strings.Count(task, reviewround.CommitLabel) == 1
 }
 
-// readsReviewingTask fails the test unless task is LEGION-208's reviewing task (reviewerRow's) of
-// the round whose tester handed off version version, the handoff read from its one copy
-// (handoffPartOf): an assertion of what a round's task lacks is only worth something once it has
-// read that round's task, since a row a round never reached still holds the task of the round
-// before it.
+// readsReviewingTask fails the test unless task is the reviewing task of the round whose tester
+// handed off version version (handoff_phase and handoff_version): an assertion of what a round's
+// task lacks is only worth something once it has read that round's task, since a row a round
+// never reached still holds the task of the round before it.
 func readsReviewingTask(t *testing.T, round, task string, version int) {
 	t.Helper()
-	if !strings.Contains(task, " Phase: reviewing.") || !strings.Contains(task, handoffPartOf(t, "LEGION-208", "test", version)) {
+	if !hasLines(task, "kind: phase-assignment", "phase: reviewing", "handoff_phase: test", "handoff_version: "+strconv.Itoa(version)) {
 		t.Fatalf("%s's task = %q, want the reviewing task the tester's handoff version %d started", round, task, version)
 	}
 }
@@ -436,15 +424,14 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	if second.Entry <= first.Entry {
 		t.Fatalf("round 2's reviewer row is on entry %d, want one above round 1's %d: round 2 started", second.Entry, first.Entry)
 	}
-	want := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing." + handoffPartOf(t, "LEGION-208", "test", 2) +
-		" Tester's verdict: pass. Pull request: #42." + reviewedPartOf(headOne) + reviewEntryPartOf(second.Entry)
+	want := reviewingAssignment(2) + reviewedPartOf(headOne) + reviewEntryPartOf(second.Entry)
 	if second.EntryTask != want {
 		t.Fatalf("round 2's task = %q, want %q", second.EntryTask, want)
 	}
 
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		row := roleRow(t, pool, role)
-		if row.EntryTask == "" || !strings.Contains(row.EntryTask, " Phase: ") {
+		if row.EntryTask == "" || !strings.Contains(row.EntryTask, "\nphase: ") {
 			t.Fatalf("the %s's row holds the task %q, want the task round 2 started it with", role, row.EntryTask)
 		}
 		if strings.Contains(row.EntryTask, reviewround.CommitLabel) {
@@ -528,7 +515,7 @@ func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testin
 // returns before the clear for an orphan) and so keeps the commit.
 func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	t.Parallel()
-	resumeWant := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work." + reviewedPartOf(headOne)
+	resumeWant := reviewingResumeTask("root") + reviewedPartOf(headOne)
 	t.Run("the architect's move back after an approval", func(t *testing.T) {
 		pool, engine, apply := reviewRoundOne(t)
 		apply("approve", reviewAt(t, pool, 1, "approved", headOne, reviewTestedAt))
@@ -570,7 +557,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		outboxRan(t, pool)
 		apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
 		task := onlyReviewerStart(t, pool).Task
-		if !strings.Contains(task, " Phase: reviewing.") || !strings.HasSuffix(task, " Pull request: #42. Reason: the claim failed."+reviewedPartOf(headOne)+reviewEntryPartOf(reviewerRow(t, pool).Entry)) {
+		if !hasLines(task, "phase: reviewing") || !strings.HasSuffix(task, "\nthe claim failed\n</reason>"+reviewedPartOf(headOne)+reviewEntryPartOf(reviewerRow(t, pool).Entry)) {
 			t.Fatalf("the retry's task = %q, want the reviewing task naming %s after the reason and before the entry", task, headOne)
 		}
 	})
@@ -700,7 +687,7 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 			return engine.startPromotedOn(ctx, tx, *member, claim.RoleReviewer)
 		})
 		after := reviewerRow(t, pool)
-		want := "Working copy: branch legion/LEGION-208.\nContinue child. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work." + reviewedPartOf("none") + reviewEntryPartOf(before.Entry+1)
+		want := reviewingResumeTask("child") + reviewedPartOf("none") + reviewEntryPartOf(before.Entry+1)
 		if after.Entry != before.Entry+1 || after.EntryTask != want {
 			t.Fatalf("the promoted reviewer is on entry %d with the task %q, want entry %d with %q", after.Entry, after.EntryTask, before.Entry+1, want)
 		}

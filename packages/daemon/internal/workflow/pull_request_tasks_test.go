@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // seedTaskBranch writes branch on the row of task of key's plan at the issue's generation, as the
@@ -101,12 +102,8 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 
 			seeded := pullRequestsOf(t, pool, root.Key)
 			mustTake(t, "the settlement of #42", apply("settled", settledAt("head", 1, "unit")))
-			body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
-			assertRoleMessages(t, pool, root.Key, []record.RoleMessage{
-				{Role: roleToken(t, claim.RoleArchitect), Body: body},
-				{Role: roleToken(t, claim.RoleReviewer), Body: body},
-				{Role: roleToken(t, claim.RoleImplementer), Body: body},
-			})
+			assertRoleMessages(t, pool, root.Key, settledTold(t, []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer},
+				phase.Reviewing, "head", 1, failed("unit")))
 			settled := pullRequestsOf(t, pool, root.Key)
 			assertOtherRowsKept(t, "the settlement of #42", 42, seeded, settled)
 
@@ -160,10 +157,11 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	seeded := pullRequestsOf(t, pool, root.Key)
 	mustTake(t, "the settlement of a's head", apply("a-settled", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 44, HeadSHA: "head-a",
 		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 1}}, Generation: 1, Snapshot: "head-a-1", Failing: []string{"unit"}}))
-	told := "Pull request #44: CI settled at head-a: \"build\" succeeded, \"unit\" failed. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
-	var want []record.RoleMessage
+	wantRecord := texts.CISettledRecord{RoleHead: texts.RoleHead{Kind: texts.CISettled, Issue: root.Key}, PullRequest: "sjawhar/legion#44",
+		Head: "head-a", Phase: phase.Testing, NotPassed: []texts.CheckConclusion{failed("unit")}, Passed: 1, ListPassed: "gh pr checks 44 --repo sjawhar/legion"}
+	var want []roleTold
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: told})
+		want = append(want, roleTold{Role: roleToken(t, role), Urgency: texts.UrgencyOf(texts.CISettled, role, texts.Variant{Phase: phase.Testing}), Record: wantRecord})
 	}
 	assertRoleMessages(t, pool, root.Key, want)
 	settled := pullRequestsOf(t, pool, root.Key)

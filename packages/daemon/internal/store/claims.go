@@ -67,7 +67,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.last_death_cause, c.last_death_at, c.last_death_digest,
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.session_run,
-	c.update_round, c.update_reasons, c.update_repository, c.update_repository_round,
+	c.update_round, c.update_reasons, c.update_drift, c.update_repository, c.update_repository_round,
 	c.update_opened_at, c.update_tasked_at, c.update_signalled_at, c.update_head, c.update_told_at,
 	c.update_left_round, c.provider_error_run, c.death_charged,
 	c.step_at, c.turn_started_at, c.step_tool, c.step_call_id, c.step_args_bytes,
@@ -526,7 +526,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		outcomes = encoded
 	}
 	// Null is a claim that has abandoned no session; one that has records the session, why and
-	// when, for the fresh agent's first task to name (supervise's abandonedTask).
+	// when, for the fresh agent's first task to name (supervise's AbandonedSessionNote).
 	var abandoned []byte
 	if c.Abandoned.Session != "" {
 		encoded, err := json.Marshal(c.Abandoned)
@@ -545,6 +545,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode what its last let-go ended: %w", c.Token, err)
 		}
 		endedWork = encoded
+	}
+	updateDrift, err := encodeUpdateDrift(c)
+	if err != nil {
+		return err
 	}
 	// The run of the claim's session since it last finished a turn, as JSON: never null, the
 	// empty run `{}` for a session that has ended no launch and finished no turn (supervise's
@@ -581,7 +585,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		update_head, update_told_at,
 		update_left_round, provider_error_run, serving_check_look, serving_check_opened_at, serving_retro_run, death_charged,
 		pod_end, failure_cause, failed_at, pending_cause, leak_check_cause, ended_work,
-		handshake_entry, handshake_generation, handshake_queued_at, handshake_confirmed_at,
+		handshake_entry, handshake_generation, handshake_queued_at, handshake_confirmed_at, update_drift,
 		update_repository, update_repository_round,
 		working_repository, working_repository_incarnation,
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run,
@@ -590,7 +594,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		retired_at_write_mark, stopped_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
-		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74,
+		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end)
 		on conflict (token) do update set project = excluded.project, tree = excluded.tree,
@@ -635,6 +639,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		last_ready = excluded.last_ready, turn_outcomes = excluded.turn_outcomes,
 		abandoned_session = excluded.abandoned_session,
 		update_round = excluded.update_round, update_reasons = excluded.update_reasons,
+		update_drift = excluded.update_drift,
 		update_opened_at = excluded.update_opened_at, update_tasked_at = excluded.update_tasked_at,
 		update_signalled_at = excluded.update_signalled_at, update_head = excluded.update_head,
 		update_told_at = excluded.update_told_at,
@@ -699,7 +704,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		c.UpdateHead, c.UpdateToldAt,
 		c.UpdateLeftRound, c.ProviderErrorRun, c.ServingCheckLook.Look, instant(c.ServingCheckLook.OpenedAt), int64(c.ServingRetroRun), c.DeathCharged,
 		c.PodEnd, string(c.FailureCause), instant(c.FailedAt), string(c.PendingCause), c.LeakCheckCause, endedWork,
-		c.Handshake.Entry, int64(c.Handshake.Generation), instant(c.Handshake.QueuedAt), instant(c.Handshake.ConfirmedAt),
+		c.Handshake.Entry, int64(c.Handshake.Generation), instant(c.Handshake.QueuedAt), instant(c.Handshake.ConfirmedAt), updateDrift,
 		repository, repositoryRound,
 		working, workingIncarnation,
 		instant(c.LastDeathAt), instant(c.LastStartFailureAt),
@@ -1229,6 +1234,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		outcomes                    []byte
 		abandoned                   []byte
 		endedWork                   []byte
+		updateDrift                 []byte
 		sessionRun                  []byte
 		updateOpened, updateTasked  *time.Time
 		updateSignalled, updateTold *time.Time
@@ -1262,7 +1268,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&turnStart, &turnEnd, &messageMark,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
 		&outcomes, &abandoned, &endedWork, &sessionRun,
-		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
+		&c.UpdateRound, &c.UpdateReasons, &updateDrift, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
 		&c.UpdateHead, &updateTold,
 		&c.UpdateLeftRound, &c.ProviderErrorRun, &c.DeathCharged,
 		&stepAt, &turnStarted, &c.Step.Tool, &c.Step.CallID, &c.Step.ArgsBytes,
@@ -1318,6 +1324,9 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if err := json.Unmarshal(endedWork, &c.EndedWork); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: decode what its last let-go ended: %w", token, err)
 		}
+	}
+	if c.UpdateDrift, err = decodeUpdateDrift(updateDrift, c.UpdateRound); err != nil {
+		return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 	}
 	// The run of the session since it last finished a turn, `{}` for none (putClaim).
 	if err := json.Unmarshal(sessionRun, &c.SessionRun); err != nil {
@@ -1544,6 +1553,46 @@ func keptDecisions(kept []byte) []byte {
 		return nil
 	}
 	return kept
+}
+
+// updateDriftRecord is what claims.update_drift holds (migration 20261118101218_update_drift_items): the items of an
+// update round's drift (supervise.Claim.UpdateDrift) and the round they were recorded for.
+type updateDriftRecord struct {
+	Round string              `json:"round"`
+	Items []runtime.DriftItem `json:"items"`
+}
+
+// encodeUpdateDrift is c's round drift as the column holds it: null for a claim whose round
+// recorded no items, which is every claim in no round and one in a round an older daemon opened,
+// and otherwise the items under the round the claim is in.
+func encodeUpdateDrift(c supervise.Claim) ([]byte, error) {
+	if len(c.UpdateDrift) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(updateDriftRecord{Round: c.UpdateRound, Items: c.UpdateDrift})
+	if err != nil {
+		return nil, fmt.Errorf("put claim %s: encode its update round's drift: %w", c.Token, err)
+	}
+	return encoded, nil
+}
+
+// decodeUpdateDrift is the items the column holds for round, the round the claim is in, and nil
+// for items of any other round. An older daemon's write of a claim leaves the column as it stands
+// (the migration's comment), so items of a round it ended, or of one before a round it opened,
+// can still be there; read as the items of the round the claim is in now, they would name drift
+// that round was not opened for.
+func decodeUpdateDrift(column []byte, round string) ([]runtime.DriftItem, error) {
+	if column == nil {
+		return nil, nil
+	}
+	var held updateDriftRecord
+	if err := json.Unmarshal(column, &held); err != nil {
+		return nil, fmt.Errorf("decode its update round's drift: %w", err)
+	}
+	if held.Round != round || len(held.Items) == 0 {
+		return nil, nil
+	}
+	return held.Items, nil
 }
 
 // orFalse is a nullable boolean column read as false when null: the left join's delivery columns

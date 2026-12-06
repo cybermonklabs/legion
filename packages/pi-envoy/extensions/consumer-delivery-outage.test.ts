@@ -21,11 +21,6 @@ import { natsState } from "../test/listener-stand-in";
 
 useExtensionHarness();
 
-/** What a restored card says of a session that received nothing before it. Row (e) of the pane
- *  and the log finds it in no card after a bus-outage 503; the row of a relay open that still
- *  fails past the bound finds it in the card after that outage, which left the session nothing. */
-const RECEIVED_NOTHING = /receive[sd]? nothing/;
-
 describe("consumer delivery", () => {
   // A refusal is the whole of a session's inbound: nothing else reaches it, so the session must
   // say so and keep asking rather than run on quietly deaf.
@@ -124,9 +119,8 @@ describe("consumer delivery", () => {
       await session.tick();
       const restored = session.cards("Envoy inbound restored");
       expect(restored).toHaveLength(1);
-      // The control of row (e)'s absence below: this outage left the session nothing, so its
-      // restored card says that the session received nothing.
-      expect(restored[0]?.content).toMatch(RECEIVED_NOTHING);
+      // This outage left the session nothing: its restored card names the outage `no_relay`.
+      expect(restored[0]?.content).toContain("outage: no_relay");
       expect(
         session.notifications.filter((message) => message.includes("inbound messages are back"))
       ).toHaveLength(1);
@@ -174,7 +168,7 @@ describe("consumer delivery", () => {
       expect(found()).toEqual([
         "warn envoy: a registration found that this session holds no relay subject, because its relay subject could not be opened: CONNECTION_REFUSED",
       ]);
-      expect(logged.filter((line) => RECEIVED_NOTHING.test(line))).toEqual([]);
+      expect(logged.filter((line) => /receive[sd]? nothing/.test(line))).toEqual([]);
       expect(told()).toEqual({ cards: 0, notes: 0 });
 
       // A later registration of the same outage, inside the bound, logs nothing more.
@@ -211,10 +205,8 @@ describe("consumer delivery", () => {
     const told = session.cards("Envoy inbound unavailable");
     expect(told).toHaveLength(1);
     expect(told[0]?.content).toContain("no_grant");
-    // The control of row (e)'s absences below: a refusal leaves the session no consumer, and the
-    // card says so.
-    expect(told[0]?.content).toContain("no durable consumer");
-    expect(told[0]?.content).toContain("receives none");
+    // The card names the outage of a refusal, `refused`, which leaves the session no consumer.
+    expect(told[0]?.content).toContain("outage: refused");
     expect(
       session.notifications.filter((message) =>
         message.includes("inbound messages are unavailable (")
@@ -226,11 +218,12 @@ describe("consumer delivery", () => {
   // repositories of the session's projects refuses the registration 503 `repositories_unknown`,
   // and it withholds the GitHub messages. Where it already held the session's registration, it
   // kept that registration and the consumer; where it held none, the session receives nothing.
-  // The client cannot tell which, so the card, the pane note and the log line say both, at once,
-  // and none says outright that the session receives nothing. The accepted registration after it
-  // says that the listener follows the GitHub topics again, and none says that the session
-  // receives again or that its inbound messages are back.
-  test("a 503 repositories_unknown is told at once as GitHub topics withheld in the card, the pane and the log, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async () => {
+  // The client cannot tell which, so the pane note and the log line say both, at once, and none
+  // says outright that the session receives nothing; the card names the outage
+  // `github_withheld`, whose meaning envoy_inbox's description gives. The accepted registration
+  // after it names that outage too, and no pane note or log line says that the session receives
+  // again or that its inbound messages are back.
+  test("a 503 repositories_unknown is told at once with `outage: github_withheld` in the card and as GitHub topics withheld in the pane and the log, each of those two with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async () => {
     const logged: string[] = [];
     const stopSink = logger.registerLogSink((entry) => {
       if (entry.message.startsWith("envoy: ")) logged.push(`${entry.level} ${entry.message}`);
@@ -243,16 +236,10 @@ describe("consumer delivery", () => {
     });
     const claims = /receive[sd]? (nothing|again)|inbound messages are/;
     try {
-      const told = session.cards("Envoy GitHub topics withheld");
+      const told = session.cards("Envoy inbound unavailable");
       expect(told).toHaveLength(1);
+      expect(told[0]?.content).toContain("outage: github_withheld");
       expect(told[0]?.content).toContain(why);
-      expect(told[0]?.content).toContain(
-        "If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it"
-      );
-      expect(told[0]?.content).toContain(
-        "If the listener held no registration of this session, the session receives nothing until a registration is accepted."
-      );
-      expect(session.cards("Envoy inbound unavailable")).toEqual([]);
       expect(session.notifications).toContain(
         `envoy: GitHub messages are withheld (${why}); other messages still arrive if the listener already held this session's registration, and none arrive until a registration is accepted if it held none; registering again every heartbeat`
       );
@@ -262,10 +249,9 @@ describe("consumer delivery", () => {
 
       session.accept();
       await session.tick();
-      const restored = session.cards("Envoy GitHub topics followed again");
+      const restored = session.cards("Envoy inbound restored");
       expect(restored).toHaveLength(1);
-      expect(restored[0]?.content).toContain("it follows this session's GitHub topics again");
-      expect(session.cards("Envoy inbound restored")).toEqual([]);
+      expect(restored[0]?.content).toContain("outage: github_withheld");
       expect(session.notifications).toContain(
         "envoy: the listener follows this session's GitHub topics again"
       );
@@ -347,9 +333,7 @@ describe("consumer delivery", () => {
       const told = session.cards("Envoy inbound unavailable");
       expect(told).toHaveLength(1);
       expect(told[0]?.content).toContain("write the known-session record");
-      expect(told[0]?.content).toMatch(/not record/i);
-      expect(told[0]?.content).not.toContain("no durable consumer");
-      expect(told[0]?.content).not.toContain("receives none");
+      expect(told[0]?.content).toContain("outage: unrecorded");
 
       session.accept();
       setSystemTime(new Date(start + INBOUND_FIRST_OPEN_BOUND_MS + 31_000));
@@ -361,9 +345,10 @@ describe("consumer delivery", () => {
     }
   });
 
-  // The pane note and the log line of that episode say what the card says: the registration is
-  // not recorded for certain, and then that the listener recorded one. None says that the session
-  // receives nothing, that its inbound messages are unavailable, or that they are back.
+  // The pane note and the log line of that episode say what the card's outage names: the
+  // registration is not recorded for certain, and then that the listener recorded one. None says
+  // that the session receives nothing, that its inbound messages are unavailable, or that they
+  // are back.
   test("(e) the pane and the log tell a bus-outage 503 past the bound as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async () => {
     const logged: string[] = [];
     const stopSink = logger.registerLogSink((entry) => {
@@ -391,10 +376,7 @@ describe("consumer delivery", () => {
       await session.tick();
       const restored = session.cards("Envoy inbound restored");
       expect(restored).toHaveLength(1);
-      expect(restored[0]?.content).toContain(
-        "The listener recorded a registration of this session"
-      );
-      expect(restored[0]?.content).not.toMatch(RECEIVED_NOTHING);
+      expect(restored[0]?.content).toContain("outage: unrecorded");
       expect(session.notifications).toContain(
         "envoy: the listener recorded a registration of this session"
       );

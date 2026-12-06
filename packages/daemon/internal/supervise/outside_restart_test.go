@@ -982,15 +982,11 @@ func (o outsideOrder) wantTold(h *harness, sent int, task string) {
 	if task != "" && !strings.HasSuffix(told, task) {
 		h.t.Fatalf("the relaunched role was sent %q, want the task %q the claim held", told, task)
 	}
-	says := "ended because " + o.told
-	if !o.death {
-		says += "."
-	}
 	switch {
-	case o.told == "" && strings.Contains(told, "ended because"):
+	case o.told == "" && tellsEnd(told):
 		h.t.Fatalf("the relaunched role was sent %q, want nothing told of an end that cut off no work", told)
-	case o.told != "" && !strings.Contains(told, says):
-		h.t.Fatalf("the relaunched role was sent %q, want it to say %q", told, says)
+	case o.told != "" && (!strings.HasPrefix(told, "kind: relaunch-note\n") || !tellsCause(told, o.told)):
+		h.t.Fatalf("the relaunched role was sent %q, want it to say %q", told, o.told)
 	case !o.death && strings.Contains(told, "the process died"):
 		h.t.Fatalf("the relaunched role was sent %q, want an end from outside the pod never told as a death", told)
 	case o.death && strings.Contains(told, endFromOutside):

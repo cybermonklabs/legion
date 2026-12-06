@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The ancestor LEGION-208's spec step waits on in these tests (dispatch://INFRA-3320, R1): its
@@ -167,7 +167,6 @@ func waitingRootFor(t *testing.T, ownRequest bool) (*pgxpool.Pool, *Admission, s
 // (Admission.HoldForCatchUp), so the person's approval comes before the resume, the opening sends
 // no notice, and the resume names the ancestor's version 4 as the basis.
 func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
-	const ancestorDocument = "the primary document of LEGION-150 (dispatch://LEGION-150/spec)"
 	for _, tc := range []struct {
 		name string
 		// ownRequest is a root waiting on its own approval request (requestWaitingRoot), whose
@@ -182,27 +181,23 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 		{
 			name: "a question of its own, then the person's approval of the ancestor's version", act: ancestorAct(intake.DispatchArtifactApproved, 60, ""),
 			by: record.AnsweredByApproval,
-			says: []string{"An ancestor's approval opened the spec step of LEGION-208 at version 3: a person's approval of " + ancestorDocument +
-				" stands for its version 4. No person approved your primary document at that version.", "The step stands open on that approval at version 3", workflow.DesignApprovedWake},
-			not: []string{"was approved", "Do not request approval"},
+			says: []string{"act: approved", "basis: opened", `basis_document: "dispatch://LEGION-150/spec"`, "basis_version: 4", "document_version: 3",
+				"gate_open: true", texts.DesignApprovedWake},
+			not: []string{"approval_ended", "approval_stands", "act: changes_requested"},
 		},
 		{
 			name: "a question of its own, then the person's changes request on the ancestor's version",
 			act:  ancestorAct(intake.DispatchArtifactChangesRequested, 61, "name the rollback path"), by: record.AnsweredByChanges,
-			says: []string{"The wait of your spec step on an ancestor's approval request ended: user:alice requested changes on version 4 of " +
-				ancestorDocument + `: "name the rollback path".`, "The spec step of LEGION-208 no longer waits on approval request ask-150 of version 4 of " +
-				ancestorDocument, "The step stays closed, registered on the primary document of LEGION-208 (dispatch://LEGION-208/spec) with no basis.",
-				"Still with the person: ask ask-q."},
-			not: []string{"A person requested changes to your", workflow.DesignApprovedWake},
+			says: []string{"act: basis_ended", "gate_open: false", "basis_ended[1]:", "requested changes on version 4 of", "name the rollback path",
+				"no longer waits on approval request ask-150", "dispatch://LEGION-208/ask/ask-q"},
+			not: []string{"act: changes_requested", "<reason>", texts.DesignApprovedWake},
 		},
 		{
 			name: "its own approval request, then the person's changes request on the ancestor's version", ownRequest: true,
 			act: ancestorAct(intake.DispatchArtifactChangesRequested, 61, "name the rollback path"), by: record.AnsweredByChanges,
-			says: []string{"The wait of your spec step on an ancestor's approval request ended: user:alice requested changes on version 4 of " +
-				ancestorDocument + `: "name the rollback path".`, "The spec step of LEGION-208 no longer waits on approval request ask-150 of version 4 of " +
-				ancestorDocument, "The step stays closed, registered on the primary document of LEGION-208 (dispatch://LEGION-208/spec) with no basis.",
-				"Your primary document is not approved at version 3.", "Still with the person: the approval request for primary document version 3."},
-			not: []string{"A person requested changes to your", workflow.DesignApprovedWake, "Do not request approval"},
+			says: []string{"act: basis_ended", "gate_open: false", "gate_armed: true", "approval_request: 3", "basis_ended[1]:",
+				"requested changes on version 4 of", "name the rollback path", "no longer waits on approval request ask-150"},
+			not: []string{"act: changes_requested", "<reason>", texts.DesignApprovedWake},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -243,10 +238,8 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 		})
 	}
 
-	pendingResume := []string{"Your ask", "was closed by a session of your tree",
-		"Your spec step is closed at version 3. It waits on approval request ask-150 of version 4 of " + ancestorDocument + ".",
-		"A person's approval of that version opens the step. Do not request approval of your own primary document.",
-		"The daemon tells you when the step opens or its wait ends."}
+	pendingResume := []string{"act: closed", "closed_by:", "basis: pending", `basis_ask: "dispatch://LEGION-150/ask/ask-150"`,
+		`basis_document: "dispatch://LEGION-150/spec"`, "basis_version: 4", "document_version: 3", "gate_open: false"}
 	for _, tc := range []struct {
 		name string
 		held bool
@@ -279,9 +272,8 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 				if len(resumes) != 1 {
 					t.Fatalf("architect starts = %q, want one resume", resumes)
 				}
-				for _, want := range []string{"Your ask", "was closed by a session of your tree",
-					"Your spec step stands open at version 3 on an ancestor's approval: a person's approval of " + ancestorDocument +
-						" stands for its version 4. No person approved that version of your primary document.", workflow.DesignApprovedWake} {
+				for _, want := range []string{"act: closed", "closed_by:", "basis: standing", `basis_document: "dispatch://LEGION-150/spec"`,
+					"basis_version: 4", "document_version: 3", "gate_open: true", texts.DesignApprovedWake} {
 					if !strings.Contains(resumes[0], want) {
 						t.Errorf("resume %q does not say %q", resumes[0], want)
 					}
@@ -305,7 +297,7 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 					t.Errorf("resume %q does not say %q", resumes[0], want)
 				}
 			}
-			for _, unwanted := range []string{"request approval again", "register_gate", workflow.DesignApprovedWake} {
+			for _, unwanted := range []string{"approval_request", "basis: standing", texts.DesignApprovedWake} {
 				if strings.Contains(resumes[0], unwanted) {
 					t.Errorf("resume %q says %q while the step waits on the ancestor's request", resumes[0], unwanted)
 				}
@@ -314,7 +306,7 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 			applyAct(t, pool, admission, "ancestor-approved", ancestorAct(intake.DispatchArtifactApproved, 60, ""))
 			approved := gateNotices(t, pool, "LEGION-208", "design-approved")
 			if len(approved) != 1 || approved[0].Ref != "dispatch://LEGION-150/spec" || approved[0].Version != 4 || approved[0].Actor != "user:alice" ||
-				!strings.Contains(approved[0].Reason, "No person approved that version.") {
+				approved[0].Ancestor != pendingAncestor || approved[0].UnapprovedVersion != 3 {
 				t.Fatalf("the design-approved notices after the opening = %+v, want one naming version 4 of %s as the basis", approved, pendingAncestor)
 			}
 			if gate := storedGate(t, pool, "LEGION-208"); !gate.OnBasis() || gate.Basis.Version != 4 {

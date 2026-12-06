@@ -21,7 +21,7 @@ import (
 // older daemon opened or left behind after a rollback, gets one, made as startLook makes it
 // (giveLookID), and one start row of that same look as startLook queues it (lookStart): the
 // check's role, the look's number and the check's opening time, the generation the issue holds,
-// the look id and the task checkTask writes now, from the record's last wake (LastWakeKind,
+// the look id and the task checkTask writes now, from the record's last wake (lastWakeCause,
 // LastWakeDetail) and its last mark (Last), with the mark of the new task of an open look
 // (record.SuperviseRequest.LookReissue). The look keeps its number, its wake and its bound: the
 // check_look row its start queued still ends it. The new task takes the place of the old one,

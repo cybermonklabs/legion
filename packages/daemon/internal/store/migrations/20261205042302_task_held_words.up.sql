@@ -1,0 +1,45 @@
+-- 20261205042302_task_held_words.up.sql — the words behind the cause of a task's held start, kept
+-- on the task's own row (INFRA-3686).
+--
+-- A parent of several tasks keeps on each task's row the start that its open Dispatch children
+-- hold of that task (plan_tasks.children_wait_start, children_wait_task and children_wait_reason,
+-- 20261204000100_task_held), and the return out of awaiting_children sends each task's own start.
+-- The reason of a start holds the daemon's own sentence alone, and the words of another author
+-- behind its cause, a move back's reason or the architect's retry's, go apart, as the issue's one
+-- wait keeps them (issues.children_wait_words, 20261130180000_children_wait_words), so that the
+-- task the return builds for a held testing, reviewing or accepting gives them in its held_words
+-- block, by their author at their time (workflow.returnTask). The issue's column held the words of
+-- the first task alone, so the return gave the words of no task of a plan of several.
+--
+-- plan_tasks.children_wait_words is record.HeldStart.Words: those words as one JSON object
+-- ({"text": ..., "by": ..., "at": ..., "rest": ..., "more": ...}, record.WaitWords), written
+-- beside the held start's other columns in the move into awaiting_children (record's
+-- SetHeldStart, workflow.heldWait), null where the cause has none. The return clears it with the
+-- start (record's SetHeldStart with the zero start), and so do every move and every stop of the
+-- task (record's MoveTask and StopTask); a carry that carries its run copies it (record's
+-- CarryPlan). The store reads it only where the task holds a start (record's scanPlanTasks).
+--
+-- The column is null on every row it finds, which is what a task held before it says: no release
+-- before this one kept a task's words, and a task that holds a start at the upgrade is told its
+-- cause with no words at its return, as the release before told it. It adds no check and changes no
+-- outbox kind.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1:
+-- plan_tasks holds the rows of every project that shares the database. It drops the column and
+-- deletes this migration's row. A rollback past this release is a roll forward in any case
+-- (docs/kubernetes.md, "Rolling back the release that carries a person's words in the daemon's
+-- texts"), but a store whose plan_tasks a way back of a migration below this one drops (that of
+-- 20261117034837_issue_plans) runs this way back first: left recorded, this version would keep the
+-- roll forward from adding the column to the plan_tasks it creates, and every read of the plan
+-- tasks would fail. The release before this one names each column of plan_tasks in every statement
+-- it runs and names no such column, so it boots and writes its tasks with the column in place, and
+-- after the transaction too. Each statement runs again with no error, where the column is gone and
+-- where plan_tasks itself is gone, so it runs in each project's session of a rollback too.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists children_wait_words;
+-- delete from schema_version where version = 20261205042302;
+-- commit;
+alter table plan_tasks add column children_wait_words jsonb;

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -544,7 +545,7 @@ func TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod(t *testing.T) {
 	}
 	const detail = "head1 failed build"
 	wake, err := record.NewOutboxRow(rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByPause),
+		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(rig.issue.Key, pods.WakeChecks, detail, workflow.StoppedByPause),
 		WakeKind: pods.WakeChecks, WakeDetail: detail, Pause: pause}, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("encode the wake's start: %v", err)
@@ -567,7 +568,7 @@ func TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod(t *testing.T) {
 	}
 
 	starts := startRequestsOf(t, rig.pool, rig.issue.Key)
-	want := workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByRelease)
+	want := workflow.WakeTask(rig.issue.Key, pods.WakeChecks, detail, workflow.StoppedByRelease)
 	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Task != want ||
 		starts[0].WakeKind != pods.WakeChecks || starts[0].Pause != pause {
 		t.Fatalf("queued starts = %+v, want the held wake's one start of the implementer, of the %s wake held by pause %d, with the task %q: the release took the pod",
@@ -900,8 +901,12 @@ func TestAWorkspaceCheckThatCannotShowACleanWorkspaceDeclinesTheRelease(t *testi
 			if !ok {
 				t.Fatalf("the rig's publisher is a %T, which records no message", rig.runner.notices)
 			}
-			if messages := roleMessages(publisher, string(rig.token)); len(messages) != tc.messages {
-				t.Fatalf("messages to %s = %q, want %d", rig.token, messages, tc.messages)
+			messages := roleMessages(publisher, string(rig.token))
+			if len(messages) != tc.messages {
+				t.Fatalf("messages to %s = %+v, want %d", rig.token, messages, tc.messages)
+			}
+			if tc.messages == 1 && !namesTheWork(messages, rig.issue.Key, tc.work) {
+				t.Fatalf("messages to %s = %+v, want one %s record naming the change on %s", rig.token, messages, texts.IdleReleaseDeclined, tc.work.Head)
 			}
 		})
 	}

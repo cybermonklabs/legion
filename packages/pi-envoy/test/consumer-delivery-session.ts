@@ -147,6 +147,11 @@ export async function bootConsumer(
      *  does: the frame fails, and its third delivery is given up on, which is when the
      *  session is told what it was never shown (`@legion/envoy-client/consumer-delivery`). */
     readonly refuseCard?: (message: SentCard) => boolean;
+    /** The session file the host names (`getSessionFile`). With `storesNextTurn`, an idle host
+     *  appends a `nextTurn` card with no turn to the session and emits nothing for it, as Oh My
+     *  Pi's `sendCustomMessage` does (its idle `nextTurn` branch). */
+    readonly sessionFile?: string;
+    readonly storesNextTurn?: boolean;
     /** Answers `POST /v1/interests/unsubscribe` (`{}` without it); a throw is no answer. */
     readonly unsubscribe?: () => Response;
     /**
@@ -276,7 +281,18 @@ export async function bootConsumer(
       if (options.refuseCard?.(message) === true) throw new Error("the host refused the card");
       fixture.pi.sendMessage(message, sendOptions);
       events.push(`handed ${message.details?.event_id ?? message.content}`);
-      if (turn === "idle") void write(message);
+      const stores =
+        options.storesNextTurn === true &&
+        typeof sendOptions === "object" &&
+        sendOptions !== null &&
+        "deliverAs" in sendOptions &&
+        sendOptions.deliverAs === "nextTurn" &&
+        !("triggerTurn" in sendOptions && sendOptions.triggerTurn === true);
+      if (turn === "idle" && stores) {
+        const { content, customType, display, details } = message;
+        written.push({ type: "custom_message", customType, content, display, details });
+        events.push(`stored ${details?.event_id ?? content}`);
+      } else if (turn === "idle") void write(message);
       else held.push(message);
     },
     appendEntry: (customType: string, data: unknown) => {
@@ -296,6 +312,7 @@ export async function bootConsumer(
       getBranch: () => [...prior, ...fixture.entries, ...written],
       getEntries: () => [...prior, ...fixture.entries, ...written],
       ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
+      ...(options.sessionFile !== undefined && { getSessionFile: () => options.sessionFile }),
     },
     setInterval: (callback) => {
       intervals.push(callback);
@@ -343,7 +360,7 @@ export async function bootConsumer(
     },
     entries: () => [...prior, ...fixture.entries, ...written],
     /** The `envoy-message` cards handed whose text holds `text`: a frame's event id, or the
-     *  name of a notice the session tells itself ("Envoy inbound unavailable"). */
+     *  start of the name of a notice the session tells itself ("Envoy inbound unavailable"). */
     cards: (text: string) =>
       fixture.deliveries.filter(
         (delivery) => delivery.customType === "envoy-message" && delivery.content.includes(text)

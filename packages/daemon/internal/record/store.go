@@ -168,7 +168,7 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // each reader below), never text built again at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), tree_generation, claim_left, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), tree_generation, claim_left, children_wait_words, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
@@ -414,12 +414,12 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
 		resolved_known, resolved_priority, priority_from,
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
-		observed_step_role)
+		observed_step_role, children_wait_words)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
 		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
 		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end)
+		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56::jsonb)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -445,7 +445,7 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		merger_completion_owed = excluded.merger_completion_owed,
 		standing_told_at = excluded.standing_told_at,
 		tree_generation = case when issues.tree = excluded.tree then issues.tree_generation else excluded.generation end,
-		observed_step_role = excluded.observed_step_role
+		observed_step_role = excluded.observed_step_role, children_wait_words = excluded.children_wait_words
 		returning ` + observedIssueColumns + `, now()`
 
 func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
@@ -494,7 +494,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		answeredBy, answeredDetail = issue.Awaiting.AnsweredBy, issue.Awaiting.AnsweredDetail
 		sinceSeq, since = markValues(issue.Awaiting.Since)
 	}
-	var childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince any
+	var childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitWords any
 	var childrenWaitChildren []string
 	if issue.ChildrenWait != nil {
 		childrenWaitStart = nullableText(string(issue.ChildrenWait.Start))
@@ -504,6 +504,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 			childrenWaitSince = issue.ChildrenWait.Since
 		}
 		childrenWaitChildren = issue.ChildrenWait.Children
+		childrenWaitWords = issue.ChildrenWait.Words.stored()
 	}
 	// The priority is written as Dispatch's own level, the record's Priority.Level, null for
 	// NoPriority, as issueColumns reads it back, and the resolved priority beside it the same way,
@@ -513,6 +514,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	if issue.Resolved.Known {
 		resolvedLevel = issue.Resolved.Priority.Level()
 	}
+
 	var closeWait any
 	if len(issue.CloseWait) > 0 {
 		closeWait = []byte(issue.CloseWait)
@@ -525,7 +527,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitChildren, issue.ChildrenWaitedAt,
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
-		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration)}
+		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration), childrenWaitWords}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
@@ -908,6 +910,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var since, declaredAt, repoCorrectedAt, treeStalledToldAt, releasedForWaitAt, childrenWaitSince, childrenWaitedAt, heldSince *time.Time
 	var childrenWaitStart, childrenWaitTask, childrenWaitReason *string
 	var childrenWaitChildren []string
+	var childrenWaitWords []byte
 	var priority, resolvedPriority *int
 	var claimLeft, running []byte
 	var observedStepRole string
@@ -930,7 +933,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&observedStepRole, &treeGeneration, &claimLeft, &bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
+		&observedStepRole, &treeGeneration, &claimLeft, &childrenWaitWords, &bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
 		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &running); err != nil {
 		return nil, err
 	}
@@ -1010,6 +1013,13 @@ func scanIssue(row scanner) (*Issue, error) {
 		}
 		if childrenWaitSince != nil {
 			wait.Since = childrenWaitSince.UTC()
+		}
+		if childrenWaitWords != nil {
+			words, err := childrenWaitWordsOf(childrenWaitWords)
+			if err != nil {
+				return nil, fmt.Errorf("read the words behind %s's held start: %w", issue.Key, err)
+			}
+			wait.Words = words
 		}
 		issue.ChildrenWait = &wait
 	}
@@ -2269,15 +2279,21 @@ var (
 	approvalNameable = keptCounts("readmitted_approvals", "owner")
 )
 
+// AddParkedDecision keeps the decision's words beside it (parked_decisions.words, ActWords' JSON,
+// null for none): a newer decision that replaces the row replaces its words too.
 func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
-	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
-		values ($1, $2, $3, $4, $5, nullif($6::bigint, 0), $7, nullif($8::integer, 0))
+	words, err := encodeActWords(decision.Words)
+	if err != nil {
+		return fmt.Errorf("keep the decision %s on %s: encode its words: %w", decision.Ref, decision.Issue, err)
+	}
+	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version, words)
+		values ($1, $2, $3, $4, $5, nullif($6::bigint, 0), $7, nullif($8::integer, 0), $9)
 		on conflict (issue, ref) do update set decision = excluded.decision, actor = excluded.actor,
 		at = excluded.at, seq = excluded.seq, artifact = excluded.artifact, version = excluded.version,
-		claimed_by = null, held_by_claim = null, held_by_delivery = null
+		words = excluded.words, claimed_by = null, held_by_claim = null, held_by_delivery = null
 		where parked_decisions.at <= excluded.at`,
 		decision.Issue, decision.Ref, string(decision.Decision), decision.Actor, decision.At, decision.Seq,
-		decision.Artifact, decision.Version); err != nil {
+		decision.Artifact, decision.Version, words); err != nil {
 		return fmt.Errorf("keep the decision %s on %s: %w", decision.Ref, decision.Issue, err)
 	}
 	return nil
@@ -2321,7 +2337,7 @@ func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([
 // only those a start or catch-up of tree may name (keptCounts), newest first, ties by ref.
 func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool) ([]ParkedDecision, error) {
 	rows, err := tx.Query(ctx, `select kept.issue, kept.ref, kept.decision, kept.actor, kept.at,
-		coalesce(kept.seq, 0), kept.artifact, coalesce(kept.version, 0), coalesce(kept.claimed_by, 0),
+		coalesce(kept.seq, 0), kept.artifact, coalesce(kept.version, 0), kept.words, coalesce(kept.claimed_by, 0),
 		coalesce(kept.held_by_claim, ''), coalesce(kept.held_by_delivery, '')
 		from parked_decisions kept join issues owner on owner.key = kept.issue
 		where owner.tree = $1 and (not $2 or (`+keptNameable+`)) order by kept.at desc, kept.ref`, tree, nameable)
@@ -2332,10 +2348,14 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 	var decisions []ParkedDecision
 	for rows.Next() {
 		var decision ParkedDecision
+		var words []byte
 		if err := rows.Scan(&decision.Issue, &decision.Ref, &decision.Decision, &decision.Actor,
-			&decision.At, &decision.Seq, &decision.Artifact, &decision.Version, &decision.ClaimedBy,
+			&decision.At, &decision.Seq, &decision.Artifact, &decision.Version, &words, &decision.ClaimedBy,
 			&decision.HeldBy.Claim, &decision.HeldBy.Delivery); err != nil {
 			return nil, fmt.Errorf("scan a decision owed to %s: %w", tree, err)
+		}
+		if decision.Words, err = decodeActWords(words); err != nil {
+			return nil, fmt.Errorf("decode the words of the decision %s owed to %s: %w", decision.Ref, tree, err)
 		}
 		decisions = append(decisions, decision)
 	}
@@ -3344,7 +3364,7 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 // productionCheckColumns reads the look id's three columns and opened_generation, which an older
 // binary leaves null on a check it inserts, as the empty id, look 0, the zero time and generation 0.
 const productionCheckColumns = `issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, looks, look_open,
-	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks,
+	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, reported_at, last, closed_at, outcome, failed_looks,
 	coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at, coalesce(opened_generation, 0), relook_seq, generation`
 
 func (s *Postgres) ProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error) {
@@ -3373,21 +3393,21 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 		lookIDOpenedAt = check.LookIDOpenedAt
 	}
 	_, err := tx.Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
-		role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at,
+		role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, reported_at,
 		last, closed_at, outcome, failed_looks, look_id, look_id_look, look_id_opened_at, opened_generation, relook_seq, generation)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, nullif($19::text, ''), $20,
-		nullif($21::text, ''), nullif($22::integer, 0), $23, nullif($24::bigint, 0), $25, $26)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, nullif($20::text, ''), $21,
+		nullif($22::text, ''), nullif($23::integer, 0), $24, nullif($25::bigint, 0), $26, $27)
 		on conflict (issue) do update set project = excluded.project, tree = excluded.tree, repo = excluded.repo,
 		pr_number = excluded.pr_number, merge_sha = excluded.merge_sha, opened_at = excluded.opened_at, bound_at = excluded.bound_at,
 		role = excluded.role, looks = excluded.looks, look_open = excluded.look_open, look_wake_at = excluded.look_wake_at,
 		last_wake_kind = excluded.last_wake_kind, last_wake_detail = excluded.last_wake_detail, last_wake_at = excluded.last_wake_at,
-		wake_at = excluded.wake_at, last = excluded.last, closed_at = excluded.closed_at, outcome = excluded.outcome,
-		failed_looks = excluded.failed_looks, look_id = excluded.look_id, look_id_look = excluded.look_id_look,
+		wake_at = excluded.wake_at, reported_at = excluded.reported_at, last = excluded.last, closed_at = excluded.closed_at,
+		outcome = excluded.outcome, failed_looks = excluded.failed_looks, look_id = excluded.look_id, look_id_look = excluded.look_id_look,
 		look_id_opened_at = excluded.look_id_opened_at, opened_generation = excluded.opened_generation,
 		relook_seq = excluded.relook_seq, generation = excluded.generation`,
 		check.Issue, check.Project, check.Tree, check.Repo, check.Number, check.MergeSHA, check.OpenedAt, check.BoundAt,
 		string(check.Role), check.Looks, check.LookOpen, check.LookWakeAt, check.LastWakeKind, check.LastWakeDetail, check.LastWakeAt,
-		check.WakeAt, check.Last, check.ClosedAt, string(check.Outcome), check.FailedLooks,
+		check.WakeAt, check.ReportedAt, check.Last, check.ClosedAt, string(check.Outcome), check.FailedLooks,
 		check.LookID, check.LookIDLook, lookIDOpenedAt, int64(check.OpenedGeneration), check.RelookSeq, int64(check.Generation),
 	)
 	if err != nil {
@@ -3435,7 +3455,7 @@ func scanProductionCheck(row scanner) (*ProductionCheck, error) {
 	var generation int64
 	if err := row.Scan(&check.Issue, &check.Project, &check.Tree, &check.Repo, &check.Number, &check.MergeSHA, &check.OpenedAt, &check.BoundAt,
 		&role, &check.Looks, &check.LookOpen, &check.LookWakeAt, &check.LastWakeKind, &check.LastWakeDetail, &check.LastWakeAt,
-		&check.WakeAt, &check.Last, &check.ClosedAt, &outcome, &check.FailedLooks,
+		&check.WakeAt, &check.ReportedAt, &check.Last, &check.ClosedAt, &outcome, &check.FailedLooks,
 		&check.LookID, &check.LookIDLook, &lookIDOpenedAt, &openedGeneration, &check.RelookSeq, &generation); err != nil {
 		return nil, err
 	}
@@ -3485,7 +3505,7 @@ func scannedMark(seq *int64, at *time.Time) EventMark {
 // digests as "" where no fact named one, and a basis's root version as 0 where a basis written
 // before the hash gate recorded none. digest_owed is not read: DigestOwed derives it from the two
 // versions as the database does.
-const gateColumns = `issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at, told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
+const gateColumns = `issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at, told_changes_version, told_changes_reason, coalesce(told_changes_by, ''), told_changes_seq, told_changes_at, ever_opened, coalesce(document_issue, ''),
 	coalesce(basis_issue, ''), coalesce(basis_artifact_id, ''), coalesce(basis_version, 0), basis_approved_seq, basis_approved_at, coalesce(basis_approver, ''),
 	nullif(basis_serves, '{}'), coalesce(basis_reason, ''), coalesce(basis_session, ''), basis_registered_at, coalesce(basis_pending_ask, ''),
 	kept_person_version, kept_person_seq, kept_person_at, nullif(rests_on, '{}'), basis_moves,
@@ -3514,7 +3534,7 @@ func scanGate(row scanner) (DesignGate, error) {
 	var step, pendingAsk, digest string
 	var basis GateBasis
 	if err := row.Scan(&gate.Issue, &step, &gate.ArtifactID, &gate.LatestVersion, &gate.ApprovedVersion, &approvedSeq, &approvedAt,
-		&gate.ToldChangesVersion, &gate.ToldChangesReason, &toldSeq, &toldAt, &gate.EverOpened,
+		&gate.ToldChangesVersion, &gate.ToldChangesReason, &gate.ToldChangesBy, &toldSeq, &toldAt, &gate.EverOpened, &gate.DocumentIssue,
 		&basis.Issue, &basis.ArtifactID, &basis.Version, &basisSeq, &basisAt, &basis.Approver,
 		&basis.Serves, &basis.Reason, &basis.Session, &registeredAt, &pendingAsk,
 		&keptVersion, &keptSeq, &keptAt, &gate.RestsOn, &gate.BasisMoves,
@@ -3531,7 +3551,7 @@ func scanGate(row scanner) (DesignGate, error) {
 	if gate.ToldChangesVersion != nil {
 		gate.ToldChangesMark = scannedMark(toldSeq, toldAt)
 	} else {
-		gate.ToldChangesReason = ""
+		gate.ToldChangesReason, gate.ToldChangesBy = "", ""
 	}
 	if basis.ArtifactID != "" {
 		if registeredAt != nil {
@@ -3732,6 +3752,41 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 	return gates, nil
 }
 
+// DocumentIssues is the issue whose document each of artifacts is, where the gate rows on it say
+// so (Store.DocumentIssues): each row that records its document's issue says that issue, and the
+// row of an issue that is no root a hand-over created with its gate at the generation it stands
+// at says its own issue, since that row is the document's own registration (register_gate
+// refuses another issue's document) and only such a hand-over writes a copy (admit's readmit). An
+// artifact whose rows say no issue, or more than one, is left out. One query, whatever the
+// number of artifacts.
+func (s *Postgres) DocumentIssues(ctx context.Context, tx pgx.Tx, artifacts []string) (map[string]string, error) {
+	issues := make(map[string]string, len(artifacts))
+	if len(artifacts) == 0 {
+		return issues, nil
+	}
+	rows, err := tx.Query(ctx, `select g.artifact_id, min(coalesce(g.document_issue, g.issue)) from design_gates g
+		left join issues i on i.key = g.issue
+		where g.artifact_id = any($1) and (g.document_issue is not null or not exists (select 1 from handed_over_roots h
+			where h.issue = g.issue and h.generation = i.generation and h.gate_carried))
+		group by g.artifact_id
+		having count(distinct coalesce(g.document_issue, g.issue)) = 1`, artifacts)
+	if err != nil {
+		return nil, fmt.Errorf("read the issue of %d gate documents: %w", len(artifacts), err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var artifact, issue string
+		if err := rows.Scan(&artifact, &issue); err != nil {
+			return nil, fmt.Errorf("read the issue of %d gate documents: %w", len(artifacts), err)
+		}
+		issues[artifact] = issue
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the issue of %d gate documents: %w", len(artifacts), err)
+	}
+	return issues, nil
+}
+
 // PutGate writes the gate of one step of one issue, which is the record's key, keeping the row's
 // shape itself: an approval's mark and digest are written only with the approval, a told changes
 // request's reason and mark only with its version, a basis's approval only while it is not
@@ -3740,6 +3795,11 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 // version among them, which is how a basis that ended leaves the row, and a gate in version mode
 // writes every verdict column null. digest_owed is the database's to derive, and no write names it.
 // It is the single writer of every gate change, so it is also the only place ever_opened can rise.
+//
+// The issue whose document the row is bound to (DesignGate.DocumentIssue) is written where the
+// gate names it. A write that names none keeps the one the row holds while the row stays on the
+// same document, so a writer that builds the gate afresh (a reset of its version) cannot drop it,
+// and takes none on a new document, which the row's own issue registered.
 //
 // A gate built with no step is written as DesignStepSpec (DesignStep.OrSpec, the one place that
 // rule is written). Go names no missing field at build time, so a caller that forgets the step
@@ -3756,9 +3816,9 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		approvedSeq, approvedAt = nil, nil
 	}
 	toldSeq, toldAt := markValues(gate.ToldChangesMark)
-	toldReason := gate.ToldChangesReason
+	toldReason, toldBy := gate.ToldChangesReason, gate.ToldChangesBy
 	if gate.ToldChangesVersion == nil {
-		toldSeq, toldAt, toldReason = nil, nil, ""
+		toldSeq, toldAt, toldReason, toldBy = nil, nil, "", ""
 	}
 	var basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisReason, basisSession, registeredAt, pendingAsk, rootVersion any
 	var basisServes []string
@@ -3819,20 +3879,23 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 	// version or request, which counts a basis set on a row that had none and the end of one, and
 	// adds nothing otherwise. The gate's own value is never written.
 	_, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at,
-		told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
+		told_changes_version, told_changes_reason, told_changes_by, told_changes_seq, told_changes_at, ever_opened, document_issue,
 		basis_issue, basis_artifact_id, basis_version, basis_approved_seq, basis_approved_at, basis_approver, basis_serves,
 		basis_reason, basis_session, basis_registered_at, basis_pending_ask, kept_person_version, kept_person_seq, kept_person_at, rests_on,
 		basis_moves, latest_digest_version, approval_current, latest_digest, latest_digest_seq, latest_digest_at, approved_digest, told_open,
 		basis_root_version, carried)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-		$13, $14, $15, $16, $17, $18, $19::text[], $20, $21, $22, $23, $24, $25, $26, nullif($27::text[], '{}'),
-		case when $13::text is null then 0 else 1 end, $28, $29, $30, $31, $32, $33, $34, $35, $36)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10::text, ''), $11, $12, $13, nullif($14::text, ''),
+		$15, $16, $17, $18, $19, $20, $21::text[], $22, $23, $24, $25, $26, $27, $28, nullif($29::text[], '{}'),
+		case when $15::text is null then 0 else 1 end, $30, $31, $32, $33, $34, $35, $36, $37, $38)
 		on conflict (issue, step) do update set artifact_id = excluded.artifact_id,
 		latest_version = excluded.latest_version, approved_version = excluded.approved_version,
 		approved_seq = excluded.approved_seq, approved_at = excluded.approved_at,
 		told_changes_version = excluded.told_changes_version, told_changes_reason = excluded.told_changes_reason,
+		told_changes_by = excluded.told_changes_by,
 		told_changes_seq = excluded.told_changes_seq, told_changes_at = excluded.told_changes_at,
 		ever_opened = design_gates.ever_opened or excluded.ever_opened,
+		document_issue = case when excluded.artifact_id = design_gates.artifact_id
+			then coalesce(excluded.document_issue, design_gates.document_issue) else excluded.document_issue end,
 		basis_issue = excluded.basis_issue, basis_artifact_id = excluded.basis_artifact_id, basis_version = excluded.basis_version,
 		basis_approved_seq = excluded.basis_approved_seq, basis_approved_at = excluded.basis_approved_at,
 		basis_approver = excluded.basis_approver, basis_serves = excluded.basis_serves, basis_reason = excluded.basis_reason,
@@ -3852,8 +3915,8 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 				is distinct from (excluded.basis_issue, excluded.basis_artifact_id, excluded.basis_version, excluded.basis_pending_ask) then 1
 			else 0 end`,
 		gate.Issue, string(step), gate.ArtifactID, gate.LatestVersion, gate.ApprovedVersion, approvedSeq, approvedAt,
-		gate.ToldChangesVersion, toldReason, toldSeq, toldAt,
-		gate.EverOpened || GateOpen(gate),
+		gate.ToldChangesVersion, toldReason, toldBy, toldSeq, toldAt,
+		gate.EverOpened || GateOpen(gate), gate.DocumentIssue,
 		basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisServes,
 		basisReason, basisSession, registeredAt, pendingAsk, keptVersion, keptSeq, keptAt, gate.RestsOn,
 		digestVersion, current, digest, digestSeq, digestAt, approvedDigest, toldOpen, rootVersion, gate.Carried)
@@ -3867,20 +3930,55 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 // A row keeps a decline as three columns and Go as one optional value (RootAsk.Decline): declined
 // is the column that says there is one, and the note and the words are its two parts, each null
 // where Dispatch recorded none. The scan below builds the value from the three, and the write
-// takes it apart again.
+// takes it apart again. The words of a person's acts are one jsonb column each (ActWords' JSON),
+// null where the row records no such act.
 const rootAskColumns = `issue, ask, coalesce(kind, ''), coalesce(artifact, ''), open, seq, coalesce(waiting_on, ''), waiting_on_seq,
-	coalesce(closed_by, ''), closed_seq, by_tree, person_seq, person_answer_seq, declined, coalesce(declined_note, ''), coalesce(declined_words, '')`
+	coalesce(closed_by, ''), closed_seq, by_tree, person_seq, person_answer_seq, declined, coalesce(declined_note, ''), coalesce(declined_words, ''),
+	person_answer_words, person_words`
 
 func scanRootAsk(row scanner) (RootAsk, error) {
 	var ask RootAsk
 	var declined bool
 	var decline AskDecline
-	err := row.Scan(&ask.Issue, &ask.Ask, &ask.Kind, &ask.Artifact, &ask.Open, &ask.Seq, &ask.WaitingOn, &ask.WaitingOnSeq, &ask.ClosedBy,
-		&ask.ClosedSeq, &ask.ByTree, &ask.PersonSeq, &ask.PersonAnswerSeq, &declined, &decline.Note, &decline.Words)
-	if err == nil && declined {
+	var answerWords, words []byte
+	if err := row.Scan(&ask.Issue, &ask.Ask, &ask.Kind, &ask.Artifact, &ask.Open, &ask.Seq, &ask.WaitingOn, &ask.WaitingOnSeq, &ask.ClosedBy,
+		&ask.ClosedSeq, &ask.ByTree, &ask.PersonSeq, &ask.PersonAnswerSeq, &declined, &decline.Note, &decline.Words,
+		&answerWords, &words); err != nil {
+		return ask, err
+	}
+	if declined {
 		ask.Decline = &decline
 	}
-	return ask, err
+	var err error
+	if ask.PersonAnswerWords, err = decodeActWords(answerWords); err != nil {
+		return ask, fmt.Errorf("decode the words of the person's answer of ask %s: %w", ask.Ask, err)
+	}
+	if ask.PersonWords, err = decodeActWords(words); err != nil {
+		return ask, fmt.Errorf("decode the words of the person's act on ask %s: %w", ask.Ask, err)
+	}
+	return ask, nil
+}
+
+// encodeActWords is the jsonb a column of a person's words holds: null for none.
+func encodeActWords(words *ActWords) ([]byte, error) {
+	if words == nil {
+		return nil, nil
+	}
+	return json.Marshal(words)
+}
+
+// decodeActWords reads a column of a person's words back, nil for a null, with the time in UTC
+// as every time the record reads.
+func decodeActWords(raw []byte) (*ActWords, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var words ActWords
+	if err := json.Unmarshal(raw, &words); err != nil {
+		return nil, err
+	}
+	words.At = words.At.UTC()
+	return &words, nil
 }
 
 func (s *Postgres) RootAsk(ctx context.Context, tx pgx.Tx, issue, ask string) (*RootAsk, error) {
@@ -3899,20 +3997,29 @@ func (s *Postgres) PutRootAsk(ctx context.Context, tx pgx.Tx, ask RootAsk) error
 	if ask.Decline != nil {
 		declined, note, words = true, ask.Decline.Note, ask.Decline.Words
 	}
+	answerWords, err := encodeActWords(ask.PersonAnswerWords)
+	if err != nil {
+		return fmt.Errorf("put ask %s of %s: encode the words of the person's answer: %w", ask.Ask, ask.Issue, err)
+	}
+	actWords, err := encodeActWords(ask.PersonWords)
+	if err != nil {
+		return fmt.Errorf("put ask %s of %s: encode the words of the person's act: %w", ask.Ask, ask.Issue, err)
+	}
 	tag, err := tx.Exec(ctx, `insert into root_asks (issue, ask, kind, artifact, open, seq, waiting_on, waiting_on_seq, closed_by, closed_seq,
-		by_tree, person_seq, person_answer_seq, declined, declined_note, declined_words)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		by_tree, person_seq, person_answer_seq, declined, declined_note, declined_words, person_answer_words, person_words)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 		on conflict (issue, ask) do update set kind = excluded.kind, artifact = excluded.artifact, open = excluded.open, seq = excluded.seq,
 		waiting_on = excluded.waiting_on, waiting_on_seq = excluded.waiting_on_seq, closed_by = excluded.closed_by,
 		closed_seq = excluded.closed_seq, by_tree = excluded.by_tree,
 		person_seq = excluded.person_seq, person_answer_seq = excluded.person_answer_seq,
-		declined = excluded.declined, declined_note = excluded.declined_note, declined_words = excluded.declined_words
+		declined = excluded.declined, declined_note = excluded.declined_note, declined_words = excluded.declined_words,
+		person_answer_words = excluded.person_answer_words, person_words = excluded.person_words
 		where root_asks.seq <= excluded.seq and root_asks.waiting_on_seq <= excluded.waiting_on_seq
 		and root_asks.closed_seq <= excluded.closed_seq and root_asks.person_seq <= excluded.person_seq
 		and root_asks.person_answer_seq <= excluded.person_answer_seq`,
 		ask.Issue, ask.Ask, nullableText(ask.Kind), nullableText(ask.Artifact), ask.Open, ask.Seq, nullableText(ask.WaitingOn), ask.WaitingOnSeq,
 		nullableText(ask.ClosedBy), ask.ClosedSeq, ask.ByTree, ask.PersonSeq, ask.PersonAnswerSeq,
-		declined, nullableText(note), nullableText(words))
+		declined, nullableText(note), nullableText(words), answerWords, actWords)
 	if err != nil {
 		return fmt.Errorf("put ask %s of %s: %w", ask.Ask, ask.Issue, err)
 	}

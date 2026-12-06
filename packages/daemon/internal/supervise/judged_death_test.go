@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -125,7 +126,7 @@ func TestAReadThatFindsTheProcessRunningEndsItsDeathSoALaterEndFromOutsideIsJudg
 			if c.ProcessGone && h.armed(TimerTurn) {
 				t.Errorf("TimerTurn is armed over the process %s reported gone, want it disarmed", ended.Incarnation)
 			}
-			waiting, queue, told := h.wantWaitingWake(WakeLaunch), wakepace.Second, endFromOutside+"."
+			waiting, queue, told := h.wantWaitingWake(WakeLaunch), wakepace.Second, endFromOutside
 			if row.death {
 				queue, told = wakepace.First, "the process died"
 				if want := (Budgets{LaunchFailures: 1, Deaths: 1}); c.Budgets != want {
@@ -150,7 +151,7 @@ func TestAReadThatFindsTheProcessRunningEndsItsDeathSoALaterEndFromOutsideIsJudg
 			sent := len(h.prompts())
 			h.relaunched()
 			got := h.wantPrompts(sent + 1)[sent].Message
-			if !strings.Contains(got, "ended because "+told) || !row.death && strings.Contains(got, "the process died") {
+			if !strings.HasPrefix(got, "kind: relaunch-note\n") || !strings.Contains(got, saysCause(c.EndedWork.Cause)) || !row.death && strings.Contains(got, "the process died") {
 				t.Fatalf("the relaunched role was sent %q, want it told %q", got, told)
 			}
 		})
@@ -278,7 +279,7 @@ func TestAJudgementAfterARunningReadTypesTheRecordUnderItsOwnCause(t *testing.T)
 		h.relaunched()
 		h.wantBudgets(Budgets{})
 		got := h.wantPrompts(sent + 1)[sent].Message
-		if !strings.Contains(got, "ended because "+endDisplaced+".") || strings.Contains(got, "the process died") {
+		if !strings.HasPrefix(got, "kind: relaunch-note\n") || !strings.Contains(got, saysCause(endDisplaced)) || strings.Contains(got, "the process died") {
 			t.Fatalf("the relaunched role was sent %q, want it told the replacement", got)
 		}
 	})
@@ -389,8 +390,9 @@ func TestAnEndAfterARunningReadRecordsTheTurnItCutsOff(t *testing.T) {
 			end := tc.end
 			end.Locator, end.At = ended, h.clock.Now()
 			h.must(RuntimeObservation{Observation: end})
-			if got := h.claim().EndedWork; !got.Tells() || !got.Turn || !got.TaskTurn || !strings.HasPrefix(got.Cause, tc.cause) {
-				t.Fatalf("the end left the record %+v, want its own record of the turn it cut off, untold, under %q", got, tc.cause)
+			recorded := h.claim().EndedWork
+			if !recorded.Tells() || !recorded.Turn || !recorded.TaskTurn || !strings.HasPrefix(recorded.Cause, tc.cause) {
+				t.Fatalf("the end left the record %+v, want its own record of the turn it cut off, untold, under %q", recorded, tc.cause)
 			}
 			if h.m.View().WakeWaiting != nil {
 				h.advanceToTurn(h.m)
@@ -398,7 +400,7 @@ func TestAnEndAfterARunningReadRecordsTheTurnItCutsOff(t *testing.T) {
 			sent := len(h.prompts())
 			h.relaunched()
 			told := h.wantPrompts(sent + 1)[sent].Message
-			if !strings.Contains(told, "ended because "+tc.cause) || !strings.HasSuffix(told, task) {
+			if !strings.HasPrefix(told, "kind: relaunch-note\n") || !strings.Contains(told, saysCause(recorded.Cause)) || !strings.HasSuffix(told, task) {
 				t.Fatalf("the relaunched role was sent %q, want it told the end that cut its turn off, %q, and its task", told, tc.cause)
 			}
 		})
@@ -549,7 +551,6 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTypesTheRecordUnderItsOwnCause(
 // the task fails it at its check of the task after the read.
 func TestARunningReadLeavesNoTurnOfTheDeathItEnded(t *testing.T) {
 	const task = "implement the plan"
-	const lost = "No result of that work will come to you. Your transcript does not say so. "
 	const outside = "its pod was ended from outside it"
 	relaunched := func(t *testing.T, h *harness) string {
 		t.Helper()
@@ -573,15 +574,12 @@ func TestARunningReadLeavesNoTurnOfTheDeathItEnded(t *testing.T) {
 		}
 		h.must(StreamTurnStart{Claim: h.token})
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), EndReading: runtime.PodEndNotOurs}})
-		cutOff := "Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. " +
-			"So the subagents and background jobs of that turn are gone. " +
-			"Every other subagent and background job that you started in that process is gone too. " + lost
-		if got, want := RelaunchSentence(h.claim().EndedWork), "Your previous process ended because "+outside+". The turn you were in was interrupted. "+
-			cutOff+"Before you start any of that work again, check what it already did."; got != want {
-			t.Fatalf("the record's sentence is\n%q\nwant\n%q", got, want)
+		// The record states the later end alone: its cause, the turn it cut off, and no report of
+		// that turn's background work, so every subagent and background job of the process is gone.
+		if got, want := h.relaunchNote(h.claim().EndedWork, false), h.relaunchNote(EndedWork{Cause: outside, Turn: true}, false); got != want {
+			t.Fatalf("the record's note is\n%q\nwant\n%q", got, want)
 		}
-		if got, want := relaunched(t, h), "Your previous turn on this task was interrupted. Your process ended because "+outside+". "+
-			cutOff+"Before you do any of that work again, check what it already did. Then continue the task.\n\n"+task; got != want {
+		if got, want := relaunched(t, h), h.relaunchNote(EndedWork{Cause: outside, Turn: true, TaskTurn: true}, true)+"\n\n"+task; got != want {
 			t.Fatalf("the relaunched role was sent\n%q\nwant\n%q", got, want)
 		}
 	})
@@ -1002,7 +1000,8 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 					t.Run(name, func(t *testing.T) {
 						earlier, want, held := sends(t, limit.cause, invoked, false, landed, resultFirst)
 						_, got, _ := sends(t, limit.cause, invoked, true, landed, resultFirst)
-						if len(want) != 1 || !strings.HasPrefix(want[0], "Your previous turn on this task was interrupted. Your process ended because "+earlier+". ") ||
+						if len(want) != 1 || !strings.HasPrefix(want[0], "kind: relaunch-note\n") || !strings.Contains(want[0], saysCause(earlier)) ||
+							!strings.Contains(want[0], saysTaskTurn) ||
 							!strings.Contains(want[0], saysSubagentStopped) || !strings.Contains(want[0], limit.note) ||
 							strings.Contains(want[0], outOfMemoryStatement) != (limit.note == outOfMemoryTask) ||
 							(held.ProviderErrorNote != "") != invoked || !strings.HasSuffix(want[0], held.Task) {
@@ -1292,9 +1291,9 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 			// the task G-1 took back or of a task it did not; and, in the next process's prompt
 			// after a later death, that death's end joined to G-1's, as the run with no false
 			// death tells it.
-			g1 := relaunchSentence(earlier.inFrontOf(Delivery{Interrupted: row.inTurn}), true) + "\n\n"
+			g1 := partText(RelaunchNote(queuedClaim().Issue, earlier.inFrontOf(Delivery{Interrupted: row.inTurn}), true)) + "\n\n"
 			if row.inTurn {
-				g1 += outOfMemoryNote(earlier)
+				g1 += partText(OutOfMemoryNote(queuedClaim().Issue, earlier)) + "\n\n"
 			}
 			said := []string{g1 + sentAgainTask}
 			switch row.next {
@@ -1358,9 +1357,9 @@ func TestADeathThatStandsTellsNothingOfTheToldRecordItKeeps(t *testing.T) {
 		t.Fatalf("premise: the death left the record %+v, want its own, untold, keeping the older told record whole", first)
 	}
 	h.relaunched()
-	if e := h.claim().EndedWork; !e.Tells() || e.Cause != first.Cause || strings.Contains(RelaunchSentence(e), olderCause) {
+	if e := h.claim().EndedWork; !e.Tells() || e.Cause != first.Cause || strings.Contains(h.relaunchNote(e, false), olderCause) {
 		t.Fatalf("at the relaunch's ready the claim holds the record %+v, telling %q, want the death's own, which tells nothing of the older record",
-			e, RelaunchSentence(e))
+			e, h.relaunchNote(e, false))
 	}
 	h.must(StreamTurnStart{Claim: h.token})
 	h.restart()
@@ -1382,9 +1381,9 @@ func TestADeathThatStandsTellsNothingOfTheToldRecordItKeeps(t *testing.T) {
 		t.Fatalf("the claim was sent %q after the first death, want its task at each relaunch's ready", sent)
 	}
 	for i, cause := range []string{first.Cause, later.Cause} {
-		if p := sent[i].Message; !strings.HasPrefix(p, "Your previous turn on this task was interrupted. Your process ended because "+cause+". ") ||
-			strings.Contains(p, olderCause) || strings.Count(p, "interrupted") != 1 {
-			t.Fatalf("relaunch %d was sent %q, want the task behind the sentence of %q alone, naming nothing of %q", i+1, p, cause, olderCause)
+		if p := sent[i].Message; !strings.HasPrefix(p, "kind: relaunch-note\n") || !strings.Contains(p, saysCause(cause)) ||
+			strings.Contains(p, olderCause) || strings.Count(p, saysTaskTurn) != 1 || strings.Contains(p, "kind: "+string(texts.CutTurnNote)) {
+			t.Fatalf("relaunch %d was sent %q, want the task behind the note of %q alone, naming nothing of %q", i+1, p, cause, olderCause)
 		}
 	}
 }
@@ -1423,13 +1422,13 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 	const memory = "the pod's roles container, which runs every role of this issue, was killed because it used more than its " +
 		`8 GiB memory limit. The runtime's detail: "gone: ` + oomDetail + `"`
 	const noLimit = `the process died: "gone: ` + oomDetail + `"`
-	const cut = "Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. " +
-		"So the subagents and background jobs of that turn are gone. " +
-		"Every other subagent and background job that you started in that process is gone too. " +
-		"No result of that work will come to you. Your transcript does not say so. "
-	const interrupted = "Your previous turn on this task was interrupted. Your process ended because "
-	const instruction = "Before you do any of that work again, check what it already did. Then continue the task.\n\n"
-	const afterEarlierEnd = interrupted + memory + ". " + cut + instruction + outOfMemoryGuidance
+	// earlierEnd is G-1's end as the relaunch note in front of the task it took back tells it: its
+	// cause and the kind of a death told in plain words, the task's turn cut off, and no report of
+	// that turn's background work, so every subagent and background job of the process is gone.
+	earlierEnd := func(cause string, death runtime.DeathCauseKind) string {
+		return partText(RelaunchNote(queuedClaim().Issue, EndedWork{Cause: cause, Death: death, Turn: true, TaskTurn: true}, true)) + "\n\n"
+	}
+	afterEarlierEnd := earlierEnd(memory, runtime.DeathMemoryLimit) + outOfMemoryGuidance
 	taskTurn := func(h *harness, _ fake.Prompt) { h.must(StreamTurnStart{Claim: h.token}) }
 	for _, row := range []struct {
 		name string
@@ -1452,7 +1451,7 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 			want: afterEarlierEnd + sentAgainTask + owedTask},
 		{name: "the task's own turn after an OOM kill with no recorded limit", tookBack: true, noLimit: true,
 			turn: taskTurn,
-			want: interrupted + noLimit + ". " + cut + instruction + outOfMemoryTask + sentAgainTask + owedTask},
+			want: earlierEnd(noLimit, "") + outOfMemoryTask + sentAgainTask + owedTask},
 	} {
 		for _, v := range []struct{ waits, restart bool }{{}, {restart: true}, {waits: true}, {waits: true, restart: true}} {
 			name := row.name

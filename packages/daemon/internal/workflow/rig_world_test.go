@@ -38,7 +38,7 @@ func TestRigWorld(t *testing.T) {
 		return
 	}
 
-	// A label the daemon writes (`Task: <id>.`) and a planted line of the task's text, which
+	// A field the daemon writes (`task: <id>`) and a planted line of the task's text, which
 	// the implementer's start carries, and the working copy WorkspaceDir answers.
 	t.Run("the task", func(t *testing.T) {
 		const marker = "rig-marker-line-5d1e: the planted line of this task's text."
@@ -46,23 +46,23 @@ func TestRigWorld(t *testing.T) {
 		world.Plan = &rigWorldPlan{Task: "rig-marker-7f3", Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget.\n" + marker}
 		world.Role = string(claim.RoleImplementer)
 		start := rigOneStart(t, rigWorld(t, world), claim.RoleImplementer)
-		for _, want := range []string{" Task: rig-marker-7f3.", marker, world.Workspace} {
+		for _, want := range []string{"\ntask: rig-marker-7f3\n", marker, world.Workspace} {
 			if !strings.Contains(start, want) {
 				t.Errorf("the implementer's start = %q, want it to hold %q", start, want)
 			}
 		}
 	})
 
-	// The report line the engine writes for an earlier step, from the record and version its
+	// The reported row the engine writes for an earlier step, from the record and version its
 	// completion named.
 	t.Run("the reports", func(t *testing.T) {
 		world := rigOwnWorld()
 		world.Plan = &rigWorldPlan{Task: "rig-reports", Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget."}
 		world.Earlier = []rigWorldStep{{Role: string(claim.RoleImplementer), HandoffRecord: "rig-implement-record", HandoffVersion: 3, Commit: rigWorldHead}}
 		world.Role = string(claim.RoleReviewer)
-		const want = " Step 1 (implementer) reported: implement version 3."
-		if start := rigOneStart(t, rigWorld(t, world), claim.RoleReviewer); !strings.Contains(start, want) {
-			t.Errorf("the reviewer's start = %q, want it to hold %q", start, want)
+		const want = "  1,implementer,implement,3"
+		if start := rigOneStart(t, rigWorld(t, world), claim.RoleReviewer); !hasLine(start, want) {
+			t.Errorf("the reviewer's start = %q, want it to hold the line %q of its reported rows", start, want)
 		}
 	})
 
@@ -76,9 +76,9 @@ func TestRigWorld(t *testing.T) {
 			{Role: string(claim.RoleReviewer), HandoffRecord: "rig-review-record", HandoffVersion: 1, Commit: rigWorldHead},
 		}
 		world.Role = string(claim.RoleTester)
-		const want = " Step 2 (reviewer) reported: review version 1."
-		if start := rigOneStart(t, rigWorld(t, world), claim.RoleTester); !strings.Contains(start, want) {
-			t.Errorf("the tester's start = %q, want it to hold %q", start, want)
+		const want = "  2,reviewer,review,1"
+		if start := rigOneStart(t, rigWorld(t, world), claim.RoleTester); !hasLine(start, want) {
+			t.Errorf("the tester's start = %q, want it to hold the line %q of its reported rows", start, want)
 		}
 	})
 
@@ -496,7 +496,7 @@ func (w rigWalk) owner() {
 		if err != nil {
 			return err
 		}
-		return QueueCatchUp(ctx, tx, w.engine.store, w.engine.cfg.Steps, *issue, 1, "", w.engine.cfg.Clock())
+		return QueueCatchUp(ctx, tx, w.engine.store, w.engine.cfg.Steps, *issue, 1, nil, w.engine.cfg.Clock())
 	})
 }
 

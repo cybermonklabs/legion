@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The issues of k10 (dispatch://INFRA-3320, R8): P is LEGION-100 (basisAncestor), R is LEGION-208
@@ -132,20 +134,7 @@ func closeRootNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Resul
 	return result
 }
 
-// lastCatchUpReason is the reason of the newest catch-up notice the outbox holds.
-func lastCatchUpReason(t *testing.T, pool *pgxpool.Pool) string {
-	t.Helper()
-	reason := ""
-	for _, payload := range noticeRows(t, pool) {
-		if notice, ok := payload.(record.Notice); ok && notice.Kind == "catch-up" {
-			reason = notice.Reason
-		}
-	}
-	return reason
-}
-
-// restingNamed is how R is named by the refusals, the start task and the catch-up while it
-// implements.
+// restingNamed is how R is named by the refusals while it implements.
 const restingNamed = "LEGION-208 (its spec step, in implementing)"
 
 // The refusal of P's sign-off and close while R is in the workflow names R and says who moves it.
@@ -362,11 +351,10 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name, status, said string
+		name, status string
 	}{
-		{"the ancestor's architect is told at the root's registration and at its close", "done", "LEGION-208 is done."},
-		{"the ancestor's architect is told at the root's registration and at its move to the backlog", "backlog",
-			"LEGION-208 left the workflow: its status is backlog."},
+		{"the ancestor's architect is told at the root's registration and at its close", "done"},
+		{"the ancestor's architect is told at the root's registration and at its move to the backlog", "backlog"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -380,19 +368,19 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 				t.Fatalf("resting-root notices keyed by P = %#v, want the registration's and the leave's", resting)
 			}
 			for _, notice := range resting {
-				for _, part := range []string{gatedRoot, "spec step", "dispatch://LEGION-100/spec#b-p2@v3"} {
-					if !strings.Contains(notice.Reason, part) {
-						t.Fatalf("the resting-root reason %q names no %q", notice.Reason, part)
-					}
+				if notice.RestingRoot != gatedRoot || !slices.Equal(notice.Steps, []string{"spec"}) || !slices.Equal(notice.Serves, []string{"dispatch://LEGION-100/spec#b-p2@v3"}) {
+					t.Fatalf("the resting-root notice = %#v, want it to name %s, its spec step and the requirement it serves", notice, gatedRoot)
 				}
-				if notice.Ref != "dispatch://LEGION-100/spec" || notice.Version != 3 || notice.Role != claim.RoleArchitect {
-					t.Fatalf("the resting-root notice = %#v, want it to name P's spec at version 3 to its architect", notice)
+				if notice.Ref != "dispatch://LEGION-100/spec" || notice.Version != 3 {
+					t.Fatalf("the resting-root notice = %#v, want it to name P's spec at version 3", notice)
 				}
 			}
-			want := tc.said + " Its spec step rests on the approval of LEGION-100. The sign-off and the close of LEGION-100, and its retro where its task has no acceptance step, no longer wait for LEGION-208. " +
-				"The checks of LEGION-208 serve these requirements of LEGION-100: dispatch://LEGION-100/spec#b-p2@v3."
-			if resting[1].Reason != want {
-				t.Fatalf("the leave's resting-root reason = %q, want %q", resting[1].Reason, want)
+			wantChange, wantStatus := texts.RestingLeft, tc.status
+			if tc.status == "done" {
+				wantChange, wantStatus = texts.RestingClosed, ""
+			}
+			if left := resting[1]; left.Change != wantChange || left.Status != wantStatus {
+				t.Fatalf("the second resting-root notice = change %q status %q, want change %q status %q", left.Change, left.Status, wantChange, wantStatus)
 			}
 		})
 	}
@@ -426,11 +414,11 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 			if len(resting) != 2 {
 				t.Fatalf("resting-root notices keyed by P = %#v, want the registration's and the close's", resting)
 			}
-			want := "LEGION-208 is done. Its criteria and spec steps rest on the approval of LEGION-100. " +
-				"The sign-off and the close of LEGION-100, and its retro where its task has no acceptance step, no longer wait for LEGION-208. " +
-				"The checks of LEGION-208 serve these requirements of LEGION-100: dispatch://LEGION-100/spec#b-p2@v3."
-			if closed := resting[1]; closed.Reason != want || closed.Ref != tc.ref || closed.Version != tc.version {
-				t.Fatalf("the close's resting-root notice = %#v, want %q naming %s at version %d", closed, want, tc.ref, tc.version)
+			closed := resting[1]
+			if closed.Change != texts.RestingClosed || closed.Status != "" || closed.RestingRoot != gatedRoot || !slices.Equal(closed.Steps, []string{"criteria", "spec"}) ||
+				!slices.Equal(closed.Serves, []string{"dispatch://LEGION-100/spec#b-p2@v3"}) || closed.Ref != tc.ref || closed.Version != tc.version {
+				t.Fatalf("the close's resting-root notice = change %q status %q root %q steps %q serves %q at %s version %d, want it to say R closed, with its criteria and spec steps and the requirement it serves, naming %s at version %d",
+					closed.Change, closed.Status, closed.RestingRoot, closed.Steps, closed.Serves, closed.Ref, closed.Version, tc.ref, tc.version)
 			}
 		})
 	}
@@ -474,9 +462,8 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		seedIssue(t, pool, ancestor)
 		seedRecord(t, pool, func(tx pgx.Tx) error { return engine.StartArchitect(t.Context(), tx, ancestor) })
 		start := architectStartOf(t, pool, basisAncestor)
-		resting := "These roots rest on the approval of LEGION-100 and are still in the workflow: " + restingNamed + ". " +
-			"The daemon refuses the sign-off and the close of LEGION-100, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-			"Each root's own architect, or a person, moves it."
+		resting := taskText(texts.RestingRootsRecord{TaskHead: texts.TaskHead{Kind: texts.RestingRoots, Issue: basisAncestor},
+			Resting: []texts.RestingRootStep{{Root: gatedRoot, Step: "spec", Phase: phase.Implementing}}})
 		fresh := ArchitectStartTask(ArchitectStart{Root: ancestor, Gate: record.TreeGate{Steps: engine.GatedSteps()}})
 		if want := resting + "\n\n" + fresh; start.Task != want || start.Kept != nil || start.Entry == 0 {
 			t.Fatalf("P's start = task %q naming %#v at entry %d, want %q naming no decision, at the entry it raised", start.Task, start.Kept, start.Entry, want)
@@ -507,26 +494,24 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 
 		claimReady(t, pool, engine, basisAncestor, claim.RoleArchitect, 1)
-		want := "the tree of LEGION-100 at generation 1 as the daemon records it now; start or resume it as your role says" +
-			"; resting on the approval of LEGION-100 and still in the workflow: " + restingNamed +
-			" (the daemon refuses the sign-off and the close of LEGION-100, and holds its retro where its task has no acceptance step, while any of them is; each root's own architect, or a person, moves it)"
-		if got := lastCatchUpReason(t, pool); got != want {
-			t.Fatalf("P's catch-up reason = %q, want %q", got, want)
+		want := []record.CatchUpResting{{Root: gatedRoot, On: basisAncestor, Steps: []record.DesignStep{record.DesignStepSpec}, Phase: phase.Implementing}}
+		if got := lastCatchUp(t, pool).Resting; !reflect.DeepEqual(got, want) {
+			t.Fatalf("P's catch-up resting roots = %+v, want %+v", got, want)
 		}
 
 		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
 		claimReady(t, pool, engine, basisAncestor, claim.RoleArchitect, 2)
-		if got := lastCatchUpReason(t, pool); strings.Contains(got, "resting on the approval") {
-			t.Fatalf("P's catch-up reason once R is done = %q, want no resting root named", got)
+		if got := lastCatchUp(t, pool).Resting; len(got) != 0 {
+			t.Fatalf("P's catch-up resting roots once R is done = %+v, want none", got)
 		}
 	})
 }
 
 // A hold refuses the sign-off and the close of a root whatever its code (acceptanceHold.refusal):
 // each hold acceptanceHeld answers has its texts in the one table (acceptanceHolds), a refusal for
-// both acts, the words naming its issues and what its retro-held notice tells the owner, a hold the
-// table does not name refuses both with its own code and the issues it names rather than letting
-// either through, and no hold refuses nothing.
+// both acts and the words naming its issues, a hold the table does not name refuses both with its
+// own code and the issues it names rather than letting either through, and no hold refuses
+// nothing.
 func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
 	t.Parallel()
 	acts := []architectAct{actSignOff, actCloseRoot}
@@ -541,11 +526,11 @@ func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
 				t.Errorf("the hold %s has no refusal text for %s", code, act)
 			}
 		}
-		if texts.holding == "" || texts.retro == "" {
-			t.Errorf("the hold %s has the words %q naming its issues and %q for its retro-held notice, want both", code, texts.holding, texts.retro)
+		if texts.holding == "" {
+			t.Errorf("the hold %s has no words naming its issues", code)
 		}
 	}
-	unnamed := acceptanceHold{code: "SIGNOFF_A_HOLD_NOT_IN_THE_TABLE", names: "LEGION-9"}
+	unnamed := heldBy("SIGNOFF_A_HOLD_NOT_IN_THE_TABLE", []string{"LEGION-9"})
 	for _, act := range acts {
 		result, refuses := unnamed.refusal(act, "LEGION-8", "")
 		if !refuses || result.Refusal == nil || result.Refusal.Code != unnamed.code || !strings.Contains(result.Refusal.Message, "LEGION-9") {
@@ -564,7 +549,7 @@ func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
 // acceptance alone to accepting, the start it held, with no step named.
 func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
 	t.Parallel()
-	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
+	held := heldBy(signOffChildOpen, []string{"LEGION-209 (todo)"})
 	for _, tc := range []struct {
 		name string
 		w    Walk

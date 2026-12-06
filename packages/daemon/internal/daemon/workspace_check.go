@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -332,23 +332,25 @@ func unreadReason(failed error) string {
 // readError is a failed workspace read's error as the daemon keeps it, in a notice, a hold record
 // and a log line: the far side's text, bounded keeping both its ends (storetext.FarSideErrorEnds),
 // since the process that made the read cut its middle out and kept its end for its note on a git
-// lock (shimwire.CutAnswerError, the Legion reviewer's point 6 on R6's review fixes), and quoted
+// lock (shimwire.CutAnswerError), and quoted
 // (strconv.Quote). The text is the pod's: jj's words about files a role writes, or a path a role
 // wrote that the guard refusing the read names (workspace's sharedRepository). A notice carries it
-// to the issue's architect and, in its place, to the controller, whom the wakes reference tells to
-// publish the notice's reason, so it goes as one quoted string, which no line of it can leave
-// (the Legion reviewer's point 14).
+// in its `read_error` field (texts.WorkspaceKeptRecord, texts.WorkspaceTakenRecord, which carry no
+// reason) to the issue's architect and, in its place, to the controller, which relays the notice's
+// fields and quotes `read_error` as the pod's text, so it goes as one quoted string, which no line
+// of it can leave.
 func readError(failed error) string {
 	return strconv.Quote(storetext.FarSideErrorEnds(failed.Error()))
 }
 
 // roleDecline is the decline of a check read through a live role's shim. Its pod is the one the
 // runtime holds for the issue now, so a later pass can tell a decline taken in a pod a relaunch
-// since replaced (pods.IdleDecline.Stands). The role is told that the release waits for its push
-// (declineMessage), and the store queues that message only where the decline names other work than
-// the decline on record (store's recordDecline). A read that failed tells nobody, since there is
-// nothing the role can push on its word; it is a log line and a hold record, and the decline lets
-// the pass ask again after an hour (pods.DeclineUnreadRetry).
+// since replaced (pods.IdleDecline.Stands). The role is told the work its workspace holds that
+// origin does not (declinedRecord; that the release waits for its push is its prompt's), and the
+// store queues that message only where the decline names other work than the decline on record
+// (store's recordDecline). A read that failed tells nobody, since there is nothing the role can
+// push on its word; it is a log line and a hold record, and the decline lets the pass ask again
+// after an hour (pods.DeclineUnreadRetry).
 func (r *outbox) roleDecline(issue string, role claim.Role, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
 	pod := ""
 	if podRuntime, ok := r.supervisor.deps.Runtime.(issuePods); ok {
@@ -365,7 +367,11 @@ func (r *outbox) roleDecline(issue string, role claim.Role, readAt time.Time, wo
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("name the role told of %s's declined release: %w", issue, err)
 	}
-	message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(token), Body: declineMessage(issue, work)}, readAt)
+	told, err := record.NewRoleMessage(string(token), declinedRecord(issue, work), texts.UrgencyOf(texts.IdleReleaseDeclined, role, texts.Variant{}))
+	if err != nil {
+		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("build the message of %s's declined release: %w", issue, err)
+	}
+	message, err := record.NewOutboxRow(issue, told, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("encode the message of %s's declined release: %w", issue, err)
 	}
@@ -376,7 +382,7 @@ func (r *outbox) roleDecline(issue string, role claim.Role, readAt time.Time, wo
 // keptDecline is the decline of a check the pod's launcher read (R6 of #5285): no
 // role process runs in the pod, so no live role is there to tell. The decline is Kept and names the
 // pod the launcher read (runtime.WorkspaceWork.PodUID), since a pod that took its place since holds
-// another disk. Its role is the issue's architect, whose workspace-kept notice (keptMessage) is its
+// another disk. Its role is the issue's architect, whose workspace-kept notice (keptNotice) is its
 // message: it names each claim's state and what the read found, a failed read's error included, and
 // the store queues it once for each pod (store's recordDecline), whether the read found work or
 // failed. Its hold is recorded under the unowned_ names (declineHold).
@@ -386,7 +392,7 @@ func (r *outbox) keptDecline(ctx context.Context, issue string, readAt time.Time
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", err
 	}
-	decline, err := keptNoticeDecline(issue, work.PodUID, readAt, work, failed, keptMessage(issue, work.PodUID, claims, work, failed))
+	decline, err := keptNoticeDecline(issue, work.PodUID, readAt, work, failed, keptNotice(issue, work.PodUID, claims, work, failed))
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", err
 	}
@@ -395,12 +401,16 @@ func (r *outbox) keptDecline(ctx context.Context, issue string, readAt time.Time
 
 // keptNoticeDecline is the Kept decline of the read at readAt of issue's pod, pod
 // (silentKeptDecline), with the message that tells the issue's architect: its workspace-kept notice
-// (record.WorkspaceKeptNotice), whose reason is notice. It is the decline of a pod whose launcher
+// (record.WorkspaceKeptNotice), whose record is notice. It is the decline of a pod whose launcher
 // read it (keptDecline), and the record of an
 // update round's keep that tells no open phase's worker (recordPodKept). The store queues the
 // notice once for each pod (store's recordDecline).
-func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.WorkspaceWork, failed error, notice string) (store.IdleReleaseDecline, error) {
-	message, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect, Reason: notice}, readAt)
+func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.WorkspaceWork, failed error, notice texts.WorkspaceKeptRecord) (store.IdleReleaseDecline, error) {
+	told, err := record.NoticeOf(notice)
+	if err != nil {
+		return store.IdleReleaseDecline{}, fmt.Errorf("encode the notice of %s's kept pod: %w", issue, err)
+	}
+	message, err := record.NewOutboxRow(issue, told, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, fmt.Errorf("encode the notice of %s's kept pod: %w", issue, err)
 	}
@@ -463,96 +473,69 @@ func declineReason(work runtime.WorkspaceWork) string {
 	return fmt.Sprintf("%d commit(s) not on origin, working-copy change %t, head %s", work.Count, work.Changed, work.Head)
 }
 
-// declineMessage is what the role is told when the release's check finds work in the workspace
-// that origin does not hold: what the read found, that the release waits for the role's push, and
-// that the daemon pushes nothing. The role reads it in its session; people read it in the role's
-// history, so it follows ASD-STE100. The commit ids in it are 40 hexadecimal digits each, since the
-// daemon reads no other answer from the shim (shimwire.WorkspaceWorkResult.Validate).
-func declineMessage(issue string, work runtime.WorkspaceWork) string {
-	found := append([]string{"The daemon did not release this issue's idle pod. Its workspace holds work that no branch or tag on origin holds."},
-		workFound(work)...)
-	found = append(found,
-		"The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. "+
-			"The daemon does not push for you.",
-		fmt.Sprintf("Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
-			"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.", issue))
-	return strings.Join(found, " ")
+// declinedRecord is what the role is told when the release's check finds work in the workspace
+// that origin does not hold (texts.IdleReleaseDeclinedRecord): the change in the working copy with
+// the commit it sits on, and the commits that origin does not hold by count and by id, the others
+// counted where the read named fewer than it found. That the release waits for the role's push,
+// that the daemon pushes nothing and what the role does are its prompt's passage on the kind. The
+// commit ids are 40 hexadecimal digits each, since the daemon reads no other answer from the shim
+// (shimwire.WorkspaceWorkResult.Validate).
+func declinedRecord(issue string, work runtime.WorkspaceWork) texts.IdleReleaseDeclinedRecord {
+	found := workFoundOf(work, nil)
+	return texts.IdleReleaseDeclinedRecord{RoleHead: texts.RoleHead{Kind: texts.IdleReleaseDeclined, Issue: issue},
+		Changed: found.Changed, Head: found.Head, Commits: found.Commits, CommitIDs: found.CommitIDs, MoreCommitIDs: found.MoreCommitIDs}
 }
 
-// workFound is what a read that found work found, in sentences, of a workspace that still holds it
-// (workSentences): the change in the working copy, and the commits on a working copy or a bookmark
-// that origin does not hold.
-func workFound(work runtime.WorkspaceWork) []string {
-	return workSentences(work, "holds", "on a working copy or a bookmark that origin does not hold")
-}
-
-// workSentences is the work a read found, in the sentences of a notice: the change in the working
-// copy, and the commits that origin does not hold, by id up to shimwire.MaxWorkspaceWorkCommits of
-// them and by count all of them. holds is the verb of each sentence, and unheld says, after the
-// commits, that origin does not hold them: a workspace that still holds the work says what it
-// holds (workFound), and one a replacement took says what it held (readFound).
-func workSentences(work runtime.WorkspaceWork, holds, unheld string) []string {
-	var found []string
-	if work.Changed {
-		found = append(found, fmt.Sprintf("The working copy %s a change (commit %s).", holds, work.Head))
+// workFoundOf is what a read of an issue's workspace found, as the notices and messages of a kept
+// pod and of a replaced one name it (texts.WorkFound): the change in the working copy with the
+// commit it sits on, the count of the commits on a working copy or a local bookmark that no branch
+// or tag on origin holds with the ids the read named (up to shimwire.MaxWorkspaceWorkCommits of
+// them) and the count of the others, or, for a read that failed (failed), only its error as the
+// daemon keeps it (readError). The commit ids are 40 hexadecimal digits each, since the daemon
+// reads no other answer from the shim (shimwire.WorkspaceWorkResult.Validate).
+func workFoundOf(work runtime.WorkspaceWork, failed error) texts.WorkFound {
+	if failed != nil {
+		return texts.WorkFound{ReadError: readError(failed)}
 	}
-	commits := strings.Join(work.Commits, ", ")
-	switch {
-	case work.Count > len(work.Commits):
-		found = append(found, fmt.Sprintf("The workspace %s %d commits %s. The first %d of these commits are: %s.",
-			holds, work.Count, unheld, len(work.Commits), commits))
-	case work.Count == 1:
-		found = append(found, fmt.Sprintf("The workspace %s one commit %s: %s.", holds, unheld, commits))
-	case work.Count > 1:
-		found = append(found, fmt.Sprintf("The workspace %s %d commits %s: %s.", holds, work.Count, unheld, commits))
+	found := texts.WorkFound{Changed: work.Changed, Commits: work.Count, CommitIDs: work.Commits}
+	if work.Changed {
+		found.Head = work.Head
+	}
+	if work.Count > len(work.Commits) {
+		found.MoreCommitIDs = work.Count - len(work.Commits)
 	}
 	return found
 }
 
-// keptMessage is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice): the
-// daemon keeps issue's pod, in which no role process runs, because the pod's launcher read its
-// workspace and found work that no branch or tag on origin holds (failed nil), or could not read it
-// (failed). It names the pod, the state of each claim of the issue, what the read found or why it
-// failed, that the daemon pushes and saves nothing, what ends the hold, and how the work is pushed.
-// The architect reads it in its session and people read it in its history, so it follows
-// ASD-STE100. The read's error is the far side's text as the daemon keeps it (readError).
-func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) string {
-	where := "The daemon did not delete the pod of " + issue
-	if pod != "" {
-		where += " (pod " + pod + ")"
+// claimStatesOf is claims as a notice of a pod names them: the role and the state of each claim of
+// the issue, in the order the store gives them.
+func claimStatesOf(claims store.ClaimStates) []texts.ClaimState {
+	states := make([]texts.ClaimState, len(claims))
+	for i, c := range claims {
+		states[i] = texts.ClaimState{Role: c.Role, State: string(c.State)}
 	}
-	return keptNotice(issue, claims, work, failed,
-		where+". No role process runs in this pod, so the pod's launcher read its workspace before the delete.",
-		"The launcher could not read the workspace",
-		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
-			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and push the work to legion/%s. "+
-			"You are told this once for this pod.", issue, issue))
+	return states
 }
 
-// keptNotice is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice) in the
-// one shape both keeps of a pod give it (keptMessage, roundKeptMessage): opening, which names the
-// pod and why its workspace was read; what the read found, or, for a read that failed (failed),
-// that unread, who could not read it, cannot show the workspace holds nothing, and the read's
-// error (readError); the state of each claim of the issue; rest, which says what keeps the pod,
-// what ends the keep and how the work is pushed; and, for a read that failed, the read the daemon
-// makes again after an hour.
-func keptNotice(issue string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error, opening, unread string, rest ...string) string {
-	found := []string{opening}
-	if failed != nil {
-		found = append(found, unread+", so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
-			"The error of the read, in quotes, is: "+readError(failed)+".")
-	} else {
-		found = append(found, "The workspace holds work that no branch or tag on origin holds.")
-		found = append(found, workFound(work)...)
+// keptNotice is the issue's architect's workspace-kept notice (texts.WorkspaceKeptRecord) for a
+// pod in which no role process runs: the pod's launcher read its workspace before the delete and
+// found work that no branch or tag on origin holds (failed nil), or could not read it (failed).
+// It names the pod, what the read found or why it failed and the state of each claim of the issue
+// (keptRecord). That the daemon pushes and saves nothing, what ends the keep and how the work is
+// pushed are the architect's prompt's.
+func keptNotice(issue, pod string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) texts.WorkspaceKeptRecord {
+	return keptRecord(issue, texts.KeepLauncher, pod, "", claims, work, failed)
+}
+
+// keptRecord is the workspace-kept record of issue's pod in the one shape every keep of a pod
+// gives it (keptNotice, roundKeptNotice): what made the read (keep, a texts.Keep word), the pod,
+// the drift where the read was made for one (drift, "" for none), what the read found or why it
+// failed, and the state of each claim of the issue, none where the daemon holds none.
+func keptRecord(issue, keep, pod, drift string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) texts.WorkspaceKeptRecord {
+	kept := texts.WorkspaceKeptRecord{NoticeHead: texts.NoticeHead{Kind: texts.WorkspaceKept, Issue: issue}, Keep: keep, Pod: pod, Drift: drift,
+		WorkFound: workFoundOf(work, failed)}
+	if len(claims) > 0 {
+		kept.Claims = claimStatesOf(claims)
 	}
-	states := "The claims of " + issue + " are: " + claims.String() + "."
-	if len(claims) == 0 {
-		states = "The daemon holds no claim of " + issue + "."
-	}
-	found = append(append(found, states), rest...)
-	if failed != nil {
-		found = append(found, "Because the read failed, the daemon also reads the workspace again after an hour.")
-	}
-	return strings.Join(found, " ")
+	return kept
 }

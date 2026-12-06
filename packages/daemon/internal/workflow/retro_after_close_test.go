@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -452,9 +452,10 @@ func runRetroOf(t *testing.T, pool *pgxpool.Pool, issue string, generation uint6
 
 // assertOneRetroStart fails unless the rows since mark hold exactly one start of key's retro after
 // its close, and no start of the retro phase: the implementer's (the retro's agent on main), naming
-// run, no phase, no entry and no look, at the issue's generation as it stands, whose task opens as
-// every retro task does (taskOpening at the retro: the working copy line, which a rig that places
-// no working copy writes naming the branch alone, then the continue line). It answers that start.
+// run, no phase, no entry and no look, at the issue's generation as it stands, whose task is the
+// phase assignment of the retro as every retro task is (the issue, the phase retro, the working
+// copy, which a rig that places no working copy writes naming the branch alone), and names
+// `closed: true`. It answers that start.
 func assertOneRetroStart(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) record.SuperviseRequest {
 	t.Helper()
 	issue := issueRecord(t, pool, key)
@@ -471,8 +472,9 @@ func assertOneRetroStart(t *testing.T, pool *pgxpool.Pool, key string, run uint6
 	}
 	retro := *issue
 	retro.Phase = phase.Retro
-	if lead := taskOpening(retro, WorkingCopy(retro, nil)); !strings.HasPrefix(start.Task, lead) {
-		t.Fatalf("the task of %s's retro after its close = %q, want it to open %q", key, start.Task, lead)
+	if read, branch := readTaskOf(t, start.Task), WorkingCopy(retro, nil).Facts().Branch; read.fields["kind"] != string(texts.PhaseAssignment) || read.fields["issue"] != key ||
+		read.fields["phase"] != string(phase.Retro) || read.fields["branch"] != branch || read.fields["closed"] != "true" {
+		t.Fatalf("the task of %s's retro after its close = %q, want a phase assignment of %s in retro on branch %s that says the issue is closed", key, start.Task, key, branch)
 	}
 	if phased := phaseStartsOf(supervises, phase.Retro); len(phased) != 0 {
 		t.Fatalf("starts of %s's retro phase after its close = %+v, want none: the retro after a close names no phase", key, phased)

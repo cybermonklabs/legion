@@ -92,6 +92,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -292,7 +293,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	if stopped := r.queuedSeedSteps(member); stopped != "" {
 		return sessionsSetup, stopped, false
 	}
-	member.tasks[claim.RoleMerger] = queuedTask(member, workspace)
+	member.tasks[claim.RoleMerger] = r.queuedTask(member, workspace)
 	r.queuedLinkWorkspace(member, workspace)
 	merger := r.token(member, claim.RoleMerger)
 	reviewer := notify.RoleTopicPrefix + string(r.token(member, claim.RoleReviewer))
@@ -423,13 +424,28 @@ func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 }
 
 // queuedTask is the merger's task, as the daemon's move from retro into merging writes it
-// (workflow's task, taskOpening and standingText): the working copy line, then the continue line
-// with the task's id and its Steps line, the retro's handoff commit, the head, and the pull
-// request. It names nothing of the scenario.
-func queuedTask(member *sessionsMember, workspace string) string {
-	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. "+
-		"Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge. Handoff commit: %s. Pull request: #%d.",
-		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, member.number)
+// (workflow.PhaseAssignment and texts.Render): the phase-assignment record with the issue's title,
+// merging phase, working copy (branch and directory), task id and steps, the retro's handoff
+// commit, and the pull request. It names nothing of the scenario.
+func (r *sessionsRun) queuedTask(member *sessionsMember, workspace string) string {
+	r.t.Helper()
+	task, err := texts.Render(texts.PhaseAssignmentRecord{
+		TaskHead: texts.TaskHead{Kind: texts.PhaseAssignment, Issue: member.key},
+		Title:    member.title,
+		Phase:    phase.Merging,
+		Standing: texts.Standing{
+			Branch:    claim.IssueBranch(member.key),
+			Directory: workspace,
+			Task:      queuedTaskID,
+			Steps:     []string{"implementer", "tester", "reviewer", "acceptance:owner"},
+		},
+		HandoffCommit: member.head,
+		PullRequest:   texts.PullRequestRef(r.repo, member.number),
+	})
+	if err != nil {
+		r.t.Fatalf("render the merger's queued task for %s: %v", member.key, err)
+	}
+	return task
 }
 
 // queuedLinkWorkspace makes the directory the daemon names in the working copy line of a task it
@@ -535,12 +551,13 @@ type queuedWake struct {
 //   - the stand-in has counted queuedWatchLimit watch reads, a merger that only watches;
 //   - the run's bound.
 //
-// A wake is the message settle answers, published once to the merger's own role topic through the
-// Envoy listener the panes use, as the daemon's outbox publishes the message of a CI settlement to
-// a phase worker (record.RoleMessage, the outbox's roleMessage: notify.HTTPPublisher.Publish, keep
-// false). The daemon's own Envoy (cfg.EnvoyURL) stays the run's notice listener. After the publish
-// the run waits up to queuedWakeWait for the merger to take it, a turn or the card in its
-// transcript, before it reads the merger as settled again.
+// A wake is the ci-settled record settle answers, published once to the merger's own role topic
+// through the Envoy listener the panes use, as the daemon's outbox publishes the record of a CI
+// settlement to a phase worker (record.RoleMessage, the outbox's roleMessage:
+// notify.HTTPPublisher.Publish under the summary noticeSummary writes, at the urgency the rule gives
+// the merger in merging, keep false). The daemon's own Envoy (cfg.EnvoyURL) stays the run's notice
+// listener. After the publish the run waits up to queuedWakeWait for the merger to take it, a turn
+// or the card in its transcript, before it reads the merger as settled again.
 func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) ([]queuedWake, string) {
 	t := r.t
 	t.Helper()
@@ -559,12 +576,13 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 			return wakes, "the merger called handoff_complete and settled"
 		}
 		if quiet && len(wakes) == 0 {
-			if message, ok := g.settle(); ok {
-				wake := queuedWake{message: message}
-				wake.holder, wake.err = notify.New(r.s.listener, "").Publish(context.Background(), notify.RoleTopicPrefix+string(merger), message, message,
-					"merger-queued-conflict-wake-"+randomSuffix(t))
+			if settled, ok := g.settle(member.key); ok {
+				summary := noticeSummary(texts.CISettled, member.key)
+				wake := queuedWake{message: fmt.Sprintf("%s %+v", summary, settled)}
+				wake.holder, wake.err = notify.New(r.s.listener, "").Publish(context.Background(), notify.RoleTopicPrefix+string(merger), summary, settled,
+					texts.UrgencyOf(texts.CISettled, claim.RoleMerger, texts.Variant{Phase: phase.Merging}), "merger-queued-conflict-wake-"+randomSuffix(t))
 				wakes = append(wakes, wake)
-				r.evidence("the wake to %s%s: %s; the listener answered holder %q, error %v", notify.RoleTopicPrefix, merger, sessionsExcerpt(message), wake.holder, wake.err)
+				r.evidence("the wake to %s%s: %s; the listener answered holder %q, error %v", notify.RoleTopicPrefix, merger, sessionsExcerpt(wake.message), wake.holder, wake.err)
 				if wake.err != nil {
 					return wakes, "the listener refused the wake, so the merger was not woken"
 				}

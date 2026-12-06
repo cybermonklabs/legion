@@ -12,18 +12,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // heldParentChild is the child of LEGION-208 that its parent's hold before its retro waits for.
 const heldParentChild = "LEGION-209"
 
-// heldParentReason is the reason of the retro-held notice LEGION-208 gets while heldParentChild is
-// in the workflow beneath it: it ends with the daemon's sentence on a status not taken yet and its
-// rules for ending a child, as the pr-merged notice does. retroHeldStarts is the sentence every
-// retro-held notice ends its own words with.
-const heldParentReason = "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
-	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
-	record.StatusNotTakenYet + " " + record.EndChildRule
+// heldParentNotice is the retro-held notice LEGION-208 gets while heldParentChild is in the
+// workflow beneath it: the retro and its implementer, the hold that holds it (the issues beneath it
+// whose work has still to happen, signOffChildInWorkflow), the issue the retro waits for, and the
+// daemon's sentence on a status not taken yet and its rules for ending a child, each a field of its
+// own, as the pr-merged-into-base notice of a child carries them. The rest of an earlier release's
+// reason ("A parent is accepted only once no issue beneath it is still in the workflow and not in
+// verifying. ...", and what starts the retro) is the architect's prompt's.
+var heldParentNotice = record.Notice{Kind: texts.RetroHeld, Issue: "LEGION-208", Role: claim.RoleImplementer, Phase: phase.Retro,
+	Hold: signOffChildInWorkflow, WaitingFor: []string{heldParentChild}, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
 
 // approveReview settles LEGION-208's review round as approved (approvesReviewOf).
 func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
@@ -156,7 +159,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if got := statusWrites(t, pool, "LEGION-208"); len(got) != len(statuses) {
 			t.Fatalf("the approval queued the status writes %+v, want none: a hold has no status", got[len(statuses):])
 		}
-		want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: heldParentReason}}
+		want := []record.Notice{heldParentNotice}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
 		}
@@ -212,7 +215,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if ancestor := record.AcceptedAncestor(*issueRecord(t, pool, heldParentChild), treeByKey(t, pool, "LEGION-208")); ancestor != "" {
 			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
 		}
-		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || got[0].Reason != heldParentReason {
+		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || !reflect.DeepEqual(got[0], heldParentNotice) {
 			t.Fatalf("the retro-held notices = %+v, want the one naming %s", got, heldParentChild)
 		}
 		childLeavesDone(t, pool, engine)
@@ -266,9 +269,11 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 // A parent whose plan has no acceptance step moves back out of merging into its retro, at its
 // merger's request, while an issue beneath it is in the workflow: Legion holds it before its retro
 // as the pass of its last step would (transition, holdBeforeRetro), and its owner's notice names
-// the move that entered the hold, a move back out of merging, and not a pass of its last step. A
-// later read of the same run words its notice by the same move: the child's leave leaves a Dispatch
-// child it never released holding the parent, and the settle tells that hold as a move back too.
+// the move that entered the hold, a move back out of merging (moved_back), and not a pass of its
+// last step. A later read of the same run marks its notice by the same move: the child's leave
+// leaves a Dispatch child it never released holding the parent, and the settle tells that hold as a
+// move back too. Each notice is a record whose facts are fields (dispatch://INFRA-3686), as
+// heldParentNotice is.
 func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -290,11 +295,8 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
 		t.Fatalf("LEGION-208 after the merger's move back stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
 	}
-	const movedBack = "LEGION-208 moved back from merging, and Legion holds it before its retro while "
-	beneath := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
-		"these issues beneath it are still in the workflow: LEGION-209. " +
-		"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}
+	beneath := heldParentNotice
+	beneath.MovedBack = true
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath}) {
 		t.Fatalf("the retro-held notices after the move back = %+v, want %+v", got, []record.Notice{beneath})
 	}
@@ -305,13 +307,8 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
 		t.Fatalf("LEGION-208 after its child's leave stands in %s with hold %+v, want held for %s", held.Phase, held.Hold, heldParentNeverReleased)
 	}
-	open := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
-		"these Dispatch children of it are open: LEGION-211 (backlog). " +
-		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-		"once it has the legion label, and its own architect or a person moves it. " +
-		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}
+	open := record.Notice{Kind: texts.RetroHeld, Issue: root.Key, Role: claim.RoleImplementer, Phase: phase.Retro, Hold: signOffChildOpen,
+		WaitingFor: []string{heldParentNeverReleased + " (backlog)"}, MovedBack: true, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath, open}) {
 		t.Fatalf("the retro-held notices after the child's leave = %+v, want %+v", got, []record.Notice{beneath, open})
 	}
@@ -357,7 +354,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		if got := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(got) != 0 {
 			t.Fatalf("the approval wrote the retro's starts %+v, want none", got)
 		}
-		want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: heldParentReason}}
+		want := []record.Notice{heldParentNotice}
 		if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
 		}
@@ -372,9 +369,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		if len(starts) != 1 {
 			t.Fatalf("the release wrote %d starts of the retro, want one", len(starts))
 		}
-		if !strings.Contains(starts[0].Task, "Handoff: review version 1") || strings.Contains(starts[0].Task, "Handoff: implement") {
-			t.Fatalf("the retro's start = %+v, want it told Handoff: review version 1 and no Handoff: implement", starts[0])
-		}
+		toldHandoff(t, "retro", starts[0], phase.Retro, "review", "1")
 		if got := noticesOf(t, pool, root.Key, "retro-held"); len(got) != 1 {
 			t.Fatalf("the release told %d more retro-held notices, want none", len(got)-1)
 		}
@@ -514,12 +509,22 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
 		return pool, engine
 	}
-	const says = " Step 2 (checker) reported: pass. All clear."
+	// The task names the checker's report as fields, with its summary in a block of its own by that
+	// role (task's report_step, report_role, report_verdict and report_summary).
+	says := []string{"report_step: 2", "report_role: checker", "report_verdict: pass", "All clear."}
+	saysReport := func(task string) bool {
+		for _, line := range says {
+			if !strings.Contains(task, line) {
+				return false
+			}
+		}
+		return true
+	}
 
 	pool, engine := parent(t, false)
 	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 	control := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
-	if len(control) != 1 || !strings.Contains(control[0].Task, says) {
+	if len(control) != 1 || !saysReport(control[0].Task) {
 		t.Fatalf("the control's retro starts = %+v, want one whose task says %q", control, says)
 	}
 
@@ -530,7 +535,7 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	childLeavesDone(t, pool, engine)
 	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 	starts := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
-	if len(starts) != 1 || !strings.Contains(starts[0].Task, says) {
+	if len(starts) != 1 || !saysReport(starts[0].Task) {
 		t.Fatalf("the held retro's starts = %+v, want one whose task says %q", starts, says)
 	}
 	if starts[0].Task != control[0].Task {

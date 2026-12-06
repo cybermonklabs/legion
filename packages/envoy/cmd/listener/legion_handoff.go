@@ -43,8 +43,10 @@ func isLegionHandoffSubject(subject string) bool {
 // envelope, and whom it is for, a session (a send, or an agent subject on the bus) or a role token
 // (a role publish, or a send marked with a role whose claim does not name its target). stampSender
 // is a send, whose envelope gets its sender stamp (senderStamp) only when it is handed off, as it
-// would have before its delivery; a role publish stamps the sender before it resolves the holder
-// (sendToRole) and a bus message already carries the stamp its publishing listener gave it.
+// would have before its delivery: the session its broker token proved (senderSession), else the
+// envelope's source session, as messageSender names a send's sender; a role publish stamps the
+// sender before it resolves the holder (sendToRole) and a bus message already carries the stamp
+// its publishing listener gave it.
 // optedOut skips hand-off. The route sets it (sendHandler, handOffOrKeepRoleSend,
 // roleSend.noHolder).
 // confirmMiss is a role caller's last check before answeringAgent scans the
@@ -52,12 +54,13 @@ func isLegionHandoffSubject(subject string) bool {
 // false result stops the hand-off. The publish route uses it to confirm from the buckets' stream
 // leaders that the role still has no live holder (roleSend.missConfirmed).
 type legionHandoffTarget struct {
-	envelope    contracts.Envelope
-	session     string
-	roleToken   string
-	stampSender bool
-	optedOut    bool
-	confirmMiss func() bool
+	envelope      contracts.Envelope
+	session       string
+	roleToken     string
+	stampSender   bool
+	senderSession string
+	optedOut      bool
+	confirmMiss   func() bool
 }
 
 // legionHandoff hands a stopped Legion agent's message to its daemon. A nil one hands nothing off.
@@ -175,7 +178,11 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Envelope:      target.envelope,
 	}}
 	if target.stampSender {
-		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
+		sender := target.senderSession
+		if sender == "" {
+			sender = handoff.Envelope.SourceSession
+		}
+		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, sender)
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)
 	if err != nil {
@@ -224,6 +231,9 @@ func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 // its own publish refused so.
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
+	if target.stampSender && sender.tokenSession != "" {
+		target.senderSession = sender.tokenSession
+	}
 	handed, err = h.handOffToLegion(ctx, target)
 	if err != nil {
 		record.charge.published(bus.StoredAck{}, err)

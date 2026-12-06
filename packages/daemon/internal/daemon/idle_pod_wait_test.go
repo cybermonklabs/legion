@@ -2,14 +2,14 @@ package daemon
 
 import (
 	"context"
-	"strings"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // startWaitsForPod queues a start of role on the rig's issue as a try of the outbox leaves it when
@@ -27,28 +27,10 @@ func (r *idleRig) startWaitsForPod(t *testing.T, role claim.Role) {
 	}
 }
 
-// podWaitHeldNotices are the reasons of the pod-wait-held controller notices queued for issue.
-func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
+// podWaitHeldNotices are the records of the pod-wait-held controller notices queued for issue.
+func podWaitHeldNotices(t *testing.T, r *idleRig) []texts.PodWaitHeldRecord {
 	t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
-		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
-		r.issue.Key, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var reasons []string
-	for rows.Next() {
-		var reason string
-		if err := rows.Scan(&reason); err != nil {
-			t.Fatal(err)
-		}
-		reasons = append(reasons, reason)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return reasons
+	return queuedPodWaitHeld(t, r.pool, r.issue.Key)
 }
 
 // A suspension the operator or the controller holds over a pod a role's start waits for is a
@@ -70,13 +52,11 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("the first pass queued %d pod-wait-held notices, want one", len(notices))
 		}
-		for _, want := range []string{"checker", rig.issue.Key, "The operator suspended implementer (suspended)."} {
-			if !strings.Contains(notices[0], want) {
-				t.Errorf("the notice's reason %q does not name %q", notices[0], want)
-			}
-		}
-		if strings.Contains(notices[0], "The controller suspended") {
-			t.Errorf("the notice's reason %q names the controller, want the operator alone", notices[0])
+		want := texts.PodWaitHeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.PodWaitHeld, Issue: rig.issue.Key},
+			WaitingRoles: []claim.Role{"checker"}, Holds: texts.PodHeldBySuspension, IdleMinutes: 10,
+			Suspended: []texts.SuspendedClaim{{Role: claim.RoleImplementer, State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByOperator)}}}
+		if !reflect.DeepEqual(notices[0], want) {
+			t.Errorf("the notice is %+v, want %+v: the checker waits on the rig's issue, and the operator alone suspended the implementer (suspended)", notices[0], want)
 		}
 		if holds := rig.records(t).Holds; len(holds) != 1 {
 			t.Errorf("holds recorded = %+v, want the pass's one hold", holds)
@@ -106,8 +86,8 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
 		}
-		if !strings.Contains(notices[0], "The controller suspended implementer (suspended).") || strings.Contains(notices[0], "The operator suspended") {
-			t.Errorf("the notice's reason %q, want it to name the controller's suspension of the implementer and no operator", notices[0])
+		if held := []texts.SuspendedClaim{{Role: claim.RoleImplementer, State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByController)}}; !reflect.DeepEqual(notices[0].Suspended, held) {
+			t.Errorf("the notice names the suspended claims %+v, want %+v: the controller's suspension of the implementer and no operator", notices[0].Suspended, held)
 		}
 	})
 	t.Run("no start waits", func(t *testing.T) {

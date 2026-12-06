@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -360,11 +361,11 @@ type TurnPastBound struct {
 }
 
 // PodUpdateOpen opens, or keeps open, an update round over this claim: the process holding it is
-// about to be replaced, and the role is asked first to do the steps of its update message
-// (UpdateTask) and answer ready_for_update. Round is the round's identity and kind in one string
-// (Claim.UpdateRound), Reasons the drift the daemon read of the pod it runs in, and Repository
-// the repository that pod was built from, whatever drift opened the round, the zero Repository
-// where the pod named none (Claim.UpdateRepository).
+// about to be replaced, and the role is asked first to do the steps its role prompt gives for the
+// update message (UpdateTask) and answer ready_for_update. Round is the round's identity and kind
+// in one string (Claim.UpdateRound), Reasons the drift the daemon read of the pod it runs in, and
+// Repository the repository that pod was built from, whatever drift opened the round, the zero
+// Repository where the pod named none (Claim.UpdateRepository).
 //
 // The daemon's sweep posts it to every claim of the round at every tick while the round is open,
 // so the action is idempotent: the first post of a round records the round, its reasons, its
@@ -378,131 +379,99 @@ type TurnPastBound struct {
 // round an older daemon opened, which goes on over drift that breaks the pod, writes the reasons
 // of the round the claim records again (internal/daemon's restateRoundReasons, dispatch://INFRA-4754
 // R1), so they carry the marker of a drift that breaks (runtime.BreakingDrift). It moves nothing
-// else, the repository included, and opens nothing on a claim that records another round or none.
+// else, the repository and the drift items included, and opens nothing on a claim that records
+// another round or none.
 type PodUpdateOpen struct {
 	Claim      claim.Token
 	Round      string
 	Reasons    string
 	Repository ghrepo.Repository
 	Restate    bool
+	// Drift is the drift the round is opened for as items, which the round records beside the
+	// reasons' text (Claim.UpdateDrift) and its ask names (UpdateTask). A restate carries none.
+	Drift []runtime.DriftItem
 }
 
-// UpdateTask is the text a pod's update round asks each role with. round is the round, which the
-// role answers with. reasons is what the daemon found, as Claim.UpdateReasons holds it. endsAt is
-// the moment the round ends at the latest: the round's recorded opening (Claim.UpdateOpenedAt)
-// plus pod_update_grace_minutes. The sweep (internal/daemon) builds the text from the round's
-// record, so the text names one moment for every role of the round, and the text rides
-// record.UpdateAsk to the role's own Envoy topic. That message can arrive in the middle of a
-// turn, so the text tells the role to act now rather than after the turn.
+// UpdateTask is the ask a pod's update round puts to role of issue (texts.UpdateAskRecord), which
+// the daemon's sweep publishes on the role's own Envoy topic (record.UpdateAsk). The sweep builds
+// it from the round's record, so every role of one round reads the same ask, apart from the two
+// forms of the steps below, and the record an operator reads names the same drift
+// (dispatch://INFRA-2981 R9).
 //
-// The text names the round's own id, and the role passes it back in its answer
-// (PodUpdateSignalled): an answer counts only for the round whose ask the role read, so the id
-// in the role's hand is what says which round it is answering. A role that reads this ask while
-// a later round has already replaced it names the round it read, and is refused rather than
-// counted for the round it never saw (podUpdateSignalled).
+// round is the round's own id, which the role passes back in its answer (PodUpdateSignalled): an
+// answer counts only for the round whose ask the role read, so a role that reads this ask while a
+// later round has already replaced it names the round it read, and is refused rather than
+// counted for the round it never saw (podUpdateSignalled). pod is the pod the round was opened
+// over.
 //
-// An answer from every role brings the round's end forward only while no role reports background
-// work: before endsAt the round ends once every role it asks has answered, no role is in a turn,
-// and no role with a process in the round's pod has an activity report that names a subagent or a
-// background job that runs, or no report since its last turn started. internal/daemon's
-// roundEnd.holding is the one statement of that rule. No answer, no turn and no background work
-// holds the pod past endsAt, so the text names that moment and what goes with the pod then: the
-// turn in progress, each subagent, each background job and each named service that still runs,
-// each commit and each file the role did not push, the pod's test database and its caches. A
-// named service is in no activity report, so it holds nothing and goes with the pod.
+// drift is what the round was opened for, as its claims recorded it (Claim.UpdateDrift): each
+// changed image is named by its short digest and each changed setting by its key, the account
+// among them, never by its value (DriftFacts, dispatch://INFRA-321 R5). reasons is the same drift
+// as one text (Claim.UpdateReasons), which the ask names only for a round an older daemon opened:
+// such a round recorded no items.
 //
-// So the text gives five steps, in this order (dispatch://INFRA-4203 R2): push, let each subagent
-// and each background job the role started finish or stop it and push what it made, put a scratch
-// file needed as evidence on Dispatch, answer, and end the turn. The push comes first, so a job
-// that outlives endsAt never keeps a role from pushing its own commits. The answer comes after the
-// work, so a role that follows the steps answers with nothing of its own running. A role whose
-// work finishes after its answer pushes what that work made and answers again with the same
-// round, which podUpdateSignalled records in place of the first answer. The text goes to role, and
-// the reviewer creates no commit and pushes nothing (its role part), so its text says so in step 1
-// and asks no commit or push of what its work made (createsNoCommit).
+// endsAt is the moment the round ends at the latest: the round's recorded opening
+// (Claim.UpdateOpenedAt) plus pod_update_grace_minutes. An answer from every role brings the
+// round's end forward only while no role reports background work: before endsAt the round ends
+// once every role it asks has answered, no role is in a turn, and no role with a process in the
+// round's pod has an activity report that names a subagent or a background job that runs, or no
+// report since its last turn started. internal/daemon's roundEnd.holding is the one statement of
+// that rule. No answer, no turn and no background work holds the pod past endsAt. Only the role's
+// own push keeps its work: the daemon saves nothing of the disk before the pod goes. The ask
+// states as fields (texts.NewUpdateAsk) that moment, the branch to push to, the step of the
+// role's background work before it answers (dispatch://INFRA-4203 R2's step 2: let each subagent
+// and each background job finish, or stop one that cannot end before endsAt, then commit and push
+// what it made), the op that answers, that every answer brings the moment forward only when no
+// role is in a turn or reports background work (dispatch://INFRA-4203 R1, which its R3 has
+// every_answer_brings_it_forward say), that no answer delays it, that only the role's own push
+// keeps its work, what goes with the pod — each subagent, each background job and each named
+// service that still runs among it, since a named service is in no activity report and holds
+// nothing — and that the role's process starts again in the same session, while its next task
+// waits (dispatch://INFRA-2981 R4).
 //
-// The step to answer is the one step a role can be unable to do: the op list its `legion` tool
-// holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no
-// ready_for_update in it. Such a role is told to do the first three steps all the same, because
-// its round ends at endsAt whatever it does.
+// The daemon reads the workspace before it replaces the pod, and a read that finds work that no
+// branch or tag on origin holds, or that fails, ends the round with no replacement and keeps the
+// pod (R7 of #5285, internal/daemon's roundKeeps), so a round can end with no replacement and the
+// pod then stays, and the pod goes whatever runs in it only at a replacement the daemon makes.
+// That keep has one exception: a round
+// over a drift that breaks the pod (runtime.Breaks: its recorded reasons open on
+// runtime.BreakingDrift, which a reason of a kind runtime.DriftDeclarations declares breaks
+// carries, the pod's service account, its exchange identity where a launch is refused and its
+// repository among them) replaces the pod whatever the read finds and tells the issue's architect
+// what it took, so its ask promises no keep: the ask says so in breaks_pod
+// (texts.UpdateAskRecord.BreaksPod). A pod whose disk is a kept volume that the issue's next pod
+// mounts is no exception: R7 keeps it as it keeps any other pod. The role prompt states the keep.
 //
-// Only the role's own push keeps its work: the daemon saves nothing of the disk before the pod
-// goes, so the text says that work not pushed before the pod goes is lost. The daemon reads the
-// workspace before it replaces the pod, and a read that finds work that no branch or tag on
-// origin holds, or that fails, ends the round with no replacement and keeps the pod (R7 of
-// #5285, internal/daemon's roundKeeps), so the text says that a round can end with
-// no replacement and the pod then stays, and says that the pod goes whatever runs in it only of a
-// replacement the daemon makes. That keep has one exception, and the text names it where it holds
-// (GPT-6.1 Sol's non-blocking point on #5285 at 0259f8af): a round over a drift that breaks the
-// pod (runtime.Breaks: its recorded reasons open on runtime.BreakingDrift, which a reason of a
-// kind runtime.DriftDeclarations declares breaks carries, the pod's service account, its exchange
-// identity where a launch is refused and its repository among them) replaces the pod
-// whatever the read finds and tells the issue's architect what it took, so its ask promises no
-// keep. A pod whose disk is a kept volume that the issue's next pod mounts is no exception: R7
-// keeps it as it keeps any other pod, so the text says that the keep holds there too.
+// The steps a role takes on reading it are its role prompt's, five in this order
+// (dispatch://INFRA-4203 R2): push, let each subagent and each background job the role started
+// finish or stop it and push what it made, put a scratch file needed as evidence on Dispatch,
+// answer, and end the turn. The ask names each of the five as a field (push_to, background_work,
+// evidence, answer, then). The push comes first, so a job that outlives endsAt never
+// keeps a role from pushing its own commits. The answer comes after the work, so a role that
+// follows the steps answers with nothing of its own running. A role whose work finishes after its
+// answer pushes what that work made and answers again with the same round, which
+// podUpdateSignalled records in place of the first answer. A role whose `legion` tool has no
+// ready_for_update does the first three steps all the same, because its round ends at endsAt
+// whatever it does.
 //
-// The text is built in pieces, and reasons goes in a piece of its own. A reason is the JSON the
-// daemon read of a pod (internal/runtime/sandbox's shapeValue), so a reason can hold a quote
-// character. A value put between two constant pieces that both hold that same quote reads as the
-// end of a quoted word of the text around it (CodeQL go/unsafe-quoting). The sentence that holds
-// reasons has no quote character in it, and the sentences on each side of it are pieces of their
-// own.
-//
-// Another agent reads it, so it follows ASD-STE100: one instruction per sentence, active voice,
-// and no word that has a second reading.
-func UpdateTask(role claim.Role, round, reasons string, endsAt time.Time) string {
-	ends := endsAt.UTC().Format(time.RFC3339)
-	push := "1. Push every commit that you want to keep to this issue's branch."
-	made := " Then commit and push what it made."
-	after := "If a subagent or a background job finishes after you answer, commit and push what it made. Then call `ready_for_update` again"
+// The reviewer creates no commit and pushes nothing (its role part), so its ask names no branch to
+// push to, and its steps of background work, before the answer and after it, ask no commit or push
+// of what the work made (createsNoCommit, texts.UpdateBackgroundStepNoCommit and
+// texts.UpdateLateBackgroundWorkNoCommit), as an earlier release's ask to it said ("1. You create no commit, so
+// you push nothing."). dispatch://INFRA-4203's R2 step of the background work stays a field in
+// both forms.
+func UpdateTask(issue string, role claim.Role, round, pod string, drift []runtime.DriftItem, reasons string, endsAt time.Time) texts.UpdateAskRecord {
+	images, settings := DriftFacts(drift)
+	ask := texts.NewUpdateAsk(issue, round, pod, images, settings, endsAt.UTC())
+	if len(drift) == 0 {
+		ask.Reasons = reasons
+	}
+	ask.BreaksPod = runtime.Breaks(reasons)
 	if createsNoCommit(role) {
-		push = "1. You create no commit, so you push nothing."
-		made = ""
-		after = "If a subagent or a background job finishes after you answer, call `ready_for_update` again"
+		ask.PushTo = ""
+		ask.BackgroundWork, ask.LateBackgroundWork = texts.UpdateBackgroundStepNoCommit, texts.UpdateLateBackgroundWorkNoCommit
 	}
-	read := "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
-		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
-		"the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. " +
-		"This is also true when the pod's disk is a volume that the next pod of this issue mounts. " +
-		"If the read finds no such work, the daemon replaces the pod. It deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-	held := "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
-	if runtime.Breaks(reasons) {
-		read = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds. " +
-			"Before it replaces the pod, the daemon reads the workspace on the pod's disk. If the read finds work that no branch or tag on origin holds, or the read fails, the daemon tells the issue's architect what the read found. " +
-			"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-		held = "The daemon holds your next task until your process runs again."
-	}
-	return "The daemon must replace the pod that runs this issue's roles. " +
-		fmt.Sprintf("The reasons are: %s.", reasons) +
-		fmt.Sprintf(`
-
-The round is %[1]s. The round ends at %[2]s (UTC). %[3]s The disk holds your workspace. Only your own push keeps your work. Work that you do not push before the pod goes is lost.
-
-If every role answers, the round can end before that moment. It then ends once each role's last report names no subagent and no background job that runs, and no role is in a turn. Your plugin sends that report at the end of each turn. If a role does not answer, the round still ends at %[2]s. A turn in progress does not delay that moment. A subagent or a background job that runs does not delay it either: when the daemon replaces the pod, the pod goes, whatever runs in it.
-
-This message can arrive while you are in a turn. Do these five steps, in this order:
-
-%[5]s
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s.%[6]s
-3. If you need a scratch file as evidence, put it on Dispatch.
-4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
-5. End your turn.
-
-%[7]s with round: "%[1]s" before you end that turn.
-
-A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod.
-
-If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1, 2 and 3 now. Then end your turn. The round ends at %[2]s whatever you do.
-
-These things go with the pod when the daemon replaces it:
-
-- The turn that is in progress.
-- Each subagent, each background job and each named service that still runs.
-- Each commit and each file that you did not push.
-- The pod's test database.
-- The pod's caches.
-
-The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held, push, made, after)
+	return ask
 }
 
 // createsNoCommit says whether role creates no commit and pushes nothing: the reviewer, whose
@@ -512,6 +481,25 @@ The daemon starts your process again on the new pod, in this same session. %[4]s
 // replaced is lost with the pod.
 func createsNoCommit(role claim.Role) bool {
 	return role == claim.RoleReviewer
+}
+
+// DriftFacts is a round's drift as its texts name it — the ask to each role (UpdateTask) and the
+// controller's update-stalled notice — each once, in the order the drift names them: each changed
+// image by its short digest (texts.ShortDigest), and each changed setting by its key alone, so no
+// text carries a setting's value: an address, a credential's name, a whole volume.
+func DriftFacts(drift []runtime.DriftItem) (images, settings []string) {
+	for _, item := range drift {
+		if item.Key == string(runtime.DriftImage) {
+			if digest := texts.ShortDigest(item.Image); digest != "" && !slices.Contains(images, digest) {
+				images = append(images, digest)
+			}
+			continue
+		}
+		if !slices.Contains(settings, item.Key) {
+			settings = append(settings, item.Key)
+		}
+	}
+	return images, settings
 }
 
 // PodUpdateEnded is the update round over for this claim: every update_* field goes, the task the
@@ -1984,7 +1972,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // pinned Oh My Pi refuses this send because it is preparing or running that prompt's turn, the
 // very turn whose start, with this send in flight, confirmed the task, so it stays the task's.
 // A confirmation that goes takes back what it told (moveTelling, confirmCarrying): the turn that
-// confirmed the task was another's, so the agent never read the sentence the task's prompt
+// confirmed the task was another's, so the agent never read the note the task's prompt
 // carried, and the next prompt carries it again. The credit it made of the news of the approved
 // design goes with it: the copy goes (Delivery.Carried), and the write of the delivery without it
 // ends that credit, since the store counts only the copy a confirmed row holds
@@ -3181,7 +3169,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 			m.sessionEnded("its agent " + never)
 		}
 		if fails {
-			m.recordEnd(ctx, endNeverReady(never), "", false, false, false)
+			m.recordEnd(ctx, endNeverReady(never), runtime.DeathCause{}, false, false, false)
 			_, err := m.chargeRelaunch(ctx, o)
 			return err
 		}
@@ -3380,11 +3368,11 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 //
 // Between the ready's durable report and the send, a claim that holds no delivery while its
 // record of what the last let-go ended is untold is given the daemon's own delivery of that
-// record (queueRelaunch), so the send carries the sentence to the new process at once. The order
+// record (queueRelaunch), so the send carries the note to the new process at once. The order
 // is the point: the report is the workflow's ready, read in its own transaction while this
 // decision runs (Machine.OnDurableState, the daemon's applyTerminal), and it must find the claim
 // holding nothing, or a phase worker's ready would queue no resume task (workflow's
-// readyWorkerTask). A claim that holds a delivery is sent it with the sentence in front, and one
+// readyWorkerTask). A claim that holds a delivery is sent it with the note in front, and one
 // whose held task that send drops instead is given the daemon's own delivery there
 // (sendPending's relaunchAfterDrop).
 func finishReady(m *Machine, ctx context.Context) error {
@@ -3708,7 +3696,7 @@ func forgetSession(m *Machine, ctx context.Context, ev Event) error {
 // forget comes from two commands, its `legion claims forget-session` and its `legion claims retry
 // --fresh-session`, and names the operator alone, so the sentence names both; the controller's
 // comes from its fresh session alone. The sentence reaches the first prompt of the agent that
-// replaces the session (abandonedTask), where a worker whose controller asked for its fresh
+// replaces the session (AbandonedSessionNote), where a worker whose controller asked for its fresh
 // session must not read that an operator cleared it. askedBy has refused every other source
 // before this is read; a source it let through that has no sentence here is an error naming that
 // source, rather than a sentence naming some other asker.
@@ -3953,6 +3941,7 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	opened := m.deps.Clock.Now()
 	m.clearUpdate()
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
+	m.claim.UpdateDrift = slices.Clone(open.Drift)
 	m.claim.UpdateRepository = open.Repository
 	if err := m.persist(ctx); err != nil {
 		return err
@@ -4023,8 +4012,8 @@ func updateRoundOf(id string) (string, bool) {
 // the worker, and that text can tell the worker that the end of its turn is its answer.
 //
 // The relaunch's prefix must survive for the same reason: it is the only record that the
-// delivery is the record's sentence and no work of the claim's. Lost, the delivery would be
-// prompted as a task behind that same sentence (Delivery.message), and a newer task would wait
+// delivery is the record's note and no work of the claim's. Lost, the delivery would be
+// prompted as a task behind that same note (Delivery.message), and a newer task would wait
 // behind it rather than take its place (replaceable). So must a retro wake's: lost, the task would
 // be sent after its tree runs again, saying a retro ran in it within the last hour.
 func rotateTaskID(id string) string {
@@ -4175,6 +4164,7 @@ func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
 // restart each leave it exactly as it is.
 func (m *Machine) clearUpdate() {
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateHead = "", "", ""
+	m.claim.UpdateDrift = nil
 	m.claim.UpdateRepository = ghrepo.Repository{}
 	m.claim.UpdateOpenedAt, m.claim.UpdateTaskedAt = nil, nil
 	m.claim.UpdateSignalledAt, m.claim.UpdateToldAt = nil, nil
@@ -4191,8 +4181,8 @@ func (m *Machine) clearUpdate() {
 // background work.
 //
 // A second answer for the same round records again, the newer head in place of the first: the
-// ask tells a role whose subagent or background job finishes after its answer to push what that
-// work made and to answer again with the same round (UpdateTask).
+// role prompts tell a role whose subagent or background job finishes after its answer to push
+// what that work made and to answer again with the round its update message names (UpdateTask).
 //
 // The answer counts for one round only: the one whose update message the worker read, which that
 // message named and which the answer carries back (UpdateTask). An answer for any other round is

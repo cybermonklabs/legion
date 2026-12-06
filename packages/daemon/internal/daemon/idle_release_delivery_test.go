@@ -110,7 +110,7 @@ func TestADeliveryWakeMeetingAWakeWhoseStartIsQueuedLogsAtDebug(t *testing.T) {
 		t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 	}
 	enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease),
+		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(rig.issue.Key, pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease),
 		WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build"}, time.Now().UTC().Add(time.Hour)))
 	logs := &testlog.Buffer{}
 	rig.runner.log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

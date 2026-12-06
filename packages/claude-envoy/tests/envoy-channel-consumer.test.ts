@@ -2,8 +2,12 @@ import { expect, setSystemTime, spyOn, test } from "bun:test"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import { deliverSubject, GAP_NOTICE } from "@legion/envoy-client/consumer-delivery"
+import {
+  INBOUND_FIRST_OPEN_BOUND_MS,
+  INBOUND_RESTORED_NOTICE,
+  INBOUND_UNAVAILABLE_NOTICE,
+} from "@legion/envoy-client/inbound-outage"
 import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
@@ -12,6 +16,7 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { noticeFields } from "@legion/test-fixtures/notice-fields"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -37,11 +42,6 @@ const DIRECT = legacyAgentSubject(SESSION)
 const STREAM = "stream-1"
 
 const CONSUMER = consumerDelivery(SESSION, { streamID: STREAM })
-
-/** What a restored notice says of a session that received nothing before it. Row (e) below finds
- *  it in no notice after a bus-outage 503. The first relay open row after it finds it in the
- *  notice after an outage that left the session nothing: that absence's control. */
-const RECEIVED_NOTHING = /receive[sd]? nothing/
 
 /** A peer session's message to this session, `label` naming its event. */
 function peerMessage(
@@ -344,8 +344,9 @@ for (const refusal of [
 // bus-outage 503 to a registration it may not have recorded, and the session's consumer may still
 // deliver. Such refusals are held for the bound. Past it, stderr says that the registration is
 // not recorded for certain, and the accepted registration after it says that the listener
-// recorded one. No line says that the session receives nothing or receives again. The first
-// relay open row below shows both words where the outage left the session nothing.
+// recorded one; the notices name the outage `unrecorded`. No line says that the session receives
+// nothing or receives again. The first relay open row below names the outage that left the
+// session nothing.
 test("(e) past the bound a bus-outage 503 is written to stderr as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async () => {
   const unrecorded = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`
   const directory = scratchState()
@@ -383,7 +384,10 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
 
     setSystemTime(new Date(Date.now() + INBOUND_FIRST_OPEN_BOUND_MS + 1_000))
     await waitFor(async () => notices().length === 1, "the notice")
-    expect(notices()[0]?.content).toMatch(/not record/i)
+    expect(noticeFields(notices()[0]?.content ?? "")).toMatchObject({
+      notice: INBOUND_UNAVAILABLE_NOTICE.kind,
+      outage: "unrecorded",
+    })
     expect(written).toContain(
       `envoy-channel: this session's registration is not recorded for certain (${unrecorded}), and the session registers again at every heartbeat\n`,
     )
@@ -393,9 +397,10 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
       for (const write of notifier.pending) write.resolve()
       return notices().length === 2
     }, "the notice that the listener recorded a registration")
-    expect(notices()[1]?.content).toContain("Envoy inbound restored")
-    expect(notices()[1]?.content).toContain("The listener recorded a registration of this session")
-    expect(notices()[1]?.content).not.toMatch(RECEIVED_NOTHING)
+    expect(noticeFields(notices()[1]?.content ?? "")).toEqual({
+      notice: INBOUND_RESTORED_NOTICE.kind,
+      outage: "unrecorded",
+    })
     expect(written).toContain(
       "envoy-channel: the listener recorded a registration of this session\n",
     )
@@ -412,11 +417,11 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
 // not read the repositories of the session's projects refuses the registration 503
 // `repositories_unknown`, and it withholds the GitHub messages. Where it already held the
 // session's registration, it kept that registration and the consumer; where it held none, the
-// session receives nothing. The client cannot tell which, so the notice and stderr say both, at
-// once, and no line says outright that the session receives nothing. The accepted registration
-// after it says that the listener follows the GitHub topics again, and no line says that the
-// session receives again.
-test("a 503 repositories_unknown is told and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async () => {
+// session receives nothing. The client cannot tell which, so stderr says both, at once, and no
+// line says outright that the session receives nothing; the notice names the outage
+// `github_withheld`. The accepted registration after it names that outage too, and no line says
+// that the session receives again.
+test("a 503 repositories_unknown is told with `outage: github_withheld` and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none; the accepted registration after it is told with the same outage and written as GitHub topics followed again", async () => {
   const error =
     "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly"
   const why = `${error} (reason: repositories_unknown)`
@@ -450,15 +455,11 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
   const notices = () => notifier.written.filter((write) => write.eventId === undefined)
   try {
     await waitFor(async () => notices().length === 1, "the notice")
-    expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
+    expect(noticeFields(notices()[0]?.content ?? "")).toMatchObject({
+      notice: INBOUND_UNAVAILABLE_NOTICE.kind,
+      outage: "github_withheld",
+    })
     expect(notices()[0]?.content).toContain(why)
-    expect(notices()[0]?.content).toContain(
-      "If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it",
-    )
-    expect(notices()[0]?.content).toContain(
-      "If the listener held no registration of this session, the session receives nothing until a registration is accepted.",
-    )
-    expect(notices()[0]?.content).not.toContain("Envoy inbound unavailable")
     expect(written).toContain(
       `envoy-channel: the listener follows none of this session's GitHub topics now (${why}); the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none; registering again every heartbeat\n`,
     )
@@ -468,8 +469,10 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
       for (const write of notifier.pending) write.resolve()
       return notices().length === 2
     }, "the notice that the listener follows the GitHub topics again")
-    expect(notices()[1]?.content).toContain("Envoy GitHub topics followed again")
-    expect(notices()[1]?.content).not.toContain("Envoy inbound restored")
+    expect(noticeFields(notices()[1]?.content ?? "")).toEqual({
+      notice: INBOUND_RESTORED_NOTICE.kind,
+      outage: "github_withheld",
+    })
     expect(written).toContain(
       "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
     )
@@ -542,6 +545,10 @@ test("a first relay open that fails at the start is told only past the bound, an
       async () => notices("Envoy inbound unavailable").length === 1,
       "the outage notice past the bound",
     )
+    expect(noticeFields(notices("Envoy inbound unavailable")[0] ?? "")).toMatchObject({
+      notice: INBOUND_UNAVAILABLE_NOTICE.kind,
+      outage: "no_relay",
+    })
     expect(notices("Envoy inbound unavailable")[0]).toContain(
       "because its relay subject could not be opened: Authorization Violation",
     )
@@ -556,12 +563,11 @@ test("a first relay open that fails at the start is told only past the bound, an
       async () => notices("Envoy inbound restored").length === 1,
       "the notice that the session receives again",
     )
-    expect(notices("Envoy inbound restored")[0]).toContain(
-      "so the session receives Envoy messages again",
-    )
-    // The control of row (e)'s absence: this outage left the session nothing, so its restored
-    // notice says that the session received nothing.
-    expect(notices("Envoy inbound restored")[0]).toMatch(RECEIVED_NOTHING)
+    // This outage left the session nothing: its restored notice names the outage `no_relay`.
+    expect(noticeFields(notices("Envoy inbound restored")[0] ?? "")).toEqual({
+      notice: INBOUND_RESTORED_NOTICE.kind,
+      outage: "no_relay",
+    })
     expect(second.liveSubscriptions(deliverSubject(SESSION))).toBe(1)
     expect(delivery(registrations.at(-1))).toMatchObject({ consumer: true })
     expect(written).toContain(
@@ -844,7 +850,10 @@ test("a gap the registration reports is told once, through the notice path", asy
     // A notice of Envoy's own names no envelope; every other line written is a frame's.
     const notices = notifier.written.filter((written) => written.eventId === undefined)
     expect(notices).toHaveLength(1)
-    expect(notices[0]?.content).toContain("72 hours")
+    expect(noticeFields(notices[0]?.content ?? "")).toMatchObject({
+      notice: GAP_NOTICE.kind,
+      retention_hours: "72",
+    })
   } finally {
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()

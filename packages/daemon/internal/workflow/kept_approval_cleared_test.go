@@ -16,10 +16,11 @@ import (
 // that person's word (dispatch://INFRA-3136/spec R2). A later changes request clears the gate's
 // approval (classify.ApplyDesignGateEvent), so the person's word is now that request: the start task
 // and the catch-up, which both render through KeptDecisionsTask, must not tell the architect the
-// document is approved at the kept version. Asked of a gate that holds that approval, the sentence
-// stands; asked of a gate a later approval moved on, or one a changes request cleared, it goes. Each
-// of those gates is in version mode, where the told standing is record.GateOpen, and is told closed
-// (record.ToldStanding), so the predicate, and not the standing, decides.
+// document is approved at the kept version. Asked of a gate that holds that approval, the task's
+// approved field (texts.KeptDecisionsRecord) stands; asked of a gate a later approval moved on, or
+// one a changes request cleared, it goes. Each of those gates is in version mode, where the told
+// standing is record.GateOpen, and is told closed (record.ToldStanding), so the predicate, and not
+// the standing, decides.
 //
 // In hash mode a registration records the approval Dispatch shows, also below the latest
 // (intake.ReadApproval), so the gate can hold the kept approval of version 7 while the document is
@@ -39,7 +40,7 @@ import (
 // version the gate records where that is above the pair's, and keeps the pair as it was kept.
 func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 	t.Parallel()
-	const sentence = "A person approved version 2 of the primary document"
+	const approvalField = "\napproved: 2\n"
 	owed := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 3}}
 	for _, tc := range []struct {
 		name  string
@@ -56,13 +57,13 @@ func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 			}
 			gates := KeptGates{"LEGION-208": {record.DesignStepSpec: tc.gate}}
 			task, kept := KeptDecisionsTask(gates, specGated, "LEGION-208", owed)
-			if strings.Contains(task, sentence) != tc.named || (kept.Approved > 0) != tc.named {
+			if strings.Contains(task, approvalField) != tc.named || (kept.Approved > 0) != tc.named {
 				t.Fatalf("the task %q names %q = %t and keeps approval %d, want named %t",
-					task, sentence, strings.Contains(task, sentence), kept.Approved, tc.named)
+					task, approvalField, strings.Contains(task, approvalField), kept.Approved, tc.named)
 			}
 		})
 	}
-	const hashSentence = "A person approved version 7 of the primary document"
+	const hashField = "\napproved: 7\n"
 	hashOwed := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 7, Latest: 8}}
 	// told is gate with the told standing the write rule records for it (record.ToldOpenAfter),
 	// where before is the standing told before the move that left gate so. Where no digest is
@@ -112,8 +113,8 @@ func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 		// open is what record.GateOpen reads of gate, and toldOpen what record.ToldStanding reads.
 		open, toldOpen bool
 		named          bool
-		// latest is the version a named approval's sentence says the document is at and asks
-		// approval of.
+		// latest is the version a named approval's latest field says the document is at, which the
+		// architect asks approval of.
 		latest int
 	}{
 		{name: "hash mode: the gate stands open on the kept approval, which Dispatch reports current for version 8",
@@ -151,18 +152,19 @@ func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 			}
 			gates := KeptGates{"LEGION-208": {record.DesignStepSpec: tc.gate}}
 			task, kept := KeptDecisionsTask(gates, specGated, "LEGION-208", hashOwed)
-			if strings.Contains(task, hashSentence) != tc.named || (kept.Approved > 0) != tc.named {
+			if strings.Contains(task, hashField) != tc.named || (kept.Approved > 0) != tc.named {
 				t.Fatalf("the task %q names %q = %t and keeps approval %d, want named %t",
-					task, hashSentence, strings.Contains(task, hashSentence), kept.Approved, tc.named)
+					task, hashField, strings.Contains(task, hashField), kept.Approved, tc.named)
 			}
 			if !tc.named {
 				return
 			}
-			if versions := fmt.Sprintf("is now at version %d. Request approval of version %d,", tc.latest, tc.latest); !strings.Contains(task, versions) {
-				t.Fatalf("the task %q does not name %q", task, versions)
+			// latest is the last field of the kept-decisions record, so the task ends with it.
+			if latest := fmt.Sprintf("\nlatest: %d", tc.latest); !strings.HasSuffix(task, latest) {
+				t.Fatalf("the task %q does not end with %q", task, latest)
 			}
 			// The store claims and forgets the row by the pair as it was kept, whatever version the
-			// sentence names.
+			// latest field names.
 			if kept.KeptApproval != hashOwed.KeptApproval {
 				t.Fatalf("the task keeps %#v, want the pair as it was kept, %#v", kept.KeptApproval, hashOwed.KeptApproval)
 			}
@@ -235,7 +237,7 @@ func TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten(t *testing.T) {
 		t.Fatalf("the gate after the digest of version 9 = %#v, want it closed and told closed on the approval of 7", closed)
 	}
 	if task, _ := KeptDecisionsTask(KeptGates{root.Key: {record.DesignStepSpec: closed}}, engine.cfg.Steps, root.Key,
-		record.KeptDecisions{KeptApproval: pair}); !strings.Contains(task, "is now at version 9. Request approval of version 9,") {
+		record.KeptDecisions{KeptApproval: pair}); !strings.HasSuffix(task, "\nlatest: 9") {
 		t.Fatalf("the task over the gate after the digest of version 9 = %q, want the pair, had its row stayed, named at version 9", task)
 	}
 	compose("after the digest of version 9 told the step closed")

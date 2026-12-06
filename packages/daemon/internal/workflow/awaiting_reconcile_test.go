@@ -1,14 +1,17 @@
 package workflow
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // awaitRootView is an admitted root holding its admission slot whose architect handed a question
@@ -73,7 +76,7 @@ func TestDecideAwaitsTable(t *testing.T) {
 		{"a member out of the workflow", func(v *awaitView) {
 			v.Members = []record.Issue{{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Implementing, Status: "done"}}
 		}, actEnter, "awaiting an answer"},
-		{"a root that could not resume", func(v *awaitView) { v.Unresumable = "its Dispatch claim is held by user:alice" }, actStay, "could not resume"},
+		{"a root that could not resume", func(v *awaitView) { v.Unresumable = "claimed by user:alice" }, actStay, "could not resume"},
 		{"an architect whose start is still queued", func(v *awaitView) {
 			v.Run = record.RoleRun{Queued: []record.QueuedSupervise{{Request: record.SuperviseRequest{Op: "start"}}},
 				Claim: &record.RoleClaim{State: supervise.StateWorking}}
@@ -213,9 +216,30 @@ func TestAnActAlreadyRecordedTellsTheArchitectInPlace(t *testing.T) {
 	}
 }
 
+// resumeHead is the head every resume task of LEGION-208 opens with.
+var resumeHead = texts.TaskHead{Kind: texts.RootResume, Issue: "LEGION-208"}
+
+// resumeRecordOf is the resume task of LEGION-208 as RootResume writes it from the one row gate is
+// of step (stepGates), failing the test unless it renders, and the text it renders to keeps the
+// design-approved wake exactly where the gate is open.
+func resumeRecordOf(t *testing.T, waiting record.Awaiting, step record.DesignStep, gate *record.DesignGate,
+	asks []record.RootAsk, armed bool,
+) texts.RootResumeRecord {
+	t.Helper()
+	got := RootResume("LEGION-208", waiting, step, stepGates(step, gate), asks, armed)
+	text := taskText(got)
+	readTaskOf(t, text)
+	if open := got.GateOpen != nil && *got.GateOpen; strings.Contains(text, texts.DesignApprovedWake) != open {
+		t.Fatalf("the resume task %q carries the design-approved wake %t, want it exactly where the gate is open (%t)",
+			text, !open, open)
+	}
+	return got
+}
+
 // The task an answered root's architect resumes with names what answered the wait, how the
-// document of the step in question stands now, what waits on the architect and what is still with
-// the person.
+// document of the step in question stands now (that document whatever the act, as an earlier release named it in
+// each sentence of the gate), what waits on the architect and what is still with the person, each
+// as a field.
 func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
@@ -225,33 +249,32 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 		{Issue: "LEGION-208", Ask: "ask-still", Kind: record.AskQuestion, Open: true, WaitingOn: "human", ByTree: true, Seq: 6},
 		{Issue: "LEGION-208", Ask: "ask-yours", Kind: record.AskQuestion, Open: true, WaitingOn: "agent", ByTree: true, Seq: 7},
 	}
+	still, yours := []string{"dispatch://LEGION-208/ask/ask-still"}, []string{"dispatch://LEGION-208/ask/ask-yours"}
 	for _, tc := range []struct {
 		name    string
 		waiting record.Awaiting
 		step    record.DesignStep
 		gate    *record.DesignGate
-		want    []string
-		not     []string
+		want    texts.RootResumeRecord
 	}{
 		{
 			name:    "a person's answer with the primary document approved",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"},
 			step:    record.DesignStepSpec,
 			gate:    &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: &version},
-			want: []string{"A person answered your ask ask-q", "Your primary document is approved at version 3", DesignApprovedWake,
-				"Waiting on you: ask ask-yours", "Still with the person: ask ask-still", "Continue."},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActAsk, Ask: "dispatch://LEGION-208/ask/ask-q", Document: "dispatch://LEGION-208/spec",
+				DocumentVersion: 3, GateOpen: new(true), GateArmed: new(true), WithPerson: still, WaitingOnYou: yours},
 		},
 		{
 			// A deployment that gates the decisions step first stands on that step, not on the
-			// spec: the task names the decisions document, whose version it prints.
+			// spec: the task names the decisions document, whose version it gives.
 			name:    "an approval of the decisions document, the step the work stands on",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3"},
 			step:    record.DesignStepDecisions,
 			gate: &record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepDecisions, ArtifactID: "artifact-decisions",
 				LatestVersion: 3, ApprovedVersion: &version},
-			want: []string{"Your decisions document version 3 on LEGION-208 was approved.",
-				"Your decisions document is approved at version 3", DesignApprovedWake},
-			not: []string{"spec"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: "dispatch://LEGION-208/artifact/" + dispatch.DecisionsSlug,
+				Version: 3, DocumentVersion: 3, GateOpen: new(true), GateArmed: new(true), WithPerson: still, WaitingOnYou: yours},
 		},
 		{
 			// Round 2, adversarial P2-1 and outside-whole P2-1: no design-approved notice reaches
@@ -260,7 +283,8 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3"},
 			step:    record.DesignStepSpec,
 			gate:    &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: &version},
-			want:    []string{"Your primary document version 3 on LEGION-208 was approved.", DesignApprovedWake},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: "dispatch://LEGION-208/spec", Version: 3,
+				DocumentVersion: 3, GateOpen: new(true), GateArmed: new(true), WithPerson: still, WaitingOnYou: yours},
 		},
 		{
 			// INFRA-3136 R2, review round 16: the approval that answered is the predicate's to judge
@@ -271,10 +295,8 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 				AnsweredDetail: "version 3", AnsweredDocument: &record.AnsweredDocument{Version: 3}},
 			step: record.DesignStepSpec,
 			gate: &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: &version},
-			want: []string{"Your primary document version 3 on LEGION-208 was approved.",
-				"The approval of version 3 stands, and the primary document is now at version 4, which is not approved.",
-				"register that version with register_gate"},
-			not: []string{"no longer stands", DesignApprovedWake},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: "dispatch://LEGION-208/spec", Version: 3,
+				DocumentVersion: 4, GateOpen: new(false), GateArmed: new(true), ApprovalStands: true, WithPerson: still, WaitingOnYou: yours},
 		},
 		{
 			name: "an approval that answered the wait, replaced by a later approval",
@@ -282,9 +304,9 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 				AnsweredDetail: "version 3", AnsweredDocument: &record.AnsweredDocument{Version: 3}},
 			step: record.DesignStepSpec,
 			gate: &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: &later},
-			want: []string{"Your primary document version 3 on LEGION-208 was approved. That approval no longer stands: a later approval, of version 4, replaced it.",
-				"Your primary document is approved at version 4", DesignApprovedWake},
-			not: []string{"The approval of version"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: "dispatch://LEGION-208/spec", Version: 3,
+				DocumentVersion: 4, GateOpen: new(true), GateArmed: new(true), ApprovalEnded: texts.ApprovalEndedLaterApproval, LaterApproval: 4,
+				WithPerson: still, WaitingOnYou: yours},
 		},
 		{
 			name: "an approval that answered the wait, cleared by a later changes request",
@@ -292,9 +314,9 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 				AnsweredDetail: "version 3", AnsweredDocument: &record.AnsweredDocument{Version: 3}},
 			step: record.DesignStepSpec,
 			gate: &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3},
-			want: []string{"Your primary document version 3 on LEGION-208 was approved. That approval no longer stands: a later changes request cleared it.",
-				"Your primary document is not approved at version 3"},
-			not: []string{"The approval of version", DesignApprovedWake},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: "dispatch://LEGION-208/spec", Version: 3,
+				DocumentVersion: 3, GateOpen: new(false), GateArmed: new(true), ApprovalEnded: texts.ApprovalEndedLaterChanges,
+				WithPerson: still, WaitingOnYou: yours},
 		},
 		{
 			// INFRA-3136 R29: the architect registered another document on the step after the
@@ -306,10 +328,9 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 				AnsweredDetail: "version 3", AnsweredDocument: &record.AnsweredDocument{Version: 3, Artifact: "artifact-208", Step: record.DesignStepSpec}},
 			step: record.DesignStepSpec,
 			gate: &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-other", LatestVersion: 4, ApprovedVersion: &later},
-			want: []string{"Your primary document version 3 on LEGION-208 was approved. That approval no longer stands: " +
-				"another document, artifact-other, is now registered as your primary document.",
-				"Your primary document is approved at version 4", DesignApprovedWake},
-			not: []string{"a later approval", "a later changes request", "The approval of version"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: "dispatch://LEGION-208/spec", Version: 3,
+				DocumentVersion: 4, GateOpen: new(true), GateArmed: new(true), ApprovalEnded: texts.ApprovalEndedOtherDocument, OtherDocument: "artifact-other",
+				WithPerson: still, WaitingOnYou: yours},
 		},
 		{
 			name: "a changes request with the gate closed",
@@ -317,15 +338,14 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 				AnsweredDocument: &record.AnsweredDocument{Version: 4}},
 			step: record.DesignStepSpec,
 			gate: &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4},
-			want: []string{"A person requested changes to your primary document on LEGION-208 at version 4: \"say more\"",
-				"revise the primary document as they ask", "Your primary document is not approved at version 4", "Hand each one back", "starts your next wait"},
-			not: []string{DesignApprovedWake},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActChangesRequested, Document: "dispatch://LEGION-208/spec", Version: 4,
+				DocumentVersion: 4, GateOpen: new(false), GateArmed: new(true), WithPerson: still, WaitingOnYou: yours, Reason: &texts.Words{Text: "say more"}},
 		},
 		{
 			// Round 2, adversarial P3-2: the person approved the version after asking for changes,
-			// before the resume, so the resume asks for no revision of an approved document. The
-			// marks place the approval after the wait the review answered, which is what
-			// SupersedingApproval reads (answeredDecision).
+			// before the resume, so the resume names the gate open on that approval, and that the
+			// approval followed the review. The marks place the approval after the wait the review
+			// answered, which is what SupersedingApproval reads (answeredDecision).
 			name: "a changes request a later approval superseded",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByChanges, AnsweredDetail: "version 3: \"split it\"",
 				AnsweredDocument: &record.AnsweredDocument{Version: 3},
@@ -333,8 +353,8 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			step: record.DesignStepSpec,
 			gate: &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: &version,
 				ApprovedMark: record.EventMark{Seq: 9}},
-			want: []string{"asks for no revision now", "Your primary document is approved at version 3", DesignApprovedWake},
-			not:  []string{"revise the primary document as they ask"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActChangesRequested, Document: "dispatch://LEGION-208/spec",
+				DocumentVersion: 3, GateOpen: new(true), GateArmed: new(true), LaterApproval: 3, WithPerson: still, WaitingOnYou: yours},
 		},
 		{
 			// INFRA-3136 R29: the changes request that answered was of a document the step no longer
@@ -349,40 +369,35 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			step: record.DesignStepSpec,
 			gate: &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-other", LatestVersion: 4, ApprovedVersion: &later,
 				ApprovedMark: record.EventMark{Seq: 9}},
-			want: []string{"A person requested changes to your primary document on LEGION-208 at version 3: \"split it\". " +
-				"Read the review, and revise the primary document as they ask. The review was of a document since replaced: " +
-				"another document, artifact-other, is now registered as your primary document.",
-				"Your primary document is approved at version 4", DesignApprovedWake},
-			not: []string{"asks for no revision now"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActChangesRequested, Document: "dispatch://LEGION-208/spec", Version: 3,
+				DocumentVersion: 4, GateOpen: new(true), GateArmed: new(true), OtherDocument: "artifact-other", WithPerson: still, WaitingOnYou: yours,
+				Reason: &texts.Words{Text: "split it"}},
 		},
 		{
+			// A question asked before any step of the gate was registered has no gate row (the
+			// step stepInQuestion names is unregistered), so the task names no gate state, as
+			// an earlier release's resume wrote no gate sentence for it.
 			name:    "a question nobody will answer any more",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByClosed, AnsweredDetail: "a session of your tree"},
 			step:    record.DesignStepSpec,
 			gate:    nil,
-			want:    []string{"was closed by a session of your tree", "if you still need the decision, ask again"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActClosed, Ask: "dispatch://LEGION-208/ask/ask-q",
+				ClosedBy: "a session of your tree", WithPerson: still, WaitingOnYou: yours},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			task := resumeTask("LEGION-208", tc.waiting, tc.step, stepGates(tc.step, tc.gate), asks, true)
-			for _, want := range tc.want {
-				if !strings.Contains(task, want) {
-					t.Fatalf("resume task %q, want it to name %q", task, want)
-				}
-			}
-			for _, not := range tc.not {
-				if strings.Contains(task, not) {
-					t.Fatalf("resume task %q, want no %q", task, not)
-				}
+			if got := resumeRecordOf(t, tc.waiting, tc.step, tc.gate, asks, true); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("resume task\n%+v\nwant\n%+v", got, tc.want)
 			}
 		})
 	}
 }
 
 // dispatch://INFRA-3111: the person requested changes to version 13, which answered the wait, and
-// approved version 19 before the resume was sent. The resume names the approval and asks for no
-// revision and no registration of version 13; with no approval after it, the changes request is
-// still named, which is the control.
+// approved version 19 before the resume was sent. The resume names the approval that followed
+// (LaterApproval, the gate open at version 19) and carries neither the review's version nor its
+// reason, so its reader revises and registers nothing; with no approval after it, the changes
+// request keeps its version and reason with the gate closed, which is the control.
 func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 11, 11, 20, 0, 0, 0, time.UTC)
@@ -390,24 +405,18 @@ func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 		AnsweredDetail: changesDetail(13, "split it"), AnsweredDocument: &record.AnsweredDocument{Version: 13}, Since: record.EventMark{Seq: 20}}
 	approved := 19
 	open := &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 19, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 40}}
-	task := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(*open), nil, true)
-	for _, want := range []string{"approved at version 19 after it", "asks for no revision now", "Your primary document is approved at version 19", DesignApprovedWake} {
-		if !strings.Contains(task, want) {
-			t.Fatalf("resume task %q, want it to name %q", task, want)
-		}
+	got := resumeRecordOf(t, waiting, record.DesignStepSpec, open, nil, true)
+	want := texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActChangesRequested, Document: "dispatch://LEGION-208/spec",
+		DocumentVersion: 19, GateOpen: new(true), GateArmed: new(true), LaterApproval: 19}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("resume task\n%+v\nwant\n%+v: the approval of version 19 followed the changes request of version 13", got, want)
 	}
-	for _, not := range []string{"version 13", "revise", "register_gate"} {
-		if strings.Contains(task, not) {
-			t.Fatalf("resume task %q, want no %q", task, not)
-		}
-	}
-	told := classify.RecordChangesTold(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 13}, 13, "split it", record.EventMark{Seq: 22})
-	control := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(told), nil, true)
-	for _, want := range []string{"requested changes to your primary document on LEGION-208 at version 13", "revise the primary document as they ask",
-		"not approved at version 13"} {
-		if !strings.Contains(control, want) {
-			t.Fatalf("control resume task %q, want it to name %q", control, want)
-		}
+	told := classify.RecordChangesTold(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 13}, 13, "split it", "", record.EventMark{Seq: 22})
+	control := resumeRecordOf(t, waiting, record.DesignStepSpec, &told, nil, true)
+	wantControl := texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActChangesRequested, Document: "dispatch://LEGION-208/spec", Version: 13,
+		DocumentVersion: 13, GateOpen: new(false), GateArmed: new(true), Reason: &texts.Words{Text: "split it"}}
+	if !reflect.DeepEqual(control, wantControl) {
+		t.Fatalf("control resume task\n%+v\nwant\n%+v: no approval followed, the gate is closed at version 13", control, wantControl)
 	}
 }
 
@@ -425,11 +434,11 @@ func TestAnApprovalOnALaterRequestOfOneVersionAnswersTheEarlierRequest(t *testin
 		ClosedBy: record.ClosedByPerson, ClosedSeq: 22, PersonAnswerSeq: 22}
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 13, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 23}}
 	waiting := record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q", Since: record.EventMark{Seq: 8}}
-	task := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(gate), []record.RootAsk{stale, second}, true)
-	for _, not := range []string{"ask-first", "not approved", "Waiting on you", "Still with the person", "register_gate"} {
-		if strings.Contains(task, not) {
-			t.Fatalf("resume task %q, want no %q", task, not)
-		}
+	got := resumeRecordOf(t, waiting, record.DesignStepSpec, &gate, []record.RootAsk{stale, second}, true)
+	want := texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActAsk, Ask: "dispatch://LEGION-208/ask/ask-q", Document: "dispatch://LEGION-208/spec",
+		DocumentVersion: 13, GateOpen: new(true), GateArmed: new(true)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("resume task\n%+v\nwant\n%+v: no request is still with the person or waits on the architect", got, want)
 	}
 	// A newer version closes the gate at 14 and keeps the approval of 13: the first request, older
 	// than that approval, is still answered, and a request handed to the person after it stands.
@@ -438,9 +447,11 @@ func TestAnApprovalOnALaterRequestOfOneVersionAnswersTheEarlierRequest(t *testin
 	if _, request := withHuman([]record.RootAsk{stale, second}, &moved); request {
 		t.Fatalf("the request the approval answered is still with the person at version 14")
 	}
-	task = resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(moved), []record.RootAsk{stale, second}, true)
-	if strings.Contains(task, "ask-first") || strings.Contains(task, "Still with the person") {
-		t.Fatalf("resume task %q at version 14, want no word of the request the approval answered", task)
+	got = resumeRecordOf(t, waiting, record.DesignStepSpec, &moved, []record.RootAsk{stale, second}, true)
+	want = texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActAsk, Ask: "dispatch://LEGION-208/ask/ask-q", Document: "dispatch://LEGION-208/spec",
+		DocumentVersion: 14, GateOpen: new(false), GateArmed: new(true)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("resume task at version 14\n%+v\nwant\n%+v: no word of the request the approval answered", got, want)
 	}
 	third := record.RootAsk{Issue: "LEGION-208", Ask: "ask-third", Kind: record.AskApproval, Artifact: "artifact-208", Open: true, WaitingOn: "human",
 		Seq: 30, WaitingOnSeq: 30}
@@ -453,23 +464,24 @@ func TestAnApprovalOnALaterRequestOfOneVersionAnswersTheEarlierRequest(t *testin
 	}
 }
 
-// With the design gate off, no approval is asked for, so the resume task never advises registering
-// one.
+// With the design gate off, no approval is asked for: the resume task says the gate is not armed,
+// which is what keeps its reader from advising a registration of an approval.
 func TestTheResumeTaskUnderNoDesignGateAdvisesNoApproval(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 	waiting := record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"}
 	gate := &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
-	task := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(*gate), nil, false)
-	if strings.Contains(task, "register_gate") {
-		t.Fatalf("resume task %q, want no approval advice with the design gate off", task)
+	got := resumeRecordOf(t, waiting, record.DesignStepSpec, gate, nil, false)
+	want := texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActAsk, Ask: "dispatch://LEGION-208/ask/ask-q", Document: "dispatch://LEGION-208/spec", DocumentVersion: 2,
+		GateOpen: new(false), GateArmed: new(false)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("resume task\n%+v\nwant\n%+v: the gate is neither open nor armed", got, want)
 	}
 }
 
-// The task resuming a root that waited on its gate names a newer version that answered it, lists
-// the closed gate's approval request with the person or on the architect's turn, and advises a
-// hand-back — the request's own thread only while the request is open, re-requesting approval and
-// registering it otherwise.
+// The task resuming a root that waited on its gate names a newer version that answered it, the
+// closed gate's approval request with the person or on the architect's turn, and whether the
+// request's own thread is open.
 func TestTheResumeTaskOfAGateWait(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
@@ -478,43 +490,35 @@ func TestTheResumeTaskOfAGateWait(t *testing.T) {
 		name    string
 		waiting record.Awaiting
 		asks    []record.RootAsk
-		want    []string
-		not     []string
+		want    texts.RootResumeRecord
 	}{
 		{
 			name:    "a newer version, the request on the architect's turn",
 			waiting: record.Awaiting{GateVersion: 5, Artifact: "artifact-208", AnsweredAt: &answered, AnsweredBy: record.AnsweredByVersion, AnsweredDetail: "version 5"},
 			asks:    []record.RootAsk{{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: "artifact-208", Open: true, WaitingOn: "agent", Seq: 9}},
-			want: []string{"A newer version of your primary document on LEGION-208, version 5, handed the approval request back to you",
-				"Waiting on you: ask ask-approval", "register that version with register_gate", "or answer in the request's thread", "starts your next wait"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActVersion, Document: "dispatch://LEGION-208/spec", Version: 5,
+				DocumentVersion: 5, GateOpen: new(false), GateArmed: new(true), WaitingOnYou: []string{"dispatch://LEGION-208/ask/ask-approval"}, RequestOpen: true},
 		},
 		{
 			name:    "a person's answer of a question, the request still with the person",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"},
 			asks: []record.RootAsk{{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: "artifact-208", Open: true, WaitingOn: "human", Seq: 9},
 				{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, ByTree: true, Seq: 10}},
-			want: []string{"Still with the person: the approval request for primary document version 5", "or request approval again and register that version with register_gate"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActAsk, Ask: "dispatch://LEGION-208/ask/ask-q", Document: "dispatch://LEGION-208/spec",
+				DocumentVersion: 5, GateOpen: new(false), GateArmed: new(true), ApprovalRequest: 5, RequestOpen: true},
 		},
 		{
 			name: "a changes request that closed the request",
 			waiting: record.Awaiting{Ask: "ask-approval", AnsweredAt: &answered, AnsweredBy: record.AnsweredByChanges, AnsweredDetail: "version 5: \"say more\"",
 				AnsweredDocument: &record.AnsweredDocument{Version: 5}},
 			asks: []record.RootAsk{{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: "artifact-208", Seq: 11, ClosedSeq: 11, ClosedBy: record.ClosedByPerson}},
-			want: []string{"requested changes", "request approval again and register that version with register_gate"},
-			not:  []string{"request's thread", "Still with the person"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActChangesRequested, Document: "dispatch://LEGION-208/spec", Version: 5,
+				DocumentVersion: 5, GateOpen: new(false), GateArmed: new(true), Reason: &texts.Words{Text: "say more"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			task := resumeTask("LEGION-208", tc.waiting, record.DesignStepSpec, specGates(*gate), tc.asks, true)
-			for _, want := range tc.want {
-				if !strings.Contains(task, want) {
-					t.Fatalf("resume task %q, want it to name %q", task, want)
-				}
-			}
-			for _, not := range tc.not {
-				if strings.Contains(task, not) {
-					t.Fatalf("resume task %q, want no %q", task, not)
-				}
+			if got := resumeRecordOf(t, tc.waiting, record.DesignStepSpec, gate, tc.asks, true); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("resume task\n%+v\nwant\n%+v", got, tc.want)
 			}
 		})
 	}
@@ -522,15 +526,16 @@ func TestTheResumeTaskOfAGateWait(t *testing.T) {
 
 // The resume of a root whose step stands on, or waits on, an ancestor's approval never says a
 // person approved the root's own document (dispatch://INFRA-3320, R1 and R2). An opening on an
-// ancestor's approval names that approval: the ancestor, its document and the version the
-// approval stands for, and says no person approved the root's version, also once the step has
-// closed again. The detail of such an opening that a release before dispatch://INFRA-6065
-// stored, in its words, still names the approval the step stands open on (namesBasisApproval).
-// A step that stands open on such an approval is the design-approved wake, whatever answered the
-// wait. A step that still waits on the ancestor's request names that request and asks for no
-// approval request of the root's own. A wait the end of such a wait answered names the act, the
-// ancestor's document and its version, not a person's changes request on the root's document; and
-// an end that came after the act that answered the wait is named after that act.
+// ancestor's approval names that approval: the ancestor's document and the version its approval
+// stands for (basis, with the document and the version), whether the step stands open on it now
+// (the gate open) or has closed again since. The detail of such an opening that a release before
+// dispatch://INFRA-6065 stored, in its words, still names the approval the step stands open on
+// (namesBasisApproval). A step that stands open on such an approval is the design-approved wake,
+// whatever answered the wait. A step that still waits on the ancestor's request names that request
+// and asks for no approval request of the root's own. A wait the end of such a wait answered is the
+// act basis_ended, with the sentences of its end carried as the daemon's basis texts write them
+// (BasisEnded), not a person's changes request on the root's document; and an end that came after
+// the act that answered the wait is named beside that act.
 func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
@@ -541,9 +546,8 @@ func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 	pendingOn.Version = 4
 	pending := record.PendOnBasis(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4}, pendingOn, "ask-100")
 	approvedByPerson := 4
-	const approval = "a person's approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) stands for its version 3"
-	// storedApproval is the same approval as a release before dispatch://INFRA-6065 stored it in
-	// a wait's answered detail.
+	// storedApproval is the approval as a release before dispatch://INFRA-6065 stored it in a
+	// wait's answered detail.
 	const storedApproval = "a person approved version 3 of the primary document of LEGION-100 (dispatch://LEGION-100/spec)"
 	const ended = "user:alice requested changes on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec): \"name the rollback path\". " +
 		"The spec step of LEGION-208 no longer waits on approval request ask-100 of version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec). " +
@@ -551,96 +555,106 @@ func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 	const ownApproval = "user:alice approved version 4 of the primary document of LEGION-208 (dispatch://LEGION-208/spec), the root's own document. " +
 		"That approval opened the spec step of LEGION-208 and ended its wait on the ancestor's request."
 	ownRequest := []record.RootAsk{{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: "artifact-208", Open: true, WaitingOn: "human", Seq: 9}}
+	asked := record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"}
+	const spec, ancestor = "dispatch://LEGION-208/spec", "dispatch://LEGION-100/spec"
+	later, other := basis, basis
+	later.Version = 5
+	other.Issue, other.ArtifactID = "LEGION-90", "artifact-90"
+	reopened := record.OpenOnBasis(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4}, later)
+	moved := record.OpenOnBasis(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4}, other)
 	for _, tc := range []struct {
 		name    string
 		waiting record.Awaiting
 		gate    *record.DesignGate
 		asks    []record.RootAsk
-		want    []string
-		not     []string
+		want    texts.RootResumeRecord
 	}{
 		{
 			name:    "an opening on an ancestor's approval that answered the wait",
 			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: approvalDetail(4, &open)},
 			gate:    &open,
-			want: []string{"An ancestor's approval opened the spec step of LEGION-208 at version 4: " + approval + ". No person approved your primary document at that version.",
-				"The step stands open on that approval at version 4, and the design gate is open: " + DesignApprovedWake},
-			not: []string{"was approved", "is approved at version", "That approval no longer stands"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
+				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3},
 		},
 		{
 			name: "an opening on an ancestor's approval whose detail a release before stored in its own words",
 			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval,
 				AnsweredDetail: "version 4" + basisOpenedAnswer + storedApproval},
 			gate: &open,
-			want: []string{"An ancestor's approval opened the spec step of LEGION-208 at version 4: " + storedApproval + ". No person approved your primary document at that version.",
-				"The step stands open on that approval at version 4, and the design gate is open: " + DesignApprovedWake},
-			not: []string{"was approved", "is approved at version", "Your spec step stands open at version 4 on an ancestor's approval"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
+				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3},
 		},
 		{
 			name:    "an opening on an ancestor's approval that a new version closed since",
 			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: approvalDetail(4, &open)},
 			gate:    &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 5},
-			want: []string{"An ancestor's approval opened the spec step of LEGION-208 at version 4: " + approval,
-				"That opening no longer stands: the primary document is at version 5, and the step is closed."},
-			not: []string{"was approved", "That approval no longer stands", DesignApprovedWake},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 5,
+				GateOpen: new(false), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3},
+		},
+		{
+			// The ancestor's approval opened the step and answered the wait; a registration on a later
+			// version of the ancestor's document came before the send, so the step stands on that
+			// approval now. The act is still the opening (Basis opened, with the approval the answer
+			// names, which no person gave of the root's version), and the basis it stands on now is in
+			// fields of its own.
+			name:    "an opening on an ancestor's approval that a registration on a later version of it replaced since",
+			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: approvalDetail(4, &open)},
+			gate:    &reopened,
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
+				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3,
+				StandingDocument: ancestor, StandingVersion: 5},
+		},
+		{
+			name:    "an opening on an ancestor's approval that a registration on another ancestor's replaced since",
+			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: approvalDetail(4, &open)},
+			gate:    &moved,
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
+				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3,
+				StandingDocument: "dispatch://LEGION-90/spec", StandingVersion: 3},
 		},
 		{
 			name:    "a person's answer of a question with the step open on an ancestor's approval",
-			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"},
+			waiting: asked,
 			gate:    &open,
-			want: []string{"A person answered your ask ask-q",
-				"Your spec step stands open at version 4 on an ancestor's approval: " + approval + ". No person approved that version of your primary document.",
-				"The design gate is open: " + DesignApprovedWake},
-			not: []string{"is approved at version"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActAsk, Ask: "dispatch://LEGION-208/ask/ask-q", Document: spec, DocumentVersion: 4,
+				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisStanding, BasisDocument: ancestor, BasisVersion: 3},
 		},
 		{
 			name:    "a person's answer of a question with the step pending on the ancestor's request",
-			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"},
+			waiting: asked,
 			gate:    &pending,
-			want: []string{"Your spec step is closed at version 4. It waits on approval request ask-100 of version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec).",
-				"A person's approval of that version opens the step.", "Do not request approval of your own primary document.",
-				"The daemon tells you when the step opens or its wait ends."},
-			not: []string{"register_gate", "request approval again", "hand the request back", "is not approved"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActAsk, Ask: "dispatch://LEGION-208/ask/ask-q", Document: spec, DocumentVersion: 4,
+				GateOpen: new(false), GateArmed: new(true), Basis: texts.BasisPending, BasisDocument: ancestor, BasisVersion: 4,
+				BasisAsk: "dispatch://LEGION-100/ask/ask-100"},
 		},
 		{
 			name:    "a step pending on the ancestor's request while the root's own request is with the person",
-			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"},
+			waiting: asked,
 			gate:    &pending,
 			asks:    ownRequest,
-			want:    []string{"It waits on approval request ask-100", "Do not request approval of your own primary document.", "Still with the person: the approval request for primary document version 4"},
-			not:     []string{"register_gate", "request approval again"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActAsk, Ask: "dispatch://LEGION-208/ask/ask-q", Document: spec, DocumentVersion: 4,
+				GateOpen: new(false), GateArmed: new(true), Basis: texts.BasisPending, BasisDocument: ancestor, BasisVersion: 4,
+				BasisAsk: "dispatch://LEGION-100/ask/ask-100", ApprovalRequest: 4, RequestOpen: true},
 		},
 		{
 			name:    "the end of the step's wait on the ancestor's request that answered the wait",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByChanges, AnsweredDetail: basisEndedAnswer + ended},
 			gate:    &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4},
-			want: []string{"The wait of your spec step on an ancestor's approval request ended: " + ended,
-				"Read that document before you register the spec step again.", "on a later version of that document",
-				"request approval of your own primary document and register that version with register_gate"},
-			not: []string{"A person requested changes to your", "revise the primary document as they ask", basisEndedAnswer},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActBasisEnded, Document: spec, DocumentVersion: 4,
+				GateOpen: new(false), GateArmed: new(true), BasisEnded: []string{ended}},
 		},
 		{
 			name: "a person's approval of the root's own document that answered the wait and ended the step's wait",
 			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval,
 				AnsweredDetail: "version 4" + basisEndedAfter + ownApproval},
 			gate: &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: &approvedByPerson},
-			want: []string{"Your primary document version 4 on LEGION-208 was approved.",
-				"The wait of your spec step on an ancestor's approval request also ended: " + ownApproval,
-				"Your primary document is approved at version 4", DesignApprovedWake},
-			not: []string{"\n"},
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
+				GateOpen: new(true), GateArmed: new(true), BasisEnded: []string{ownApproval}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			task := resumeTask("LEGION-208", tc.waiting, record.DesignStepSpec, stepGates(record.DesignStepSpec, tc.gate), tc.asks, true)
-			for _, want := range tc.want {
-				if !strings.Contains(task, want) {
-					t.Fatalf("resume task %q, want it to name %q", task, want)
-				}
-			}
-			for _, not := range tc.not {
-				if strings.Contains(task, not) {
-					t.Fatalf("resume task %q, want no %q", task, not)
-				}
+			if got := resumeRecordOf(t, tc.waiting, record.DesignStepSpec, tc.gate, tc.asks, true); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("resume task\n%+v\nwant\n%+v", got, tc.want)
 			}
 		})
 	}

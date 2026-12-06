@@ -14,7 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
+
+// conflictNoticeTold is the conflict notice to the role's topic for pr as the workflow queues it:
+// the list gives the kind no rule, so it goes at the urgency every role message has by default.
+func conflictNoticeTold(t *testing.T, key string, role claim.Role, pr *record.PullRequest) roleTold {
+	t.Helper()
+	return roleTold{Role: treeRoleToken(t, key, role), Urgency: texts.UrgencyOf(texts.ConflictNotice, role, texts.Variant{}),
+		Record: record.ConflictNotice(key, pr)}
+}
 
 func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 	t.Parallel()
@@ -50,11 +59,10 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 			if pr.MergeState != record.MergeStateDirty || pr.ConflictingHead != conflictHead || pr.MergeForward != nil {
 				t.Fatalf("after confirmation, merge state = %s, conflict = %q, ask = %+v; want a confirmed conflict with no ask", pr.MergeState, pr.ConflictingHead, pr.MergeForward)
 			}
-			notice := func(head string) record.RoleMessage {
-				return record.RoleMessage{Role: treeRoleToken(t, key, tc.role),
-					Body: record.ConflictNotice(&record.PullRequest{Repo: pr.Repo, Number: pr.Number, HeadSHA: head, Base: pr.Base})}
+			notice := func(head string) roleTold {
+				return conflictNoticeTold(t, key, tc.role, &record.PullRequest{Repo: pr.Repo, Number: pr.Number, HeadSHA: head, Base: pr.Base})
 			}
-			assertRoleMessages(t, pool, key, []record.RoleMessage{notice(conflictHead)})
+			assertRoleMessages(t, pool, key, []roleTold{notice(conflictHead)})
 
 			// A repeated read and a clean answer followed by another conflict on the same head
 			// do not tell the role again, even though the latter needs its own two reads.
@@ -66,7 +74,7 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 			push.After = "base-3"
 			applyRefusingNothing(t, pool, readsAfter(4*time.Minute), push, conflictingRead(rules))
 			applyRefusingNothing(t, pool, readsAfter(4*time.Minute+conflictConfirmWait), conflictingRead(rules))
-			assertRoleMessages(t, pool, key, []record.RoleMessage{notice(conflictHead)})
+			assertRoleMessages(t, pool, key, []roleTold{notice(conflictHead)})
 
 			// With no required checks on this base, the new head also needs no merge forward.
 			applyRefusingNothing(t, pool, readsAfter(6*time.Minute), intake.PullRequestSynchronized{
@@ -75,7 +83,7 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 			next.HeadSHA = forwardHead
 			applyRefusingNothing(t, pool, readsAfter(6*time.Minute), next)
 			applyRefusingNothing(t, pool, readsAfter(6*time.Minute+conflictConfirmWait), next)
-			assertRoleMessages(t, pool, key, []record.RoleMessage{notice(conflictHead), notice(forwardHead)})
+			assertRoleMessages(t, pool, key, []roleTold{notice(conflictHead), notice(forwardHead)})
 			if got := issuePhase(t, pool); got != tc.phase {
 				t.Fatalf("after both conflicting heads, phase = %s, want %s", got, tc.phase)
 			}
@@ -92,9 +100,7 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 		holdFrom(t, pool, key, phase.Testing)
 		confirmsConflict(t, pool, &record.BaseRules{Strict: true})
 		pr := recordedPR(t, pool, key)
-		assertRoleMessages(t, pool, key, []record.RoleMessage{{
-			Role: treeRoleToken(t, key, claim.RoleTester), Body: record.ConflictNotice(&pr),
-		}})
+		assertRoleMessages(t, pool, key, []roleTold{conflictNoticeTold(t, key, claim.RoleTester, &pr)})
 	})
 }
 
@@ -128,7 +134,7 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	if pr.MergeForward != nil || pr.ConflictingHead != conflictHead {
 		t.Fatalf("after the move back, merge request = %+v, conflict = %q; want a conflict with no request", pr.MergeForward, pr.ConflictingHead)
 	}
-	want := []record.RoleMessage{{Role: treeRoleToken(t, key, claim.RoleImplementer), Body: record.ConflictNotice(&pr)}}
+	want := []roleTold{conflictNoticeTold(t, key, claim.RoleImplementer, &pr)}
 	assertRoleMessages(t, pool, key, want)
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(&record.BaseRules{}))
 	assertRoleMessages(t, pool, key, want)
@@ -144,7 +150,7 @@ func TestAHeadThatReturnsIsToldOfItsConflictAgain(t *testing.T) {
 	rules := &record.BaseRules{Strict: true}
 	confirmsConflict(t, pool, rules)
 	pr := recordedPR(t, pool, key)
-	notice := []record.RoleMessage{{Role: treeRoleToken(t, key, claim.RoleTester), Body: record.ConflictNotice(&pr)}}
+	notice := []roleTold{conflictNoticeTold(t, key, claim.RoleTester, &pr)}
 	assertRoleMessages(t, pool, key, notice)
 	conflictNoticeRowDelivered(t, pool, readsAfter(2*time.Minute))
 	if got := recordedPR(t, pool, key).ConflictNotice; got == nil || !got.Delivered || got.Head != conflictHead {

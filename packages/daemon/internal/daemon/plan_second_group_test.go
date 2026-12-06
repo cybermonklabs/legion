@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 )
 
 // secondGroup is the row of the experiment planning that an issue holds when it is drawn into
@@ -75,7 +76,10 @@ func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
 	r.openGate(phase.Planning)
 	r.plan()
 	implementer := r.worker(claim.RoleImplementer)
-	holdsText(t, "implementer", takeText(implementer), was, now)
+	first := takeText(implementer)
+	if testfield.Fields(first)["task"] != "default" || strings.Contains(first, "<task_text") || strings.Contains(first, now) {
+		t.Fatalf("the implementer's start task = %q,\nwant it to run the task default and carry no owner's text: the issue runs the project's default steps, which hold no text of their own", first)
+	}
 
 	document := r.document("plan.md", textPlan("default", "", now))
 	if got, want := r.registeredRunning(document, 1)["default"], []runningAct{{Kind: "step", Place: 2, Role: string(claim.RoleImplementer)}}; !slices.Equal(got, want) {
@@ -99,10 +103,7 @@ func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
 	r.finish(tester, "test", testCompletion, phase.Reviewing)
 	task := takeText(r.worker(claim.RoleReviewer))
 	holdsText(t, "reviewer", task, now, was)
-	if steps := " Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then"; !strings.Contains(task, "Task: default. Step 4 of 5: reviewer.") ||
-		!strings.Contains(task, steps) {
-		t.Fatalf("the reviewer's start task = %q, want step 4 of the task default on the project's default steps", task)
-	}
+	holdsStep(t, "reviewer", task, "default", 4, "planner", "implementer", "tester", "reviewer", "acceptance:owner")
 
 	r.editPlan(document, map[string]any{"op": "retype", "block": "default", "type": "plan_task",
 		"attributes": map[string]any{"steps": "implementer reviewer"}}, 2)

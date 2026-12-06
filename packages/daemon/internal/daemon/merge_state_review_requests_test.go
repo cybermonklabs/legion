@@ -290,8 +290,8 @@ func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *te
 	if got, _ := capturePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("with a check of the head IN_PROGRESS beside a FAILURE rollup the issue is in %s, want reviewing", got)
 	}
-	if told := noticeReasons(t, pool, "review-stuck"); len(told) != 0 {
-		t.Fatalf("review-stuck notices %q, want none while a check of the head runs", told)
+	if told := noticePayloads(t, pool, "review-stuck"); len(told) != 0 {
+		t.Fatalf("review-stuck notices %v, want none while a check of the head runs", told)
 	}
 	// Control: the run concludes, and its settlement asks for a read that finds nothing running.
 	running.Store(false)
@@ -329,18 +329,18 @@ func TestAMergeabilityGitHubNeverComputesIsToldOnItsSecondRead(t *testing.T) {
 	rig := newReadRig(t, nullTwoMinutesAgo, func(int32) pullAnswer { return nullPull })
 	rig.start(t)
 	testwait.Eventually(t, "the review-stuck notice of the null mergeability", func() bool {
-		return len(noticeReasons(t, rig.pool, "review-stuck")) > 0
+		return len(noticePayloads(t, rig.pool, "review-stuck")) > 0
 	})
-	told := noticeReasons(t, rig.pool, "review-stuck")
-	if len(told) != 1 || !strings.Contains(told[0], "GitHub has answered `mergeable` null for it on 2 read(s) in a row") {
-		t.Fatalf("review-stuck notices %q, want one naming two null reads in a row", told)
+	told := noticePayloads(t, rig.pool, "review-stuck")
+	if len(told) != 1 || told[0]["mergeable_null_reads"] != float64(2) || told[0]["mergeable_null_since"] == nil {
+		t.Fatalf("review-stuck notices %v, want one naming two null reads in a row (mergeable_null_reads) since the first", told)
 	}
 	if got, _ := capturePhase(t, rig.pool); got != phase.Reviewing {
 		t.Fatalf("the issue is in %s, want reviewing: GitHub has not said the head merges", got)
 	}
 	testwait.Eventually(t, "the ladder to read the head past its second read", func() bool { return rig.reads.Load() > 2 })
-	if again := noticeReasons(t, rig.pool, "review-stuck"); len(again) != 1 {
-		t.Fatalf("review-stuck notices %q after more null reads, want the one", again)
+	if again := noticePayloads(t, rig.pool, "review-stuck"); len(again) != 1 {
+		t.Fatalf("review-stuck notices %v after more null reads, want the one", again)
 	}
 }
 
@@ -424,10 +424,10 @@ func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
 	go rig.w.readMergeStates(ctx)
 	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{issue: "CAPTURE-1", head: "code"}}, false)
 	testwait.Eventually(t, "the review-stuck notice of the null mergeable", func() bool {
-		return len(noticeReasons(t, rig.pool, "review-stuck")) > 0
+		return len(noticePayloads(t, rig.pool, "review-stuck")) > 0
 	})
-	if told := noticeReasons(t, rig.pool, "review-stuck"); len(told) != 1 || !strings.Contains(told[0], "GitHub has answered `mergeable` null for it on 1 read(s) in a row") {
-		t.Fatalf("review-stuck notices %q, want one naming the null read the bound has outlived", told)
+	if told := noticePayloads(t, rig.pool, "review-stuck"); len(told) != 1 || told[0]["mergeable_null_reads"] != float64(1) {
+		t.Fatalf("review-stuck notices %v, want one naming the null read the bound has outlived (mergeable_null_reads 1)", told)
 	}
 	if got := rig.reads.Load(); got != 0 {
 		t.Fatalf("GitHub was read %d times, want none: no token could be minted", got)

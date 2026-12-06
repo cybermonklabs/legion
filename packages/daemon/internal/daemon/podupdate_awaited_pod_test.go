@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // podUpdateExchangeDrift is what the Sandbox runtime's PodDrift reports of a pod built before the
@@ -393,10 +394,11 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 					t.Fatalf("%s: the controller was told %d times, want %d: %+v", when, len(notices), len(found), notices)
 				}
 				for i, notice := range notices {
-					if notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
+					if notice.Kind != record.UpdateStalledNotice || notice.Holds != texts.HoldsPodKept || !notice.HeldByPause || !notice.ReadAllHeads ||
+						notice.Update == nil || notice.Update.Pod != podUpdatePod ||
 						notice.Update.Round != podUpdateRound || len(notice.Update.Waiting) != 1 ||
 						notice.Update.Waiting[0].Role != claim.RoleImplementer ||
-						!strings.Contains(notice.Reason, found[i]) {
+						!slices.Contains(notice.CommitIDs, found[i]) && !strings.Contains(notice.ReadError, found[i]) {
 						t.Fatalf("%s: the controller's notice %d = %+v, want an update-stalled notice of pod %s naming the waiting implementer and %q",
 							when, i, notice, podUpdatePod, found[i])
 					}
@@ -570,10 +572,8 @@ func TestPodUpdateReadsTheWorkspaceForAWaitingClaimBesideAProcess(t *testing.T) 
 		runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}, roundBreakingDrift, claim.RoleImplementer)
 	wantReadThroughTheTester(t, rig, line, "found work")
 	notice := wantToldTaken(t, rig, "implementer (launching)")
-	for _, want := range []string{passedOverCommit, "Work that is not on a branch at origin is lost."} {
-		if !strings.Contains(notice, want) {
-			t.Errorf("the notice does not say %q:\n%s", want, notice)
-		}
+	if !slices.Contains(notice.CommitIDs, passedOverCommit) || notice.VolumeKept || notice.Repo != "" {
+		t.Errorf("the notice does not name the commit %s as lost with the pod's disk at origin:\n%+v", passedOverCommit, notice)
 	}
 }
 
@@ -779,18 +779,24 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 	wantToldTaken(t, rig, "implementer (launching)", "planner (suspended)")
 }
 
-// toldTakenRoles is the sentence of the issue's architect's workspace-taken notice that names the
-// roles whose work a replacement may have taken (workspaceTakenMessage, R7 of #5285): the claims
-// no role was asked to push for (notAskedToPush), of a replacement through a process, or the
-// members that had not answered (lostClaims), of any other replacement.
-const toldTakenRoles = "These roles had not answered the round, and no process of these roles ran in the pod: "
+// namedStates is the claims a workspace-taken notice names as the roles that had not answered the
+// round, each as a role with its state in parentheses (texts.WorkspaceTakenRecord.NotAnswered):
+// the claims no role was asked to push for (notAskedToPush), of a replacement through a process,
+// or the members that had not answered (lostClaims), of any other replacement.
+func namedStates(notice record.Notice) []string {
+	var named []string
+	for _, c := range notice.NotAnswered {
+		named = append(named, fmt.Sprintf("%s (%s)", c.Role, c.State))
+	}
+	return named
+}
 
 // wantToldTaken holds the rig to the one workspace-taken notice that a replacement over a read
 // that found work or failed queues for the issue's architect (roundReplaced, finishReplacement),
-// naming named, each a role with its state, in that order, under toldTakenRoles, or naming no role
-// where named is empty; and to no message on the issue, since the architect is the one told what a
-// replacement took. It answers the notice.
-func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
+// naming named, each a role with its state, in that order, as the roles that had not answered, or
+// naming no role where named is empty; and to no message on the issue, since the architect is the
+// one told what a replacement took. It answers the notice.
+func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) record.Notice {
 	t.Helper()
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Errorf("the issue was written %q, want nothing: the architect is told what a replacement took", messages)
@@ -799,24 +805,20 @@ func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 	if len(told) != 1 {
 		t.Fatalf("the architect was told %d workspace-taken notices, want one: %+v", len(told), told)
 	}
-	notice := told[0].Reason
-	switch {
-	case len(named) == 0 && strings.Contains(notice, toldTakenRoles):
-		t.Errorf("the notice names roles, want none:\n%s", notice)
-	case len(named) > 0 && !strings.Contains(notice, toldTakenRoles+strings.Join(named, ", ")+"."):
-		t.Errorf("the notice does not say %q:\n%s", toldTakenRoles+strings.Join(named, ", ")+".", notice)
+	if got := namedStates(told[0]); !slices.Equal(got, named) {
+		t.Errorf("the notice names the roles %v, want %v:\n%+v", got, named, told[0])
 	}
-	return notice
+	return told[0]
 }
 
-// The architect's workspace-taken notice names its roles under one sentence (toldTakenRoles),
-// whatever the read before the replacement found (workspaceTakenMessage). Every replacement reads
-// the workspace before it is made (readPodWorkspace, R7 of #5285): through a role's process where
-// one runs in the pod, and through the pod's launcher where none does, by issue, at a launch, or
-// through a claim whose launch waits on the pod. So no replacement makes no read, and the notice
-// has no second sentence for one that made none: the claims it names, whoever replaced the pod,
-// are roles that had not answered and whose process did not run in the pod.
-func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
+// The architect's workspace-taken notice names its roles in one list (not_answered), whatever the
+// read before the replacement found (workspaceTakenNotice). Every replacement reads the workspace
+// before it is made (readPodWorkspace, R7 of #5285): through a role's process where one runs in
+// the pod, and through the pod's launcher where none does, by issue, at a launch, or through a
+// claim whose launch waits on the pod. So no replacement makes no read, and the notice has no
+// second list for one that made none: the claims it names, whoever replaced the pod, are roles
+// that had not answered and whose process did not run in the pod.
+func TestTheWorkspaceTakenNoticeNamesItsRolesInOneList(t *testing.T) {
 	t.Parallel()
 	planner := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RolePlanner), Issue: podUpdateIssue, Role: claim.RolePlanner,
 		State: supervise.StateSuspended, Session: "ses_planner", UpdateRound: podUpdateRound}
@@ -828,9 +830,9 @@ func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 		"a read that found work": {work: runtime.WorkspaceWork{Head: "abc123", Commits: []string{"def456"}, Count: 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner}, tc.work, tc.failed, false, repositoryMove{})
-			if want := toldTakenRoles + "planner (suspended)."; !strings.Contains(notice, want) {
-				t.Errorf("the notice reads:\n%s\nwant it to say %q", notice, want)
+			notice := workspaceTakenNotice(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner}, tc.work, tc.failed, false, repositoryMove{})
+			if want := []texts.ClaimState{{Role: claim.RolePlanner, State: string(supervise.StateSuspended)}}; !slices.Equal(notice.NotAnswered, want) {
+				t.Errorf("the notice names the roles %+v, want %+v", notice.NotAnswered, want)
 			}
 		})
 	}
@@ -902,7 +904,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 	t.Run("the drift is read through the awaited pod", func(t *testing.T) {
 		waiting := waitingOn(t, claim.RoleImplementer, podUpdatePod, "", true)
 		rt := fake.NewRuntime()
-		rt.ScriptPodDrift(waiting.Token, runtime.DriftReason{Kind: runtime.DriftExchangeIdentity, Text: strings.TrimPrefix(podUpdateExchangeDrift, runtime.BreakingDrift)})
+		rt.ScriptPodDrift(waiting.Token, withItems([]runtime.DriftReason{{Kind: runtime.DriftExchangeIdentity, Text: strings.TrimPrefix(podUpdateExchangeDrift, runtime.BreakingDrift)}})...)
 		s := &supervision{runtime: rt, log: quietLogger()}
 		drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting}, podUpdatePod, nil)
 		if drift.reading != podRead || drift.reasons.String() != podUpdateExchangeDrift {

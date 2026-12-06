@@ -481,7 +481,7 @@ func RecordPodWakeTx(ctx context.Context, tx pgx.Tx, res PodResume) (id int64, t
 // It reads pod_releases alone. A release whose teardown gave up on its record took the pod too,
 // and writes a pod_release_give_ups row in place of the record. No resume holds the id of that
 // row, so the heal compares the row's time with the resume's own (ClosePodGoneResume), as the two
-// reads of a pause's stop compare it with the stop's end (podReleaseEnded).
+// reads of a pause's stop compare it with the stop's end (stopOutlivesItsRolesRelease).
 //
 // It counts a release that suspended no role, where LatestPodRelease below passes over one. The
 // two answer different questions: this one is whether a recorded release took the pod away, and

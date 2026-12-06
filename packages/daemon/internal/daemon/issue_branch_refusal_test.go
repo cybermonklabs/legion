@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // scripted is a scripted answer of the GitHub stand-in (nextBranchGitHub.answer): the request of
@@ -153,8 +155,12 @@ func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind
 	if attempts, lastError, held := r.branchRow(id); held {
 		r.t.Fatalf("branch row %d is still queued after %d attempts (last error %q), want it ended as refused for good", id, attempts, lastError)
 	}
-	if told := r.noticesTo(); len(told) != 1 || told[0] != [2]string{string(record.BranchRefusedNotice), string(claim.RoleArchitect)} {
-		r.t.Fatalf("the notices queued are %v, want one %s notice to the architect", told, record.BranchRefusedNotice)
+	if told := r.noticesTo(); len(told) != 1 || told[0] != [2]string{string(record.BranchRefusedNotice), ""} {
+		r.t.Fatalf("the notices queued are %v, want one %s record with no subject role", told, record.BranchRefusedNotice)
+	}
+	entry, listed := texts.Lookup(texts.BranchRefused)
+	if !listed || !slices.Equal(entry.Readers, []claim.Role{claim.RoleArchitect}) {
+		r.t.Fatalf("branch-refused readers = %v (listed %t), want the owning architect alone", entry.Readers, listed)
 	}
 	refused := r.branchRefusal()
 	if refused == nil {

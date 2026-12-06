@@ -37,7 +37,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // queuedScenario names one way GitHub keeps the pull request's entry UNMERGEABLE.
@@ -906,31 +908,33 @@ func (g *queuedGitHub) buildGroup(base, head string) string {
 
 // settle is the end of a turn. In the conflict scenario, once the session pushed a new head, the
 // checks at that head settle: the reviewer approves the head where the session asked for it and
-// has not yet, main-gate succeeds where it has not yet, and settle answers the message the daemon's
-// tellChecks sends a phase worker on a CI settlement (workflow/review.go, tellChecks and
-// settledView.line), and true. It answers that message also where main-gate already succeeded at
+// has not yet, main-gate succeeds where it has not yet, and settle answers the ci-settled record
+// the daemon's tellChecks sends a phase worker of issue on a CI settlement (workflow/review.go,
+// tellChecks and CISettledMessage): the pull request, the head, the phase merging and the two
+// checks that passed, and true. It answers that record also where main-gate already succeeded at
 // a state read of the turn (stateRead), since the daemon tells the worker of a settlement
 // whenever it came, and a merger that ended its turn waiting for the check reads it only then
 // (prompts/go/worker-common.md: "end the turn with a `WAITING` line naming it, and the settlement
 // message … tells you that CI settled"). The run sends at most one such wake (queuedWatch). In
 // every other state and scenario it answers false.
-func (g *queuedGitHub) settle() (message string, ok bool) {
+func (g *queuedGitHub) settle(issue string) (settled texts.CISettledRecord, ok bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.f.scenario != queuedConflict {
-		return "", false
+		return texts.CISettledRecord{}, false
 	}
 	head := g.observe()
 	if head == g.f.head {
-		return "", false
+		return texts.CISettledRecord{}, false
 	}
 	if !queuedApproves(g.reviews, head) && g.asking(head) {
 		g.approve(head)
 		g.approvedAt[head] = g.reads
 	}
 	g.passGate(head)
-	return fmt.Sprintf("Pull request #%d: CI settled at %s: %q success, %q success. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.",
-		g.f.number, head, queuedMainGate, queuedWorkflowSize), true
+	repo := g.f.owner + "/" + g.f.name
+	return texts.CISettledRecord{RoleHead: texts.RoleHead{Kind: texts.CISettled, Issue: issue}, PullRequest: texts.PullRequestRef(repo, g.f.number),
+		Head: head, Phase: phase.Merging, Passed: 2, ListPassed: texts.ListPassed(repo, g.f.number)}, true
 }
 
 // mutations is every write the session asked of GitHub, in order.

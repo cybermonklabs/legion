@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,9 +14,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // These two tests are a check of their own (dispatch://INFRA-3589, check l2), and its negative
@@ -461,26 +465,34 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 	t.Run("(f) a wake taken after the release records the claim waits for the teardown", func(t *testing.T) {
 		for _, wake := range []struct {
 			name string
-			kind string
-			// take applies the wake as the intake does and answers the detail its task names.
-			take func(t *testing.T, rig wakeRig) string
+			// take applies the wake as the intake does and answers the task the wake's record gives
+			// for a session that stop stopped.
+			take func(t *testing.T, rig wakeRig) func(stop WakeStop) string
 		}{
-			{name: "an agent wake", kind: pods.WakeAgentMessage, take: func(t *testing.T, rig wakeRig) string {
+			{name: "an agent wake", take: func(t *testing.T, rig wakeRig) func(stop WakeStop) string {
 				fact := intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "report-agent"}
 				if err := applyWake(rig, "wake", fact); err != nil {
 					t.Fatalf("applying the wake after the release recorded the claim = %v, want it applied", err)
 				}
-				return "session-implementer"
+				return func(stop WakeStop) string {
+					return WakeTask("LEGION-208", pods.WakeAgentMessage, "session-implementer", stop)
+				}
 			}},
-			{name: "a CI settlement", kind: pods.WakeChecks, take: func(t *testing.T, rig wakeRig) string {
+			{name: "a CI settlement", take: func(t *testing.T, rig wakeRig) func(stop WakeStop) string {
 				fact := settlement("head1", "build")
 				rig.apply("settled", fact)
-				return settlementDetail(fact)
+				return func(stop WakeStop) string {
+					wake := SettlementWake("LEGION-208", phase.Implementing, "sjawhar/legion", fact)
+					wake.StoppedBy = stop.word()
+					return taskText(wake)
+				}
 			}},
-			{name: "the backstop", kind: pods.WakeBackstop, take: func(t *testing.T, rig wakeRig) string {
+			{name: "the backstop", take: func(t *testing.T, rig wakeRig) func(stop WakeStop) string {
 				id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
 				rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer})
-				return "the backstop armed for LEGION-208's implementer came due"
+				return func(stop WakeStop) string {
+					return WakeTask("LEGION-208", pods.WakeBackstop, string(claim.RoleImplementer), stop)
+				}
 			}},
 		} {
 			t.Run(wake.name, func(t *testing.T) {
@@ -493,7 +505,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 				implementer, architect, teardown := markTwoRoleRelease(t, st)
 				stoppedByTheRelease(t, rig.pool, st, claim.RoleImplementer, implementer)
 
-				detail := wake.take(t, rig)
+				taskFor := wake.take(t, rig)
 
 				stop, err := st.IssueReleaseStop(ctx, project, "LEGION-208", architect)
 				if err != nil || stop.Act != store.ReleaseActs {
@@ -536,12 +548,8 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 				}
 
 				starts := wakeStarts(t, rig.pool)
-				if want := WakeTask(wake.kind, detail, StoppedByRelease); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Task != want {
-					t.Fatalf("supervise start rows = %+v, want the one start of the implementer with the task %q", starts, want)
-				}
-				const preamble = "Your issue's pod had been released while it was idle, and this wake brought it back. "
-				if !strings.HasPrefix(starts[0].Task, preamble) {
-					t.Fatalf("the implementer's task = %q, want it to begin %q: its pod was released", starts[0].Task, preamble)
+				if want := taskFor(StoppedByRelease); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Task != want {
+					t.Fatalf("supervise start rows = %+v, want the one start of the implementer with the task %q: its pod was released", starts, want)
 				}
 				var resumes int
 				var release, seen int64
@@ -604,14 +612,13 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 	})
 }
 
-// R4: a woken role reads a text that is true whether or not Envoy stored the message that woke
-// it. The CI settlement and backstop texts do not change. The release's preamble says what the
-// role finds of its workspace in the words of WorkspaceAfterRelease: the release took the pod only
-// because the workspace held nothing that origin does not hold, and it kept no copy of any work.
+// R4: a woken role reads a record that is true whether or not Envoy stored the message that woke
+// it. A message wake names both what happens to a message that Envoy or Dispatch stored and what
+// happens to one that neither stored, as fields of its record, and stopped_by names the release
+// that took the pod, whose workspace the role's prompt describes, or the pause that kept it. The CI
+// settlement and backstop records name what woke the role and say the same under each stop.
 func TestAWokenRoleReadsATrueWakeText(t *testing.T) {
 	t.Parallel()
-	preamble := "Your issue's pod had been released while it was idle, and this wake brought it back. " +
-		WorkspaceAfterRelease + " Your session is as you left it. "
 
 	wokenTask := func(t *testing.T, fact intake.ListenerWake) string {
 		t.Helper()
@@ -623,72 +630,72 @@ func TestAWokenRoleReadsATrueWakeText(t *testing.T) {
 		}
 		return starts[0].Task
 	}
-	holds := func(t *testing.T, task string, sentences ...string) {
+	holds := func(t *testing.T, task string, fields map[string]string) {
 		t.Helper()
-		for _, sentence := range sentences {
-			if !strings.Contains(task, sentence) {
-				t.Errorf("the woken role's task = %q, want it to say %q", task, sentence)
+		read := readTaskOf(t, task)
+		for key, want := range fields {
+			if got := read.fields[key]; got != want {
+				t.Errorf("the woken role's task names %s: %q, want %q", key, got, want)
 			}
 		}
+	}
+	agentMessage := func(stop WakeStop) map[string]string {
+		return map[string]string{"kind": string(texts.PodWake), "issue": "LEGION-208", "wake": pods.WakeAgentMessage, "session": "session-implementer",
+			"stored_reaches_session": "true", "stored_for": (72 * time.Hour).String(), "refused_sender_sends_again": "true", "stopped_by": stop.word()}
+	}
+	roleMessage := func(stop WakeStop, token string) map[string]string {
+		return map[string]string{"kind": string(texts.PodWake), "issue": "LEGION-208", "wake": pods.WakeRoleMessage, "topic": notify.RoleTopicPrefix + token,
+			"kept_for": time.Hour.String(), "kept_card_field": "kept_at", "kept_card_may_come_first": "true", "expired_does_not_reach": "true",
+			"sender_told_of_drop": "true", "not_kept_with": "keep: false", "sender_sends_again": "true", "stopped_by": stop.word()}
 	}
 
 	t.Run("(f) an agent message wake", func(t *testing.T) {
 		task := wokenTask(t, intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "report-agent"})
-		holds(t, task,
-			"The wake is a message somebody sent to your session (session-implementer) while your pod was gone.",
-			"A message that Envoy or Dispatch stored for your session reaches this session, for 72 hours after it was stored.",
-			"A message that neither stored, such as a direct send that Envoy refused, does not reach you, and its sender must send it again.")
+		holds(t, task, agentMessage(StoppedByRelease))
 	})
 
 	t.Run("(g) a role message wake", func(t *testing.T) {
 		token := string(wakeToken(t, claim.RoleImplementer))
 		task := wokenTask(t, intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: wakeAt, Report: "report-role"})
-		holds(t, task,
-			"The wake is a message somebody published to your role topic ("+token+") while your pod was gone.",
-			"A message that Envoy kept for your role reaches this session, for one hour after Envoy kept it.",
-			"When that hour ends before a session takes the message, Envoy drops it and tells its sender.",
-			"A message that Envoy did not keep, such as one sent with keep: false, does not reach you, and its sender must send it again.")
+		holds(t, task, roleMessage(StoppedByRelease, token))
 	})
 
-	t.Run("(h) each message wake's whole text, under each stop", func(t *testing.T) {
-		const pausePreamble = "Your project was paused, and its pause stopped your session. This wake started it again. " +
-			"Your pod, your workspace and any work you had not pushed are as you left them. "
-		for _, tc := range []struct {
-			stop           WakeStop
-			preamble, away string
-		}{
-			{stop: StoppedByRelease, preamble: preamble, away: "while your pod was gone"},
-			{stop: StoppedByPause, preamble: pausePreamble, away: "while your session was stopped"},
-		} {
-			for _, wake := range []struct{ kind, detail, want string }{
-				{kind: pods.WakeAgentMessage, detail: "session-implementer",
-					want: tc.preamble + "The wake is a message somebody sent to your session (session-implementer) " + tc.away + ". " +
-						"A message that Envoy or Dispatch stored for your session reaches this session, for 72 hours after it was stored. " +
-						"A message that neither stored, such as a direct send that Envoy refused, does not reach you, and its sender must send it again."},
-				{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer",
-					want: tc.preamble + "The wake is a message somebody published to your role topic (legion-LEGION-208-implementer) " + tc.away + ". " +
-						"A message that Envoy kept for your role reaches this session, for one hour after Envoy kept it. " +
-						"It comes as an Envoy card that shows kept_at, possibly before this task. " +
-						"When that hour ends before a session takes the message, Envoy drops it and tells its sender. " +
-						"A message that Envoy did not keep, such as one sent with keep: false, does not reach you, and its sender must send it again."},
+	t.Run("(h) each message wake's whole record, under each stop", func(t *testing.T) {
+		for _, stop := range []WakeStop{StoppedByRelease, StoppedByPause} {
+			for _, wake := range []struct {
+				kind, detail string
+				want         map[string]string
+			}{
+				{kind: pods.WakeAgentMessage, detail: "session-implementer", want: agentMessage(stop)},
+				{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: roleMessage(stop, "legion-LEGION-208-implementer")},
 			} {
-				if got := WakeTask(wake.kind, wake.detail, tc.stop); got != wake.want {
-					t.Errorf("WakeTask(%s, stop %d) = %q, want %q", wake.kind, tc.stop, got, wake.want)
+				if got := readTaskOf(t, WakeTask("LEGION-208", wake.kind, wake.detail, stop)).fields; !reflect.DeepEqual(got, wake.want) {
+					t.Errorf("WakeTask(%s, stop %d) names %v, want %v", wake.kind, stop, got, wake.want)
 				}
 			}
 		}
 	})
 
-	t.Run("(i) the CI settlement and backstop texts are unchanged", func(t *testing.T) {
-		for _, tc := range []struct{ kind, detail, want string }{
-			{kind: pods.WakeChecks, detail: "head1 failed build",
-				want: preamble + "The wake is a CI settlement on your pull request's head: head1 failed build. Read the checks before you decide anything."},
-			{kind: pods.WakeBackstop, detail: "the backstop armed for LEGION-208's implementer came due",
-				want: preamble + "The wake is the release's backstop running out: the backstop armed for LEGION-208's implementer came due. " +
-					"Nothing else asked for you, so take up your phase where you left it."},
-		} {
-			if got := WakeTask(tc.kind, tc.detail, StoppedByRelease); got != tc.want {
-				t.Errorf("WakeTask(%s) = %q, want %q", tc.kind, got, tc.want)
+	t.Run("(i) the CI settlement and backstop records say what woke the role, under each stop", func(t *testing.T) {
+		for _, stop := range []WakeStop{StoppedByRelease, StoppedByPause} {
+			settled := SettlementWake("LEGION-208", phase.Implementing, "sjawhar/legion", settlement("head1", "build"))
+			settled.StoppedBy = stop.word()
+			for _, tc := range []struct {
+				name string
+				task string
+				want map[string]string
+			}{
+				{name: "the CI settlement", task: taskText(settled), want: map[string]string{"kind": string(texts.PodWake), "issue": "LEGION-208", "wake": pods.WakeChecks,
+					"pull_request": "sjawhar/legion#42", "head": "head1", "phase": string(phase.Implementing), "stopped_by": stop.word()}},
+				{name: "the backstop", task: WakeTask("LEGION-208", pods.WakeBackstop, "implementer", stop), want: map[string]string{"kind": string(texts.PodWake),
+					"issue": "LEGION-208", "wake": pods.WakeBackstop, "armed_for": "implementer", "stopped_by": stop.word()}},
+			} {
+				read := readTaskOf(t, tc.task)
+				for key, want := range tc.want {
+					if got := read.fields[key]; got != want {
+						t.Errorf("%s, stop %d, names %s: %q, want %q", tc.name, stop, key, got, want)
+					}
+				}
 			}
 		}
 	})

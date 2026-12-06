@@ -486,7 +486,10 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // names the role and nothing else; which daemon owns it, and whether any claim of that role is
 // released, is for the daemons to decide, and a daemon acts on it only for a released claim of its
 // own, so for a role whose newest agent is not released the wake raised after the hand-off rather
-// than before it changes nothing.
+// than before it changes nothing. A message at urgency low with no sender raises no report
+// (wakesItsRole): it is a text of the Legion daemon's that its reader acts on at its next turn, so
+// it brings no released pod back. The hand-off, the keep and the 404 are the same for it as for
+// every other message.
 func (s *roleSend) noHolder(result roles.Resolution) {
 	keepable := s.keep && roleKeepable(result)
 	tellsNobody := keepable && s.keepTellsNobody()
@@ -514,10 +517,13 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			return
 		}
 	}
-	reportRoleWake(s.d, s.d.delivery.logger, s.role)
-	// The wake is what this message costs its sender, whether it is kept or answered 404 below,
-	// but for a keep that the bus refused before it sent anything or that no JetStream answered.
-	s.record.charge.woke()
+	if wakesItsRole(s.item) {
+		reportRoleWake(s.d, s.d.delivery.logger, s.role)
+		// The wake is what this message costs its sender, whether it is kept or answered 404
+		// below, but for a keep that the bus refused before it sent anything or that no JetStream
+		// answered.
+		s.record.charge.woke()
+	}
 	refuse := s.record.refuseRoleHolder
 	if keepable {
 		if refuseNoSourceSession {
@@ -853,17 +859,19 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // scope of the request, nil on every other listener: an answer names only a holder it shows
 // (edgeScope.holderConfirmed), and the send forwards to the holder whatever it names. sender is
 // who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
-// lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
-// form.
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
+// lane already held an answer carries. senderSession is the session that sends the message
+// (messageSender), which the envelope's sender stamp names. warnings is what its 200 and 202 name
+// of the topic's old form.
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, senderSession string, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}
 	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the
 	// sender's title, roles and directory exactly as the forward of a live delivery does: the
 	// envelope is kept as it is here (keepRoleMessage), and the holder that is handed it later
-	// reads the same stamp this send's own 202 names.
-	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+	// reads the same stamp this send's own 202 names. The sweep reads that stamp of the kept copy
+	// to tell a session's message from the daemon's (keptLaneWakesItsRole, wakesItsRole).
+	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, senderSession)
 	budget, cancelBudget := d.clk().WithDeadline(ctx, arrived.Add(listenerSendRequestBudget))
 	firstCtx, cancelFirst := clock.WithShownDeadline(budget)
 	resolvedAt := d.delivery.now()

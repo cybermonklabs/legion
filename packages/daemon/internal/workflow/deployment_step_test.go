@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // deploymentRoles is Legion's own roles of a step and the roles these tests' plans name, as an
@@ -135,12 +136,15 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			if len(starts) != implementerStarts+1 {
 				t.Fatalf("the implementer's starts after the fail = %d, want one more than %d", len(starts), implementerStarts)
 			}
-			told := starts[len(starts)-1].Task
-			if says := " Step 2 (" + string(tc.role) + ") reported: fail. The check found a gap."; !strings.Contains(told, says) {
-				t.Fatalf("the implementer's task = %q, want it to say %q", told, says)
+			told := readTaskOf(t, starts[len(starts)-1].Task)
+			if told.fields["report_step"] != "2" || told.fields["report_role"] != string(tc.role) || told.fields["report_verdict"] != "fail" {
+				t.Fatalf("the implementer's task fields = %v, want report_step 2, report_role %s and report_verdict fail", told.fields, tc.role)
 			}
-			if strings.Contains(told, testerVerdictLabel) {
-				t.Fatalf("the implementer's task = %q, want no %s: the report is the %s's", told, testerVerdictLabel, tc.role)
+			if summary := told.block(t, "report_summary"); summary.text != "The check found a gap." || summary.attrs["by"] != string(tc.role) {
+				t.Fatalf("the implementer's report_summary block = %+v, want the %s's words, by the %s", summary, tc.role, tc.role)
+			}
+			if verdict, tester := told.fields["tester_verdict"]; tester {
+				t.Fatalf("the implementer's task names tester_verdict %q, want none: the report is the %s's", verdict, tc.role)
 			}
 			if end := lastEndOfStep(t, pool, root.Key, 2); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 1 {
 				t.Fatalf("the end of step 2 = %+v, want failed, returned to 1", end)
@@ -158,6 +162,85 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 				t.Fatalf("the notice of the %s's pass = %+v, want a phase-finished of step naming the %s with its verdict pass", tc.role, last, tc.role)
 			}
 		})
+	}
+}
+
+// A summary a role the deployment defines gives with a completion that names no handoff record is
+// carried whole: in `implementer checker`, under a deployment that defines the checker
+// (deploymentEngine), the checker's fail with a summary of 1,500 UTF-16 units gives the
+// implementer's task a report_summary block of that whole summary with no rest, and the checker's
+// pass, after the implementer reports again, gives the architect a phase-finished notice whose
+// summary is the whole summary and whose words object counts no rest for it.
+func TestADeploymentRolesSummaryWithNoHandoffRecordIsCarriedWhole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
+		t.Fatalf("store the type of the checker: %v", err)
+	}
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	failed, passed := strings.Repeat("a", 1500), strings.Repeat("b", 1500)
+
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	stepVerdict(t, pool, engine, root.Key, "checker", "fail", failed)
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+	if len(starts) == 0 {
+		t.Fatalf("the implementer has no start after the checker's fail")
+	}
+	summary := readTaskOf(t, starts[len(starts)-1].Task).block(t, "report_summary")
+	if summary.text != failed || summary.attrs["by"] != "checker" {
+		t.Fatalf("the implementer's report_summary block = %d units, by %q, want the checker's whole summary of %d units", len(summary.text), summary.attrs["by"], len(failed))
+	}
+	if rest, cut := summary.attrs["rest"]; cut {
+		t.Fatalf("the implementer's report_summary block names rest %q, want none: the completion names no handoff record", rest)
+	}
+
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "fixed", "impl-2")
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", passed)
+	finished := noticesOf(t, pool, root.Key, "phase-finished")
+	if len(finished) == 0 {
+		t.Fatalf("the outbox holds no phase-finished notice after the checker's pass")
+	}
+	last := finished[len(finished)-1]
+	meta, held := last.Words["summary"]
+	if last.Role != "checker" || last.Summary != passed || !held || meta.Rest != 0 || meta.More {
+		t.Fatalf("the notice of the checker's pass = role %q, summary of %d units, words %+v, want the checker's whole summary of %d units and its words with no rest",
+			last.Role, len(last.Summary), last.Words, len(passed))
+	}
+}
+
+// A summary is bounded at texts.Summary where the completion names a handoff record, whose
+// reference is where a reader reads the rest: of a 1,500-unit summary, the phase-finished notice of
+// a tester's completion that names one carries 1,000 units with a rest of 500 counted in its words
+// object, beside the handoff's phase word `test`, and the report_summary of the task a role the
+// deployment defines gives, whose row names one, carries 1,000 units with a rest of 500.
+func TestASummaryWithAHandoffRecordIsBoundedAtTheSummaryLimit(t *testing.T) {
+	t.Parallel()
+	summary := strings.Repeat("a", 1500)
+	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+
+	tester := record.PhaseRow{Role: claim.RoleTester, HandoffRecord: "test-1", HandoffVersion: 1, Verdict: "pass", Summary: summary, CompletedAt: now}
+	finished, ok := NoticeFor("LEGION-208", TriggerTesterPassed, phase.Testing, phase.Reviewing, tester, "", claim.RoleTester, now).(texts.PhaseFinishedRecord)
+	if !ok {
+		t.Fatalf("NoticeFor of a tester's pass is not a phase-finished record")
+	}
+	if finished.Summary != summary[:texts.Summary] || finished.Words["summary"].Rest != len(summary)-texts.Summary || finished.HandoffPhase != "test" {
+		t.Errorf("the notice of a tester's pass naming a handoff record = summary of %d units, words %+v, handoff phase %q, want %d units, a rest of %d and handoff phase test",
+			texts.Units(finished.Summary), finished.Words, finished.HandoffPhase, texts.Summary, len(summary)-texts.Summary)
+	}
+
+	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Implementing}
+	checker := record.PhaseRow{Role: "checker", HandoffRecord: "checker-1", HandoffVersion: 1, Verdict: "fail", Summary: summary, CompletedAt: now}
+	report := PhaseAssignment(issue, WorkingCopy(issue, nil), checker, nil, PhaseMove{}).ReportSummary
+	if report == nil {
+		t.Fatalf("PhaseAssignment of a checker's report that names a handoff record carries no report_summary")
+	}
+	if report.Text != summary[:texts.Summary] || report.Rest != len(summary)-texts.Summary {
+		t.Errorf("the report_summary of a task carrying a checker's report that names a handoff record = %d units with a rest of %d, want %d units with a rest of %d",
+			texts.Units(report.Text), report.Rest, texts.Summary, len(summary)-texts.Summary)
 	}
 }
 
@@ -531,8 +614,10 @@ func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 		t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
 	}
 	stopped := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != "checker" || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's, with the reason", stopped)
+	wantNotice := record.Notice{Kind: texts.TaskStopped, Issue: root.Key, Role: "checker", Phase: phase.Implementing, Task: "a",
+		Cause: texts.TaskStoppedLostRole, Step: 2}
+	if len(stopped) != 1 || !reflect.DeepEqual(stopped[0], wantNotice) {
+		t.Fatalf("the task-stopped notices = %+v, want the one %+v", stopped, wantNotice)
 	}
 }
 
@@ -669,8 +754,10 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 		t.Fatalf("%s after the return stands in %s with hold %+v, holding %+v, want held %+v holding no start", cwParent, issue.Phase, issue.Hold, issue.ChildrenWait, want)
 	}
 	stopped := noticesOf(t, pool, cwParent, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Phase != phase.Step || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's at step, with the reason", stopped)
+	wantNotice := record.Notice{Kind: texts.TaskStopped, Issue: cwParent, Role: deploymentChecker, Phase: phase.Step, Task: "a",
+		Cause: texts.TaskStoppedLostRole, Step: 2}
+	if len(stopped) != 1 || !reflect.DeepEqual(stopped[0], wantNotice) {
+		t.Fatalf("the task-stopped notices = %+v, want the one %+v", stopped, wantNotice)
 	}
 }
 
@@ -760,9 +847,12 @@ func TestAReturnOfTwoTasksOntoALostStepWritesTheIssueOnceAndStopsTheTask(t *test
 	if starts := startsOfTask(t, pool, cwParent, claim.RoleImplementer, "b"); len(starts) != 1 || starts[0].Phase != phase.Implementing {
 		t.Fatalf("the implementer's starts of task b after the return = %+v, want one, of implementing", starts)
 	}
+	// Task c needs task a, so it waits for the stopped task, and the notice names it.
 	stopped := noticesOf(t, pool, cwParent, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Phase != phase.Step || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's at step, with the reason", stopped)
+	wantNotice := record.Notice{Kind: texts.TaskStopped, Issue: cwParent, Role: deploymentChecker, Phase: phase.Step, Task: "a",
+		Cause: texts.TaskStoppedLostRole, Step: 2, Waiting: []string{"c"}}
+	if len(stopped) != 1 || !reflect.DeepEqual(stopped[0], wantNotice) {
+		t.Fatalf("the task-stopped notices = %+v, want the one %+v", stopped, wantNotice)
 	}
 	if back := issueOf(t, pool, engine, cwParent); back.Phase != phase.Implementing || back.Hold != nil || back.ChildrenWait != nil || back.Status != PhaseStatus(phase.Implementing) {
 		t.Fatalf("%s after the return stands in %s with hold %+v and status %q, holding %+v, want implementing with %q, where b runs, holding no start",
@@ -796,9 +886,10 @@ func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {
 		t.Fatalf("the step stops = %+v, want one of the checker naming why", stops)
 	}
 	stopped := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Phase != phase.Step || stopped[0].StoppedBy != stop.By ||
-		stopped[0].Reason != stopsBy+", the architect "+string(stop.By) {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's at step, stopped by %s", stopped, stop.By)
+	wantNotice := record.Notice{Kind: texts.TaskStopped, Issue: root.Key, Role: deploymentChecker, Phase: phase.Step, Task: "a",
+		Cause: texts.TaskStoppedByOwner, StoppedBy: stop.By}
+	if len(stopped) != 1 || !reflect.DeepEqual(stopped[0], wantNotice) {
+		t.Fatalf("the task-stopped notices = %+v, want the one %+v", stopped, wantNotice)
 	}
 }
 
@@ -824,9 +915,14 @@ func TestAChildWhoseFirstStepsRoleTheDeploymentLostIsToldNoStart(t *testing.T) {
 		t.Fatalf("LEGION-209 stands in %s with hold %+v, want held %+v", child.Phase, child.Hold, want)
 	}
 	const why = "step 1 names the role checker, which the deployment no longer defines"
+	if task := taskOf(t, pool, engine, "LEGION-209"); task.State != record.TaskStopped || task.StoppedReason != why {
+		t.Fatalf("task a = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
+	}
 	stopped := noticesOf(t, pool, "LEGION-209", "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Reason != "task a of LEGION-209 was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's, with the reason", stopped)
+	wantNotice := record.Notice{Kind: texts.TaskStopped, Issue: "LEGION-209", Role: deploymentChecker, Phase: phase.Admitted, Task: "a",
+		Cause: texts.TaskStoppedLostRole, Step: 1}
+	if len(stopped) != 1 || !reflect.DeepEqual(stopped[0], wantNotice) {
+		t.Fatalf("the task-stopped notices = %+v, want the one %+v", stopped, wantNotice)
 	}
 }
 
@@ -899,8 +995,10 @@ func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 			}
 			said := "task a of LEGION-208 was stopped: " + why
 			stopped := noticesOf(t, pool, root.Key, "task-stopped")
-			if len(stopped) != told+1 || stopped[told].Role != "checker" || stopped[told].Reason != said {
-				t.Fatalf("the task-stopped notices = %+v, want one more after the todo, the checker's, with %q", stopped, said)
+			wantNotice := record.Notice{Kind: texts.TaskStopped, Issue: root.Key, Role: "checker", Phase: held.Hold.From, Task: "a",
+				Cause: texts.TaskStoppedLostRole, Step: 1}
+			if len(stopped) != told+1 || !reflect.DeepEqual(stopped[told], wantNotice) {
+				t.Fatalf("the task-stopped notices = %+v, want one more after the todo: %+v", stopped, wantNotice)
 			}
 			if writes := statusWrites(t, pool, root.Key); len(writes) == 0 || writes[len(writes)-1] != record.OrdinaryStatusWrite(held.Status, "todo", said) {
 				t.Fatalf("the status writes are %+v, want the last to write %q back over the todo with the stop's reason", writes, held.Status)

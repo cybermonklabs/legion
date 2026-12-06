@@ -369,6 +369,9 @@ publish that follows meets the same silent bus and answers the 503 above inside 
 attempt. The stamp's `roles` are the roles whose claims name the sender, from the claims view the
 session routes read; a view that is not complete (`store.ErrRoleViewNotReady`) leaves them out,
 and the send goes on.
+The sender is the session a broker token proves, else the body's `source_session`
+(`messageSender`): a message of a token's session carries the stamp whether its body names the
+session or not, and a message with neither carries none.
 
 A publish whose caller's context has already ended puts nothing on the wire; on these two routes it
 is answered the 503 above. A role send's forward, published as a core message whose reply carries
@@ -797,7 +800,12 @@ five-minute interval across every listener. A sweep's report the bus refuses bef
 anything, while the deployed stream does not capture `notifications.legion.wake`, as a read of its
 subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`), is logged and not sent again by
 that sweep; the next sweep raises it again while the two conditions above hold
-(`publishSweptRoleWake`).
+(`publishSweptRoleWake`). A message at urgency `low` with no sender raises no wake report, on the
+publish route or in the sweep (`wakesItsRole`): its body names no `source_session`, no broker
+token proves a session, and so the envelope and its kept copy carry no `sender` stamp. That is how
+the Legion daemon sends a text that its reader can act on at its next turn, under the shared
+listener bearer, and such a text brings no released pod back. A `low` message of an agent session
+wakes the role whether its body names the session or not.
 `GET /v1/roles/<role>`
 still answers 404 for an unheld or lapsed role: only the publish route gained the kept answer, and
 the send route's for a send Dispatch marks with its role, whose role moved before it arrived to a
@@ -825,7 +833,8 @@ is forwarded to its agent subject, not kept. Past the live window the holder rea
 the gone horizon in a bucket this listener creates, or at its 5-minute age in a bucket an older
 build created, about when the live window ends. The role claim reaper releases the claim at its
 first pass after that, and a message to the role is kept as `unclaimed` from then. Each keep
-raises the role's wake report. While the answering record of the role's project says it answers,
+raises the role's wake report unless it is at urgency `low` with no sender. While the answering
+record of the role's project says it answers,
 the listener hands a message to the role whose newest session in the Legion agent registry is
 gone (no record, or one past the gone horizon) to `notifications.legion.<project>.agents.<session>`,
 under the rules of `handOffToLegion`. It does so in place of the keep, the `404` and its

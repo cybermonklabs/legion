@@ -3,14 +3,14 @@ package daemon
 // podkeep.go is R7 of #5285: an update round replaces a pod only over a clean read
 // of its workspace, and a replacement that still takes a disk says what it took. The read itself
 // is readPodWorkspace (podupdate.go), made before every replacement a round makes; this file is
-// what the read decides, the record of a pod a round kept, the read that may end that record, and
-// the architect's notice of what a replacement took.
+// what the read decides, the record of a pod a round kept, and the architect's notice of what a
+// replacement took.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -157,9 +159,11 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 			}
 		}
 		if len(waiting) > 0 {
-			message, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.UpdateStalledNotice,
-				Reason: waitingLaunchKept(issue, pod, waiting, read.work, read.err),
-				Update: &record.UpdateStalled{Round: round, Pod: pod, Reasons: reasons, Waiting: waitingOf(round, waiting)}}, at)
+			notice, err := record.ControllerNoticeOf(waitingLaunchKept(issue, round, pod, reasons, group, waiting, read.work, read.err))
+			if err != nil {
+				return false, fmt.Errorf("encode the controller's notice of %s's kept pod: %w", issue, err)
+			}
+			message, err := record.NewOutboxRow(issue, notice, at)
 			if err != nil {
 				return false, fmt.Errorf("encode the controller's notice of %s's kept pod: %w", issue, err)
 			}
@@ -169,44 +173,46 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
 	}
 	if worker, live := openPhaseWorker(issue, group, round, keep); live && read.err == nil {
-		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
+		message, err := record.NewRoleMessage(string(worker.Token), podKeptRecord(issue, pod, reasons, read.work), texts.UrgencyOf(texts.PodKept, worker.Role, texts.Variant{}))
+		if err != nil {
+			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
+		}
+		row, err := record.NewOutboxRow(issue, message, at)
 		if err != nil {
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
 		}
 		decline := declineOf(worker.Role, pod, at, read.work, read.err)
-		decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+		decline.Message = &store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}
 		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
 	}
 	claims, err := s.supervisor.store.ClaimStatesIn(ctx, s.plan.project, issue)
 	if err != nil {
 		return false, err
 	}
-	decline, err := keptNoticeDecline(issue, pod, at, read.work, read.err, roundKeptMessage(issue, pod, reasons, claims, read.work, read.err))
+	decline, err := keptNoticeDecline(issue, pod, at, read.work, read.err, roundKeptNotice(issue, pod, reasons, claims, read.work, read.err))
 	if err != nil {
 		return false, err
 	}
 	return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
 }
 
-// waitingLaunchKept is the reason of the controller's update-stalled notice of a held pod that a
-// round kept while launches waited on that round (recordPodKept): the launch cannot start until the
-// round replaces the pod, and the read of every head of the pod's disk found work or failed, so the
-// pod stays and no round replaces it by itself. It says what the read found and what a person can
-// do. The controller reads it and tells a person, so it follows ASD-STE100. The read's error is the
-// far side's text as the daemon keeps it (readError).
-func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtime.WorkspaceWork, failed error) string {
-	var found, remedy string
+// waitingLaunchKept is the controller's update-stalled notice (texts.UpdateStalledRecord, holds
+// pod-kept) of a held pod that a round kept while launches waited on that round (recordPodKept):
+// the launch cannot start until the round replaces the pod, and the read of every head of the
+// pod's disk found work or failed, so the pod stays and no round replaces it by itself. It is the
+// round's notice (updateStalledNotice) of the claims that wait, with that a project's pause held
+// the pod, what the read found or why it failed (workFoundOf, the read's error as the far side's
+// text, readError), and for a failed read when the daemon can open another round to read the disk
+// again (pods.DeclineUnreadRetry). What the daemon pushes and what the controller can do are the
+// controller's prompt's.
+func waitingLaunchKept(issue, round, pod, reasons string, group, waiting []supervise.Claim, work runtime.WorkspaceWork, failed error) texts.UpdateStalledRecord {
+	notice := updateStalledNotice(updateStall{issue: issue, round: round, pod: pod, reasons: reasons, group: group,
+		waiting: waitingOf(round, waiting), holds: texts.HoldsPodKept}, "")
+	notice.HeldByPause, notice.ReadAllHeads, notice.WorkFound = true, true, workFoundOf(work, failed)
 	if failed != nil {
-		found = fmt.Sprintf("The read could not be made. The error of the read, in quotes, is: %s. The daemon can open another round after %.0f minutes to read the disk again.",
-			readError(failed), pods.DeclineUnreadRetry.Minutes())
-		remedy = "If the launcher still cannot read the disk, see “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md. Repeating replace_pod will not make the same read succeed."
-	} else {
-		found = "The read found work that no branch or tag on origin holds. " +
-			strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ")
-		remedy = "Push the work from the pod's disk before you request another round with replace_pod. That round replaces the pod only if the read finds nothing that origin lacks."
+		notice.RetryAfter = pods.DeclineUnreadRetry.String()
 	}
-	return fmt.Sprintf("A project's pause held pod %s of %s. The launch of %s waits for this pod's update round. The round tried to read every head of the pod's disk. %s The round kept the pod and its disk, and ended. The daemon pushes and saves nothing. %s",
-		pod, issue, strings.Join(namesOf(waiting), ", "), found, remedy)
+	return notice
 }
 
 // keptMoment is the moment a round's keep records (recordPodKept): the read's own, readAt, or,
@@ -256,156 +262,107 @@ func turnsSince(group []supervise.Claim, at time.Time) []string {
 	return turned
 }
 
-// podKeptMessage is what the open phase's worker is told when a round kept the issue's pod, pod,
-// because the read of its workspace found work that no branch or tag on origin holds (work): what
-// the read found, that the round ended with no replacement and the role keeps working in the pod,
-// what the round was opened for, and that the pod waits for the push of the work, which the idle
-// release reads again after a turn of a role of the issue (pods.IdleDecline). The role reads it in
-// its session and people read it in its history, so it follows ASD-STE100.
-func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) string {
-	opening := fmt.Sprintf("The daemon did not replace this issue's pod (pod %s) for an update round. "+
-		"The read of the workspace before the replacement found work that no branch or tag on origin holds.", pod)
-	found := append([]string{opening}, workFound(work)...)
-	found = append(found, keptEnded("The pod and its disk stay, and you keep working in this pod on its old image and settings.", reasons),
-		fmt.Sprintf("The daemon does not push for you. Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
-			"After each turn of a role of this issue, the daemon reads the workspace again before it releases the idle pod. "+
-			"You are told this once.", issue))
-	return strings.Join(found, " ")
+// podKeptRecord is what the open phase's worker is told when a round kept the issue's pod, pod,
+// because the read of its workspace found work that no branch or tag on origin holds (work): the
+// pod, what the read found, and what the round was opened for (reasons, "" where the daemon
+// recorded none). That the pod waits for the push of the work, which the idle release reads again
+// after a turn of a role of the issue before it releases the idle pod (pods.IdleDecline), and
+// what the role does are its prompt's.
+func podKeptRecord(issue, pod, reasons string, work runtime.WorkspaceWork) texts.PodKeptRecord {
+	return texts.PodKeptRecord{RoleHead: texts.RoleHead{Kind: texts.PodKept, Issue: issue}, Pod: pod, Drift: reasons,
+		WorkFound: workFoundOf(work, nil)}
 }
 
-// roundKeptMessage is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice,
-// in keptNotice's shape) for a pod a round kept (recordPodKept): the read of its workspace before
+// roundKeptNotice is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice,
+// in keptRecord's shape) for a pod a round kept (recordPodKept): the read of its workspace before
 // the round's replacement found work that no branch or tag on origin holds (failed nil), or could
 // not be made (failed). It names the pod, what the read found or why it failed, the state of each
-// claim of the issue, what the round was opened for, that the daemon pushes and saves nothing, that
-// the daemon opens a round of its own over the pod only for a drift that breaks it, that the
-// project's controller can still ask for a round over the kept pod (requestPodUpdate), which keeps
-// the pod again where its read still finds work or fails, what the idle release reads before it
-// releases the pod, and how the work is pushed. The architect reads it in its session and people
-// read it in its history, so it follows ASD-STE100. The read's error is the far side's text as the
-// daemon keeps it (readError).
-func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) string {
-	opening := fmt.Sprintf("The daemon did not replace the pod of %s (pod %s) for an update round. The round read the workspace before the replacement.", issue, pod)
-	return keptNotice(issue, claims, work, failed, opening, "The read failed",
-		keptEnded("The pod and its disk stay, and the roles keep working in the pod on its old image and settings.", reasons),
-		"The daemon does not push this work and does not save it. "+
-			"The daemon opens an update round of its own over the pod only for a change that stops each role from working in it. "+
-			"The project's controller can still ask for a round. That round keeps the pod again if its read still finds work that origin does not hold, or if the read fails. "+
-			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
-		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+
-			"You are told this once for this pod.", issue, issue, issue))
+// claim of the issue and what the round was opened for. That the daemon opens a round of its own
+// over the pod only for a drift that breaks it, that the project's controller can still ask for a
+// round over the kept pod (requestPodUpdate), which keeps the pod again where its read still finds
+// work or fails, what the idle release reads before it releases the pod, and how the work is
+// pushed are the architect's prompt's.
+func roundKeptNotice(issue, pod, reasons string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) texts.WorkspaceKeptRecord {
+	return keptRecord(issue, texts.KeepRound, pod, reasons, claims, work, failed)
 }
 
-// keptEnded is what a keep's message says of the round after stays, the sentence that says the pod
-// stays and who keeps working in it (podKeptMessage, roundKeptMessage): that the round ended with no
-// replacement, and what it was opened for.
-func keptEnded(stays, reasons string) string {
-	return "The round ended with no replacement. " + stays + " " + roundOpenedFor(reasons)
+// claimsNamed is claims as a workspace-taken notice names the claims that had not answered a
+// round: the role and the state of each.
+func claimsNamed(claims []supervise.Claim) []texts.ClaimState {
+	named := make([]texts.ClaimState, len(claims))
+	for i, c := range claims {
+		named[i] = texts.ClaimState{Role: c.Role, State: string(c.State)}
+	}
+	return named
 }
 
-// workspaceTakenMessage is the issue's architect's workspace-taken notice for a replacement round
+// workspaceTakenNotice is the issue's architect's workspace-taken notice for a replacement round
 // made of pod although the read of its workspace before it found work that no branch or tag on
-// origin holds (work, failed nil), or failed (failed): why the round replaced the pod, the roles of
-// named with their states, what the read found, and whether the work is gone or on a kept volume
-// (kept, read once the replacement is made; a kept volume the replacement found failed and marked
-// for a reset is not kept, the Legion reviewer's point 9). A round over a drift its roles can keep
-// working under replaces the pod only over its own clean read (roundKeeps), whatever the disk, so
-// where such a round's notice tells of work or of a failed read, that read is another act's on the
-// same pod, which the round's finish took with its own (tellingRecord), and the notice says so.
+// origin holds (work, failed nil), or failed (failed): the round and the drift it was opened for
+// (reasons, "" where the daemon recorded none), whether that drift breaks the pod
+// (runtime.Breaks), the roles of named with their states, what the read found, and whether the
+// disk is a kept volume that is still there (kept, read once the replacement is made; a kept
+// volume the replacement found failed and marked for a reset is not kept, the Legion reviewer's
+// point 9). A round over a drift its roles can keep working under replaces the pod only over its
+// own clean read (roundKeeps), whatever the disk, so where such a round's notice tells of work or
+// of a failed read, that read is another act's on the same pod, which the round's finish took with
+// its own (tellingRecord); that is the architect's prompt's, with the breaks_pod word it reads.
 //
 // moved is the repository the round's pod was built from against the one the issue's record holds
 // when the notice is queued (roundMove). Where it is a move, or the record could not be read
 // (repositoryMove.unread), "at origin" would send a role to the wrong place: the read ran in the
 // round's pod, whose origin was the repository the pod was built from, and every push a role made
 // before the replacement is on that repository's issue branch, while the new pod's origin is the
-// record's repository. So each sentence that names the work no branch holds names it by the pod's
-// repository (podOrigin), what the notice says of a kept volume names that repository's workspace
-// (keptDiskMessage), and the sentence of the pushed work names both repositories
-// (pushedWorkMessage), as the message on a gone pod does (podWentMessage). No move leaves every
-// sentence as it reads for an issue that never moved.
-//
-// The architect reads it in its session and people read it in its history, so it follows
-// ASD-STE100. The read's error is the far side's text as the daemon keeps it (readError).
-func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.Claim, work runtime.WorkspaceWork, failed error, kept bool,
-	moved repositoryMove) string {
-	unpushed := "Work that is not on a branch " + podOrigin(moved)
-	why := "The round was over a drift that breaks the pod, so no role could keep working in the pod."
-	if !runtime.Breaks(reasons) {
-		why = "The round was over a drift that the roles can keep working under. The read that the round made found nothing that is not on a branch " +
-			podOrigin(moved) + ", so the round replaced the pod. The read that this notice tells of was made for another act on the same pod."
-	}
-	gone, lost := "The pod and its disk are gone.", unpushed+" is lost."
-	if kept {
-		gone = "The pod is gone. Its disk is a kept volume, and the volume is still there."
-		lost = keptDiskMessage(issue, unpushed, moved)
-	}
-	parts := []string{fmt.Sprintf("The daemon replaced the pod of %s (pod %s) for the update round %s. %s %s %s", issue, pod, round, roundOpenedFor(reasons), why, gone)}
+// record's repository. So the notice names the pod's repository (Repo), the record's (MovedTo,
+// or MovedToUnread where the record could not be read) and, for a kept volume, the path of the
+// old repository's workspace on it (OldWorkspace, keptDiskMessage's path). No move names none of
+// them, and every sentence of the architect's prompt reads for an issue that never moved.
+func workspaceTakenNotice(issue, round, pod, reasons string, named []supervise.Claim, work runtime.WorkspaceWork, failed error, kept bool,
+	moved repositoryMove) texts.WorkspaceTakenRecord {
+	taken := texts.WorkspaceTakenRecord{NoticeHead: texts.NoticeHead{Kind: texts.WorkspaceTaken, Issue: issue}, TakenBy: texts.TakenByRound,
+		Pod: pod, Round: round, Drift: reasons, BreaksPod: runtime.Breaks(reasons), VolumeKept: kept, WorkFound: workFoundOf(work, failed)}
 	if len(named) > 0 {
-		parts = append(parts, "These roles had not answered the round, and no process of these roles ran in the pod: "+roleStates(named)+".")
+		taken.NotAnswered = claimsNamed(named)
 	}
-	parts = append(parts, readFound(work, failed, podOrigin(moved)), lost,
-		pushedWorkMessage(moved)+" You are told this once for this replacement.")
-	return strings.Join(parts, " ")
-}
-
-// launchTakenMessage is the issue's architect's workspace-taken notice for a launch's own
-// replacement of an issue pod (runtime.TakenPod): what its act took and why the launch made it —
-// the pod and its disk, or, for an act that takes the volume (runtime.TakesVolume), the issue's
-// Sandbox, named by its uid, and the kept volume it owned, with the live pod of that Sandbox that
-// went with them, for an act that took that pod too (runtime.TakenPod.WithPod), or else the last
-// pod known to have used the volume where there is one — what the read of its workspace through
-// the pod's launcher found before the replacement, or why no read could be made. The notice
-// directs roles to the replaced pod's repository, not to the origin of a later workspace.
-func launchTakenMessage(taken runtime.TakenPod) string {
-	// The claim is named by its slot, its agent's name, which is its role's name for the role's own
-	// claim (claim.Token.Slot); a token that names no slot is named by the token itself.
-	agent := string(taken.Claim)
-	if slot, ok := taken.Claim.Slot(); ok {
-		agent = string(slot)
-	}
-	why := taken.Why
-	if why == "" {
-		why = "the launch could not start the role in that pod"
-	}
-	took := fmt.Sprintf("A launch of the %s replaced the pod of %s (pod %s) on its own account, because %s. The pod and its disk are gone.",
-		agent, taken.Issue, taken.PodUID, why)
-	if taken.Act.Takes == runtime.TakesVolume {
-		took = fmt.Sprintf("A launch of the %s deleted the Sandbox of %s (uid %s) and the kept volume it owned, which was the disk of the issue's pods, on its own account, because %s.",
-			agent, taken.Issue, taken.Act.Target, why)
-		switch {
-		case taken.WithPod:
-			took += fmt.Sprintf(" The Sandbox ran pod %s, and the pod went with it.", taken.PodUID)
-		case taken.PodUID != "":
-			took += fmt.Sprintf(" The last pod that used the volume was pod %s.", taken.PodUID)
+	if moved != (repositoryMove{}) {
+		taken.Repo = moved.from.String()
+		if moved.unread() {
+			taken.MovedToUnread = true
+		} else {
+			taken.MovedTo = moved.to.String()
+		}
+		if kept {
+			if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
+				taken.OldWorkspace = old
+			}
 		}
 	}
-	origin := "of the replaced workspace's repository"
-	if repo, err := ghrepo.Parse("pod repository", taken.Repository); err == nil {
-		origin = "of the repository `" + repo.String() + "`"
-	}
-	return strings.Join([]string{
-		took,
-		readFound(taken.Work, taken.Err, origin),
-		"Work that is not on a branch " + origin + " is lost.",
-		"To find pushed work, read the issue branch " + origin + ".",
-		"You are told this once for this replacement.",
-	}, " ")
+	return taken
 }
 
-// readFound is what a workspace-taken notice says the read before the replacement found
-// (workspaceTakenMessage, launchTakenMessage): the error it failed with, or that no read could be
-// made and why, or what the workspace held, in workSentences's sentences. origin names the
-// remote whose branches and tags the read checked.
-func readFound(work runtime.WorkspaceWork, failed error, origin string) string {
-	held := "that no branch or tag " + origin + " holds"
-	if failed != nil {
-		// The notice is stored and read by the issue's architect, and in its place by the
-		// controller, so the read's error, which the shim's or the launcher's jj wrote, is kept in it
-		// as the daemon keeps a read's error: bounded, and quoted as data (readError).
-		return fmt.Sprintf("No read of the workspace could be made before the replacement. The error of the read, in quotes, is: %s. The daemon does not know if the workspace held work %s.",
-			readError(failed), held)
+// launchTakenNotice is the issue's architect's workspace-taken notice for a launch's own
+// replacement of an issue pod (runtime.TakenPod): the agent whose launch made it and why (the
+// launch could not start the role in the pod where the launch says no more), the pod and its disk,
+// or, for an act that takes the volume (runtime.TakesVolume), the issue's Sandbox, named by its
+// uid, and the kept volume it owned, with whether the live pod of that Sandbox went with them
+// (runtime.TakenPod.WithPod) and the last pod known to have used the volume where there is one,
+// and what the read of its workspace through the pod's launcher found before the replacement, or
+// why no read could be made. Repo is the replaced pod's repository, which the notice directs roles
+// to rather than to the origin of a later workspace, absent where the daemon cannot name it.
+func launchTakenNotice(taken runtime.TakenPod) texts.WorkspaceTakenRecord {
+	// The claim is named by its slot, its agent's name, which is its role's name for the role's own
+	// claim (claim.Token.Slot); a token that names no slot is named by the token itself.
+	agent := claim.Agent(taken.Claim)
+	if slot, ok := taken.Claim.Slot(); ok {
+		agent = slot
 	}
-	found := append([]string{"Before the replacement, the daemon read the issue workspace. The read found work " + held + "."},
-		workSentences(work, "held", held)...)
-	return strings.Join(found, " ")
+	notice := texts.WorkspaceTakenRecord{NoticeHead: texts.NoticeHead{Kind: texts.WorkspaceTaken, Issue: taken.Issue}, TakenBy: texts.TakenByLaunch,
+		Pod: taken.PodUID, Agent: agent, Why: cmp.Or(taken.Why, "the launch could not start the role in that pod"), WorkFound: workFoundOf(taken.Work, taken.Err)}
+	if taken.Act.Takes == runtime.TakesVolume {
+		notice.Sandbox, notice.WithPod = taken.Act.Target, taken.WithPod
+	}
+	if repo, err := ghrepo.Parse("pod repository", taken.Repository); err == nil {
+		notice.Repo = repo.String()
+	}
+	return notice
 }

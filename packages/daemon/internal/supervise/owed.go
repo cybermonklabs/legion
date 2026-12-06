@@ -98,9 +98,9 @@ const repairedWriteLine = "supervise: a claim write the database did not take wa
 // rule word (RowRefusedError.Rule, RuleOtherDelivery; refusalOf), and the error; a refused repair
 // adds what the dropped mark held. It is pinned as a constant for the reason owedWriteLine is: a
 // search for it is the search for every refused claim write, and each one is a defect of the
-// daemon or of its schema that a person has to read. It is exported because the
-// claim-write-refused notice names it whole, for its controller to find (workflow's
-// claimWriteRefusedReason), so the line logged and the line named are one constant.
+// daemon or of its schema that a person has to read. It is exported for the test of the daemon
+// package that reads it (daemon/claim_write_refused_test.go). The controller's prompt
+// (prompts/roles/controller-root.md) names the line by hand, as literal text.
 const RefusedWriteLine = "supervise: a claim write the store refused"
 
 // claimWriteAgainLine is the line of a store call of a decision that the claim-write bound cut

@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -66,6 +67,10 @@ const (
 	// phase worker's last recorded step may be in the past before the silence sweep reads that
 	// worker as one nothing will prompt (config.Config.WorkerSilence). It is the shipped default.
 	podUpdateSilence = 30 * time.Minute
+	// podUpdateImage is the image a pod of the issue is built from now, and podUpdateDigest the
+	// short digest a text about the round names it by (texts.ShortDigest).
+	podUpdateImage  = "ghcr.io/cybermonklabs/legion-worker@sha256:7e3a9c1b5d2f4086a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b9d1f3a5c7e9b1d3f5"
+	podUpdateDigest = "7e3a9c1b5d2f"
 	// podUpdateDrift is the drift the fake runtime reports for the issue's pod: the ServiceAccount
 	// moved, a kind that breaks a pod, so it opens a round at once (breaking). A pod whose drift
 	// only drains opens no round at all (TestADrainingDriftOpensNoRound), so every test of what a
@@ -100,9 +105,11 @@ var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 // round the store already holds on the claim, as an earlier tick or an earlier release left it,
 // repository being the one the round's pod was built from (supervise.Claim.UpdateRepository), with
 // the sweep's ask of it already published (supervise.Claim.UpdateTaskedAt) unless unasked says it
-// is not; left is the round the claim left when the daemon started it again in another pod than
-// that round's own, as the launch records it (supervise's leftPodRoundAt); pod names a pod of its
-// own, for a claim that records one the rest of the issue has left behind; suspendedBy is who
+// is not; drift is the items that round recorded beside its reasons (supervise.Claim.UpdateDrift),
+// none for a round an older daemon opened; left is the round the claim left when the daemon
+// started it again in another pod than that round's own, as the launch records it (supervise's
+// leftPodRoundAt); pod names a pod of its own, for a claim that records one the rest of the issue
+// has left behind; suspendedBy is who
 // suspended a claim seeded suspended; serving is the issue generation of the last confirmed task
 // this claim retired, zero for a claim that has retired none, which is what says which run of the
 // issue its worker is on (supervise.Claim.ServingRun, which the silence sweep reads); given is the
@@ -116,6 +123,7 @@ type podUpdateRole struct {
 	contract    int
 	round       string
 	reasons     string
+	drift       []runtime.DriftItem
 	repository  string
 	signalled   bool
 	unasked     bool
@@ -275,6 +283,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		if role.round != "" {
 			opened := podUpdateStart
 			c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt = role.round, role.reasons, &opened
+			c.UpdateDrift = role.drift
 			if role.repository != "" {
 				c.UpdateRepository = ghrepo.MustParse(role.repository)
 			}
@@ -471,19 +480,39 @@ func (r *podUpdateRig) drifts(texts ...string) {
 	r.driftsBy(breaking(texts...)...)
 }
 
-// driftsBy is drifts with each reason's own kind.
+// driftsBy is drifts with each reason's own kind. A reason that names no item is named as the
+// Sandbox runtime names it (withItems).
 func (r *podUpdateRig) driftsBy(reasons ...runtime.DriftReason) {
 	r.t.Helper()
 	for _, token := range r.tokens {
-		r.rt.ScriptPodDrift(token, reasons...)
+		r.rt.ScriptPodDrift(token, withItems(reasons)...)
 	}
+}
+
+// withItems is reasons as the Sandbox runtime answers them (PodDrift): a reason that names no item
+// gets the one whose key is its text's first word, as every reason is written (`<key> <held>, now
+// <handed>`), and which names, for the image, the image a pod is built from now.
+func withItems(reasons []runtime.DriftReason) []runtime.DriftReason {
+	named := slices.Clone(reasons)
+	for i, reason := range named {
+		if reason.DriftItem != (runtime.DriftItem{}) {
+			continue
+		}
+		key, rest, _ := strings.Cut(reason.Text, " ")
+		reason.Key = key
+		if _, handed, found := strings.Cut(rest, ", now "); found && key == string(runtime.DriftImage) {
+			reason.Image = handed
+		}
+		named[i] = reason
+	}
+	return named
 }
 
 // breaking is each of texts as a reason of a kind that breaks a pod, the ServiceAccount's, which
 // opens a round at once: the drift every test of what a round does is scripted with. A text that
 // already opens on runtime.BreakingDrift, as a round records a breaking reason, is scripted
 // without it, since the round's record writes the mark from the kind (runtime.DriftReasons.String).
-// No texts is no drift.
+// Each reason is named as the Sandbox runtime names it (withItems). No texts is no drift.
 func breaking(texts ...string) []runtime.DriftReason {
 	if len(texts) == 0 {
 		return nil
@@ -492,7 +521,25 @@ func breaking(texts ...string) []runtime.DriftReason {
 	for i, text := range texts {
 		reasons[i] = runtime.DriftReason{Kind: runtime.DriftAccount, Text: strings.TrimPrefix(text, runtime.BreakingDrift)}
 	}
-	return reasons
+	return withItems(reasons)
+}
+
+// podUpdateImageReason is the drift of the image a pod of the issue is built from now, which
+// drains: it opens no round alone, but a round that the drift of the account opens records it
+// beside it (podUpdateOpenedFor), and the round's ask and notice name the image by its short
+// digest (podUpdateDigest).
+var podUpdateImageReason = runtime.DriftReason{
+	Kind:      runtime.DriftImage,
+	DriftItem: runtime.DriftItem{Key: string(runtime.DriftImage), Image: podUpdateImage},
+	Text:      "image ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("0", 64) + ", now " + podUpdateImage,
+}
+
+// podUpdateOpenedFor is the drift of a round whose ask and notice name an image beside a setting:
+// the account's, which breaks the pod and so opens the round (podUpdateDrift), then the image's,
+// which the round records beside it (podUpdateImageReason). Its String is the reasons the round
+// records and its Items the drift items it records.
+func podUpdateOpenedFor() runtime.DriftReasons {
+	return append(breaking(podUpdateDrift), podUpdateImageReason)
 }
 
 // recordedReasons is the reasons a round records for texts scripted through drifts (breaking): each one
@@ -1085,6 +1132,37 @@ func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers(t *testing
 	}
 }
 
+// A worker that joins an open round is given the round's own terms: the drift the round was
+// opened for, as its text and as its items, never the drift a later tick read
+// (dispatch://INFRA-2981 R9). The ask and the update-stalled notice name the items of the first
+// claim of the round they read, so a joining claim that recorded this tick's items beside the
+// round's text could make them name a drift the round was not opened for.
+func TestPodUpdateGivesAWorkerThatJoinsAnOpenRoundTheRoundsOwnTerms(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t,
+		readyWorker(claim.RoleImplementer),
+		podUpdateRole{role: claim.RoleArchitect, state: supervise.StateQueued},
+	)
+	rig.driftsBy(podUpdateOpenedFor()...)
+	rig.tick()
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+
+	// The configuration moves again under the open round, and the architect starts into the pod
+	// the round keeps: the next tick reads another drift and posts the round to the architect.
+	rig.drifts(podUpdateKeptDrift)
+	rig.startInPod(claim.RoleArchitect, podUpdatePod)
+	rig.tick()
+
+	joined := rig.awaitRound(claim.RoleArchitect, podUpdateRound)
+	if want := podUpdateOpenedFor().String(); joined.UpdateReasons != want {
+		t.Errorf("the architect joined the round with the reasons %q, want the round's own %q", joined.UpdateReasons, want)
+	}
+	want := podUpdateOpenedFor().Items()
+	if !slices.Equal(joined.UpdateDrift, want) {
+		t.Errorf("the architect joined the round with the drift items %+v, want the round's own %+v", joined.UpdateDrift, want)
+	}
+}
+
 // A worker answers from inside a turn, and that turn ends a moment later. The replacement waits
 // for it: no role process is ended mid-turn.
 func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
@@ -1127,7 +1205,7 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 			contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByOperator},
 		readyWorker(claim.RoleTester),
 	)
-	rig.drifts(podUpdateDrift, "disk")
+	rig.driftsBy(append(podUpdateOpenedFor(), runtime.DriftReason{Kind: runtime.DriftDisk, Text: "disk 20Gi, now 40Gi"})...)
 
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
@@ -1162,11 +1240,12 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	if notice.Update.Round != podUpdateRound || notice.Update.Pod != podUpdatePod {
 		t.Errorf("the notice names round %q of pod %q, want %q of %q", notice.Update.Round, notice.Update.Pod, podUpdateRound, podUpdatePod)
 	}
-	if want := recordedReasons(podUpdateDrift, "disk"); notice.Update.Reasons != want {
-		t.Errorf("the notice names reasons %q, want %q", notice.Update.Reasons, want)
+	if got := notice.Update; !slices.Equal(got.Images, []string{podUpdateDigest}) || !slices.Equal(got.Settings, []string{"account", "disk"}) || got.Reasons != "" {
+		t.Errorf("the notice names images %q, settings %q and reasons %q; want the image %s and the settings account and disk by their keys, and no text",
+			got.Images, got.Settings, got.Reasons, podUpdateDigest)
 	}
-	if !strings.Contains(notice.Reason, "An operator suspended") || !strings.Contains(notice.Reason, string(claim.RoleImplementer)) {
-		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notice.Reason)
+	if notice.Holds != texts.HoldsOperator || notice.Refusal != "" {
+		t.Errorf("the notice is %+v, want it to name the operator's suspension", notice)
 	}
 	wantWaiting(t, notice, map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleTester: true})
 	wantNoRefusedNotice(t, rig)
@@ -1184,13 +1263,13 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 }
 
 // A round the controller's suspension of two agents holds past the bound is told once, at the
-// bound, and the notice names the holder and who resumes the agents: the controller, whose holds
-// are resumes it makes itself, where a notice that called them the operator's would send it to
-// the operator with a finding ask. Nothing in it says "operator", since no operator holds either
-// agent. The walk's line names each hold the same way.
+// bound, and the notice names the holder: the controller, whose holds are resumes it makes
+// itself (holds: controller, and suspended_by: controller on each claim it holds), where a notice
+// that called them the operator's would send it to the operator with a finding ask. The walk's
+// line names each hold the same way.
 //
-// The negative control is the notice's old text, "An operator suspended … until the operator
-// resumes each of them" for every hold, which this test refuses.
+// The negative control is the notice's old holds word, operator, for every hold, which this test
+// refuses.
 func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -1220,17 +1299,16 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 	if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
 		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
 	}
-	reason := notices[0].Reason
-	for _, want := range []string{
-		"The controller suspended implementer (suspended), reviewer (suspended). The controller can resume them.",
-		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
-	} {
-		if !strings.Contains(reason, want) {
-			t.Errorf("the notice says %q, want it to say %q", reason, want)
-		}
+	notice := notices[0]
+	if notice.Holds != texts.HoldsController || notice.Refusal != "" {
+		t.Errorf("the notice is %+v, want it to name the controller's suspension, not the operator's", notice)
 	}
-	if strings.Contains(strings.ToLower(reason), "operator") {
-		t.Errorf("the notice says %q, which names the operator for holds the controller placed", reason)
+	for _, held := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+		if notice.Update == nil || !slices.ContainsFunc(notice.Update.Waiting, func(w record.UpdateWaiting) bool {
+			return w.Role == held && w.State == string(supervise.StateSuspended) && w.SuspendedBy == string(supervise.SuspendedByController)
+		}) {
+			t.Errorf("the notice lists %+v, want the %s suspended by the controller among it", notice.Update, held)
+		}
 	}
 	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleReviewer: false, claim.RoleTester: true})
 	wantNoRefusedNotice(t, rig)
@@ -1578,8 +1656,7 @@ func keptVolumeMovedTo(to string) string {
 
 // keptWorkMovedTo is what a message of a round on the issue says of the work on such a kept
 // volume, unpushed being the words that message names the work with: the message on a gone pod
-// (keptVolumeMovedTo) and the message of a replacement that passed over a role
-// (TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved).
+// (keptVolumeMovedTo).
 func keptWorkMovedTo(unpushed, to string) string {
 	return "This issue moved from the repository `" + podUpdateRepo + "` " +
 		"to the repository `" + to + "`. " +
@@ -2397,8 +2474,8 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 	if len(notices) != 1 {
 		t.Fatalf("at the bound %s the controller was told %d times about a replacement that keeps failing, want once", rig.clock.Now(), len(notices))
 	}
-	if !strings.Contains(notices[0].Reason, "The pod replacement failed.") || !strings.Contains(notices[0].Reason, "the api server refused the suspension") {
-		t.Errorf("the notice says %q, want the failure and the error the runtime gave", notices[0].Reason)
+	if notices[0].Holds != texts.HoldsReplacementFailed || !strings.Contains(notices[0].Refusal, "the api server refused the suspension") {
+		t.Errorf("the notice is %+v, want the failed replacement and the error the runtime gave", notices[0])
 	}
 	wantAnswered(t, notices[0], claim.RoleImplementer)
 	wantNoRefusedNotice(t, rig)
@@ -2551,8 +2628,8 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 		waiting[0].Role != claim.RoleImplementer || waiting[0].State != string(supervise.StateSuspended) {
 		t.Fatalf("the notice waits on %+v, want the suspended implementer alone", notices[0].Update.Waiting)
 	}
-	if !strings.Contains(notices[0].Reason, "An operator suspended") || !strings.Contains(notices[0].Reason, string(claim.RoleImplementer)) {
-		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notices[0].Reason)
+	if notices[0].Holds != texts.HoldsOperator {
+		t.Errorf("the notice is %+v, want it to name the operator's suspension", notices[0])
 	}
 	wantNoRefusedNotice(t, rig)
 	if messages := rig.messages(); len(messages) != 0 {
@@ -2931,10 +3008,8 @@ func TestPodUpdatePodlessNoticeMarksWhichWorkersAnswered(t *testing.T) {
 		t.Fatalf("at the bound %s the controller was told %d times about a podless round an operator holds, want once", rig.clock.Now(), len(notices))
 	}
 	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: true, claim.RoleTester: false})
-	for _, want := range []string{"No claim of this issue records a process in a pod", "An operator suspended", string(claim.RoleTester)} {
-		if !strings.Contains(notices[0].Reason, want) {
-			t.Errorf("the notice says %q, want it to say %q", notices[0].Reason, want)
-		}
+	if notices[0].Holds != texts.HoldsOperator || notices[0].Update == nil || notices[0].Update.Pod != "" {
+		t.Errorf("the notice is %+v with round %+v, want an operator's suspension holding a round no claim records a pod of", notices[0], notices[0].Update)
 	}
 	wantNoRefusedNotice(t, rig)
 }
@@ -3275,8 +3350,8 @@ func TestPodUpdateDecidesAGonePodsRoundRatherThanWaitForATurnInThePodThatReplace
 		t.Errorf("the sweep ended the round over a gone pod %d times, want once: %+v", len(lines), lines)
 	}
 	if notices := rig.notices(); len(notices) != 0 {
-		t.Errorf("the controller was told %q, over %+v: the round it names is of a pod that is gone, and nothing of that round waits on a turn",
-			notices[0].Reason, notices[0].Update)
+		t.Errorf("the controller was told %+v, over %+v: the round it names is of a pod that is gone, and nothing of that round waits on a turn",
+			notices[0], notices[0].Update)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Errorf("the issue was written %q; every worker of the round had answered before its pod went", messages)

@@ -60,12 +60,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -308,12 +308,18 @@ func (r *mergeWaitReadableLive) mergeWaitAppears() {
 	issue := r.issue(r.stuck)
 	r.note("read back: %s is in %s, its pull request #%d at %s with mergeState %q, and its mergeWait is %s",
 		r.stuck, issue.Phase, issue.PullRequest.Number, mergeWaitShort(issue.PullRequest.Head), issue.PullRequest.MergeState, mergeWaitLine(wait))
-	var notices []string
+	var notices []texts.ReviewStuckRecord
 	testwait.Eventually(t, "the review-stuck notice on "+r.stuck+"'s architect's topic", func() bool {
 		notices = r.stuckNotices(r.stuck)
 		return len(notices) == 1
 	})
-	r.note("read back: the architect was told once that the round is stuck — %s", notices[0])
+	stuck := notices[0]
+	if stuck.Cause != texts.CauseMergeState || stuck.Summary == "" || stuck.Head != mergeWaitFirstHead || stuck.MergeState != "draft" {
+		t.Fatalf("the architect's review-stuck notice = %+v, want cause %q, a summary, head %s and merge_state %q",
+			stuck, texts.CauseMergeState, mergeWaitFirstHead, "draft")
+	}
+	r.note("read back: the architect was told once that the round is stuck — cause %q, summary %q (head %s, merge_state %q)",
+		stuck.Cause, stuck.Summary, mergeWaitShort(stuck.Head), stuck.MergeState)
 }
 
 // Step 2. A read that confirms what is recorded moves the stamp and nothing else. Nothing has
@@ -524,32 +530,20 @@ func (r *mergeWaitReadableLive) theWaitEnds() {
 		r.stuck, advanced.Phase, advanced.PullRequest.Number, advanced.PullRequest.MergeState)
 }
 
-// stuckNotices is the reason of every review-stuck notice the daemon has published to key's
-// architect. It is the harness's own architectNotices read (live_proof_test.go) with the one
-// difference this proof needs: the architect's role topic also takes the plain sentence a CI
-// settlement sends it (workflow's tellChecks), whose payload is a JSON string rather than a
-// notice object, and a payload that is no object is passed over here rather than read as one.
-func (r *mergeWaitReadableLive) stuckNotices(key string) []string {
+// stuckNotices is every review-stuck notice the daemon has published to key's architect
+// (liveProof.architectNotices), decoded into its texts.ReviewStuckRecord.
+func (r *mergeWaitReadableLive) stuckNotices(key string) []texts.ReviewStuckRecord {
 	t := r.t
 	t.Helper()
-	architect, err := claim.NewToken(r.project, key, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
+	var notices []texts.ReviewStuckRecord
+	for _, published := range r.architectNotices(key, string(texts.ReviewStuck)) {
+		var stuck texts.ReviewStuckRecord
+		if err := json.Unmarshal([]byte(published.Payload), &stuck); err != nil {
+			t.Fatalf("decode review-stuck notice %q: %v", published.Payload, err)
+		}
+		notices = append(notices, stuck)
 	}
-	var reasons []string
-	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-		var payload struct {
-			Kind   string `json:"kind"`
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			continue
-		}
-		if payload.Kind == "review-stuck" {
-			reasons = append(reasons, payload.Reason)
-		}
-	}
-	return reasons
+	return notices
 }
 
 // mergeWaitOf is key's merge wait as the state shows it now, failing the test when the view

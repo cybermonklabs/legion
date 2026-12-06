@@ -320,32 +320,36 @@ func TestPodDriftAnswersTheScriptAndReplacePodEndsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	reasons := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}}
+	reasons := runtime.DriftReasons{{
+		Kind:      runtime.DriftImage,
+		DriftItem: runtime.DriftItem{Key: string(runtime.DriftImage), Image: "ghcr.io/cybermonklabs/legion-worker@sha256:new"},
+		Text:      "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new",
+	}}
 	fake.ScriptPodDrift(drifted.Claim, reasons...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, reasons) {
-		t.Fatalf("pod drift: got %q, %v; want %q", got, err, reasons)
+		t.Fatalf("pod drift: got %+v, %v; want %+v", got, err, reasons)
 	}
 	if got, err := fake.PodDrift(ctx, runtime.Known{Claim: other.Claim, Locator: &other}); err != nil || len(got) > 0 {
-		t.Fatalf("a claim no call named has drifted: %q, %v", got, err)
+		t.Fatalf("a claim no call named has drifted: %+v, %v", got, err)
 	}
 	if got, err := fake.PodDrift(ctx, runtime.Known{Claim: drifted.Claim}); err != nil || len(got) > 0 {
-		t.Fatalf("a claim running nowhere has drifted: %q, %v", got, err)
+		t.Fatalf("a claim running nowhere has drifted: %+v, %v", got, err)
 	}
 	fake.ScriptPodGone(other.Claim, true)
 	if got, err := fake.PodDrift(ctx, runtime.Known{Claim: other.Claim, Locator: &other}); !errors.Is(err, runtime.ErrPodGone) || len(got) > 0 {
-		t.Fatalf("a claim whose pod is gone: %q, %v; want runtime.ErrPodGone", got, err)
+		t.Fatalf("a claim whose pod is gone: %+v, %v; want runtime.ErrPodGone", got, err)
 	}
 	fake.ScriptPodGone(other.Claim, false)
 	if got, err := fake.PodDrift(ctx, runtime.Known{Claim: other.Claim, Locator: &other}); err != nil || len(got) > 0 {
-		t.Fatalf("a claim whose pod is there again has drifted: %q, %v", got, err)
+		t.Fatalf("a claim whose pod is there again has drifted: %+v, %v", got, err)
 	}
 
 	if err := fake.ReplacePod(ctx, known, stillDue); err != nil {
 		t.Fatalf("replace pod: %v", err)
 	}
 	if got, err := fake.PodDrift(ctx, known); err != nil || len(got) > 0 {
-		t.Fatalf("the claim is still drifted after its pod was replaced: %q, %v", got, err)
+		t.Fatalf("the claim is still drifted after its pod was replaced: %+v, %v", got, err)
 	}
 	if calls := fake.CallsOf("ReplacePod"); len(calls) != 1 || calls[0].Pod.Claim != drifted.Claim || calls[0].Pod.Locator == nil {
 		t.Fatalf("ReplacePod recorded %+v, want the claim and its process", calls)
@@ -412,7 +416,11 @@ func TestARoundsReplacementLeavesEveryClaimOfThePodDriftedFromNothing(t *testing
 			through := inPod("legion-omp-LEGION-208-implementer", "pod-uid")
 			beside := inPod("legion-omp-LEGION-208-tester", "pod-uid")
 			elsewhere := inPod("legion-omp-LEGION-209-tester", "other-pod-uid")
-			reasons := []runtime.DriftReason{{Kind: runtime.DriftAccount, Text: "account default, now legion-worker"}}
+			reasons := []runtime.DriftReason{{
+				Kind:      runtime.DriftAccount,
+				DriftItem: runtime.DriftItem{Key: "account"},
+				Text:      "account default, now legion-worker",
+			}}
 			for _, l := range []runtime.Locator{through, beside, elsewhere} {
 				fake.ScriptPodDrift(l.Claim, reasons...)
 			}
@@ -421,11 +429,11 @@ func TestARoundsReplacementLeavesEveryClaimOfThePodDriftedFromNothing(t *testing
 			}
 			for _, l := range []runtime.Locator{through, beside} {
 				if got, err := fake.PodDrift(ctx, runtime.Known{Claim: l.Claim, Locator: &l}); err != nil || len(got) > 0 {
-					t.Fatalf("%s, a claim of the pod the round's replacement took, still reads %q, %v; want drifted from nothing", l.Claim, got, err)
+					t.Fatalf("%s, a claim of the pod the round's replacement took, still reads %+v, %v; want drifted from nothing", l.Claim, got, err)
 				}
 			}
 			if got, err := fake.PodDrift(ctx, runtime.Known{Claim: elsewhere.Claim, Locator: &elsewhere}); err != nil || !slices.Equal(got, reasons) {
-				t.Fatalf("%s, a claim of another pod, reads %q, %v; want its script %q", elsewhere.Claim, got, err, reasons)
+				t.Fatalf("%s, a claim of another pod, reads %+v, %v; want its script %+v", elsewhere.Claim, got, err, reasons)
 			}
 		})
 	}
@@ -442,7 +450,7 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	image := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image"}}
+	image := runtime.DriftReasons{{Kind: runtime.DriftImage, DriftItem: runtime.DriftItem{Key: string(runtime.DriftImage)}, Text: "image"}}
 	fake.ScriptPodDrift(drifted.Claim, image...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	asked := 0
@@ -462,7 +470,7 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 		t.Fatalf("ReplacePodNoPod recorded %+v, want the one call of the claim", calls)
 	}
 	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, image) {
-		t.Fatalf("the claim's drift after no replacement = %q, %v; want it as scripted", got, err)
+		t.Fatalf("the claim's drift after no replacement = %+v, %v; want it as scripted", got, err)
 	}
 
 	fake.FindNoPodToReplace(false)

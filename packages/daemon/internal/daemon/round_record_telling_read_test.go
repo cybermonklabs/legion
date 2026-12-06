@@ -11,11 +11,10 @@ package daemon
 // The Legion reviewer's thread on podkeep.go:381 at 9d5f02d6: a round over a drift the roles can
 // keep working under replaces its pod only over its own clean read (roundKeeps), so where that
 // round's finish tells of work, the read it tells of is another act's on the same pod, which the
-// finish took with its own. Its notice says so, and does not give a drift that breaks the pod as
-// the reason (workspaceTakenMessage).
+// finish took with its own. Its notice says so (breaks_pod is false), and does not give a drift
+// that breaks the pod as the reason (workspaceTakenNotice).
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 func TestTheNoticeOfOneActTellsAnOlderReadThatFoundWorkOverANewerOneThatFailed(t *testing.T) {
@@ -47,11 +47,6 @@ func TestTheNoticeOfOneActTellsAnOlderReadThatFoundWorkOverANewerOneThatFailed(t
 		t.Fatalf("the store holds %d records once the notice is queued, want none", records)
 	}
 }
-
-// keepingDriftTold is the sentence of the workspace-taken notice of a round over a drift the roles
-// can keep working under (workspaceTakenMessage): its own read was clean, and the read the notice
-// tells of is another act's on the same pod.
-const keepingDriftTold = "The round was over a drift that the roles can keep working under. The read that the round made found nothing that is not on a branch at origin, so the round replaced the pod. The read that this notice tells of was made for another act on the same pod."
 
 func TestARoundOverADriftTheRolesKeepWorkingUnderTellsAnotherActsReadThatFoundWork(t *testing.T) {
 	t.Parallel()
@@ -81,9 +76,9 @@ func TestARoundOverADriftTheRolesKeepWorkingUnderTellsAnotherActsReadThatFoundWo
 	next.rt.ScriptIssuePod(podUpdateIssue, "")
 	next.awaitSwept(claim.RoleImplementer, "its round to end as the replacement its records name", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	next.wantToldOnceNaming("after the restart, from the launch's read, which found the commit", launchReadCommit)
-	reason := next.architectNotices(record.WorkspaceTakenNotice)[0].Reason
-	if !strings.Contains(reason, keepingDriftTold) || strings.Contains(reason, "breaks the pod") {
-		t.Fatalf("the architect was told %q, want the round's notice of a drift the roles can keep working under, which says that the read it tells of is another act's on the same pod and names no drift that breaks the pod", reason)
+	notice := next.architectNotices(record.WorkspaceTakenNotice)[0]
+	if notice.BreaksPod || notice.Drift != podUpdateDrift || notice.TakenBy != texts.TakenByRound {
+		t.Fatalf("the architect was told %+v, want the round's notice of a drift the roles can keep working under (breaks_pod false, the drift %q), whose read is another act's on the same pod", notice, podUpdateDrift)
 	}
 	if records := next.replacementRecords(); records != 0 {
 		t.Fatalf("the store holds %d records once the notice is queued, want none", records)

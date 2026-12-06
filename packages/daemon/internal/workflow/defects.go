@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // maxOpenDefects is the most open reported defects an issue holds (record.DefectKindDefect): each
@@ -114,15 +115,21 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 		return intake.Result{}, err
 	}
 	if fact.Role != claim.RoleArchitect {
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-			"The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
-			fact.Role, id, issue.Key, fact.Head, issue.Key)}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, DefectReportedNotice(issue, fact.Role, id, fact.Head)); err != nil {
 			return intake.Result{}, err
 		}
 	}
 	e.logOnCommit(ctx, "workflow: a defect of the change was reported", "issue", issue.Key, "defect", id, "role", fact.Role,
 		"phase", issue.Phase, "generation", issue.Generation)
 	return intake.Result{Defect: &intake.DefectAnswer{Defect: id, State: intake.DefectRecorded, NextChange: issue.Generation + 1}}, nil
+}
+
+// DefectReportedNotice is the defect-reported notice of defect id of issue, which role reported at
+// head (texts.DefectReportedRecord): the role, the defect, the head, and the generation of the next
+// change that carries it after the merge, the one after the issue's.
+func DefectReportedNotice(issue record.Issue, role claim.Role, id int64, head string) texts.DefectReportedRecord {
+	return texts.DefectReportedRecord{NoticeHead: texts.NoticeHead{Kind: texts.DefectReported, Issue: issue.Key}, ReportedBy: role,
+		Defect: id, Head: head, NextChange: issue.Generation + 1}
 }
 
 // defectWithdrawal applies the owning architect's withdraw_defect (intake.DefectWithdrawal, D8).

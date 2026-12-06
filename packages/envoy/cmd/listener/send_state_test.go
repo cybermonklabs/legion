@@ -19,10 +19,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -803,6 +805,134 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 	return false
 }
 
+// wakeReportRole is the role a role wake report names, empty for any other report.
+func wakeReportRole(t *testing.T, msg *natsgo.Msg) string {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &item); err != nil {
+		t.Fatalf("decode a wake report: %v", err)
+	}
+	var report wakeReport
+	if err := json.Unmarshal([]byte(item.Payload), &report); err != nil {
+		t.Fatalf("decode a wake report's payload %s: %v", item.Payload, err)
+	}
+	if report.Kind != wakeKindRole {
+		return ""
+	}
+	return report.Role
+}
+
+// A publish of the Legion daemon's at urgency low, which carries no source_session, to a role that
+// no live session holds raises no wake report. The route keeps no message that names no source
+// session and delivers no Dispatch post for such a role (roleSend.keepTellsNobody; a Dispatch
+// post delivery names no source session and is kept), so the daemon's publish is answered 404 with
+// nothing kept, whether it leaves the keep to the route or asks for keep: false, as the daemon's
+// does, and neither raises the report. A copy at urgency low with no sender - no source_session
+// and no sender stamp - that reaches the role's kept lane another way, as a message published
+// straight onto the role's subject leaves one, is read by the sweep as waking nothing. Two controls
+// raise one report each: the same publish at urgency med, refused alike, and a low publish that
+// carries a sender session, which is kept. The sweep's control is the same kept copy at urgency
+// med. Each publish and each copy goes to a role of its own, since a wake report names the role
+// alone.
+func TestALowDaemonPublishToARoleWithNoHolderRaisesNoWakeReport(t *testing.T) {
+	t.Parallel()
+	d, client := keptRoleDeps(t)
+	wakesCtx, stopWakes := context.WithCancel(context.Background())
+	t.Cleanup(stopWakes)
+	d.wakes = newWakeReporter(wakesCtx, client)
+	wakes, err := client.Conn.SubscribeSync(bus.LegionWakeTopic)
+	if err != nil {
+		t.Fatalf("subscribe to %s: %v", bus.LegionWakeTopic, err)
+	}
+	t.Cleanup(func() { _ = wakes.Unsubscribe() })
+	if err := client.Conn.Flush(); err != nil {
+		t.Fatalf("flush the wake subscription: %v", err)
+	}
+	const (
+		lowKeep        = "wake-low-keep"
+		lowRefused     = "wake-low-refused"
+		medRefused     = "wake-med-refused"
+		lowFromSession = "wake-low-session"
+		lowCopy        = "wake-low-copy"
+		medCopy        = "wake-med-copy"
+		sender         = "ses_wake_low_sender"
+	)
+	body := func(role, fields string) string {
+		return `{"topic":"` + contracts.RoleTopicPrefix + role + `","message":"phase-finished on T-1",` + fields + `}`
+	}
+	sweepWakes := func(role string) bool {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		wakesRole, err := keptLaneWakesItsRole(ctx, client, role, 1, time.Now(), roleKeepScanMax)
+		if err != nil {
+			t.Fatalf("read role %s's kept lane for a wake: %v", role, err)
+		}
+		return wakesRole
+	}
+
+	for role, fields := range map[string]string{
+		lowKeep:    `"urgency":"low"`,
+		lowRefused: `"urgency":"low","keep":false`,
+		medRefused: `"urgency":"med"`,
+	} {
+		refused, _ := publishThrough(d, body(role, fields))
+		if refused.Code != http.StatusNotFound {
+			t.Fatalf("a publish with no source_session and %s to an unheld role: status %d, body %s; want 404 with nothing kept", fields, refused.Code, refused.Body.String())
+		}
+		assertNothingKept(t, client, role)
+	}
+
+	recorder, answer := publishToRole(t, d, lowFromSession, body(lowFromSession, `"urgency":"low","source_session":"`+sender+`"`))
+	if recorder.Code != http.StatusAccepted || answer.Urgency != "low" || answer.SourceSession != sender {
+		t.Fatalf("a low publish from %s to an unheld role: status %d, body %s; want 202 kept at low from it", sender, recorder.Code, recorder.Body.String())
+	}
+	if kept := waitForKeptRoleMessage(t, client, lowFromSession, answer.EventID); kept.Urgency != "low" {
+		t.Fatalf("the kept copy of a low publish from %s has urgency %q, want low", sender, kept.Urgency)
+	}
+
+	for role, urgency := range map[string]string{lowCopy: "low", medCopy: "med"} {
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-copy")
+		item.Urgency = urgency
+		if _, err := keepRoleMessage(*d.delivery, role, item); err != nil {
+			t.Fatalf("keep a %s copy with no sender for role %s: %v", urgency, role, err)
+		}
+	}
+	if sweepWakes(lowCopy) {
+		t.Fatalf("the sweep reads a wake in role %s's kept low copy, which carries no sender", lowCopy)
+	}
+	if !sweepWakes(medCopy) {
+		t.Fatalf("the sweep reads no wake in role %s's kept med copy", medCopy)
+	}
+
+	// Each report is published off the route's path, so the two the controls raised are awaited,
+	// and then every report that is still to come is read until none arrives for 500ms.
+	raised := map[string]int{}
+	deadline := time.Now().Add(10 * time.Second)
+	for raised[medRefused] == 0 || raised[lowFromSession] == 0 {
+		msg, err := wakes.NextMsg(time.Until(deadline))
+		if err != nil {
+			t.Fatalf("the controls' wake reports did not arrive (read so far: %v): %v", raised, err)
+		}
+		raised[wakeReportRole(t, msg)]++
+	}
+	for {
+		msg, err := wakes.NextMsg(500 * time.Millisecond)
+		if errors.Is(err, natsgo.ErrTimeout) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read the wake reports: %v", err)
+		}
+		raised[wakeReportRole(t, msg)]++
+	}
+	for role, want := range map[string]int{lowKeep: 0, lowRefused: 0, medRefused: 1, lowFromSession: 1, lowCopy: 0, medCopy: 0} {
+		if raised[role] != want {
+			t.Errorf("role %s raised %d wake reports, want %d (every report: %v)", role, raised[role], want, raised)
+		}
+	}
+}
+
 // A send to a session with no entry within the gone horizon raises the wake report, on the 200
 // stopped answer as on a 404, since a released Legion pod's sessions leave the session bucket with
 // the pod and this send is the only sight of the message meant for them. Both ways of having no
@@ -985,5 +1115,86 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("GET /v1/registry/ses_registry_unknown?include=unresponsive,stopped: status %d, body %s; want 404",
 			unknown.Code, unknown.Body.String())
+	}
+}
+
+// dispatch://INFRA-3686/spec R5 has the listener raise no wake for "a low publish of the
+// daemon's" to a role no live session holds, and every other publish and send wakes as today. An
+// agent session whose broker token proves it publishes at urgency low to such a role and leaves
+// source_session out of the body (pi-envoy's envoy_publish leaves it out where replyAddress gives
+// ""). The publish is that session's, not the daemon's: the sender limit already counts it as the
+// token's session, and the daemon publishes under the shared listener bearer, which proves no
+// session. So it raises the role's wake report, as the same publish naming source_session does.
+// It names no source session, so the route keeps nothing of it and answers it 404
+// (roleSend.keepTellsNobody), and the wake is raised all the same. A copy on the role's kept lane
+// that carries that session's sender stamp and no source_session wakes the role on the sweep as
+// well (wakesItsRole).
+func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T) {
+	t.Parallel()
+	d, client := keptRoleDeps(t)
+	wakesCtx, stopWakes := context.WithCancel(context.Background())
+	t.Cleanup(stopWakes)
+	d.wakes = newWakeReporter(wakesCtx, client)
+	wakes, err := client.Conn.SubscribeSync(bus.LegionWakeTopic)
+	if err != nil {
+		t.Fatalf("subscribe to %s: %v", bus.LegionWakeTopic, err)
+	}
+	t.Cleanup(func() { _ = wakes.Unsubscribe() })
+	if err := client.Conn.Flush(); err != nil {
+		t.Fatalf("flush the wake subscription: %v", err)
+	}
+	const (
+		omitted = "wake-token-omits-session"
+		named   = "wake-token-names-session"
+		stamped = "wake-token-stamped-copy"
+		sender  = "ses_wake_token_sender"
+	)
+	publishAs := func(role, fields string) *httptest.ResponseRecorder {
+		body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","message":"take a look"` + fields + `}`
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{Session: sender, Person: "ada@example.com"}))
+		publishHandler(d, logging.New("test")).ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	recorder := publishAs(omitted, `,"urgency":"low"`)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("a low publish with no source_session: status %d, body %s; want 404 with nothing kept", recorder.Code, recorder.Body.String())
+	}
+	assertNothingKept(t, client, omitted)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+stamped, "wake-token-stamped-copy")
+	item.Urgency, item.Sender = "low", &contracts.EnvelopeSender{SessionID: sender}
+	if _, err := keepRoleMessage(*d.delivery, stamped, item); err != nil {
+		t.Fatalf("keep a low copy stamped with %s for role %s: %v", sender, stamped, err)
+	}
+	sweepCtx, cancelSweep := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelSweep()
+	sweepWakes, err := keptLaneWakesItsRole(sweepCtx, client, stamped, 1, time.Now(), roleKeepScanMax)
+	if err != nil {
+		t.Fatalf("read role %s's kept lane for a wake: %v", stamped, err)
+	}
+	if recorder := publishAs(named, `,"urgency":"low","source_session":"`+sender+`"`); recorder.Code != http.StatusAccepted {
+		t.Fatalf("a low publish naming source_session: status %d, body %s; want 202", recorder.Code, recorder.Body.String())
+	}
+
+	raised := map[string]int{}
+	for {
+		msg, err := wakes.NextMsg(1500 * time.Millisecond)
+		if errors.Is(err, natsgo.ErrTimeout) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read the wake reports: %v", err)
+		}
+		raised[wakeReportRole(t, msg)]++
+	}
+	if raised[named] != 1 {
+		t.Fatalf("control: the low publish naming its session raised %d wake reports, want 1", raised[named])
+	}
+	if raised[omitted] != 1 || !sweepWakes {
+		t.Fatalf("the low publish of session %s, which its broker token proved, with no source_session raised %d wake reports, and a kept copy stamped with that session wakes on the sweep: %t; want 1 and true",
+			sender, raised[omitted], sweepWakes)
 	}
 }

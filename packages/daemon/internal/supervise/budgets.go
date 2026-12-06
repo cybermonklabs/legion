@@ -301,7 +301,7 @@ func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 // because each death found nothing pending. A death with no turn open and nothing pending is a
 // parked agent the environment killed, which is not counted however often it happens.
 //
-// The daemon's own delivery of a relaunch's record is no task (HoldsTask): it is the sentence of
+// The daemon's own delivery of a relaunch's record is no task (HoldsTask): it is the note of
 // what the last let-go ended, which a parked agent is given at every ready that finds it holding
 // nothing, so a parked agent killed again before it read it holds that and nothing else, and its
 // death is not counted either.
@@ -388,7 +388,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := retires >= m.deps.Limits.PromptRetires
 	if last {
-		m.recordEnd(ctx, endRetired, "", false, false, false)
+		m.recordEnd(ctx, endRetired, runtime.DeathCause{}, false, false, false)
 	} else {
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)

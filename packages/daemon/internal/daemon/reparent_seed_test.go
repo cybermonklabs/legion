@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -71,13 +72,16 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 		approval dispatch.Approval
 		markdown string
 		want     string
+		// basis is the version of the parent's document a person approved, which the notice names
+		// where R1's path is open on the parent.
+		basis int
 	}{
-		{"a parent in Legion whose approved latest version marks requirement blocks", []string{"legion"}, "in_progress", approved(7, 7, person), requirements, path},
-		{"a parent whose approved latest version marks no requirement block", []string{"legion"}, "in_progress", approved(7, 7, person), "No requirement here.\n", today},
-		{"a parent with no legion label", []string{"design"}, "in_progress", approved(7, 7, person), requirements, today},
-		{"a parent Dispatch shows in retro", []string{"legion"}, "retro", approved(7, 7, person), requirements, today},
-		{"a parent whose latest version no person approved", []string{"legion"}, "in_progress", approved(7, 7, session), requirements, today},
-		{"a parent approved at a version below its latest", []string{"legion"}, "in_progress", approved(6, 7, person), requirements, today},
+		{"a parent in Legion whose approved latest version marks requirement blocks", []string{"legion"}, "in_progress", approved(7, 7, person), requirements, path, 7},
+		{"a parent whose approved latest version marks no requirement block", []string{"legion"}, "in_progress", approved(7, 7, person), "No requirement here.\n", today, 0},
+		{"a parent with no legion label", []string{"design"}, "in_progress", approved(7, 7, person), requirements, today, 0},
+		{"a parent Dispatch shows in retro", []string{"legion"}, "retro", approved(7, 7, person), requirements, today, 0},
+		{"a parent whose latest version no person approved", []string{"legion"}, "in_progress", approved(7, 7, session), requirements, today, 0},
+		{"a parent approved at a version below its latest", []string{"legion"}, "in_progress", approved(6, 7, person), requirements, today, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -106,9 +110,11 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 			if len(messages) != 1 || messages[0] != tc.want {
 				t.Fatalf("the messages on %s = %q, want one reading %q", reparentedRoot, messages, tc.want)
 			}
-			notices := childStatusNotices(t, pool, reparentParent)
-			if len(notices) != 1 || notices[0] != tc.want {
-				t.Fatalf("the child-status notices to the tree of %s = %q, want one reading %q", reparentParent, notices, tc.want)
+			notices := noticesOfKind(t, pool, reparentParent, record.NoticeKind(texts.ChildStatus))
+			if len(notices) != 1 || notices[0].Change != texts.ChangeReparented || notices[0].Child != reparentedRoot || notices[0].Parent != reparentParent ||
+				notices[0].StaysOwn != texts.StaysOwnRan || notices[0].ParentBasisVersion != tc.basis {
+				t.Fatalf("the child-status notices to the tree of %s = %+v, want one that says %s was reparented under %s, stays a tree of its own (%s) and names the approved version %d",
+					reparentParent, notices, reparentedRoot, reparentParent, texts.StaysOwnRan, tc.basis)
 			}
 
 			// The same row run again is the same fact, and tells nothing again.
@@ -129,9 +135,9 @@ func reparentOutbox(t *testing.T, pool *store.Pool, query, issue string) []strin
 	if err != nil {
 		t.Fatalf("read the outbox of %s: %v", issue, err)
 	}
-	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatalf("read the outbox of %s: %v", issue, err)
 	}
-	return texts
+	return bodies
 }

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The issue every case of this file stands on, the role that works its phase, and the phase
@@ -266,19 +267,16 @@ func silenceSuperviseRows(t *testing.T, pool *pgxpool.Pool) []silenceSuperviseRo
 	return read
 }
 
-// namesTheSilence is every part of the record R2 asks the notice to name and that the case's
-// own clause adds: the issue, the role, the phase, the moment of the last step and the length
-// of the silence, then what the daemon wrote about it (workerSilentDid).
-func namesTheSilence(t *testing.T, reason string, outcome string, absent string) {
+// namesTheSilence is every fact R2 asks the notice to name, as fields: the issue, the role, the
+// phase, the moment of the last step, the length of the silence, the bound, the start the daemon
+// wrote (a texts.Sent word) and the entries it weighed, and no reason.
+func namesTheSilence(t *testing.T, notice record.Notice, sent string, entry, given int64) {
 	t.Helper()
-	for _, part := range []string{silenceIssue, string(claim.RoleTester), string(phase.Testing),
-		silenceStep().Format(time.RFC3339), "2h0m0s", outcome} {
-		if !strings.Contains(reason, part) {
-			t.Errorf("the notice's reason %q names no %q, which the architect needs to act on it", reason, part)
-		}
-	}
-	if absent != "" && strings.Contains(reason, absent) {
-		t.Errorf("the notice's reason %q says %q, which is not what the daemon did", reason, absent)
+	if notice.Issue != silenceIssue || notice.Role != claim.RoleTester || notice.Phase != phase.Testing || !notice.LastStep.Equal(silenceStep()) ||
+		notice.SilentFor != "2h0m0s" || notice.Bound != silenceBound.String() || notice.Sent != sent || notice.Entry != entry ||
+		notice.Given != given || notice.Reason != "" {
+		t.Errorf("the notice %+v, want %s's tester in testing silent 2h0m0s since %s past %s, start %s, entry %d, given %d, and no reason",
+			notice, silenceIssue, silenceStep(), silenceBound, sent, entry, given)
 	}
 }
 
@@ -304,14 +302,11 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 		t.Fatalf("the supervise rows of %s = %+v, want %+v: the worker comes back on one start row carrying the phase's resume task at no entry, the claim being on the entry its row names already",
 			silenceIssue, got, want)
 	}
-	notices := noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
+	notices := noticesOfKind(t, pool, silenceIssue, texts.WorkerSilent)
 	if len(notices) != 1 {
-		t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", workerSilentNotice, silenceIssue, len(notices))
+		t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", texts.WorkerSilent, silenceIssue, len(notices))
 	}
-	if notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing {
-		t.Errorf("the notice names role %q and phase %q, want the tester of testing", notices[0].Role, notices[0].Phase)
-	}
-	namesTheSilence(t, notices[0].Reason, fmt.Sprintf("wrote the start row that sends the phase's task again, on phase entry %d its phase row names", silenceEntry), "")
+	namesTheSilence(t, notices[0], texts.SentPhaseTask, silenceEntry, silenceEntry)
 	if rows := noticeRows(t, pool); len(rows) != 1 {
 		t.Fatalf("the notice rows = %d, want the architect's one: the project's controller is told this fact on its own periodic wake", len(rows))
 	}
@@ -519,19 +514,15 @@ func TestAStalledBackgroundWorkerIsToldToItsArchitectAndSentNothing(t *testing.T
 	if got := silenceSuperviseRows(t, pool); len(got) != 0 {
 		t.Fatalf("the supervise rows of %s = %+v, want none: this worker is told of and never prompted", silenceIssue, got)
 	}
-	notices := noticesOfKind(t, pool, silenceIssue, record.WorkerBackgroundStalledNotice)
+	notices := noticesOfKind(t, pool, silenceIssue, texts.WorkerBackgroundStalled)
 	if len(notices) != 1 {
-		t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", record.WorkerBackgroundStalledNotice, silenceIssue, len(notices))
+		t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", texts.WorkerBackgroundStalled, silenceIssue, len(notices))
 	}
-	if notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing {
-		t.Errorf("the notice names role %q and phase %q, want the tester of testing", notices[0].Role, notices[0].Phase)
-	}
-	for _, part := range []string{silenceIssue, string(claim.RoleTester), string(phase.Testing), "async-job",
-		silenceReport().Format(time.RFC3339), "5h0m0s",
-		"sent that worker nothing and will send it nothing for this"} {
-		if !strings.Contains(notices[0].Reason, part) {
-			t.Errorf("the notice's reason %q names no %q, which the architect needs to act on it", notices[0].Reason, part)
-		}
+	if got := notices[0]; got.Issue != silenceIssue || got.Role != claim.RoleTester || got.Phase != phase.Testing ||
+		!slices.Equal(got.Work, []string{"async-job"}) || !got.ReportedAt.Equal(silenceReport()) || got.StoodFor != "5h0m0s" ||
+		got.Bound != backgroundBound.String() || got.Reason != "" {
+		t.Errorf("the notice %+v, want %s's tester in testing on async-job reported at %s and standing 5h0m0s past %s, and no reason",
+			got, silenceIssue, silenceReport(), backgroundBound)
 	}
 	if rows := noticeRows(t, pool); len(rows) != 1 {
 		t.Fatalf("the notice rows = %d, want the architect's one", len(rows))
@@ -731,7 +722,7 @@ func silenceSpent(t *testing.T, pool *pgxpool.Pool, id string) bool {
 // WaitSilenceBound the wait notice fact, an id of its own, tells the architect once, naming that
 // bound, and writes no start row; the next minute's sweep applies both facts again under their
 // ids and writes nothing more. Once admission gives the issue its slot back, which clears the
-// mark, the same repair fact writes the start row and the notice that names
+// mark, the same repair fact writes the start row and the notice whose bound is the value of
 // `worker_silence_minutes`, and a wait notice applied after that writes nothing.
 //
 // The control is the same worker of an issue with no mark, which gets the start row and the
@@ -759,13 +750,13 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWait
 		if got := silenceSuperviseRows(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the supervise rows of %s = %+v, want %+v: the repair sends the worker its phase's task again", silenceIssue, got, want)
 		}
-		told := noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
+		told := noticesOfKind(t, pool, silenceIssue, texts.WorkerSilent)
 		if len(told) != notices {
-			t.Fatalf("the %s notices of %s = %+v, want %d", workerSilentNotice, silenceIssue, told, notices)
+			t.Fatalf("the %s notices of %s = %+v, want %d", texts.WorkerSilent, silenceIssue, told, notices)
 		}
-		if reason := told[len(told)-1].Reason; !strings.Contains(reason, "worker_silence_minutes") ||
-			!strings.Contains(reason, "wrote the start row") {
-			t.Errorf("the repair's notice %q names no worker_silence_minutes and no start row", reason)
+		if last := told[len(told)-1]; last.Bound != silenceBound.String() || last.Sent != texts.SentPhaseTask || last.ReleasedForWait {
+			t.Errorf("the repair's notice names bound %q, sent %q and released_for_wait %t, want the configured bound %s (worker_silence_minutes), the start row it wrote (%s) and no wait",
+				last.Bound, last.Sent, last.ReleasedForWait, silenceBound, texts.SentPhaseTask)
 		}
 	}
 
@@ -806,22 +797,19 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWait
 		if got := silenceSuperviseRows(t, pool); len(got) != 0 {
 			t.Fatalf("the supervise rows of %s after the wait notice = %+v, want none", silenceIssue, got)
 		}
-		told := noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
+		told := noticesOfKind(t, pool, silenceIssue, texts.WorkerSilent)
 		if len(told) != 1 {
-			t.Fatalf("the %s notices of %s = %+v, want the one the wait notice writes", workerSilentNotice, silenceIssue, told)
+			t.Fatalf("the %s notices of %s = %+v, want the one the wait notice writes", texts.WorkerSilent, silenceIssue, told)
 		}
 		if told[0].Role != claim.RoleTester || told[0].Phase != phase.Testing {
 			t.Errorf("the wait notice names role %q and phase %q, want the tester of testing", told[0].Role, told[0].Phase)
 		}
-		if strings.Contains(told[0].Reason, "wrote the start row") {
-			t.Errorf("the wait notice %q says the daemon wrote a start row, which it did not", told[0].Reason)
-		}
-		for _, part := range []string{silenceIssue, string(claim.RoleTester), string(phase.Testing),
-			silenceStep().Format(time.RFC3339), quietPastADay.Sub(silenceStep()).String(), "wrote no start row",
-			"WaitSilenceBound", "24 hours", "waiting on another issue"} {
-			if !strings.Contains(told[0].Reason, part) {
-				t.Errorf("the wait notice %q names no %q: it says which bound the silence passed", told[0].Reason, part)
-			}
+		// The notice names the day's bound (WaitSilenceBound) the silence passed, that the issue
+		// gave its slot back to wait on another issue, and that the daemon wrote no start row.
+		if notice := told[0]; !notice.LastStep.Equal(silenceStep()) || notice.SilentFor != quietPastADay.Sub(silenceStep()).Round(time.Minute).String() ||
+			notice.Bound != WaitSilenceBound.String() || notice.Sent != texts.SentNone || !notice.ReleasedForWait {
+			t.Errorf("the wait notice = %+v, want last_step %s, silent_for %s, bound %s (WaitSilenceBound), sent %s and released_for_wait: it says which bound the silence passed",
+				notice, silenceStep().Format(time.RFC3339), quietPastADay.Sub(silenceStep()).Round(time.Minute), WaitSilenceBound, texts.SentNone)
 		}
 		if !silenceSpent(t, pool, waitNoticeEventID(t, wait)) {
 			t.Fatalf("the wait notice is unspent, want it spent: unspent, every later sweep would tell the architect again")
@@ -838,8 +826,8 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWait
 		if got := silenceSuperviseRows(t, pool); len(got) != 0 {
 			t.Fatalf("the supervise rows of %s after the next sweep = %+v, want none", silenceIssue, got)
 		}
-		if told := noticesOfKind(t, pool, silenceIssue, workerSilentNotice); len(told) != 1 {
-			t.Fatalf("the %s notices of %s after the next sweep = %d, want the one: one silence is one notice", workerSilentNotice, silenceIssue, len(told))
+		if told := noticesOfKind(t, pool, silenceIssue, texts.WorkerSilent); len(told) != 1 {
+			t.Fatalf("the %s notices of %s after the next sweep = %d, want the one: one silence is one notice", texts.WorkerSilent, silenceIssue, len(told))
 		}
 
 		// The wait ends: the issue takes its slot back, and the same repair fact sends the task.

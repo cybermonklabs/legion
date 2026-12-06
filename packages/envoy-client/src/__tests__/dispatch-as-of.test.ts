@@ -308,8 +308,10 @@ describe("each read command with and without --as-of", () => {
     expect(body(past.stdout)[0]).toBe(
       `1 item people wrote to this session in the 72 hours before ${CUT}, newest first, word for word:`
     );
-    expect(body(present.stdout)).toContain("Question: Which way should the release go?");
-    expect(body(past.stdout)).toContain(`Question: left out at ${CUT}`);
+    expect(body(present.stdout).join("\n")).toContain(
+      "\n<question>\nWhich way should the release go?\n</question>\n"
+    );
+    expect(body(past.stdout)).toContain(`question: left out at ${CUT}`);
     for (const run of [present, past]) {
       expect(run.stdout).toContain("The words of an hour before.");
       expect(run.stdout).not.toContain("The words of 80 hours before.");

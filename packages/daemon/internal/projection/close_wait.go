@@ -65,7 +65,7 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 		view.Unapproved = &api.CloseWaitUnapprovedView{Checks: unapproved.Checks, Since: unapproved.Since}
 	}
 	if unread := stored.Unread; unread != nil {
-		view.Unread = &api.CloseWaitUnreadView{Cause: unread.Cause, Since: unread.Since}
+		view.Unread = &api.CloseWaitUnreadView{Cause: unread.Sentence(), Since: unread.Since}
 	}
 	return view, nil
 }

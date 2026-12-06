@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,10 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // wakeAt is when every wake of these tests reaches the daemon, and wakeIssueGeneration the run
@@ -333,11 +336,11 @@ func TestASettlementOfAnotherHeadWakesNoReleasedWorker(t *testing.T) {
 			}
 		}, late: ofRun("head1", 1, 1, "build")},
 		{name: "a settlement of the head older than the one that woke the pod",
-			newer: wokeBy(ofRun("head1", 5, 2), false, "head1", "passed every check"), wakes: 1, late: ofRun("head1", 4, 1, "build")},
+			newer: wokeBy(ofRun("head1", 5, 2), false, "head: head1", "passed: 1\n"), wakes: 1, late: ofRun("head1", 4, 1, "build")},
 		{name: "a settlement of the head naming fewer checks than the one that woke the pod, after a reopen",
 			newer: wokeBy(withLint, true, "head1", "lint"), wakes: 1, late: ofRun("head1", 5, 1)},
 		{name: "a settlement of the head with an older commit status than the one that woke the pod, after a reopen",
-			newer: wokeBy(withStatus(2, record.CommitStatusSuccess, wakeAt.Add(-time.Minute)), true, "head1", "passed every check"),
+			newer: wokeBy(withStatus(2, record.CommitStatusSuccess, wakeAt.Add(-time.Minute)), true, "head: head1", "passed: 1\n", "passed_statuses: 1\n"),
 			wakes: 1, late: withStatus(1, record.CommitStatusFailure, wakeAt.Add(-2*time.Minute))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -527,7 +530,7 @@ func TestARoleMessageWakesTheReleasedRole(t *testing.T) {
 	rig := newWakeRig(t)
 	token := wakeToken(t, claim.RoleImplementer)
 	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeRoleMessage, string(token), "role topic")
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeRoleMessage, "topic: "+notify.RoleTopicPrefix+string(token), "wake: "+pods.WakeRoleMessage)
 }
 
 // R3: the same report delivered twice wakes the pod once; the mark is keyed on the listener's own
@@ -558,7 +561,7 @@ func TestAnAgentMessageWakesTheReleasedSession(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	rig.apply("agent-message", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "report-2"})
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeAgentMessage, "session-implementer", "sent to your session")
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeAgentMessage, "session: session-implementer", "wake: "+pods.WakeAgentMessage)
 }
 
 // R4: a report naming a session no released claim of this daemon's project kept wakes nothing.
@@ -579,7 +582,7 @@ func TestAFollowedTopicWakeNamesTheTopic(t *testing.T) {
 	rig := newWakeRig(t)
 	const topic = "notifications.team.review"
 	rig.apply("followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer", Topic: topic, At: wakeAt, Report: "report-followed"})
-	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows (`"+topic+"`)")
+	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeFollowedTopic, "\ntopic: "+topic+"\n")
 	if start.WakeDetail != topic {
 		t.Fatalf("wake detail = %q, want the topic %q", start.WakeDetail, topic)
 	}
@@ -953,7 +956,7 @@ func TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt(t *testing.T) {
 			if len(starts) != 1 {
 				t.Fatalf("start rows = %+v, want the implementer's one wake", starts)
 			}
-			want, other := WakeTask(pods.WakeAgentMessage, "session-implementer", StoppedByRelease), WakeTask(pods.WakeAgentMessage, "session-implementer", StoppedByPause)
+			want, other := WakeTask("LEGION-208", pods.WakeAgentMessage, "session-implementer", StoppedByRelease), WakeTask("LEGION-208", pods.WakeAgentMessage, "session-implementer", StoppedByPause)
 			if tc.paused {
 				want, other = other, want
 			}
@@ -973,6 +976,26 @@ func TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A settlement's wake names the pull request, the head it is for and the issue's phase, each check
+// that failed or was cancelled with that conclusion, the count of the checks that passed, and the
+// command that lists every check.
+func TestASettlementWakeNamesEachCheckThatDidNotPass(t *testing.T) {
+	t.Parallel()
+	fact := intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head1",
+		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}, {Name: "lint", ID: 2}, {Name: "docs", ID: 3}, {Name: "e2e", ID: 4}},
+		Failing:   []string{"build"}, Cancelled: []string{"e2e"}}
+	passed := 2
+	want := texts.PodWakeRecord{TaskHead: texts.TaskHead{Kind: texts.PodWake, Issue: "LEGION-208"}, Wake: pods.WakeChecks,
+		PullRequest: "sjawhar/legion#42", Head: "head1", Phase: phase.Testing,
+		NotPassed: []texts.CheckConclusion{{Check: "build", Conclusion: string(record.RunFailed)}, {Check: "e2e", Conclusion: string(record.RunCancelled)}},
+		Passed:    &passed, ListPassed: "gh pr checks 42 --repo sjawhar/legion"}
+	got := SettlementWake("LEGION-208", phase.Testing, "sjawhar/legion", fact)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the settlement's wake = %+v, want %+v", got, want)
+	}
+	readTaskOf(t, taskText(got))
 }
 
 // A settlement that wakes a released worker also tells the roles what it says (tellChecks), and

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -85,7 +86,7 @@ const (
 // settlement names carries one (intake's decodeChecks). Head is the head whose settlement named
 // the status: the pull request keeps the statuses of its checked head (PullRequest.Statuses),
 // and each text names only those stamped with the head it is about (workflow's settledChecks and
-// headChecks), since a daemon of an earlier release writes checked_head after a rollback and
+// headStatuses), since a daemon of an earlier release writes checked_head after a rollback and
 // leaves this list as it was. A settlement's own list (Settlement.Statuses) carries no stamp: the
 // settlement names its head, and the stamp is put on where the list is kept
 // (classify.ApplySettlement).
@@ -1000,28 +1001,82 @@ type ChildrenWait struct {
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
 	Children []string
+	// Words is the words of another author behind Reason's cause (a review's body, the reason of a
+	// move back or of the architect's retry), kept apart from Reason, which holds the daemon's own
+	// sentence alone, so the task a return builds for a rebuilt step (workflow's returnTask) gives
+	// them in a block of their own, by their author at their time. It is nil where the cause has
+	// none, and on a wait an earlier release recorded, which kept the words inside Reason.
+	Words *WaitWords
+}
+
+// WaitWords is the words ChildrenWait keeps beside its reason, as the issues table keeps them
+// (children_wait_words, one JSON object): the words after the bound that cut them, with their
+// author, the time of the act, and the count the bound cut off or the mark that more follows
+// (texts.WordsMeta, which the object carries in its own keys, as a notice's words object does).
+type WaitWords struct {
+	Text string `json:"text"`
+	texts.WordsMeta
+}
+
+// WaitWordsOf is words as a wait keeps them, nil for none: the rule for no words is texts' own
+// (texts.Words.Empty), so a body Envoy's normalizer cut to an empty text keeps the mark that more
+// follows.
+func WaitWordsOf(words *texts.Words) *WaitWords {
+	if words == nil || words.Empty() {
+		return nil
+	}
+	return &WaitWords{Text: words.Text, WordsMeta: texts.WordsMeta{By: words.By, At: words.At, Rest: words.Rest, More: words.More}}
+}
+
+// Words is the words as a block carries them.
+func (w *WaitWords) Words() *texts.Words {
+	if w == nil {
+		return nil
+	}
+	return &texts.Words{Text: w.Text, By: w.By, At: w.At, Rest: w.Rest, More: w.More}
+}
+
+// stored is the value of the column that keeps w: null for none, else the object as JSON. The
+// object holds a text, a time and two numbers, so it always encodes.
+func (w *WaitWords) stored() any {
+	if w == nil {
+		return nil
+	}
+	encoded, _ := json.Marshal(w)
+	return string(encoded)
+}
+
+// childrenWaitWordsOf reads the column children_wait_words back.
+func childrenWaitWordsOf(raw []byte) (*WaitWords, error) {
+	var words WaitWords
+	if err := json.Unmarshal(raw, &words); err != nil {
+		return nil, err
+	}
+	return &words, nil
 }
 
 // HeldStart is the start of one task that the open Dispatch children of its issue hold, where the
 // issue's plan holds several tasks (PlanTask.HeldStart, plan_tasks.children_wait_start,
-// children_wait_task and children_wait_reason): Start, Task and Reason as ChildrenWait names them,
-// of that one task. The task stands running at the place of Start through the wait. The issue keeps
-// its one ChildrenWait beside them, which the move into awaiting_children writes from them in the
-// same transaction (workflow's awaitChildren), and the return out of awaiting_children sends each
-// task's own start to that task's agent and clears it (workflow's ReturnFromChildren). A plan of one
-// task and a run with no plan rows keep their start on the issue alone. The zero HeldStart holds
-// none.
+// children_wait_task, children_wait_reason and children_wait_words): Start, Task, Reason and Words
+// as ChildrenWait names them, of that one task, Words nil where the cause of its start has no words
+// of another author behind it. The task stands running at the place of Start through the wait. The
+// issue keeps its one ChildrenWait beside them, which the move into awaiting_children writes from
+// them in the same transaction (workflow's awaitChildren), and the return out of awaiting_children
+// sends each task's own start, its words among it, to that task's agent and clears it (workflow's
+// ReturnFromChildren). A plan of one task and a run with no plan rows keep their start on the issue
+// alone. The zero HeldStart holds none.
 type HeldStart struct {
 	Start  phase.Phase
 	Task   string
 	Reason string
+	Words  *WaitWords
 }
 
 // Wait is the wait of the task whose start h is, for a return that sends it (workflow's
-// ReturnFromChildren): h's start, task and reason, with the moment the issue's wait began and the
-// children it was on, which issue, the issue's own wait, keeps for every task of it.
+// ReturnFromChildren): h's start, task, reason and words, with the moment the issue's wait began and
+// the children it was on, which issue, the issue's own wait, keeps for every task of it.
 func (h HeldStart) Wait(issue ChildrenWait) ChildrenWait {
-	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children}
+	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children, Words: h.Words}
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
@@ -1103,18 +1158,30 @@ type ParkedDecision struct {
 	// resolution or reply on an ask, for a notice that carried none, and for a row kept before the
 	// column was added, and such a decision is asked at the version its gate holds approved.
 	Version int
+	// Words are the person's words of the decision, as its Dispatch event carried them: an
+	// answer's text and the options it chose, a reply's body, a resolution's note, a changes
+	// request's reason. They are on the row, not only on the fact, because the send-time rewrite
+	// of a start task builds the task again from what the rows named (DecisionMark). Their time
+	// is the act's own, which At need not be. An approval and a carried gate's opening carry no
+	// words but that time and the person (the daemon's noticeWords). Nil for a decision whose
+	// event named no time, and for a row an older daemon kept.
+	Words *ActWords
 	// ClaimedBy is the outbox row claiming it, 0 when no row does; HeldBy is the claim and the
 	// delivery id of the queued start task holding it, the zero value when none does.
 	ClaimedBy int64
 	HeldBy    DeliveryHold
 }
 
-// Mark is the mark a task names d by (DecisionMark): the row's identity, what the task says of
-// it, and Dispatch's sequence of its review, the document reviewed and its version, which a send
-// asks the gate with.
+// Mark is the decision as a start task or catch-up that names it records it (KeptDecisions): the
+// row's identity, what the person did and who, the words of the act, and Dispatch's sequence of
+// its review, the document reviewed and its version, which a send asks the gate with.
 func (d ParkedDecision) Mark() DecisionMark {
-	return DecisionMark{Ref: d.Ref, At: d.At, Issue: d.Issue, Decision: d.Decision, Actor: d.Actor, Seq: d.Seq,
+	mark := DecisionMark{Ref: d.Ref, At: d.At, Issue: d.Issue, Decision: d.Decision, Actor: d.Actor, Seq: d.Seq,
 		Artifact: d.Artifact, Version: d.Version}
+	if words := d.Words; words != nil {
+		mark.Options, mark.Answer, mark.AnswerAt, mark.More, mark.Rest = words.Options, words.Text, words.At, words.More, words.Rest
+	}
+	return mark
 }
 
 // DeliveryHold is the claim token and delivery id of a start's task queued on an architect's
@@ -1382,10 +1449,12 @@ func (i Issue) FirstOpenStep() (RunningStep, bool) {
 // Dispatch's time of it (At), each zero when unknown. Dispatch appends an issue's events under the
 // issue's row lock, so their sequence is the order they commit in. The time is the start of the
 // transaction that wrote the event, so an event can carry a time before that of an event that
-// committed ahead of it: only the sequence orders two events for certain.
+// committed ahead of it: only the sequence orders two events for certain. Its json names are the
+// keys a notice's review states (texts.ReviewMark); a row an older release wrote names them Seq
+// and At, which encoding/json reads alike.
 type EventMark struct {
-	Seq int64
-	At  time.Time
+	Seq int64     `json:"seq,omitempty"`
+	At  time.Time `json:"at,omitzero"`
 }
 
 // After says whether m comes after start: by sequence when both carry one, otherwise by time when
@@ -1778,14 +1847,25 @@ type PhaseEntry struct {
 //
 // Refused is the daemon's explanation when a decision row holds no decision:
 // why the daemon set aside a review that would otherwise have decided the round (workflow's
-// refusesRound), which is what the stuck notice of a round nothing decided names
-// (workflow's undecidedReason). It is written only on a row that holds no deciding decision -
+// refusesRound), which is what the stuck notice of a round nothing decided names, and the task
+// of a reviewer restarted on that round (workflow's ReviewStuckNotice and StuckRound,
+// set_aside). It is written only on a row that holds no deciding decision -
 // State empty - so a refusal that follows an approval cannot erase it, and the clear every entry
 // into a phase makes of the role's row (workflow's clearHandoff) takes it with the decision, so
 // no round inherits the refusal of the round before it. The decision column is jsonb, so a row
 // an older daemon wrote simply has none.
 // DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
 // after a technical handoff, or for the entry sweep to reach its deadline.
+//
+// Author, Person, SubmittedAt, BodyCut and ID are the review's own facts that the next
+// implementer's task names beside its body (workflow's PhaseAssignment): the GitHub login that
+// wrote it, whether that login is a person's rather than the review App's (a person's body is cut
+// to texts.OneAct there, the reviewer's goes whole), when GitHub says it was submitted, whether
+// Envoy's normalizer cut its body before the daemon saw it, and GitHub's id of the review, which
+// is where the whole of a cut body is read (zero where the listener carried none). A decision an
+// older daemon wrote has none of them, and its body goes whole with no author, as it did; an
+// earlier release decodes the column with no refusal of a key it does not know (scanPhase), so
+// it reads a decision that names an id and drops the id at its next write of the row.
 type ReviewDecision struct {
 	State          string               `json:"state"`
 	Body           string               `json:"body,omitempty"`
@@ -1794,7 +1874,11 @@ type ReviewDecision struct {
 	ToldStuckHead  string               `json:"toldStuckHead,omitempty"`
 	ToldStuckState MergeState           `json:"toldStuckState,omitempty"`
 	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
+	Author         string               `json:"author,omitempty"`
 	Person         bool                 `json:"person,omitempty"`
+	SubmittedAt    time.Time            `json:"submittedAt,omitzero"`
+	BodyCut        bool                 `json:"bodyCut,omitempty"`
+	ID             int64                `json:"id,omitempty"`
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
 }
 
@@ -1918,7 +2002,7 @@ type PullRequest struct {
 	// it with the check runs (the reopen step of a head run, Store.ClearGeneration), and a
 	// settlement of a new checked head puts back the statuses remembered for that head with its
 	// check runs (classify.SettlementFor). A move of the head leaves it stamped with the head it was
-	// of, so no text names it for the new head (workflow's headChecks).
+	// of, so no text names it for the new head (workflow's headStatuses).
 	Statuses []CommitStatus
 	// SettledHeads is what the pull request remembers of each of the last heads a CI settlement
 	// applied on: that head's fence as the last settlement applied on it left it, the head a
@@ -2612,13 +2696,20 @@ const (
 // is the role that works the check, written once when the check opens (the project's
 // production_check setting) and never read from the configuration again, so a setting changed
 // mid-check leaves the open check with the role it started under. LastWakeKind and
-// LastWakeDetail are what woke the latest look (the merge, the bound, the agent's own wake) and
+// LastWakeDetail are what woke the latest look (the merge, the bound, the agent's own wake or the
+// retry of a look nobody reported, WakeNamed and WakeRetry) and
 // LastWakeAt when; WakeAt is when the check is next looked at — the time the checking agent
 // named on a pending report, or the retry of a look nobody reported — and is nil when neither
-// stands. Last marks the bound's look, after which no look starts. A closed check has ClosedAt
-// and its Outcome. FailedLooks counts the looks in a row whose checking role's claim failed, in
-// the look or after it ended, since the role last reported a look: what the next look's backoff
-// doubles by (workflow.failedLookRetry), and 0 again once a look is reported.
+// stands. ReportedAt is when the daemon recorded the check's latest pending report, in the
+// transaction that names that report's wake (workflow.checkReported, which writes the check_wake
+// row where the wake falls before the bound), and the look that wake starts names it as the time
+// of the report's summary (workflow.CheckLook). A look nobody reported clears it, since the wake
+// its end names is a retry no report named (workflow.endLook), and it is nil on a check an
+// earlier release recorded, whose named look names no time. Last marks the bound's look, after
+// which no look starts. A closed check has ClosedAt and its Outcome. FailedLooks counts the looks
+// in a row whose checking role's claim failed, in the look or after it ended, since the role last
+// reported a look: what the next look's backoff doubles by (workflow.failedLookRetry), and 0 again
+// once a look is reported.
 type ProductionCheck struct {
 	Issue   string
 	Project string
@@ -2642,6 +2733,7 @@ type ProductionCheck struct {
 	LastWakeDetail string
 	LastWakeAt     *time.Time
 	WakeAt         *time.Time
+	ReportedAt     *time.Time
 	Last           bool
 	ClosedAt       *time.Time
 	Outcome        CheckOutcome
@@ -2680,6 +2772,26 @@ type ProductionCheck struct {
 
 // Open says whether the check is still open: no look has closed it.
 func (c ProductionCheck) Open() bool { return c.ClosedAt == nil }
+
+// The kinds ProductionCheck.LastWakeKind holds for a look a check_wake row started: WakeNamed for
+// the checking agent's own wake, whose detail is the summary of its pending report, and WakeRetry
+// for the retry of a look nobody reported, whose detail is the daemon's own reason. The look
+// records the cause it started under, so the boot that gives an open look a new task tells the
+// same cause (workflow's lastWakeCause), also where the retry followed a pending report. A check
+// an earlier release recorded holds WakeNamed for both.
+const (
+	WakeNamed = "check wake"
+	WakeRetry = "check retry"
+)
+
+// WakeKindShown is LastWakeKind as the state shows it: the retry of a look nobody reported is a
+// check wake there, as it is on a check an earlier release recorded.
+func (c ProductionCheck) WakeKindShown() string {
+	if c.LastWakeKind == WakeRetry {
+		return WakeNamed
+	}
+	return c.LastWakeKind
+}
 
 // ID is the check instance's identity as an event id spells it: OpenedAt as microseconds since
 // the Unix epoch. OpenedAt rather than a counter because the record has no other field a later
@@ -2851,7 +2963,11 @@ type DesignGate struct {
 	ApprovedMark       EventMark
 	ToldChangesVersion *int
 	ToldChangesReason  string
-	ToldChangesMark    EventMark
+	// ToldChangesBy is who made that changes request, as Dispatch names its actor (<kind>:<id>),
+	// "" where the read that recorded it named nobody and on a row an older daemon wrote. The
+	// resume of a root that waited on the person names that person beside the reason.
+	ToldChangesBy   string
+	ToldChangesMark EventMark
 	// EverOpened records that the step has not held the tree's first release in this generation
 	// of the issue: the gate's document version was approved at some point, by a human or by the
 	// ancestor's approval a basis opened it on, whether or not the gate stands open now, or the
@@ -2866,6 +2982,21 @@ type DesignGate struct {
 	// clear deletes the gate (Store.ClearTreeGeneration), and a re-admitted root's architect
 	// writes its spec again: the mark belongs to the generation whose release it records.
 	EverOpened bool
+	// DocumentIssue is the issue whose document ArtifactID is, which a person approves and by
+	// whose key Dispatch sends that document's events: Issue itself for a document its own
+	// architect registered (workflow's gateRegistered); for a row a hand-over carried onto a
+	// re-admitted orphan (admit's readmit), the issue of the old row's document as the store's
+	// rows on that document say it (Store.DocumentIssues), and none where they say none; and, on a
+	// carried row that records none, the issue that sent an approval of the document at or above
+	// the copy's version, of a step the deployment gates (workflow's applyArtifact and copyTakes).
+	// "" on such a row and on a row an older daemon wrote, where the migration that added the
+	// column did not fill it (20261122040952_design_gate_document_issue.up.sql). A text names the
+	// document of such a row from the store's rows on its artifact where they say its issue,
+	// else from Dispatch, asked when the outbox runs the start row and queues the task (and when
+	// the daemon's rootTask writes a queued task again at its send) and when it publishes the
+	// catch-up, else by the bare artifact reference (workflow's stepDocuments,
+	// texts.ArtifactReference).
+	DocumentIssue string
 	// Basis is the ancestor's approval the step stands open on (OnBasis), or, while its Pending is
 	// set, the ancestor's approval request the step waits on with the step closed
 	// (PendingOnBasis). It is nil for a step no basis opened or waits on, which is every step
@@ -2934,6 +3065,17 @@ type GateVerdict struct {
 	// (design_gates.latest_digest_seq and latest_digest_at): the digest event's own mark, the
 	// review's, or a read's verdict mark.
 	Mark EventMark
+}
+
+// DocumentOf is the issue whose document the gate row is bound to as the row records it
+// (DocumentIssue), its own issue where it records none: the gate-moved message's reading
+// (workflow's putGateTold), which every write of a carried row it can send records first
+// (workflow's applyArtifact).
+func (g DesignGate) DocumentOf() string {
+	if g.DocumentIssue != "" {
+		return g.DocumentIssue
+	}
+	return g.Issue
 }
 
 // GateBasis is an ancestor's approval that a step of a root stands open on, or the ancestor's
@@ -3037,21 +3179,32 @@ func SpecGate(gates map[DesignStep]DesignGate) *DesignGate {
 // the question was closed with no answer, and no later event of that ask says otherwise, since
 // Dispatch refuses every transition of a resolved ask and its settlement restores a retracted
 // ask alone.
+//
+// PersonAnswerWords are the words of the person's answer at PersonAnswerSeq, and PersonWords the
+// words of the person's other act at PersonSeq: a reply in the ask's thread, or a resolution,
+// whose words are its note (a decline's note is its Decline's note too). Each is written with the
+// sequence it goes with, from the act's own event (workflow's askChange), so the words on the row
+// are always those of the act its sequence names, and an older act's event that arrives later
+// changes neither. The resume of a root that waits on the person (workflow's resumeTask) reads the
+// words of the act that answered the wait (PersonActSeq). Each is nil where the row records no
+// such act, and on a row an older daemon wrote, which kept no words.
 type RootAsk struct {
-	Issue           string
-	Ask             string
-	Kind            string
-	Artifact        string
-	Open            bool
-	Seq             int64
-	WaitingOn       string
-	WaitingOnSeq    int64
-	ClosedBy        string
-	ClosedSeq       int64
-	ByTree          bool
-	PersonSeq       int64
-	PersonAnswerSeq int64
-	Decline         *AskDecline
+	Issue             string
+	Ask               string
+	Kind              string
+	Artifact          string
+	Open              bool
+	Seq               int64
+	WaitingOn         string
+	WaitingOnSeq      int64
+	ClosedBy          string
+	ClosedSeq         int64
+	ByTree            bool
+	PersonSeq         int64
+	PersonAnswerSeq   int64
+	Decline           *AskDecline
+	PersonAnswerWords *ActWords
+	PersonWords       *ActWords
 }
 
 // AskDecline is a person's decline to answer an ask, which Dispatch records as the resolution
@@ -3064,6 +3217,50 @@ type RootAsk struct {
 type AskDecline struct {
 	Note  string
 	Words string
+}
+
+// ActWords are the words a person wrote in one act on Dispatch — the answer of an ask, a reply in
+// its thread, the note of a resolution, the reason of a changes request — as the act's own
+// Dispatch event carried them: Text whole, the options an answer chose, who wrote them (By, as
+// Dispatch names an actor, `<kind>:<id>`), when (At: the time the payload gives the act, else the
+// event's own), and More, that the event did not carry all of the act: it marked its body cut
+// (body_truncated), or it reached the daemon as a stand-in that left its long fields out
+// (payload_omitted), in which case Text holds what the stand-in kept, usually nothing. The item
+// itself, read through its reference, holds the rest.
+//
+// The words are never cut where they are kept: a text that carries them cuts them when it is
+// written (Carry), so an act read twice is kept equal. They travel whole, from the Dispatch event
+// (intake's DispatchAskClosed and DispatchAskReply) through the ask's mirror row (RootAsk) and the
+// kept decision (ParkedDecision, DecisionMark) to the text that carries them. One act reaches the
+// daemon only through a text of its own that cut it: a changes request's reason, which a
+// design-changes-requested notice carries (the daemon's noticeWords). Text is then what that
+// notice carried, and Rest the count of the UTF-16 units it cut off, which its words object gives;
+// Rest is 0 for words that are whole, and for words whose count is not known (More). The JSON is
+// the shape the store keeps them in (root_asks.person_answer_words and person_words,
+// parked_decisions.words).
+type ActWords struct {
+	Text    string    `json:"text,omitempty"`
+	Options []string  `json:"options,omitempty"`
+	By      string    `json:"by,omitempty"`
+	At      time.Time `json:"at,omitzero"`
+	More    bool      `json:"more,omitempty"`
+	Rest    int       `json:"rest,omitempty"`
+}
+
+// Carry is w as a text carries it, bounded to limit: texts.Carry of Text, with Rest added to the
+// count of the rest, since those units followed Text before any bound cut it.
+func (w ActWords) Carry(limit int) texts.Words {
+	return carryWords(w.Text, w.Rest, limit, w.More)
+}
+
+// carryWords is texts.Carry of text, whose own text had rest more UTF-16 units after it, which
+// the count of the rest adds where it is known (not more).
+func carryWords(text string, rest, limit int, more bool) texts.Words {
+	carried := texts.Carry(text, limit, more)
+	if !more {
+		carried.Rest += rest
+	}
+	return carried
 }
 
 // The ask kinds the mirror knows (RootAsk.Kind): an ordinary question, and the approval request
@@ -3459,9 +3656,10 @@ type Store interface {
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
-	// parents, grouped by parent and in key order within each group; a parent with no children has
-	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's
-	// own first phase waits for a child of its own that is still open.
+	// parents, grouped by parent and, within each group, in the order `dispatch issues --parent`
+	// lists them: by status in Dispatch's lifecycle order, then rank, then key; a parent with no
+	// children has no entry, and no parents reads nothing. A later step reads it to decide whether
+	// a parent's own first phase waits for a child of its own that is still open.
 	DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error)
 	// HasDispatchChildren is whether the mirror holds an issue, of any Dispatch project, whose
 	// parent is parent, of any status: one row's existence, read without the rows themselves
@@ -4137,6 +4335,16 @@ type Store interface {
 	// GatesForArtifact is every gate registered on artifactID, in issue order: the document owner's
 	// gate and each copy a hand-over carried to a child of its tree. Each row carries its own step.
 	GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
+	// DocumentIssues is the issue whose document each of artifacts is, as the gate rows the store
+	// holds on it say, for each artifact they say it of: the issue a row records
+	// (DesignGate.DocumentIssue), and the issue of the document's own registration, a row of an
+	// issue that is no root a hand-over created with its gate at the generation the issue stands
+	// at (HandedOverRoot), since register_gate refuses another issue's document and only that
+	// hand-over writes a copy. An artifact whose rows say none, or say more than one issue, has no
+	// entry: the daemon asks Dispatch for it when the outbox runs the start row and queues the
+	// task (and when its rootTask writes a queued task again at its send) and when the outbox
+	// publishes the catch-up (workflow's NameStartDocuments and NameCatchUpDocuments).
+	DocumentIssues(ctx context.Context, tx pgx.Tx, artifacts []string) (map[string]string, error)
 	// GatesForBasisArtifact is every gate whose basis names artifactID as the ancestor's document,
 	// in issue and then step order: the steps it stands open on and the steps pending on a request
 	// of it, of every tree. A step whose basis has ended is not among them.

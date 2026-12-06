@@ -207,24 +207,20 @@ func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 }
 
 // The worker-died notice of a role whose claim failed outside its issue's phase, while the merge
-// of the head is owed to it, names that merge after what main's notice says of the role
-// (owedAskClause): that the role does not work the phase and that nothing is held, for a claim
-// OpenAI's cyber-policy refusal failed as for any other, since the role starts again at the
-// phase's next start whatever failed it. So each "it" of the role's own clauses still names the
-// role, and the worker the merge holds is named last. The case is the implementer asked in testing,
-// with the tester held for its merge, by a daemon before this one (legacyRoundAsk).
-func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
+// of the head is owed to it, names that merge as fields (OwedMergeBase, OwedMergeHead) and the
+// worker the merge holds (MergeForwardHold), beside what it says of the role: that the role does
+// not work the phase (Working) and that nothing is held (NothingHeld), for a claim OpenAI's
+// cyber-policy refusal failed as for any other, since the role starts again at the phase's next
+// start whatever failed it. The case is the implementer asked in testing, with the tester held for
+// its merge.
+func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeAndTheWorkerItHolds(t *testing.T) {
 	t.Parallel()
-	owed := ". The merge of main forward onto head " + conflictHead + " is owed to the implementer, and its ask is sent again " +
-		"when the implementer starts again; the tester is held for it"
 	for _, tc := range []struct {
 		name  string
 		cause supervise.FailureCause
-		want  string
 	}{
-		{"a claim that died", supervise.CauseDied, "the implementer does not work LEGION-208's phase testing; nothing is held" + owed},
-		{"a claim the cyber-policy refusal failed", supervise.CauseCyberPolicy,
-			"the implementer does not work LEGION-208's phase testing; nothing is held" + owed},
+		{"a claim that died", supervise.CauseDied},
+		{"a claim the cyber-policy refusal failed", supervise.CauseCyberPolicy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -237,8 +233,10 @@ func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 			if len(died) != 1 {
 				t.Fatalf("the worker-died notices of LEGION-208 are %+v, want one", died)
 			}
-			if died[0].Reason != tc.want {
-				t.Errorf("the worker-died reads %q, want %q", died[0].Reason, tc.want)
+			if got := died[0]; got.Role != claim.RoleImplementer || got.Phase != phase.Testing || got.Working != phase.Testing || !got.NothingHeld ||
+				got.OwedMergeBase != "main" || got.OwedMergeHead != conflictHead || got.MergeForwardHold != claim.RoleTester {
+				t.Errorf("the worker-died = %+v, want the implementer's, which does not work testing and holds nothing, "+
+					"with the merge of main forward onto head %s owed to it and the tester held for it", got, conflictHead)
 			}
 		})
 	}

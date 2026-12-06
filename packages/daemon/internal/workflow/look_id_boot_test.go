@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -15,10 +16,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // lookIDForm is the form of every look id: crypto/rand's Text, 26 characters of the base32
@@ -198,14 +199,14 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 		queued *lookBootTask
 		// reissues says the boot gives the look an id and a new task; false for a control.
 		reissues bool
-		// says is what the new task says beside check_opened_at and the look id.
-		says []string
+		// says is the fields the new task gives beside check_opened_at and the look id.
+		says map[string]string
 		// read is the checks the issue's newest stored read of its checks holds, nil for no read,
 		// and listed those of them the new task lists: the after_merge and default_branch ones no
 		// CI job runs (lookChecks).
 		read, listed []dispatch.CheckBlock
 	}{
-		{name: "no id", reissues: true, says: []string{"Look 2, woken by the wake named at the last look — production does not carry merge-43 yet."}},
+		{name: "no id", reissues: true, says: map[string]string{"look": "2", "woken_by": texts.WokenByNamed, "no_checks": "true"}},
 		{name: "no id, with a stored read of the issue's checks", reissues: true,
 			read: []dispatch.CheckBlock{
 				{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge},
@@ -213,7 +214,7 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 				{BlockID: "c-after-ci", ArtifactID: "verification", When: dispatch.CheckAfterMerge, CICheck: "deploy"},
 			},
 			listed: []dispatch.CheckBlock{{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}},
-			says:   []string{"\nCheck c-after, when after_merge: record its result at "}},
+			says:   map[string]string{"look": "2", "woken_by": texts.WokenByNamed, "no_checks": ""}},
 		{name: "an id made for the previous look", reissues: true, check: func(c record.ProductionCheck) record.ProductionCheck {
 			c.LookID, c.LookIDLook, c.LookIDOpenedAt = "PREVIOUSLOOKIDABCDEFGHIJKL", 1, c.OpenedAt
 			return c
@@ -226,7 +227,25 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 		{name: "a last look", reissues: true, check: func(c record.ProductionCheck) record.ProductionCheck {
 			c.Last, c.LastWakeKind, c.LastWakeDetail = true, wakeBound, "2 days since the issue closed"
 			return c
-		}, says: []string{"Look 2, woken by the bound: 2 days since the issue closed.", "This is the last look: no look follows."}},
+		}, says: map[string]string{"look": "2", "woken_by": texts.WokenByBound, "last": "true"}},
+		{name: "a look the daemon retried", reissues: true, check: func(c record.ProductionCheck) record.ProductionCheck {
+			c.LastWakeKind, c.LastWakeDetail = wakeRetry, retryOfLook+"look bound"
+			return c
+		}, says: map[string]string{"look": "2", "woken_by": texts.WokenByRetry, "retry_of": "look bound"}},
+		{name: "a look the daemon retried after a pending report, which left its time on the check", reissues: true, check: func(c record.ProductionCheck) record.ProductionCheck {
+			reported := lookBootWoken.Add(-time.Hour)
+			c.LastWakeKind, c.LastWakeDetail, c.ReportedAt = wakeRetry, retryOfLook+"look bound", &reported
+			return c
+		}, says: map[string]string{"look": "2", "woken_by": texts.WokenByRetry, "retry_of": "look bound"}},
+		{name: "a retry an earlier release recorded as a check wake, with no time of a report", reissues: true, check: func(c record.ProductionCheck) record.ProductionCheck {
+			c.LastWakeDetail = retryOfLook + "look bound"
+			return c
+		}, says: map[string]string{"look": "2", "woken_by": texts.WokenByRetry, "retry_of": "look bound"}},
+		{name: "a pending report's summary that opens with the retry's words, which is the role's own wake", reissues: true, check: func(c record.ProductionCheck) record.ProductionCheck {
+			reported := lookBootWoken.Add(-time.Hour)
+			c.LastWakeDetail, c.ReportedAt = retryOfLook+"look bound", &reported
+			return c
+		}, says: map[string]string{"look": "2", "woken_by": texts.WokenByNamed}},
 		{name: "an issue that runs again", reissues: true, child: lookBootRunsAgain},
 		{name: "a task of the look whose delivery holds no look id, the look holding its own id", reissues: true, check: lookBootOwnIDOf,
 			pending: &lookBootTask{look: 2}},
@@ -342,19 +361,22 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 					start, before.Role, before.Looks, before.OpenedAt, child.Generation)
 			}
 			openedAt := before.OpenedAt.UTC().Format(time.RFC3339Nano)
-			if want := checkTask(child, *check, id, before.LastWakeKind, before.LastWakeDetail, before.Last, tc.listed); start.Task != want {
+			if want := checkTask(child, *check, lastWakeCause(*before), before.LastWakeDetail, before.Last, tc.listed); start.Task != want {
 				t.Fatalf("the boot's task =\n%s\nwant checkTask's text of now:\n%s", start.Task, want)
 			}
-			for _, line := range append([]string{"your report names it with check_opened_at `" + openedAt + "`.", intake.LookIDLine(id)}, tc.says...) {
-				if !strings.Contains(start.Task, line) {
-					t.Fatalf("the boot's task =\n%s\nwant it to say %q", start.Task, line)
+			fields := readTaskOf(t, start.Task).fields
+			wantFields := map[string]string{"check_opened_at": openedAt, "look_id": id}
+			maps.Copy(wantFields, tc.says)
+			for key, want := range wantFields {
+				if fields[key] != want {
+					t.Fatalf("the boot's task =\n%s\nwant its %s to be %q, not %q", start.Task, key, want, fields[key])
 				}
 			}
 			if tc.older != "" && (len(olderStarts) != 1 || olderStarts[0].Task != tc.older || olderStarts[0].LookID != "") {
 				t.Fatalf("the older start row = %+v, want it kept with the older task and no look id beside the boot's own task", olderStarts)
 			}
 			journal := rig.logged.String()[mark:]
-			for _, secret := range []string{id, before.LookID, checkTaskLead} {
+			for _, secret := range []string{id, before.LookID, "Production check of "} {
 				if secret != "" && strings.Contains(journal, secret) {
 					t.Fatalf("the engine's journal of the boot carries %q, a look id or a task:\n%s", secret, journal)
 				}

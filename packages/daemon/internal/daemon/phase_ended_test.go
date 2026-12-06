@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -28,7 +30,7 @@ var endedByTheWait = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testi
 // stopped worker would go on with the phase the wait ended.
 func TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession(t *testing.T) {
 	t.Parallel()
-	keptAcrossTheWake(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
+	keptAcrossTheWake(t, endedByTheWait, claim.RoleTester, noticeSummary(texts.PhaseEnded, "LEGION-208"), endedByTheWait.Record("LEGION-208"))
 }
 
 // A phase-ended message to a released role waits out the resume the wake pacing parks, as a hook
@@ -38,7 +40,7 @@ func TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession(t *testing.T)
 // publishes the message with keep, once, and ends the row.
 func TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
 	t.Parallel()
-	keptAfterTheParkedWake(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
+	keptAfterTheParkedWake(t, endedByTheWait, claim.RoleTester, noticeSummary(texts.PhaseEnded, "LEGION-208"), endedByTheWait.Record("LEGION-208"))
 }
 
 // An operator's resume of a released role whose resume the wake pacing parked launches the claim
@@ -48,7 +50,7 @@ func TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
 // (TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound).
 func TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *testing.T) {
 	t.Parallel()
-	keptAfterAnOperatorsResume(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
+	keptAfterAnOperatorsResume(t, endedByTheWait, claim.RoleTester, noticeSummary(texts.PhaseEnded, "LEGION-208"), endedByTheWait.Record("LEGION-208"))
 }
 
 // A relaunch the wake pacing parks over a process the claim still records holds no phase-ended
@@ -68,7 +70,8 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 	}
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 	attempts, delivered := publisher.snapshot()
-	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != endedByTheWait.Message("LEGION-208") {
+	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != noticeSummary(texts.PhaseEnded, "LEGION-208") ||
+		!reflect.DeepEqual(delivered[0].payload, any(endedByTheWait.Record("LEGION-208"))) {
 		t.Fatalf("the first attempt made %d publishes and delivered %+v, want the message delivered to %s: the relaunch waits over a live session",
 			attempts, delivered, topic)
 	}

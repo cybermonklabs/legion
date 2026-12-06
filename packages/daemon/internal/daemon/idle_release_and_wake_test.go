@@ -149,7 +149,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		issue := rig.issue(idleRigHeldStop)
 		session := rig.session(issue)
 		rig.awaitResumed(issue, 2)
-		rig.awaitTask(issue, "The wake is a message somebody sent to your session ("+session+")")
+		rig.awaitTask(issue, "\nwake: "+pods.WakeAgentMessage+"\nsession: "+session+"\n")
 		// The daemon logged the wait, with an error that names the session and the issue whose
 		// release the wake waited for (workflow's listenerWakeInRelease).
 		if waited := rig.loggedWhere("an intake fact waits and is applied again after its delay", func(entry map[string]any) bool {
@@ -333,7 +333,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		})
 		idleRigKeptNothing(t, status, body, idleRigRoleLapsed)
 		rig.awaitResumed(issue, 2)
-		rig.awaitTask(issue, "The wake is a message somebody published to your role topic ("+token+")")
+		rig.awaitTask(issue, "\ntopic: "+notify.RoleTopicPrefix+token+"\n")
 		if prompts := rig.newPrompts(issue); len(prompts) != 1 {
 			t.Fatalf("the woken role was given %v, want exactly one task", idleRigTexts(prompts))
 		}
@@ -484,8 +484,8 @@ func TestIdleReleaseAndWake(t *testing.T) {
 			t.Fatalf("the woken role of %s was given %d tasks after the restart, want exactly one: %v",
 				issue.key, len(prompts), idleRigTexts(prompts))
 		}
-		role := "The wake is a message somebody published to your role topic (" + token + ")"
-		agent := "The wake is a message somebody sent to your session (" + session + ")"
+		role := "\ntopic: " + notify.RoleTopicPrefix + token + "\n"
+		agent := "\nsession: " + session
 		if !strings.Contains(prompts[0].Text, role) && !strings.Contains(prompts[0].Text, agent) {
 			t.Errorf("the woken role of %s was given %q, want a task naming the role message or the direct message",
 				issue.key, prompts[0].Text)
@@ -508,8 +508,8 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	rig.kube.requireServed(t)
 }
 
-// idleRigWakePreamble is the sentence every wake's task opens with (workflow.WakeTask).
-var idleRigWakePreamble = workflow.WakeTask("", "", workflow.StoppedByRelease)[:len("Your issue's pod had been released while it was idle, and this wake brought it back.")]
+// idleRigWakePreamble is the line every wake's task opens with (workflow.PodWake).
+const idleRigWakePreamble = "kind: pod-wake"
 
 // idleRigDeliveredTask is the task the daemon has for the role of the delivery pod, which is R3
 // item 1's wake: the delivery is its own account of why the pod came back.
@@ -526,20 +526,22 @@ type idleRigWake struct {
 	task  string
 }
 
-// idleRigWakes is the five wakes with the task each gives, written once: the pass that drives
-// them waits for each of these tasks and the subtest that counts them reads the same words, so
-// neither can assert on a wording the other does not wait for. The role token and the session id
-// are the released process's, and a relaunched process registers the same of both (the session
-// is derived from the pod and the role, idleRigRoleProcess.register), so this reads the same
-// before a wake and after it.
+// idleRigWakes is the five wakes with a fact of the task each gives, written once: the pass that
+// drives them waits for each of these facts and the subtest that counts them reads the same
+// words, so neither can assert on a wording the other does not wait for. Each is a line the
+// woken role's task holds, written here by hand rather than by the builder of that task: the
+// wake's own topic for a role message and its session for an agent message. The role token and
+// the session id are the released process's, and a relaunched process registers the same of both
+// (the session is derived from the pod and the role, idleRigRoleProcess.register), so this reads
+// the same before a wake and after it.
 func idleRigWakes(rig *idleWakeRig) []idleRigWake {
 	checks, role, agent := rig.issue(idleRigChecks), rig.issue(idleRigRoleWake), rig.issue(idleRigAgentWake)
 	return []idleRigWake{
 		{rig.issue(idleRigDelivery), idleRigDeliveredTask},
-		{checks, "The wake is a CI settlement on your pull request's head: " + idleRigHead(checks.key)[:12] + " passed every check"},
-		{role, "The wake is a message somebody published to your role topic (" + string(rig.token(role)) + ")"},
-		{agent, "The wake is a message somebody sent to your session (" + rig.session(agent) + ")"},
-		{rig.issue(idleRigBackstop), "The wake is the release's backstop running out"},
+		{checks, "head: " + idleRigHead(checks.key)},
+		{role, "\nwake: " + pods.WakeRoleMessage + "\ntopic: " + notify.RoleTopicPrefix + string(rig.token(role)) + "\n"},
+		{agent, "\nwake: " + pods.WakeAgentMessage + "\nsession: " + rig.session(agent)},
+		{rig.issue(idleRigBackstop), "wake: " + pods.WakeBackstop},
 	}
 }
 
@@ -709,7 +711,7 @@ func idleRigKeptWakesAndReaches(t *testing.T, rig *idleWakeRig, issue idleRigIss
 	})
 	idleRigKept(t, status, body, reason)
 	rig.awaitResumed(issue, 2)
-	rig.awaitTask(issue, "The wake is a message somebody published to your role topic ("+token+")")
+	rig.awaitTask(issue, "\ntopic: "+notify.RoleTopicPrefix+token+"\n")
 	if prompts := rig.newPrompts(issue); len(prompts) != 1 {
 		t.Fatalf("the woken role of %s was given %v, want exactly one task", issue.key, idleRigTexts(prompts))
 	}
@@ -912,7 +914,7 @@ func (r *idleWakeRig) awaitFollowedTopicWake(t *testing.T, issue idleRigIssue, t
 		t.Fatalf("the topic publish answered %d %s, want it taken", status, body)
 	}
 	r.awaitResumed(issue, 2)
-	r.awaitTask(issue, "The wake is a message published on a topic your session follows (`"+topic+"`)")
+	r.awaitTask(issue, "\nwake: "+pods.WakeFollowedTopic+"\ntopic: "+topic+"\n")
 	idleRigDeliveredOnce(t, r, issue, message)
 	var followed int
 	resumes := r.resumesOf(issue)
@@ -1131,9 +1133,10 @@ func (r *idleWakeRig) ageResume(issue idleRigIssue, by time.Duration) {
 	}
 }
 
-// idleRigRetroTask is words every retro task carries, its first line's (workflow's continueLine at
-// the retro): a role given a task carrying them has been given its retro's.
-const idleRigRetroTask = "Phase: retro."
+// idleRigRetroTask is the line every retro task carries, its record's phase (the phase-assignment
+// record the workflow writes at the retro): a role given a task carrying it has been given its
+// retro's.
+const idleRigRetroTask = "\nphase: retro\n"
 
 // idleRigRetroReleasedAndWoken is INFRA-5602's s14 and s15 on the retro-after-close pod, whose
 // implementer the release wave released while its issue was in implementing. A person closes the
@@ -1173,7 +1176,7 @@ func idleRigRetroAgentReleasedAndWoken(t *testing.T, rig *idleWakeRig, issue idl
 	})
 	idleRigKept(t, status, body, idleRigRoleLapsed)
 	rig.awaitResumed(issue, 3)
-	wake := "The wake is a message somebody published to your role topic (" + string(token) + ")"
+	wake := "\ntopic: " + notify.RoleTopicPrefix + string(token) + "\n"
 	since := func() []idleRigMessage { return rig.agents.prompts(issue.key, string(issue.role))[given:] }
 	idleRigEventually(t, "the woken retro's agent of "+issue.key+" given its wake's task", func() bool {
 		return idleRigCount(since(), wake) >= 1
@@ -1434,7 +1437,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 
 	rig.armedADayAgo(issue)
 	rig.awaitResumed(issue, 2)
-	rig.awaitTask(issue, "The wake is the release's backstop running out")
+	rig.awaitTask(issue, "\nwake: "+pods.WakeBackstop+"\n")
 	idleRigEventually(t, "the backstop's resume of "+issue.key+" recorded", func() bool {
 		resumes := rig.resumesOf(issue)
 		return len(resumes) == 1 && resumes[0].Kind == pods.WakeBackstop

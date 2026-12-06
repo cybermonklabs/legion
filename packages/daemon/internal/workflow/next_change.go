@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // MergerCompletionBound is how long a next change waits for the merger's completion of the
@@ -133,34 +135,63 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	e.logOnCommit(ctx, "workflow: the next change of an issue starts", "issue", started.Key, "tree", started.Tree,
 		"generation", next, "changes", started.NextChanges, "reasons", ids)
-	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
-		Reason: nextChangeReason(started, reasons)}); err != nil {
+	if err := e.notice(ctx, tx, started.Key, NextChangeStarted(started, reasons)); err != nil {
 		return err
 	}
 	return e.tellChangeCount(ctx, tx, started, reasons)
 }
 
-// nextChangeReason is the next-change notice: the change's generation, each reason it carries and
-// where the work stands now. Each sentence holds at most 25 words and no semicolon.
-func nextChangeReason(issue record.Issue, reasons []record.Defect) string {
-	text := fmt.Sprintf("The next change of %s started as generation %d, on its own branch with its approved design kept.", issue.Key, issue.Generation)
-	if named := reasonLines(reasons); len(named) > 0 {
-		return text + " It carries these reasons:" + bulleted(named) + "\nIt waits in the admission line for a slot."
-	}
-	return text + " It waits in the admission line for a slot."
+// NextChangeStarted is the next-change notice of the start of issue's next change
+// (texts.NextChangeRecord): the change's generation and each reason it carries
+// (changeNoticeReasons). That the change runs on the issue's own branch with its approved design kept,
+// and waits in the admission line for a slot, is the architect's prompt's.
+func NextChangeStarted(issue record.Issue, reasons []record.Defect) texts.NextChangeRecord {
+	named, words := changeNoticeReasons(reasons, false)
+	return texts.NextChangeRecord{NoticeHead: texts.NoticeHead{Kind: texts.NextChange, Issue: issue.Key},
+		Generation: issue.Generation, Reasons: named, Words: words}
 }
 
-// reasonLines is one line for each reason of a change: its id, its kind and what it says.
-func reasonLines(reasons []record.Defect) []string {
-	var named []string
-	for _, reason := range reasons {
-		text := reason.Text
-		if reason.Check != "" {
-			text = "check " + reason.Check + ": " + text
-		}
-		named = append(named, fmt.Sprintf("%d (%s) %s", reason.ID, reason.Kind, text))
+// NextChangeJoined is the next-change notice of reasons joining issue's open next change
+// (joinReasons, texts.NextChangeRecord.Joined): the change's generation and each reason.
+func NextChangeJoined(issue record.Issue, reasons []record.Defect) texts.NextChangeRecord {
+	named, words := changeNoticeReasons(reasons, false)
+	return texts.NextChangeRecord{NoticeHead: texts.NoticeHead{Kind: texts.NextChange, Issue: issue.Key},
+		Generation: issue.NextChange, Joined: true, Reasons: named, Words: words}
+}
+
+// changeNoticeReasons is each reason of a change as a notice names it (texts.NoticeReason): its id, its
+// kind, the check it is about, since when it waits where since is asked for (close-wait-standing's
+// reasons name it, CloseWaitStandingNotice), and what it says, cut at reasonsBound, whose author,
+// time and the count of the rest go in the words object, keyed by its path (reasons[i].text): the
+// role that reported it, who asked for it, or the daemon for a check's or a production check's fail
+// (reasonAuthor). A reason with no text names no words.
+func changeNoticeReasons(reasons []record.Defect, since bool) ([]texts.NoticeReason, map[string]texts.WordsMeta) {
+	if len(reasons) == 0 {
+		return nil, nil
 	}
-	return named
+	bound := reasonsBound(reasonsWithText(reasons))
+	named := make([]texts.NoticeReason, 0, len(reasons))
+	var words map[string]texts.WordsMeta
+	for i, reason := range reasons {
+		text, rest := texts.Bound(reason.Text, bound)
+		item := texts.NoticeReason{ID: reason.ID, Kind: string(reason.Kind), Check: reason.Check, Text: text}
+		if since {
+			item.Since = reason.ReportedAt.UTC()
+		}
+		named = append(named, item)
+		if reason.Text == "" {
+			continue
+		}
+		if words == nil {
+			words = map[string]texts.WordsMeta{}
+		}
+		meta := texts.WordsMeta{By: reasonAuthor(reason), Rest: rest}
+		if !reason.ReportedAt.IsZero() {
+			meta.At = reason.ReportedAt.UTC()
+		}
+		words["reasons["+strconv.Itoa(i)+"].text"] = meta
+	}
+	return named, words
 }
 
 // tellChangeCount tells the owning architect and the project's controller once at each multiple
@@ -173,33 +204,30 @@ func (e *Engine) tellChangeCount(ctx context.Context, tx pgx.Tx, issue record.Is
 	if every <= 0 || issue.NextChanges%every != 0 {
 		return nil
 	}
-	text := fmt.Sprintf("%s has started %d next changes of itself, and Legion stops none of them.", issue.Key, issue.NextChanges)
-	if named := reasonLines(reasons); len(named) > 0 {
-		text += " This change carries these reasons:" + bulleted(named) + "\n"
-	} else {
-		text += " "
-	}
-	pulls, err := e.changePullRequests(ctx, tx, issue.Key)
+	pulls, err := e.changePullRequests(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if len(pulls) > 0 {
-		text += "Its pull requests:" + bulleted(pulls) + "\n"
-	}
-	text += "Move the issue to backlog or icebox where the work should stop."
-	notice := record.Notice{Kind: "next-change-count", Role: claim.RoleArchitect, Reason: text}
-	if err := e.notice(ctx, tx, issue.Key, notice); err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(record.Notice{Kind: "next-change-count", Reason: text}))
+	return e.noticeWithController(ctx, tx, issue.Key, NextChangeCountNotice(issue, reasons, pulls))
 }
 
-// changePullRequests is each pull request of key's generations, as #<number> in number order,
-// each once: every one a new generation's clear kept a clock of (cleared_pull_requests), the one
-// its pull_requests row holds, and the merge snapshot's, which the evidence projection reads
-// together (record.Store.MergeHistoryOf). A change that ended with no pull request names none.
-func (e *Engine) changePullRequests(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
-	history, err := e.store.MergeHistoryOf(ctx, tx, key)
+// NextChangeCountNotice is the next-change-count notice of issue (texts.NextChangeCountRecord):
+// the count of its next changes, each reason the change that reached it carries, and each pull
+// request of its generations (pulls, #n).
+func NextChangeCountNotice(issue record.Issue, reasons []record.Defect, pulls []string) texts.NextChangeCountRecord {
+	named, words := changeNoticeReasons(reasons, false)
+	return texts.NextChangeCountRecord{NoticeHead: texts.NoticeHead{Kind: texts.NextChangeCount, Issue: issue.Key},
+		Count: issue.NextChanges, Reasons: named, PullRequests: pulls, Words: words}
+}
+
+// changePullRequests is each pull request of issue's generations, as #n in number order, each
+// once: the numbers the merge history keeps, which name no repository, so none is named here (the
+// issue's repository now need not be an earlier generation's). They are every one a new
+// generation's clear kept a clock of (cleared_pull_requests), the one its pull_requests row holds,
+// and the merge snapshot's, which the evidence projection reads together
+// (record.Store.MergeHistoryOf). A change that ended with no pull request names none.
+func (e *Engine) changePullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]string, error) {
+	history, err := e.store.MergeHistoryOf(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -632,9 +660,7 @@ func (e *Engine) joinReasons(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a reason joins the open next change", "issue", issue.Key, "generation", issue.NextChange, "reasons", ids)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-		"These reasons joined the open next change %d of %s, which carries them:%s\nIts later steps take them.",
-		issue.NextChange, issue.Key, bulleted(reasonLines(reasons)))})
+	return e.notice(ctx, tx, issue.Key, NextChangeJoined(issue, reasons))
 }
 
 // mergerCompleted is the merger's completion of the generation that merged, landing while its
@@ -659,7 +685,7 @@ func (e *Engine) mergerCompleted(ctx context.Context, tx pgx.Tx, key string) err
 // of its retro or its merge, and each open defect reported in this generation that no change
 // carries yet is carried by this generation, so the returned work takes it and its merge starts no
 // second change for it. It answers the defects it carried, which the start task of the phase the
-// return reaches names.
+// return reaches names (PhaseMove.Carried).
 func (e *Engine) carryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.Defect, error) {
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
@@ -683,30 +709,9 @@ func (e *Engine) carryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	return carried, nil
 }
 
-// withNamed is reason, the move's own words for the start task, followed by lead and a line for
-// each of carried (reasonLines), or reason alone where carried is empty.
-func withNamed(reason, lead string, carried []record.Defect) string {
-	if len(carried) == 0 {
-		return reason
-	}
-	named := lead + bulleted(reasonLines(carried))
-	if reason == "" {
-		return named
-	}
-	return sentence(reason) + " " + named
-}
-
-// withCarried is reason followed by what the start task says of the defects the return carried
-// (carryReturn): each by id with what it says, which this generation's work takes. The words reach
-// the task alone: the move posts reason on the issue as it was (moveReason), so no role's defect
-// text is posted there.
-func withCarried(reason string, carried []record.Defect) string {
-	return withNamed(reason, "This return carries these defects of the change, which your work takes:", carried)
-}
-
 // carriedByChange is each open reason the next change of issue carries (Defect.CarriedBy is the
 // change's generation), of every kind, where trigger is the gate's opening of that change: its first
-// start task names them (withChangeReasons). Every other move names none, so it reads nothing.
+// start task names them (PhaseMove.Changing). Every other move names none, so it reads nothing.
 func (e *Engine) carriedByChange(ctx context.Context, tx pgx.Tx, trigger TriggerKind, issue record.Issue) ([]record.Defect, error) {
 	if trigger != TriggerGateOpened || !record.OnNextChange(issue) {
 		return nil, nil
@@ -722,13 +727,6 @@ func (e *Engine) carriedByChange(ctx context.Context, tx pgx.Tx, trigger Trigger
 		}
 	}
 	return carried, nil
-}
-
-// withChangeReasons is reason followed by what the first start task of a next change says of the
-// reasons the change carries (carriedByChange): each by id, kind and what it says, and a check's
-// by its block id, which the change's work takes (D7).
-func withChangeReasons(reason string, carried []record.Defect) string {
-	return withNamed(reason, "This next change carries these reasons, which its work takes:", carried)
 }
 
 // nextChangeStartAt is where the working copy of a start of issue's next change starts

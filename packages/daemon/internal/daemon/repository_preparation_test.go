@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // strangerRepo is the repository no record of these tests' project names before a test's own, as
@@ -282,9 +283,8 @@ func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *tes
 		t.Fatalf("%s recorded as %+v under backlog %s", child, got, parent)
 	}
 	notices := treeNotices(t, w, tree)[before:]
-	if len(notices) != 1 || !strings.Contains(notices[0], "child-release-stalled") ||
-		!strings.Contains(notices[0], "GitHub answered for "+strangerRepo+" again, or GitHub's answer for another name answers for it, and the daemon recovered its issues") ||
-		!strings.Contains(notices[0], child+" (its parent "+parent+" is not recorded: release "+parent+" first, then "+child+")") {
+	if len(notices) != 1 || !recoveredUnrecorded(t, notices[0], []texts.UnrecordedChild{{Child: child, Parent: parent}}) ||
+		!strings.Contains(notices[0], `"repos": ["`+strangerRepo+`"]`) {
 		t.Fatalf("notices to %s's architect once GitHub answered for %s = %q, want one naming %s and %s: the wait was kept for the recovery that answered",
 			tree, strangerRepo, notices, child, parent)
 	}
@@ -379,11 +379,14 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 			tree, strangerRepo, w.unreadReasons())
 	}
 	notices := treeNotices(t, w, tree)[before:]
-	if len(notices) != 1 || !strings.Contains(notices[0], "child-release-stalled") ||
-		!strings.Contains(notices[0], "the daemon no longer waits for GitHub to answer for "+strangerRepo+", because no todo issue labelled for Legion or under a parent of its own project names it now") ||
-		!strings.Contains(notices[0], stalled+" (backlog in Dispatch now, and its parent "+parent+" is not recorded: release "+parent+" first, then "+stalled+")") || strings.Contains(notices[0], recorded) {
-		t.Fatalf("notices to %s's architect once %s was let go = %q, want one naming %s with its Dispatch status, not %s",
-			tree, strangerRepo, notices, stalled, recorded)
+	want := []texts.LetGoChild{{Child: stalled, Parent: parent, Listed: true, Status: "backlog", Repo: strangerRepo}}
+	notice, told := record.Notice{}, len(notices) == 1
+	if told {
+		notice, told = letGoTold(t, notices[0])
+	}
+	if !told || !slices.Equal(notice.Repos, []string{strangerRepo}) || !slices.Equal(notice.LetGo, want) {
+		t.Fatalf("notices to %s's architect once %s was let go = %q, want one %s notice of %s naming %+v, not %s",
+			tree, strangerRepo, notices, texts.StallLetGoNoTodo, strangerRepo, want, recorded)
 	}
 	w.recoveringMu.Lock()
 	left, unread := len(w.releaseWaits[strangerRepo]), len(w.unread)
@@ -397,35 +400,33 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	}
 }
 
-// A let-go notice says what is true of the repository it names and of each child. It opens with
-// why the repository was let go: no todo issue an admission would record names it. It names a
-// child whose parent the daemon does not record with that parent to release first, as the
-// recovery's own notice does: release_children files a todo child under its parent's unread
-// repository when the parent is what waits, and the child is recorded only under a recorded
-// parent, while a child whose parent is recorded is told to be released again once it is todo.
-// Before, every let-go notice told a child that was todo all along to be released again once it
-// is todo, which did nothing while its parent was unrecorded.
+// A let-go notice says what is true of the repository it names and of each child. Its stall says
+// why the repository was let go: no todo issue an admission would record names it
+// (texts.StallLetGoNoTodo). It names each child with its Dispatch status and its parent, with
+// whether the daemon records that parent, which is the parent to release first where it does not:
+// release_children files a todo child under its parent's unread repository when the parent is
+// what waits, and the child is recorded only under a recorded parent, while a child whose parent
+// is recorded is one to release again once it is todo. Before, every let-go notice told a child
+// that was todo all along to be released again once it is todo, which did nothing while its
+// parent was unrecorded.
 func TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child = "LEGION-985", "LEGION-986", "LEGION-987"
-	noTodo := "the daemon no longer waits for GitHub to answer for " + strangerRepo + ", because no todo issue labelled for Legion or under a parent of its own project names it now"
-	backlog := child + " (backlog in Dispatch now: release it again once it is todo)"
 	for _, tc := range []struct {
 		name string
 		// shown is what Dispatch shows of the child, and of its parent where the wait names one
 		// other than the tree's recorded root (parent).
 		shown  []dispatch.Issue
 		parent string
-		// opening and line are what the notice must say, and never what it must not.
-		opening, line, never string
+		// row is the notice's one child.
+		row texts.LetGoChild
 	}{
 		{name: "no todo issue is left on it", parent: tree,
-			shown:   []dispatch.Issue{issue(child, strangerRepo, "backlog", false, tree, 1)},
-			opening: noTodo, line: backlog, never: "is not recorded: release"},
+			shown: []dispatch.Issue{issue(child, strangerRepo, "backlog", false, tree, 1)},
+			row:   texts.LetGoChild{Child: child, Parent: tree, ParentRecorded: true, Listed: true, Status: "backlog", Repo: strangerRepo}},
 		{name: "a todo child filed under its unrecorded parent's repository", parent: parent,
-			shown:   []dispatch.Issue{issue(parent, strangerRepo, "backlog", false, tree, 1), issue(child, "acme/widgets", "todo", false, parent, 1)},
-			opening: noTodo, line: child + " (todo in Dispatch now, and its parent " + parent + " is not recorded: release " + parent + " first, then " + child + ")",
-			never: "release it again once it is todo"},
+			shown: []dispatch.Issue{issue(parent, strangerRepo, "backlog", false, tree, 1), issue(child, "acme/widgets", "todo", false, parent, 1)},
+			row:   texts.LetGoChild{Child: child, Parent: parent, Listed: true, Status: "todo", Repo: strangerRepo}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -442,8 +443,12 @@ func TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst(t *testin
 				t.Fatalf("tell the let-go waits: %v", err)
 			}
 			notices := treeNotices(t, w, tree)[before:]
-			if len(notices) != 1 || !strings.Contains(notices[0], tc.opening) || !strings.Contains(notices[0], tc.line) || strings.Contains(notices[0], tc.never) {
-				t.Fatalf("notices to %s's architect = %q, want one opening %q and naming %q, never %q", tree, notices, tc.opening, tc.line, tc.never)
+			notice, told := record.Notice{}, len(notices) == 1
+			if told {
+				notice, told = letGoTold(t, notices[0])
+			}
+			if !told || !slices.Equal(notice.Repos, []string{strangerRepo}) || !slices.Equal(notice.LetGo, []texts.LetGoChild{tc.row}) {
+				t.Fatalf("notices to %s's architect = %q, want one %s notice of %s naming %+v", tree, notices, texts.StallLetGoNoTodo, strangerRepo, tc.row)
 			}
 		})
 	}

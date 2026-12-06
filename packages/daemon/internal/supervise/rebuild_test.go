@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -942,7 +943,7 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 				h.deps.TaskConfirmed = func(Claim) { count(func(c *heard) { c.confirmed++ }) }
 				h.deps.StallBackstopped = func(Claim, StallBackstopStop) { count(func(c *heard) { c.backstopped++ }) }
 				h.deps.SessionLost = func(Claim, SessionLoss, string) { count(func(c *heard) { c.lost++ }) }
-				h.deps.ProviderErrorRunReached = func(Claim, string) { count(func(c *heard) { c.providerErrors++ }) }
+				h.deps.ProviderErrorRunReached = func(Claim, texts.ProviderErrorsRecord) { count(func(c *heard) { c.providerErrors++ }) }
 				if tc.specs != nil {
 					tc.specs(h)
 				}

@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // observedStepRoleVersion is the version of the migration this file tests, so the test can migrate
@@ -47,30 +45,34 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 	}
 	// Each plan is `implementer <role>`, its one task at step 2: the checker's for LEGION-1, LEGION-2
 	// (stopped there, as a hold from step keeps it) and LEGION-4 (at generation 1, which LEGION-4 has
-	// left), the tester's for LEGION-3.
+	// left), the tester's for LEGION-3. Each is written by plain SQL in the columns of issue_plans,
+	// plan_tasks and plan_steps below this migration, as the release before's PutPlan wrote it:
+	// version 1 of the owner's plan, task a at step 2 in the state the plan names, every other column
+	// of the task at the default that writer gave it, and the task's two steps, each naming no agent.
+	// This release's PutPlan names columns a later migration adds (issue_plans.document,
+	// 20261205050029_plan_document), which this database does not have.
 	given := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
-	records := record.NewStore()
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, plan := range []struct {
-			key   string
-			role  string
-			state record.TaskState
-		}{
-			{"LEGION-1", "checker", record.TaskRunning},
-			{"LEGION-2", "checker", record.TaskStopped},
-			{"LEGION-3", "tester", record.TaskRunning},
-			{"LEGION-4", "checker", record.TaskRunning},
+		for _, plan := range []struct{ key, role, state string }{
+			{"LEGION-1", "checker", "running"},
+			{"LEGION-2", "checker", "stopped"},
+			{"LEGION-3", "tester", "running"},
+			{"LEGION-4", "checker", "running"},
 		} {
-			version := record.PlanVersion{Issue: plan.key, Generation: 1, Version: 1, ArtifactID: "artifact-plan", Source: record.PlanSourceOwner,
-				GivenBy: "legion-legion-legion-1-architect", GivenAt: given}
-			task := record.PlanTask{Issue: plan.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: plan.state,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
-			steps := []record.PlanStep{
-				{Issue: plan.key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-				{Issue: plan.key, Generation: 1, Task: "a", Position: 2, Role: plan.role, Type: "testing"},
-			}
-			if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-				return err
+			for _, seed := range []struct {
+				sql  string
+				args []any
+			}{
+				{`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+					values ($1, 1, 1, 'owner', 'artifact-plan', 'legion-legion-legion-1-architect', $2)`, []any{plan.key, given}},
+				{`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
+					values ($1, 1, 'a', 1, 'Check the widget.', $2, 'step', 2)`, []any{plan.key, plan.state}},
+				{`insert into plan_steps (issue, generation, task, position, role, type)
+					values ($1, 1, 'a', 1, 'implementer', 'implementation'), ($1, 1, 'a', 2, $2, 'testing')`, []any{plan.key, plan.role}},
+			} {
+				if _, err := tx.Exec(ctx, seed.sql, seed.args...); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

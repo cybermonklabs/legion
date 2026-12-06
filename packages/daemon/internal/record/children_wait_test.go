@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A parent's wait on its open children round-trips whole: the held start it keeps in
@@ -93,5 +94,99 @@ func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
 	}
 	if !waiting.CarriesRun() {
 		t.Errorf("CarriesRun = false, want true: a parent in awaiting_children started a phase")
+	}
+}
+
+// The words behind a held start's cause, which the wait keeps beside its reason
+// (issues.children_wait_words, ChildrenWait.Words), round-trip whole: the text, its author, the time
+// of the act and the count of what the bound cut off. A wait with no words reads back with none, a
+// row whose column is null, as a wait an earlier release recorded has it, reads as no words, and a
+// return from the wait leaves no value behind that a later read would give.
+func TestStoreRoundTripsTheWordsBehindAHeldStart(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	since := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	words := &WaitWords{Text: "re-run the checks on the merged head", WordsMeta: texts.WordsMeta{By: "architect", At: since.Add(-time.Minute), Rest: 12, More: true}}
+
+	waiting := issueFixture("LEGION-240")
+	waiting.Phase = phase.AwaitingChildren
+	waiting.ChildrenWait = &ChildrenWait{Start: phase.Testing, Task: "test the head", Reason: "moved back to testing by the architect, while a child is open",
+		Since: since, Children: []string{"LEGION-241"}, Words: words}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, waiting))
+		got, err := records.Issue(ctx, tx, waiting.Key)
+		must(t, err)
+		if got.ChildrenWait == nil || got.ChildrenWait.Words == nil {
+			t.Fatalf("the held start reads back as %+v, want the words kept with it", got.ChildrenWait)
+		}
+		read := got.ChildrenWait.Words
+		if read.Text != words.Text || read.By != words.By || !read.At.Equal(words.At) || read.Rest != words.Rest || read.More != words.More {
+			t.Fatalf("the words read back as %+v, want %+v", read, words)
+		}
+	})
+
+	// A wait with no words keeps none, and a column an earlier release left null reads as none.
+	unworded := waiting
+	unworded.ChildrenWait = &ChildrenWait{Start: phase.Testing, Task: "test the head", Reason: "the implementer completed implementing", Since: since}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, unworded))
+		got, err := records.Issue(ctx, tx, unworded.Key)
+		must(t, err)
+		if got.ChildrenWait == nil || got.ChildrenWait.Words != nil {
+			t.Fatalf("a wait with no words reads back as %+v, want none", got.ChildrenWait)
+		}
+		var stored *string
+		must(t, tx.QueryRow(ctx, `select children_wait_words::text from issues where key = $1`, unworded.Key).Scan(&stored))
+		if stored != nil {
+			t.Fatalf("children_wait_words = %q for a wait with no words, want null", *stored)
+		}
+	})
+
+	// The return writes the issue with no wait, and the column goes with it.
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, waiting))
+		returned := waiting
+		returned.Phase, returned.ChildrenWait = phase.Testing, nil
+		must(t, records.PutIssue(ctx, tx, returned))
+		var stored *string
+		must(t, tx.QueryRow(ctx, `select children_wait_words::text from issues where key = $1`, waiting.Key).Scan(&stored))
+		if stored != nil {
+			t.Fatalf("children_wait_words = %q after the return, want null", *stored)
+		}
+	})
+}
+
+// A wait keeps words by the one rule for no words, texts', and drops them by that rule alone: none
+// at all, no text, no cut and no mark that more follows. A body Envoy's normalizer cut to an empty
+// text keeps its mark that more follows, and one whose text the bound cut to nothing keeps the
+// count of what it cut, each by its author at its time.
+func TestWaitWordsOfDropsWordsOnlyWhereTextsRuleSaysThereAreNone(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		words *texts.Words
+		want  *WaitWords
+	}{
+		{name: "none at all"},
+		{name: "an author and a time and nothing else", words: &texts.Words{By: "user:alice", At: at}},
+		{name: "a text", words: &texts.Words{Text: "rename the widget", By: "user:alice", At: at},
+			want: &WaitWords{Text: "rename the widget", WordsMeta: texts.WordsMeta{By: "user:alice", At: at}}},
+		{name: "no text and the mark that more follows", words: &texts.Words{By: "user:alice", At: at, More: true},
+			want: &WaitWords{WordsMeta: texts.WordsMeta{By: "user:alice", At: at, More: true}}},
+		{name: "no text and the count of what was cut", words: &texts.Words{By: "user:alice", At: at, Rest: 40},
+			want: &WaitWords{WordsMeta: texts.WordsMeta{By: "user:alice", At: at, Rest: 40}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := WaitWordsOf(tc.words)
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Fatalf("WaitWordsOf(%+v) = %+v, want %+v", tc.words, got, tc.want)
+			}
+			if tc.words != nil && tc.words.Empty() != (got == nil) {
+				t.Fatalf("texts' rule says the words %+v are empty = %t, and the wait kept %+v", tc.words, tc.words.Empty(), got)
+			}
+		})
 	}
 }

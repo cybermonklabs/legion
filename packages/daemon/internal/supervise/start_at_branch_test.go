@@ -119,7 +119,7 @@ func TestARestartNeverConfirmsAFirstTaskWhoseStartIsOwedByATurnOfTheAgentsOwn(t 
 
 			h.wantCalls("StartAtBranch", 1)
 			sent := h.wantPrompts(1)[0]
-			if want := startedNote(nextChangeAt, movedTo) + "implement the next change"; sent.DeliveryID != h.pending().ID || sent.Message != want {
+			if want := inFront([]string{startedNote("LEGION-209", nextChangeAt, movedTo)}, "implement the next change"); sent.DeliveryID != h.pending().ID || sent.Message != want {
 				t.Fatalf("the send at the end of the agent's own turn = %+v, want %q under its pending id", sent, want)
 			}
 			h.must(StreamTurnStart{Claim: testToken})
@@ -167,7 +167,7 @@ func TestANextChangesFirstTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.T)
 		if start, adopt := slices.Index(methods, "StartAtBranch"), slices.Index(methods, "AdoptWorkingCopy"); adopt < 0 || start > adopt {
 			t.Fatalf("the runtime was asked %v, want the start before the adoption", methods)
 		}
-		if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
+		if sent := h.wantPrompts(1)[0]; sent.Message != inFront([]string{startedNote("LEGION-209", nextChangeAt, movedTo)}, "implement the next change") {
 			t.Fatalf("sent %q, want the task behind what the start did", sent.Message)
 		}
 		kept := h.pending().StartAt
@@ -211,7 +211,7 @@ func TestANextChangesFirstTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.T)
 		h.rt.ScriptStartAtBranch(movedTo)
 		h.observe(runtime.Alive)
 		h.wantCalls("StartAtBranch", 3)
-		if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
+		if sent := h.wantPrompts(1)[0]; sent.Message != inFront([]string{startedNote("LEGION-209", nextChangeAt, movedTo)}, "implement the next change") {
 			t.Fatalf("sent %q, want the task behind what the start did once it went through", sent.Message)
 		}
 		if len(tellings) != 1 {
@@ -281,7 +281,7 @@ func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
 	h.observe(runtime.Alive)
 	h.wantCalls("StartAtBranch", 1)
 	prompts := h.wantPrompts(2)
-	if prompts[1].Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
+	if prompts[1].Message != inFront([]string{startedNote("LEGION-209", nextChangeAt, movedTo)}, "implement the next change") {
 		t.Fatalf("sent %q again, want the task behind what the start did, with no second start", prompts[1].Message)
 	}
 }
@@ -328,7 +328,7 @@ func TestStartAtBranchRunsWhereNoAppAdopts(t *testing.T) {
 
 	h.wantCalls("StartAtBranch", 1)
 	h.wantCalls("AdoptWorkingCopy", 0)
-	if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
+	if sent := h.wantPrompts(1)[0]; sent.Message != inFront([]string{startedNote("LEGION-209", nextChangeAt, movedTo)}, "implement the next change") {
 		t.Fatalf("sent %q, want the task behind what the start did", sent.Message)
 	}
 }
@@ -373,7 +373,7 @@ func TestTheBranchStartIsMarkedAfterTheStartAndBeforeThePrompt(t *testing.T) {
 		t.Fatalf("%d prompts had gone when the mark was written, want none: the mark stands before the task reaches the agent", mark.prompts)
 	}
 	h.wantCalls("AdoptWorkingCopy", 1)
-	if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
+	if sent := h.wantPrompts(1)[0]; sent.Message != inFront([]string{startedNote("LEGION-209", nextChangeAt, movedTo)}, "implement the next change") {
 		t.Fatalf("sent %q, want the task behind what the start did", sent.Message)
 	}
 }
@@ -422,7 +422,7 @@ func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
 	h.observe(runtime.Alive)
 
 	h.wantCalls("StartAtBranch", 1)
-	if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
+	if sent := h.wantPrompts(1)[0]; sent.Message != inFront([]string{startedNote("LEGION-209", nextChangeAt, movedTo)}, "implement the next change") {
 		t.Fatalf("sent %q, want the task behind what the one start did", sent.Message)
 	}
 	if !slices.Equal(promptsAtMark, []int{0, 0}) {

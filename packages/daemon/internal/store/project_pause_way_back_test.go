@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -14,13 +15,15 @@ const projectPauseRelease = "the release that pauses a project"
 // (migrations.WayBack). The release before decodes an outbox payload strictly
 // (record.DecodeOutboxPayload, DisallowUnknownFields), and then checks its kind and its op. So the
 // block deletes the controller's notices of a pause and of a resume, and each pause's stop of a
-// role. It takes the pause and the wake's kind off each start. This test checks which rows the block
-// deletes, which it strips and which it keeps as they were. Three rows it keeps carry what a
-// statement matches under another kind, so a statement that lost its kind would take one. The
-// migration's tables, its columns and its version row stay too. The release before reads none of
-// them, and the roll forward reads them again. The negative control is the header from before its
-// three statements were one paragraph. Its way back was the last statement alone, which leaves the
-// notices and the stops.
+// role. It takes the pause and the wake's kind off each start. Each statement takes one project's
+// rows alone, the project's key in place of `<KEY>`, so the test runs the block with the key of
+// its rows' project, LEGION, and a notice of another project's pause stays. This test checks which
+// rows the block deletes, which it strips and which it keeps as they were. Three rows it keeps carry
+// what a statement matches under another kind, so a statement that lost its kind would take one.
+// The migration's tables, its columns and its version row stay too. The release before reads none
+// of them, and the roll forward reads them again. The negative control is the header from before
+// its three statements were one paragraph. Its way back was the last statement alone, which leaves
+// the notices and the stops.
 func TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,8 +48,13 @@ func TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	queue("notice", `{"kind": "project-paused"}`)
 	queue("dispatch_message", `{"op": "pause_stop", "claim": "`+role+`"}`)
 	queue("dispatch_message", `{"op": "start", "pause": 1}`)
+	// Another project's notice of its own pause, which the way back of LEGION leaves.
+	if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('controller_notice', 'OTHER-5', '{"kind": "project-paused", "project": "OTHER"}'::jsonb, 0, now(), '')`); err != nil {
+		t.Fatalf("queue another project's notice: %v", err)
+	}
 
-	if _, err := store.Pool().Exec(ctx, wayBackOf(t, projectPauseVersion, projectPauseRelease)); err != nil {
+	if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(wayBackOf(t, projectPauseVersion, projectPauseRelease), "<KEY>", "LEGION")); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
 	const queued = `select kind || ' ' || payload::text from outbox order by id`
@@ -59,6 +67,7 @@ func TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		`notice {"kind": "project-paused"}`,
 		`dispatch_message {"op": "pause_stop", "claim": "` + role + `"}`,
 		`dispatch_message {"op": "start", "pause": 1}`,
+		`controller_notice {"kind": "project-paused", "project": "OTHER"}`,
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the outbox after the way back = %q, want %q. The pause's notices and stops go, "+
 			"the two keys come off each start, and every other row stays, whatever it carries", got, want)

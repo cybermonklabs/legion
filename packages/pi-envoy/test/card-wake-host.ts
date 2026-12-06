@@ -4,8 +4,10 @@
 // `src/card-wake-start-hold.test.ts`.
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { decode } from "@toon-format/toon";
 
-import { type CardDelivery, CardWake, type CardWakeContext } from "../src/card-wake";
+import { type CardDelivery, type CardMode, CardWake, type CardWakeContext } from "../src/card-wake";
+import { UNREAD_MESSAGES_NOTICE, unreadMessagesText } from "../src/envoy-notices";
 
 type HostMessage = { readonly role: string } & Record<string, unknown>;
 
@@ -28,11 +30,12 @@ export const followUp = { deliverAs: "followUp", triggerTurn: false } as const;
 /** The session the harness's cards go into, which `isOwnSession` answers for. */
 const OWN_SESSION = "ses_own";
 
-/** The text of the wake for one card, and for two. */
-export const oneCard =
-  "1 Envoy message above arrived with no turn to read it: read it and act on it.";
-export const twoCards =
-  "2 Envoy messages above arrived with no turn to read them: read them and act on them.";
+/** How a `low` card goes, whatever state the host is in: stored with no turn, no card id. */
+export const stored = {
+  deliverAs: "nextTurn",
+  triggerTurn: false,
+  details: { handOver: "inert", urgency: "low" },
+} as const;
 
 /** What `cardWakeHarness` hands a test; each member's doc is at its definition there. */
 export type CardWakeHarness = ReturnType<typeof cardWakeHarness>;
@@ -40,8 +43,10 @@ export type CardWakeHarness = ReturnType<typeof cardWakeHarness>;
 /**
  * A `CardWake` on a host whose branch the test writes and whose managed timer it runs (`fire`),
  * recording the delay each timer was set for (`delays`) and every message the wake sends (`sent`).
- * `card` asks how to send one card, as the host is busy unless `setIdle(true)`, and returns the
- * record the host would fold and the entry it would persist; `message` hands the wake a record's
+ * `card` asks how to send one card of a mode (a card unless told), as the host is busy unless
+ * `setIdle(true)`, and returns the record the host would fold and the entry it would persist;
+ * `store` persists a `low` card's entry as an idle host stores it, with no `message_end`;
+ * `message` hands the wake a record's
  * `message_end`, persisted first unless told not to; `fold` marks the host idle and hands it cards'
  * records, persisted in order; `reply` is an assistant message ending a step. `reportsIdle: false`
  * is a host context without `isIdle`; `mode` is the context's `mode` (RPC unless named, `null` for
@@ -86,8 +91,8 @@ export function cardWakeHarness(
     sessionManager: { getBranch: () => branch },
   };
   let step = 0;
-  const card = (label: string, targeted = false): SentCard => {
-    const delivery = wake.deliveryFor(targeted, context);
+  const card = (label: string, mode: CardMode = "card"): SentCard => {
+    const delivery = wake.deliveryFor(mode, context);
     const fields = {
       customType: "envoy-message",
       content: label,
@@ -129,6 +134,9 @@ export function cardWakeHarness(
     clock: () => clock,
     branch,
     card,
+    store: (low: SentCard) => {
+      branch.push(low.entry);
+    },
     context,
     delays,
     fire,
@@ -216,10 +224,11 @@ export function cardWakeHarness(
   };
 }
 
-/** What the wake sends: one hidden notice for `content`, as a next-turn message that starts one. */
-export const wakeMessage = (content: unknown) => ({
+/** The wake `CardWake` sends for `unread` cards: the session's own notice, stating the count, as a
+ *  next-turn message that starts a turn. */
+export const wakeMessage = (unread: number) => ({
   message: {
-    content,
+    content: unreadMessagesText(unread),
     customType: "envoy-message",
     details: LOCAL_ENVOY_NOTICE,
     display: false,
@@ -227,9 +236,17 @@ export const wakeMessage = (content: unknown) => ({
   options: { deliverAs: "nextTurn", triggerTurn: true },
 });
 
+/** The fields of a wake that states `unread` cards. */
+export const wakeFor = (unread: number) => ({
+  envoy: { notice: UNREAD_MESSAGES_NOTICE.kind, unread },
+});
+
 /** The text of a message the wake sent, or "" for none. */
-export const contentOf = (sent: Sent | undefined): string => {
+const contentOf = (sent: Sent | undefined): string => {
   const message = sent?.message;
   if (typeof message !== "object" || message === null || !("content" in message)) return "";
   return String(message.content);
 };
+
+/** The fields of the notice `sent` carries. */
+export const fieldsOf = (sent: Sent | undefined): unknown => decode(contentOf(sent));

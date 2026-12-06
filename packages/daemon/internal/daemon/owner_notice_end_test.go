@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -117,9 +118,11 @@ func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) tim
 }
 
 // ownerStepOf is the owner-step of run starts of key's acceptance, step 5 of task, as a start
-// queues it, with resends copies spent before it.
+// queues it (texts.OwnerStepRecord: the task of the step in its reason block by the daemon), with
+// resends copies spent before it.
 func ownerStepOf(task string, starts int64, resends int) record.Notice {
-	return record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept the widget.",
+	return record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting,
+		Reason: "kind: phase-resume\nissue: LEGION-208\nphase: accepting", Words: map[string]texts.WordsMeta{"reason": {By: texts.ByDaemon}},
 		OwnerStep: &record.NoticeStep{Task: task, Kind: "step", Place: 5, Starts: starts}, Resends: resends}
 }
 

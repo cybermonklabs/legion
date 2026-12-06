@@ -64,8 +64,9 @@ func TestARoundsAskStatesTheRestatedTerms(t *testing.T) {
 		t.Fatal("the sweep queued no ask, so this case proves nothing")
 	}
 	for _, ask := range asks {
-		if want := supervise.UpdateTask(ask.Role, podUpdateRound, termsRestated, podUpdateStart.Add(podUpdateGrace)); ask.Text != want {
-			t.Errorf("the ask to the %s says:\n%s\nwant the restated terms:\n%s", ask.Role, ask.Text, want)
+		wantAskOf(t, ask, nil, nil, termsRestated, podUpdateStart.Add(podUpdateGrace))
+		if !ask.BreaksPod {
+			t.Errorf("the ask to the %s does not name breaks_pod, want it named: the restated terms open on the marker", ask.Role)
 		}
 	}
 }
@@ -142,8 +143,8 @@ func TestTheNoticeOfALaunchsReplacementStatesTheRestatedTerms(t *testing.T) {
 	if len(told) != 1 {
 		t.Fatalf("the architect was told %+v, want one workspace-taken notice", told)
 	}
-	if want := "The reasons were: " + termsRestated + "."; !strings.Contains(told[0].Reason, want) {
-		t.Errorf("the notice does not say %q:\n%s", want, told[0].Reason)
+	if told[0].Drift != termsRestated || !told[0].BreaksPod {
+		t.Errorf("the notice states the drift %q and breaks_pod %t, want the restated terms %q and breaks_pod true", told[0].Drift, told[0].BreaksPod, termsRestated)
 	}
 }
 

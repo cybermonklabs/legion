@@ -219,8 +219,8 @@ func TestAKeptPodWithNoTransitionFileWaitsForItsRound(t *testing.T) {
 	if err := r2.checkLocator(refusal.Pod); err != nil {
 		t.Fatalf("the runtime refuses the locator its own refusal named: %v", err)
 	}
-	identity := runtime.DriftReason{Kind: runtime.DriftExchangeIdentity,
-		Text: (movedAddress{agentSecretsExchangeVolume, "(unset)", enrollmentName(exchangeTokenProjection(r2.agentSecrets))}).String()}
+	identity := runtime.DriftReason{Kind: runtime.DriftExchangeIdentity, DriftItem: runtime.DriftItem{Key: agentSecretsExchangeVolume},
+		Text: (movedAddress{key: agentSecretsExchangeVolume, where: agentSecretsExchangeVolume, held: "(unset)", handed: enrollmentName(exchangeTokenProjection(r2.agentSecrets))}).String()}
 	if drifted := driftReasonsOf(t, g, r2, refusal.Pod); !slices.Contains(drifted, identity) {
 		t.Errorf("PodDrift through the refusal's locator = %+v, want %+v among it: the identity the pod lacks is the drift its round is opened for, of the kind that breaks the pod",
 			drifted, identity)

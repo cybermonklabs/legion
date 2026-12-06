@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // technicalReviewReadOwed is the rule both the completion and the read scheduler use.
@@ -66,19 +67,32 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pr), by)
+	return e.tellStuckReview(ctx, tx, issue, row, pr, e.reviewRound(issue, row, pr), by)
 }
 
 // tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
 // whose topic is the topic of the claim of the worker on the reviewer's step (workerClaim), which
 // the architect asks the decision on.
-func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
+func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, r round, by string) error {
 	reviewer, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
-		Summary: by, Reason: r.reason, Topic: notify.RoleTopicPrefix + string(reviewer)})
+	// The head that was approved, for a round whose approval is of other code, and for a
+	// person's approval the head the reviewer completed at; the reason the daemon set a review
+	// aside, for a round no review decided.
+	var approved, setAside string
+	switch {
+	case r.cause == stuckApprovedOtherCode:
+		approved = row.Decision.Head
+	case row.Decision != nil:
+		setAside = row.Decision.Refused
+	}
+	stuck := ReviewStuckNotice(issue.Key, *pr, r.cause.word(), by, notify.RoleTopicPrefix+string(reviewer), approved, setAside)
+	if r.cause == stuckApprovedOtherCode && row.Decision.Person {
+		stuck.ApprovedByPerson, stuck.CompletedAt = true, completedAt(row)
+	}
+	return e.notice(ctx, tx, issue.Key, stuck)
 }
 
 // HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it.
@@ -122,7 +136,7 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		if err := e.finishDeferredReview(ctx, tx, *issue, row, &pr, "the wait for a merge-state answer expired"); err != nil {
+		if err := e.finishDeferredReview(ctx, tx, *issue, row, &pr, texts.StuckByWaitExpired); err != nil {
 			return err
 		}
 	}

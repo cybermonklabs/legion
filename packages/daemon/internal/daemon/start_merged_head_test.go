@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -89,20 +90,24 @@ func atoiOrZero(s string) int {
 	return n
 }
 
-// told is the kind and the reason of every notice the runner queued for LEGION-208.
-func (r *startMergedRig) told() [][2]string {
+// told is every notice the runner queued for LEGION-208, with its record fields.
+func (r *startMergedRig) told() []record.Notice {
 	r.t.Helper()
-	rows, err := r.runner.pool.Query(context.Background(), `select payload->>'kind', payload->>'reason' from outbox where issue = $1 and kind = $2 order by id`,
+	rows, err := r.runner.pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 order by id`,
 		"LEGION-208", string(record.OutboxKindNotice))
 	if err != nil {
 		r.t.Fatalf("read the notices: %v", err)
 	}
 	defer rows.Close()
-	var notices [][2]string
+	var notices []record.Notice
 	for rows.Next() {
-		var notice [2]string
-		if err := rows.Scan(&notice[0], &notice[1]); err != nil {
+		var payload []byte
+		var notice record.Notice
+		if err := rows.Scan(&payload); err != nil {
 			r.t.Fatalf("read a notice: %v", err)
+		}
+		if err := json.Unmarshal(payload, &notice); err != nil {
+			r.t.Fatalf("decode a notice: %v", err)
 		}
 		notices = append(notices, notice)
 	}
@@ -197,9 +202,8 @@ func TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce(t *test
 		}
 	}
 	told := r.told()
-	if len(told) != 1 || told[0][0] != "next-change-workspace" ||
-		!strings.Contains(told[0][1], startMergedBranch) || !strings.Contains(told[0][1], "LEGION-208") ||
-		!strings.Contains(told[0][1], "start waits") {
+	if len(told) != 1 || told[0].Kind != "next-change-workspace" || told[0].Branch != startMergedBranch ||
+		told[0].Issue != "LEGION-208" || told[0].Cause != "no_merged_head" {
 		t.Fatalf("told %v, want one next-change-workspace notice naming the branch and the issue and saying the start waits, once per generation", told)
 	}
 	held := mergedHeadWait(r.issue, payload, startMergedBranch)

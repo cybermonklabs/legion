@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // loopHook is a second hook firing on the move back firedHook fired on, as two hooks of the
@@ -362,7 +364,11 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	drainAt(t, runner, 3*time.Minute, "the attempt after the claim")
 
 	attempts, delivered := publisher.snapshot()
-	if attempts != 3 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != firedHook.Message("LEGION-208") {
+	text, err := firedHook.Message("LEGION-208")
+	if err != nil {
+		t.Fatalf("the hook prompt's text: %v", err)
+	}
+	if attempts != 3 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != "hook-prompt on LEGION-208" || delivered[0].payload != any(text) {
 		t.Fatalf("%d publishes delivered %+v, want the prompt delivered once to %s on the third", attempts, delivered, topic)
 	}
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
@@ -376,19 +382,19 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	}
 }
 
-// undeliveredNotices is the reason of every hook-prompt-undelivered notice for LEGION-208's
-// architect, in order: a notice the drain that wrote it has already published is in the
-// listener's record (publisher), and one it has not published is still an outbox row.
-func undeliveredNotices(t *testing.T, pool *store.Pool, publisher *holderPublisher) []string {
+// undeliveredNotices is every hook-prompt-undelivered notice for LEGION-208's architect, in
+// order: a notice the drain that wrote it has already published is in the listener's record
+// (publisher), and one it has not published is still an outbox row.
+func undeliveredNotices(t *testing.T, pool *store.Pool, publisher *holderPublisher) []record.Notice {
 	t.Helper()
-	reasons := noticeReasons(t, pool, string(record.HookPromptUndeliveredNotice))
+	notices := noticesOfKind(t, pool, "LEGION-208", texts.HookPromptUndelivered)
 	_, delivered := publisher.snapshot()
 	for _, published := range delivered {
-		if notice, ok := published.payload.(record.Notice); ok && notice.Kind == record.HookPromptUndeliveredNotice {
-			reasons = append(reasons, notice.Reason)
+		if notice, ok := published.payload.(record.Notice); ok && notice.Kind == texts.HookPromptUndelivered {
+			notices = append(notices, notice)
 		}
 	}
-	return reasons
+	return notices
 }
 
 // A hook prompt that ends undelivered tells the issue's architect, once for each message on the
@@ -419,20 +425,20 @@ func TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage(t *tes
 	}
 	told := undeliveredNotices(t, pool, publisher)
 	if len(told) != 2 {
-		t.Fatalf("the architect's hook-prompt-undelivered notices = %q, want two: one for the implementer's message and one for the tester's", told)
+		t.Fatalf("the architect's hook-prompt-undelivered notices = %+v, want two: one for the implementer's message and one for the tester's", told)
 	}
-	byRole := map[claim.Role]string{}
-	for _, reason := range told {
-		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-			if strings.Contains(reason, "to the "+string(role)+" of LEGION-208") {
-				byRole[role] = reason
-			}
-		}
+	byRole := map[claim.Role]record.Notice{}
+	for _, notice := range told {
+		byRole[notice.Role] = notice
 	}
-	requireSays(t, byRole[claim.RoleImplementer], firedHook.Hook, "the implementer's claim is failed", "posts at")
-	requireSays(t, byRole[claim.RoleTester], testerHook.Hook, "the tester's claim is failed")
-	if strings.Contains(strings.Join(told, "\n"), loopHook.Hook) {
-		t.Fatalf("a notice names %s, whose prompt joined the implementer's open message: %q", loopHook.Hook, told)
+	if got := byRole[claim.RoleImplementer]; got.Issue != "LEGION-208" || got.Hook != firedHook.Hook || got.Why != texts.UndeliveredClaimEnded || got.ClaimState != "failed" || got.MessagePosts.IsZero() {
+		t.Fatalf("the implementer's notice = %+v, want it of LEGION-208 naming %s, the end of a failed claim and when its message posts", got, firedHook.Hook)
+	}
+	if got := byRole[claim.RoleTester]; got.Issue != "LEGION-208" || got.Hook != testerHook.Hook || got.Why != texts.UndeliveredClaimEnded || got.ClaimState != "failed" {
+		t.Fatalf("the tester's notice = %+v, want it of LEGION-208 naming %s and the end of a failed claim", got, testerHook.Hook)
+	}
+	if slices.ContainsFunc(told, func(n record.Notice) bool { return n.Hook == loopHook.Hook }) {
+		t.Fatalf("a notice names %s, whose prompt joined the implementer's open message: %+v", loopHook.Hook, told)
 	}
 
 	hookRowMadeAt(t, runner, pool, againHook, time.Now())
@@ -440,8 +446,8 @@ func TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage(t *tes
 	// A notice the drain published is in the listener's record and one it has not is still a row,
 	// so the three are not read in the order they were written.
 	told = undeliveredNotices(t, pool, publisher)
-	if len(told) != 3 || !strings.Contains(strings.Join(told, "\n"), againHook.Hook) {
-		t.Fatalf("the architect's notices = %q, want a third, for the implementer's new message, naming %s", told, againHook.Hook)
+	if len(told) != 3 || !slices.ContainsFunc(told, func(n record.Notice) bool { return n.Hook == againHook.Hook }) {
+		t.Fatalf("the architect's notices = %+v, want a third, for the implementer's new message, naming %s", told, againHook.Hook)
 	}
 }
 

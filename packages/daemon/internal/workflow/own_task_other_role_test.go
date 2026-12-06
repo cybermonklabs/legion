@@ -33,7 +33,7 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	return slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
-		return startClaim(t, key, start) == token && start.ResendEntry && strings.Contains(start.Task, " Pull request: #"+number+".")
+		return startClaim(t, key, start) == token && start.ResendEntry && strings.HasSuffix(readTaskOf(t, start.Task).fields["pull_request"], "#"+number)
 	})
 }
 
@@ -218,11 +218,9 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 
 		applyRefusingNothing(t, pool, engine, failedClaim("LEGION-208", claim.RoleImplementer))
 
-		owed := ". The merge of main forward onto head " + ownTaskHeadB + " is owed to the implementer, and its ask is sent again " +
-			"when the implementer starts again; the tester is held for it"
 		died := noticesOfKind(t, pool, "LEGION-208", "worker-died")
-		if len(died) != 1 || !strings.HasSuffix(died[0].Reason, owed) {
-			t.Fatalf("the worker-died notices of LEGION-208 are %+v, want one ending %q", died, owed)
+		if len(died) != 1 || died[0].OwedMergeBase != "main" || died[0].OwedMergeHead != ownTaskHeadB || died[0].MergeForwardHold != claim.RoleTester {
+			t.Fatalf("the worker-died notices of LEGION-208 are %+v, want one naming owed merge of main onto %s holding tester", died, ownTaskHeadB)
 		}
 		assertMergingTaskAsSeeded(t, pool, askedInTesting)
 	})

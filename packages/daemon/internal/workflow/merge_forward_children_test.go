@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -118,16 +117,17 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf != nil {
 				t.Errorf("the record's merge forward after the stop = %+v, want it cleared", mf)
 			}
-			var want []string
+			var want []any
 			var named *record.DroppedMergeForward
 			if tc.named {
 				named = &dropped
 				if tc.ended != dropped.Role {
-					want = []string{dropped.RoleMessageBody("LEGION-208")}
+					told := dropped.Record("LEGION-208")
+					want = []any{&told}
 				}
 			}
-			if told := childrenRoleMessages(t, pool)[messages:]; !slices.Equal(told, want) {
-				t.Errorf("the role messages the stop sent are %q, want %q", told, want)
+			if told := childrenRoleMessages(t, pool)[messages:]; len(told) != len(want) || len(want) != 0 && !reflect.DeepEqual(told, want) {
+				t.Errorf("the role messages the stop sent are %+v, want %+v", told, want)
 			}
 			ended := cwPhaseEnded(t, pool, "LEGION-208")[ends:]
 			if tc.ended == "" {
@@ -155,18 +155,22 @@ func unwithdrawn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	return pool
 }
 
-// childrenRoleMessages is the body of every role message queued for LEGION-208, oldest first.
-func childrenRoleMessages(t *testing.T, pool *pgxpool.Pool) []string {
+// childrenRoleMessages is the record of every role message queued for LEGION-208, oldest first.
+func childrenRoleMessages(t *testing.T, pool *pgxpool.Pool) []any {
 	t.Helper()
-	var bodies []string
+	var records []any
 	for _, row := range issueOutboxOf(t, pool, "LEGION-208", string(record.OutboxKindRoleMessage)) {
 		var message record.RoleMessage
 		if err := json.Unmarshal(row.payload, &message); err != nil {
 			t.Fatalf("decode role-message row %d: %v", row.id, err)
 		}
-		bodies = append(bodies, message.Body)
+		rec, err := message.Record()
+		if err != nil {
+			t.Fatalf("read role-message row %d as its kind's record: %v", row.id, err)
+		}
+		records = append(records, rec)
 	}
-	return bodies
+	return records
 }
 
 // stopsForChild is the admission pass's stop of LEGION-208 for its open Dispatch child LEGION-209

@@ -30,14 +30,14 @@ type TaskScope struct {
 // Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
 func (s TaskScope) Task() string { return s.walk.Task }
 
-// textNamesTask says whether arrive's journal line and the held notice's summary (heldSummary)
-// name s's task: they do only where s's plan holds more than one task, and a plan of one task, and
-// a run with no plan rows, write them with no task in them. These two texts alone read it. The
-// texts about a task's returns name the task whatever the plan's count of tasks, for every run
-// with plan rows: the notices and the prompts (taskLabel) and the messages on the issue
-// (taskSentence). Every other reader of the plan's count of tasks decides something only for a
-// plan of several tasks, so a plan of one task, and a run with no plan rows, go where they went
-// before tasks: whom a work-back hook prompts (hookReachesTaskAlone), where a wait on children
+// textNamesTask says whether arrive's journal line and the held notice (heldNoticeTask) name s's task:
+// they do only where s's plan holds more than one task, and a plan of one task, and a run with no
+// plan rows, write them with no task in them. These two texts alone read it. The texts about a
+// task's returns name the task whatever the plan's count of tasks, for every run with plan rows:
+// the notices and the prompts (noticeTask) and the messages on the issue (taskSentence). Every
+// other reader of the plan's count of tasks decides something only for a plan of several tasks, so
+// a plan of one task, and a run with no plan rows, go where they went before tasks: whom a
+// work-back hook prompts (hookReachesTaskAlone), where a wait on children
 // keeps the start it holds (waitsByTask), which steps a CI settlement tells and wakes
 // (settlementReach), where a completion is keyed and judged (api's handoffPosition), which task's
 // branch the start read looks a missing pull request up on (record's
@@ -63,31 +63,23 @@ func waitsByTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) >
 // Each prompt names its role alone (record.HookPrompt), and the outbox publishes it to that role's
 // own claim on the issue (internal/daemon's hookPrompt, roleToken), so a hook prompts each role
 // hookReaches admits at the role's own claim. A plan of one task prompts the same roles at the
-// same claims as a run with no plan rows, and only the words that name its task differ
-// (taskLabel, taskSentence).
+// same claims as a run with no plan rows, and only the task field and the message's task sentence
+// differ (noticeTask, taskSentence).
 func hookReachesTaskAlone(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
-// heldSummary is what a held notice of s's task says of the step it holds (heldTaskSummary): its
-// owner reads which of its tasks is held only where the plan holds a choice of them
-// (textNamesTask), so a plan of one task, and a run with no plan rows, say none.
-func heldSummary(s TaskScope) string {
+// heldNoticeTask is the plan task and step that a held notice of s's task names (texts.HeldRecord.Task
+// and Step): its owner reads which of its tasks is held only where the plan holds a choice of them
+// (textNamesTask), so a plan of one task, and a run with no plan rows, name neither. When held at
+// a step of the task (record.PlaceStep), step is the step's 1-based place; when held at retro or
+// merging, step is 0 and the notice's phase field names retro or merging.
+func heldNoticeTask(s TaskScope) (task string, step int) {
 	if !textNamesTask(s) {
-		return ""
+		return "", 0
 	}
-	return heldTaskSummary(s.walk)
-}
-
-// heldTaskSummary is what the held notice of one task of a plan of several says of the step it
-// holds, so its owner reads which of its tasks is held: `task <id>, step <i>`, or the task's retro
-// or its merge.
-func heldTaskSummary(w Walk) string {
-	switch w.Place.Kind {
-	case record.PlaceRetro:
-		return fmt.Sprintf("task %s, its retro", w.Task)
-	case record.PlaceMerge:
-		return fmt.Sprintf("task %s, its merge", w.Task)
+	if s.walk.Place.Kind == record.PlaceStep {
+		return s.walk.Task, s.walk.Place.Position
 	}
-	return fmt.Sprintf("task %s, step %d", w.Task, w.Place.Position)
+	return s.walk.Task, 0
 }
 
 // scopeOn is the scope of task of stored, the plan of issue's run, which the caller read and which

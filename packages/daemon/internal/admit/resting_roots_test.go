@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -70,9 +71,11 @@ func TestAnAncestorsStartTaskAtItsAdmissionNamesTheRootsRestingOnIt(t *testing.T
 					started = append(started, start)
 				}
 			}
-			restingText := "These roots rest on the approval of LEGION-ROOT and are still in the workflow: LEGION-RESTS (its spec step, in implementing). " +
-				"The daemon refuses the sign-off and the close of LEGION-ROOT, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-				"Each root's own architect, or a person, moves it."
+			restingText, err := texts.Render(texts.RestingRootsRecord{TaskHead: texts.TaskHead{Kind: texts.RestingRoots, Issue: ancestor},
+				Resting: []texts.RestingRootStep{{Root: resting, Step: "spec", Phase: phase.Implementing}}})
+			if err != nil {
+				t.Fatalf("render the resting-roots task: %v", err)
+			}
 			if len(started) != 1 || started[0].Kept != nil {
 				t.Fatalf("the ancestor's architect starts = %#v, want one, which names no decision", started)
 			}

@@ -7,6 +7,7 @@ import {
   sniffPictureType,
   toolImage,
 } from "../dispatch-pictures";
+import { oneLine } from "../line-text";
 import type { DispatchToolResult } from "./context";
 
 /**
@@ -82,7 +83,7 @@ export async function readUploadedFile(
       shown?.add(address);
       return {
         text:
-          `Picture ${artifact.name}: ${image.mimeType}, version ${number}${of}, ${size}.${hashLine}\n` +
+          `Picture ${oneLine(artifact.name)}: ${image.mimeType}, version ${number}${of}, ${size}.${hashLine}\n` +
           shownPictureLine(1, address, artifact.name, image.mimeType, file.bytes.length),
         details,
         images: [image],

@@ -119,7 +119,7 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 	m.log.Warn("supervise: the process was displaced through no fault of its own, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over; relaunching it uncharged",
 		"incarnation", incarnation, "process", process, "observed", string(observation.Kind),
 		"podEndReading", string(observation.EndReading), "detail", observation.Detail, "cause", cause)
-	m.recordGoneEnd(ctx, cause, "", fromOutside, !fromOutside, false)
+	m.recordGoneEnd(ctx, cause, runtime.DeathCause{}, fromOutside, !fromOutside, false)
 }
 
 // displacedMidTurn is the sentence the replacement of a displaced process logs the take-back of
@@ -288,7 +288,7 @@ func (m *Machine) markFromOutside() {
 		return
 	}
 	if held := m.unjudgedRecord(); held != nil {
-		held.retype(m.deps.Clock.Now(), endFromOutside, "")
+		held.retype(m.deps.Clock.Now(), endFromOutside, runtime.DeathCause{})
 		m.carried.ended = false
 	}
 	held.FromOutside = true
@@ -312,7 +312,7 @@ func (m *Machine) markDisplaced() {
 		return
 	}
 	if held := m.unjudgedRecord(); held != nil {
-		held.retype(m.deps.Clock.Now(), endDisplaced, "")
+		held.retype(m.deps.Clock.Now(), endDisplaced, runtime.DeathCause{})
 		held.Displaced = true
 		m.carried.ended = false
 		return
@@ -461,7 +461,7 @@ const continuedFromOutsideLine = "supervise: the claim's pod ended from outside 
 // It is the daemon's whole classification of what became of a worker, so a state a replacement
 // can leave a worker in is a value here and never a hole between two values: the owner's notice
 // is written from this type alone, and three things are total over it rather than over the paths
-// anyone remembered — the telling (TellsOwner), the sentence the notice carries (the daemon's
+// anyone remembered — the telling (TellsOwner), the stop word the notice carries (the daemon's
 // stallBackstopEnds) and the case that drives each end (the walk in stallbackstop_test.go).
 // Every value is listed in ProcessEnds, which those walks read.
 type ProcessEnd string
@@ -538,9 +538,9 @@ func ProcessEnds() []ProcessEnd {
 //
 // It is written as "everything but" rather than as a list of the ends that tell, because the
 // failure this rule exists against is silence: a value added to the type tells its owner before
-// anyone remembers to enumerate it, and the worst it can then say is that the daemon has no
-// sentence for what it did (the daemon's stallBackstopEnd), which is a notice somebody reads
-// rather than a worker that stopped with nobody told.
+// anyone remembers to enumerate it, and the worst it can then say is the end's own value with no
+// stop word (the daemon's stallStop), which is a notice somebody reads rather than a worker that
+// stopped with nobody told.
 func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 
 // replaceProcess is the recovery a process ended or found stale through no fault of its own

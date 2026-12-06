@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -416,6 +417,19 @@ func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
 	return prompt
 }
 
+// takePhaseTask is takeTask for a phase worker's start or resume task of p: it holds the prompt to
+// a phase-assignment or phase-resume record of p (isPhaseTask), rather than matching a bare
+// substring that a pod-wake or design-news record can also hold.
+func (c *liveClaimant) takePhaseTask(p phase.Phase) shimwire.Prompt {
+	t := c.p.t
+	t.Helper()
+	prompt := c.takeTask("")
+	if !isPhaseTask(prompt.Message, p) {
+		t.Fatalf("the %s was prompted %q, want a phase task (%s or %s) of %s", c.role, prompt.Message, texts.PhaseAssignment, texts.PhaseResume, p)
+	}
+	return prompt
+}
+
 // startTurn is the agent beginning a turn, on the prompt id when the daemon sent one and on
 // nothing when the turn is its own. It returns once the daemon has recorded the claim working.
 func (c *liveClaimant) startTurn(prompt string) {
@@ -428,16 +442,19 @@ func (c *liveClaimant) startTurn(prompt string) {
 	})
 }
 
-// endTurn reports that no work is running in the background, then sends agent_end. A turn that
-// answers a prompt also sends its result (shimwire.PromptResult) to retire the task. It waits
-// for the daemon to record the claim idle. It logs a refused report and continues because the
-// plugin reports activity on a best-effort basis.
+// endTurn is the agent finishing its turn, as its pane does: the activity report the plugin's
+// session_stop handler sends and awaits before the run settles (reportActivity in
+// packages/pi-legion/extensions/legion.ts), then the agent_end, and behind it the prompt's own
+// result, which is what names the prompt the turn belonged to (shimwire.PromptResult) and retires
+// the task. The report goes first because the daemon holds the issue's next phase task for the
+// grace a turn's end gets (turnEndReportGrace) unless a report read at that end is stored when
+// the end is decided (claimBackgroundWork), and nothing wakes a held task on a report that comes
+// after. It logs a refused report and continues, because the plugin reports activity on a
+// best-effort basis. It returns once the daemon has recorded the claim out of its turn.
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
-	if err := c.p.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
-		t.Logf("the %s's turn-end report was not sent: %v", c.role, err)
-	}
+	c.reportActivity()
 	c.sh.send(shimwire.AgentEnd{})
 	if c.turn != "" {
 		c.sh.send(shimwire.PromptResult{ID: c.turn, AgentInvoked: true})
@@ -446,6 +463,18 @@ func (c *liveClaimant) endTurn() {
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
 		return c.p.d.claim(c.token).State == string(supervise.StateIdle)
 	})
+}
+
+// reportActivity is the session's report at a turn's end, as the plugin sends one after every
+// turn, whatever it says: a session that runs no background work reports it running none, with no
+// reminder armed, read now (POST /legion/v1/claims/activity, which answers 204). A refused report
+// is logged and the turn goes on, since the plugin reports activity on a best-effort basis.
+func (c *liveSession) reportActivity() {
+	t := c.p.t
+	t.Helper()
+	if err := c.p.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
+		t.Logf("the %s's turn-end report was not sent: %v", c.role, err)
+	}
 }
 
 // liveGitHub is GitHub's REST API for acme/widgets as a live proof's daemon reads it: the one

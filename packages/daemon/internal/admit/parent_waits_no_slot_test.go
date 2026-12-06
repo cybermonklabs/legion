@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -40,24 +42,52 @@ const pnForwardMerge = "merge the default branch main into the branch, push, and
 // (workflow's Engine.ResumeTask); workflow's task does not add it.
 const pnBaseMerge = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."
 
-// pnMergedChildren is the words with which the task a return starts names the children that
-// merged during the wait, each as pnMerged names it, in the order the wait recorded them
-// (record.ChildrenWait.Children): every child the wait was on whose record stands at done with its
-// pull request merged, and no other (dispatch://INFRA-3320 R12).
-func pnMergedChildren(parent string, merged ...string) string {
-	return "These Dispatch children of " + parent + " merged during the wait: " + strings.Join(merged, ", ")
+// pnMergedChildren is the children-merged record (texts.ChildrenMergedRecord) with which the task a
+// return starts names the children that merged during the wait, each as pnMerged names it, in the
+// order the wait recorded them (record.ChildrenWait.Children): every child the wait was on whose
+// record stands at done with its pull request merged, and no other (dispatch://INFRA-3320 R12).
+func pnMergedChildren(parent string, merged ...texts.MergedChild) string {
+	text, err := texts.Render(texts.ChildrenMergedRecord{TaskHead: texts.TaskHead{Kind: texts.ChildrenMerged, Issue: parent}, Merged: merged})
+	if err != nil {
+		panic(fmt.Sprintf("the children-merged record of %s does not render: %v", parent, err))
+	}
+	return text
 }
 
 // pnMerged is child named with its pull request, as pnMergedChildren lists it.
-func pnMerged(child string, number int) string {
-	return fmt.Sprintf("%s (pull request #%d)", child, number)
+func pnMerged(child string, number int) texts.MergedChild {
+	return texts.MergedChild{Child: child, PullRequest: texts.PullRequestRef("acme/widgets", number)}
 }
 
-// pnImplementHandoffRead is the command the tester's task names for the implementer's handoff at
-// version 2, the version its completion held. The test asserts what the task's Handoff sentence
-// names and keeps none of its words: workflow's TestTheHandoffLineExtractIsTheSentenceTheTaskWrites
-// holds those.
-const pnImplementHandoffRead = "dispatch handoff-read --issue LEGION-300 --phase implement --version 2"
+// pnWithMerged is task, the rendered task a return starts on, with the children-merged record
+// (pnMergedChildren) joined after it, a blank line between the two.
+func pnWithMerged(task, parent string, merged ...texts.MergedChild) string {
+	return task + "\n\n" + pnMergedChildren(parent, merged...)
+}
+
+// pnHeldFields is the two lines of a task the return builds over a held start name that start and
+// why it was held (texts.PhaseAssignmentRecord.HeldStart and HeldReason): a reason that holds a
+// comma is a quoted value.
+func pnHeldFields(start phase.Phase, reason string) []string {
+	return []string{"held_start: " + string(start), "held_reason: " + strconv.Quote(reason)}
+}
+
+// pnImplementHandoff is the two lines the tester's task sets for the implementer's handoff at
+// version 2, the version its completion held: the phase word and the version, which `dispatch
+// handoff-read` reads. The test asserts what the task's fields name:
+// workflow's TestTheHandoffLineExtractIsTheFieldsTheTaskWrites holds the line the tester reads.
+var pnImplementHandoff = []string{"handoff_phase: implement", "handoff_version: 2"}
+
+// pnHasLines fails unless work, the task of what, a text the daemon rendered from its kind's record
+// (texts.Render), holds each of lines as a whole line of its own.
+func pnHasLines(t *testing.T, what, work string, lines ...string) {
+	t.Helper()
+	for _, line := range lines {
+		if !hasLines(work, line) {
+			t.Fatalf("%s = %q, want it to hold the line %q", what, work, line)
+		}
+	}
+}
 
 // pnChildMerged records child, a child of parent in parent's tree, as a child that ran and merged
 // leaves the daemon's record and Dispatch: its record at done, its pull request number merged, and
@@ -242,20 +272,21 @@ func pnWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 // pnMovedParent is a live tree whose root, the parent, stands in from holding the slot that phase
 // keeps, with its pull request #42 open and one child filed and not released, and seed for what
 // else the case needs; fact, applied from source, is the move the child holds. It fails unless the
-// parent waits in awaiting_children holding the start of start for cause, and answers the pool,
-// the admission and the held start.
+// parent waits in awaiting_children holding the start of start for cause, the daemon's own
+// sentence, with the words behind it kept apart (nil for none), and answers the pool, the admission
+// and the held start.
 func pnMovedParent(t *testing.T, from phase.Phase, seed func(*testing.T, *pgxpool.Pool), source string, fact intake.Fact,
-	start phase.Phase, cause string,
+	start phase.Phase, cause string, words *pwWords,
 ) (*pgxpool.Pool, *Admission, record.ChildrenWait) {
 	t.Helper()
 	pool := migratedPool(t)
-	admission, wait := pnMoveParent(t, pool, from, seed, source, fact, start, cause)
+	admission, wait := pnMoveParent(t, pool, from, seed, source, fact, start, cause, words)
 	return pool, admission, wait
 }
 
 // pnMoveParent is pnMovedParent on a pool the caller holds.
 func pnMoveParent(t *testing.T, pool *pgxpool.Pool, from phase.Phase, seed func(*testing.T, *pgxpool.Pool), source string, fact intake.Fact,
-	start phase.Phase, cause string,
+	start phase.Phase, cause string, words *pwWords,
 ) (*Admission, record.ChildrenWait) {
 	t.Helper()
 	admission := pnAdmission(t, pool, 2)
@@ -266,7 +297,7 @@ func pnMoveParent(t *testing.T, pool *pgxpool.Pool, from phase.Phase, seed func(
 		seed(t, pool)
 	}
 	pwApplied(t, pool, admission, source, "move", fact)
-	return admission, pwHeld(t, pool, spParent, start, cause, spChild+" (todo)")
+	return admission, pwHeldWords(t, pool, spParent, start, cause, words, spChild+" (todo)")
 }
 
 // pnChildDone takes the parent's one child to done with its pull request #51 merged, as a child
@@ -281,7 +312,8 @@ func pnChildDone(t *testing.T, pool *pgxpool.Pool, admission *Admission) record.
 
 // pnHeldStart is one start a parent can hold in awaiting_children, and the move of the engine that
 // holds it: the phase the parent stands in, what seeds the move beyond the parent, its pull request
-// and its open child, the fact that makes it, and what the held start was for.
+// and its open child, the fact that makes it, what the held start was for in the daemon's own
+// sentence, and the words of another author behind it, nil for none.
 type pnHeldStart struct {
 	start  phase.Phase
 	from   phase.Phase
@@ -289,6 +321,7 @@ type pnHeldStart struct {
 	source string
 	fact   intake.Fact
 	cause  string
+	words  *pwWords
 }
 
 // pnArchitect is the claim of the architect of spParent's tree, which the architect's own
@@ -306,7 +339,8 @@ func pnHeldStarts(t *testing.T) []pnHeldStart {
 	return []pnHeldStart{
 		{start: phase.Planning, from: phase.Accepting, source: "api",
 			fact:  intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect, To: phase.Planning, Reason: replan, By: pnArchitect(t)},
-			cause: "moved back to planning by the architect: " + replan},
+			cause: "moved back to planning by the architect",
+			words: &pwWords{text: replan, by: "architect", at: fixedNow}},
 		{start: phase.Implementing, from: phase.Testing, source: "api",
 			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: "tester", Summary: "the empty list panics",
 				Verdict: "fail", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1},
@@ -345,7 +379,7 @@ func pnReturnsAs(held phase.Phase, merged bool) phase.Phase {
 // held, on the held task, and a held accepting starts no role, tells the architect under the wait's
 // own notice kind and raises no entry. No task asks for a forward merge.
 func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
-	pool, admission, wait := pnMovedParent(t, held.from, held.seed, held.source, held.fact, held.start, held.cause)
+	pool, admission, wait := pnMovedParent(t, held.from, held.seed, held.source, held.fact, held.start, held.cause, held.words)
 	if merged {
 		pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
 		if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren {
@@ -369,8 +403,9 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 		if len(starts) != 0 {
 			t.Fatalf("starts of %s = %+v, want none: no worker starts in accepting", spParent, starts)
 		}
-		if told := spNotices(t, pool, spParent); len(told) != 2 || !strings.Contains(told[1].Reason, "It waits on your sign_off") {
-			t.Fatalf("awaiting-children notices = %+v, want the move's and the return's, which tells the architect the issue waits on its sign_off", told)
+		if told := spNotices(t, pool, spParent); len(told) != 2 || told[1].Phase != phase.AwaitingChildren || told[1].To != to ||
+			told[1].HeldStart != held.start || told[1].Why != texts.ReturnMerged {
+			t.Fatalf("awaiting-children notices = %+v, want the move's and the return's, which tells the architect the issue is back in %s, held from %s, because its pull request merged", told, to, held.start)
 		}
 		for _, role := range claim.Roles {
 			if got := spPhaseRow(t, pool, spParent, role); got.Entry != rows[role].Entry {
@@ -388,25 +423,25 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 		t.Fatalf("the %s's phases row after the return = %+v, want a new entry above %d raised as a move back out of awaiting_children", role, row, rows[role].Entry)
 	}
 	named := pnMergedChildren(spParent, pnMerged(spChild, 51))
+	onHeld := pnWithMerged(wait.Task, spParent, pnMerged(spChild, 51))
 	switch {
 	case merged:
 		want := 0
 		if to == phase.Testing {
 			want = 1
 		}
-		if !strings.HasPrefix(work, wait.Task) || !strings.Contains(work, named) {
-			t.Fatalf("the %s's task = %q, want the held task %q followed by %q", role, work, wait.Task, named)
+		if !strings.HasPrefix(work, onHeld) {
+			t.Fatalf("the %s's task = %q, want it to start with the held task and the children merged, %q", role, work, onHeld)
 		}
 		pnBaseMergeTimes(t, "the "+string(role)+"'s task", work, want)
-	case to == held.start:
-		if !strings.HasPrefix(work, wait.Task) || !strings.Contains(work, named) {
-			t.Fatalf("the %s's task = %q, want the held task %q followed by %q", role, work, wait.Task, named)
+	case held.start == phase.Planning || held.start == phase.Implementing:
+		if !strings.HasPrefix(work, onHeld) {
+			t.Fatalf("the %s's task = %q, want it to start with the held task and the children merged, %q", role, work, onHeld)
 		}
 	default:
-		for _, want := range []string{"Phase: testing.", "start of " + string(held.start), wait.Reason, named} {
-			if !strings.Contains(work, want) {
-				t.Fatalf("the tester's task = %q, want it to say %q", work, want)
-			}
+		pnHasLines(t, "the tester's task", work, append(pnHeldFields(held.start, wait.Reason), "phase: testing")...)
+		if !strings.Contains(work, named) {
+			t.Fatalf("the tester's task = %q, want it to carry %q", work, named)
 		}
 		pnBaseMergeTimes(t, "the tester's task", work, 1)
 	}
@@ -487,7 +522,7 @@ func pnTestingPaths() []pnTestingPath {
 		Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1}
 	returned := func(merged bool) func(*testing.T, *pgxpool.Pool) *Admission {
 		return func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			admission, _ := pnMoveParent(t, pool, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing")
+			admission, _ := pnMoveParent(t, pool, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing", nil)
 			if merged {
 				pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
 			}
@@ -610,7 +645,7 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 		t.Fatalf("%s after %s = phase %s, want testing", path.key, path.name, got.Phase)
 	}
 	work := pnWorkerStart(t, pool, path.key, claim.RoleTester).Task
-	if path.resume && !strings.Contains(work, "Resume the existing phase work.") {
+	if path.resume && !hasLines(work, "kind: "+string(texts.PhaseResume), "phase: testing") {
 		t.Fatalf("the tester's task after %s = %q, want the phase's resume task", path.name, work)
 	}
 	want := 0
@@ -793,11 +828,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("starts of %s = %+v, want the tester's one start waiting for a slot", spParent, starts)
 		}
 		work := starts[0].task
-		for _, want := range []string{"Phase: testing.", "start of testing", wait.Reason, pnMergedChildren(spParent, pnMerged(spChild, 51)),
-			pnImplementHandoffRead} {
-			if !strings.Contains(work, want) {
-				t.Fatalf("the tester's task = %q, want it to say %q", work, want)
-			}
+		pnHasLines(t, "the tester's task", work, append(append(pnHeldFields(phase.Testing, wait.Reason), pnImplementHandoff...), "phase: testing")...)
+		if merged := pnMergedChildren(spParent, pnMerged(spChild, 51)); !strings.Contains(work, merged) {
+			t.Fatalf("the tester's task = %q, want it to carry %q", work, merged)
 		}
 		pnAsksNoForwardMerge(t, "the tester's task", work)
 		pnBaseMergeTimes(t, "the tester's task", work, 1)
@@ -899,7 +932,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// backlog by its owning architect's status write (its record leaving the workflow), and the
 	// fourth reaches done with its pull request merged. The testing task the return starts names the
 	// first and the fourth, each with its pull request, and neither of the others, and it carries the
-	// Handoff line of the implementer's last handoff, which roles/tester.md tells the tester to read.
+	// handoff_phase and handoff_version fields of the implementer's last handoff, which
+	// roles/tester.md tells the tester to read.
 	t.Run("the return names the children that merged during the wait and no other", func(t *testing.T) {
 		const (
 			iceboxed = "LEGION-302"
@@ -957,12 +991,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("starts of %s = %+v, want the tester's", spParent, starts)
 		}
 		work := starts[0].task
-		for _, want := range []string{"Phase: testing.", "start of testing", wait.Reason,
-			pnMergedChildren(spParent, pnMerged(spChild, 51), pnMerged(late, 54)) + ".",
-			pnImplementHandoffRead} {
-			if !strings.Contains(work, want) {
-				t.Fatalf("the tester's task = %q, want it to say %q", work, want)
-			}
+		pnHasLines(t, "the tester's task", work, append(append(pnHeldFields(phase.Testing, wait.Reason), pnImplementHandoff...), "phase: testing")...)
+		if merged := pnMergedChildren(spParent, pnMerged(spChild, 51), pnMerged(late, 54)); !strings.Contains(work, merged) {
+			t.Fatalf("the tester's task = %q, want it to carry %q", work, merged)
 		}
 		pnAsksNoForwardMerge(t, "the tester's task", work)
 		pnBaseMergeTimes(t, "the tester's task", work, 1)
@@ -992,7 +1023,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 
 	t.Run("a held implementing after a tester's fail comes back with the tester's reason in the task", func(t *testing.T) {
 		pool, admission, wait := pnMovedParent(t, phase.Testing, nil, "api", tested("fail", "the empty list panics"),
-			phase.Implementing, "the tester completed testing")
+			phase.Implementing, "the tester completed testing", nil)
 
 		back := pnChildDone(t, pool, admission)
 
@@ -1008,10 +1039,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		if !strings.HasPrefix(work, wait.Task) {
 			t.Fatalf("the implementer's task = %q, want it to open with the held task %q", work, wait.Task)
 		}
-		for _, want := range []string{"Tester's verdict: fail.", "Handoff: test version 1", merged} {
-			if !strings.Contains(work, want) {
-				t.Fatalf("the implementer's task = %q, want it to carry %q", work, want)
-			}
+		pnHasLines(t, "the implementer's task", work, "tester_verdict: fail", "handoff_phase: test", "handoff_version: 1")
+		if !strings.Contains(work, merged) {
+			t.Fatalf("the implementer's task = %q, want it to carry %q", work, merged)
 		}
 	})
 
@@ -1022,7 +1052,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// merged: the child did not merge.
 	t.Run("a child moved out from under the waiting parent to no parent ends the wait, and the parent comes back at the start it held", func(t *testing.T) {
 		pool, admission, wait := pnMovedParent(t, phase.Testing, nil, "api", tested("fail", "the empty list panics"),
-			phase.Implementing, "the tester completed testing")
+			phase.Implementing, "the tester completed testing", nil)
 
 		pwApplied(t, pool, admission, "dispatch", "moved-out", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets", Seq: 2,
 			Type: "issue.updated", Status: "todo", Title: spChild, Rank: spChild})
@@ -1035,7 +1065,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		starts := pwWorkerStarts(t, pool, spParent)
 		if len(starts) != 1 || starts[0].role != claim.RoleImplementer || !strings.HasPrefix(starts[0].task, wait.Task) ||
-			strings.Contains(starts[0].task, "merged during the wait") {
+			hasLines(starts[0].task, "kind: "+string(texts.ChildrenMerged)) {
 			t.Fatalf("starts of %s = %+v, want the implementer's on the held task %q, naming no child as merged", spParent, starts, wait.Task)
 		}
 		pnAsksNoForwardMerge(t, "the implementer's task", starts[0].task)
@@ -1050,7 +1080,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		const reason = "the plan missed the empty list"
 		pool, admission, wait := pnMovedParent(t, phase.Accepting, nil, "api",
 			intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect, To: phase.Planning, Reason: reason, By: pnArchitect(t)},
-			phase.Planning, "moved back to planning by the architect: "+reason)
+			phase.Planning, "moved back to planning by the architect", &pwWords{text: reason, by: "architect", at: fixedNow})
 
 		back := pnChildDone(t, pool, admission)
 
@@ -1058,8 +1088,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("the parent = phase %s, held start %+v; want planning", back.Phase, back.ChildrenWait)
 		}
 		starts := pwWorkerStarts(t, pool, spParent)
-		if len(starts) != 1 || starts[0].role != claim.RolePlanner || !strings.HasPrefix(starts[0].task, wait.Task) ||
-			!strings.Contains(starts[0].task, reason) || !strings.Contains(starts[0].task, merged) {
+		if len(starts) != 1 || starts[0].role != claim.RolePlanner || !strings.HasPrefix(starts[0].task, pnWithMerged(wait.Task, spParent, pnMerged(spChild, 51))) ||
+			!strings.Contains(starts[0].task, reason) {
 			t.Fatalf("starts of %s = %+v, want the planner's on the held task %q, which carries %q, naming the child that merged: %q",
 				spParent, starts, wait.Task, reason, merged)
 		}
@@ -1102,7 +1132,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// ask for no forward merge.
 	t.Run("a parent that comes back at implementing, retried with a fresh session and resumed after a daemon restart, gets tasks that ask for no forward merge", func(t *testing.T) {
 		pool, admission, _ := pnMovedParent(t, phase.Testing, nil, "api", tested("fail", "the empty list panics"),
-			phase.Implementing, "the tester completed testing")
+			phase.Implementing, "the tester completed testing", nil)
 		if back := pnChildDone(t, pool, admission); back.Phase != phase.Implementing {
 			t.Fatalf("the parent after its child's close = phase %s, want implementing", back.Phase)
 		}
@@ -1111,7 +1141,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 
 		pwApplied(t, pool, admission, "api", "fresh-session", intake.RestartPhase{Issue: spParent, Role: claim.RoleImplementer, FreshSession: true})
 		restarted := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-		if restarted.Task == first.Task || !restarted.FreshSession || !strings.Contains(restarted.Task, "Reason: the operator retried this phase's worker") {
+		if restarted.Task == first.Task || !restarted.FreshSession || !hasLines(restarted.Task, "retried: "+workflow.RetriedByOperator) {
 			t.Fatalf("the newest implementer start = %+v, want the restart's own, in a new session, naming the operator's retry", restarted)
 		}
 		pnAsksNoForwardMerge(t, "the restarted implementer's task", restarted.Task)
@@ -1127,7 +1157,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pwApplied(t, pool, booted, "daemon", "boot", intake.DaemonBooted{Boot: 2})
 
 		resumed := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-		if !resumed.ResumeTask || !strings.Contains(resumed.Task, "Resume the existing phase work.") {
+		if !resumed.ResumeTask || !hasLines(resumed.Task, "kind: "+string(texts.PhaseResume), "phase: implementing") {
 			t.Fatalf("the newest implementer start after the boot = %+v, want the boot's resume of its phase", resumed)
 		}
 		pnAsksNoForwardMerge(t, "the implementer's task after the daemon restart", resumed.Task)
@@ -1142,7 +1172,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Run("a parent whose head conflicted with its base before the wait comes back as R12 says, with no forward merge asked", func(t *testing.T) {
 		pool, admission, wait := pnMovedParent(t, phase.Testing, func(t *testing.T, pool *pgxpool.Pool) {
 			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
-		}, "api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing")
+		}, "api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing", nil)
 		if left := pwForwardOf(t, pool); left != nil {
 			t.Fatalf("the merge forward of %s after the move = %+v, want it dropped", spParent, left)
 		}
@@ -1167,7 +1197,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		gate := record.DesignGate{Issue: spParent, ArtifactID: "5b0c2d7e-1f43-4a8e-9c6d-2e7f1a3b8d40", LatestVersion: 3,
 			ApprovedVersion: &approved, EverOpened: true}
 		pool, admission, _ := pnMovedParent(t, phase.Implementing, func(t *testing.T, pool *pgxpool.Pool) { seedGate(t, pool, gate) },
-			"api", implemented, phase.Testing, "the implementer completed implementing")
+			"api", implemented, phase.Testing, "the implementer completed implementing", nil)
 
 		back := pnChildDone(t, pool, admission)
 		spPass(t, pool, admission)
@@ -1359,9 +1389,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				pwApplied(t, pool, admission, "api", "tested", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
 					Claim: "tester", Summary: "every check passed", Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
 				reviewing := pnWorkerStart(t, pool, spParent, claim.RoleReviewer)
-				named := reviewround.Sentences("", reviewing.Entry)
+				named := "\n" + strings.TrimPrefix(reviewround.Sentences("", reviewing.Entry), " ")
 				if !strings.HasSuffix(reviewing.Task, named) {
-					t.Fatalf("the reviewer's start after the tester's pass = %+v, want its task ending with its round's sentences %q", reviewing, named)
+					t.Fatalf("the reviewer's start after the tester's pass = %+v, want its task ending with its round's sentences on a line of their own %q", reviewing, named)
 				}
 				putWorkerClaim(t, pool, spParent, spParent, claim.RoleReviewer, 1, supervise.StateWorking, "")
 				pwDeliver(t, pool, spParent, pwRoleToken(t, spParent, claim.RoleReviewer), reviewing)
@@ -1400,8 +1430,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 					t.Fatalf("the reviewer's task after the return = %q on its row's entry %d; want it to end with the return's entry %d, above the stopped %d: %q",
 						work, row.Entry, stopped.Entry+1, stopped.Entry, entry)
 				}
-				if named := pnMergedChildren(spParent, pnMerged(spChild, 51)); !strings.HasPrefix(work, wait.Task) || !strings.Contains(work, named) {
-					t.Fatalf("the reviewer's task after the return = %q, want the held task %q followed by %q", work, wait.Task, named)
+				if want := pnWithMerged(wait.Task, spParent, pnMerged(spChild, 51)); !strings.HasPrefix(work, want) {
+					t.Fatalf("the reviewer's task after the return = %q, want it to start with the held task and the children merged, %q", work, want)
 				}
 				if wait.Task != composed {
 					t.Fatalf("the held task = %q, want the task the reviewer was given as it was composed, %q, with none of its round's sentences", wait.Task, composed)

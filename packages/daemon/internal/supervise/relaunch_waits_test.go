@@ -441,9 +441,7 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		}
 		t.Run(name, func(t *testing.T) {
 			h := errored(t)
-			const provider = "Your previous turn on this task stopped because of a provider error (HTTP 529). Your work did not cause it. " +
-				"The daemon sends you the task again. Read what that turn already did in your workspace and on the issue's branch. " +
-				"Then continue the task.\n\n"
+			provider := partText(ProviderErrorNote(h.claim().Issue, 529, "")) + "\n\n"
 			if got, want := h.climbs(len(h.prompts()), promptRetryFirst), sentAgainTask+provider+task; got != want {
 				t.Fatalf("the ladder sent the running process\n%q\nwant\n%q", got, want)
 			}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // ownersStop is the stop_task of task of issue by the architect of LEGION-208, the tree's root, as
@@ -84,8 +85,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the last step record write = %+v (result %q), want the tester's end, stopped", end, resultOf(end))
 		}
 		notices := noticesOf(t, pool, root.Key, "task-stopped")
-		want := record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing, StoppedBy: stop.By,
-			Reason: stopsBy + ", the architect legion-legion-legion-208-architect"}
+		want := record.Notice{Kind: texts.TaskStopped, Issue: root.Key, Role: claim.RoleTester, Phase: phase.Testing, Task: "a",
+			Cause: texts.TaskStoppedByOwner, StoppedBy: stop.By}
 		if len(notices) != 1 || !reflect.DeepEqual(notices[0], want) {
 			t.Fatalf("the task-stopped notices = %+v, want the one %+v", notices, want)
 		}
@@ -174,8 +175,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			}
 		}
 		notices := noticesOf(t, pool, root.Key, "task-stopped")
-		want := record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: phase.Admitted, StoppedBy: stop.By,
-			Reason: stopsBy + ", the architect legion-legion-legion-208-architect"}
+		want := record.Notice{Kind: texts.TaskStopped, Issue: root.Key, Role: claim.RoleArchitect, Phase: phase.Admitted, Task: "a",
+			Cause: texts.TaskStoppedByOwner, StoppedBy: stop.By}
 		if len(notices) != 1 || !reflect.DeepEqual(notices[0], want) {
 			t.Fatalf("the task-stopped notices = %+v, want the one %+v", notices, want)
 		}
@@ -394,4 +395,42 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A stop that no earlier step can take back (no_return) and a stop for a role the deployment no
+// longer defines (lost_role) leave each task that needs the stopped task waiting for it
+// (needsDone), as the owner's stop_task does, so the task-stopped notice names those tasks
+// (Waiting, tasksWaitingOn): here task b, which needs task a, stopped at its reviewer step.
+func TestANoReturnOrLostRoleStopNamesTheTasksThatWaitForIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		cause string
+		stop  func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope) error
+	}{
+		{texts.TaskStoppedNoReturn, func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope) error {
+			return e.stopUnreturned(ctx, tx, s, stepStopped)
+		}},
+		{texts.TaskStoppedLostRole, func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope) error {
+			return e.stopLostRole(ctx, tx, s, stepPlace(2), stepStopped)
+		}},
+	} {
+		t.Run(tc.cause, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Reviewing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
+					state: record.TaskRunning, place: stepPlace(2)},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"},
+					state: record.TaskWaiting})
+			onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				return tc.stop(ctx, tx, engine, s)
+			})
+			notices := noticesOf(t, pool, root.Key, "task-stopped")
+			if len(notices) != 1 || notices[0].Cause != tc.cause || notices[0].Task != "a" || !reflect.DeepEqual(notices[0].Waiting, []string{"b"}) {
+				t.Fatalf("the task-stopped notices = %+v, want one of cause %s for task a naming task b as waiting for it", notices, tc.cause)
+			}
+		})
+	}
 }

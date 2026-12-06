@@ -454,7 +454,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		if !written.started {
 			err = e.waitForFirstStep(ctx, tx, s, reason)
 		} else {
-			err = e.startAtFirstStep(ctx, tx, s, reason)
+			err = e.startAtFirstStep(ctx, tx, s, reason, PhaseMove{Restarted: RestartedByPlan, PlanVersion: fact.Plan.Version, StoppedTasks: end.stopped})
 		}
 		if err != nil {
 			return err
@@ -481,12 +481,12 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // (the daemon's send-time read of a held task, supervise's Deps.TaskText). Its own task is task,
 // the plan task its start named (record.SuperviseRequest.PlanTask, supervise.Delivery.PlanTask),
 // the task of the step it was made for, whatever the plan's count of tasks, so no word of held is
-// read for it: its continue line holds the issue's title, which a person wrote. A version that
-// changes the text of another task, or that replaces its task with a task of another id, gives it
-// no text of that other task. A held task that names no plan task, which a release before this
-// one queued, is of the plan's one task where the plan holds one. A task whose own task stored no
-// longer holds keeps the text its step was composed with, and so does a task that holds no owner's
-// part (HoldsTaskText): the task of an issue with no plan rows, of the merge, an operator's own.
+// read for it: its title is a person's. A version that changes the text of another task, or that
+// replaces its task with a task of another id, gives it no text of that other task. A held task
+// that names no plan task, which a release before this one queued, is of the plan's one task where
+// the plan holds one. A task whose own task stored no longer holds keeps the text its step was
+// composed with, and so does a task that holds no task_text block or owners part (HoldsTaskText):
+// the task of an issue with no plan rows, of the merge, an operator's own.
 func SentTask(held, task string, stored *record.StoredPlan) string {
 	if task == "" && len(stored.Tasks) == 1 {
 		task = stored.Tasks[0].Task
@@ -495,7 +495,7 @@ func SentTask(held, task string, stored *record.StoredPlan) string {
 	if !ok {
 		return held
 	}
-	return WithTaskText(held, own.BlockText)
+	return WithTaskText(held, stored.Version, own.BlockText)
 }
 
 // endedStop is a stop a version ends: the task of the version it ends on, and the stopped tasks of
@@ -604,16 +604,17 @@ func heldPlan(stored *record.StoredPlan) plan.Plan {
 }
 
 // givenRows is the rows of fact's version, given at now, as versionRefusal read it (given): stored
-// with given.source, over given.stored, the plan in force (nil for none), of which given.changed
-// are the tasks it changes, adds or removes. Each task takes the version's block, and a task new
-// to the generation waits at no act (PutPlan keeps where a task the generation holds stands). A
-// task the version leaves as it was keeps its stored steps; any other task takes the steps its
-// block names (StepsOf), or, for a block that names none, defaults, the project's default steps
+// with given.source and the reference the route read the version's document by (fact.Document),
+// over given.stored, the plan in force (nil for none), of which given.changed are the tasks it
+// changes, adds or removes. Each task takes the version's block, and a task new to the generation
+// waits at no act (PutPlan keeps where a task the generation holds stands). A task the version
+// leaves as it was keeps its stored steps; any other task takes the steps its block names
+// (StepsOf), or, for a block that names none, defaults, the project's default steps
 // (Config.DefaultSteps), each with the type its role has in d, the engine's deployment
 // (planSteps).
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
-		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now}
+		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Document: fact.Document}
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {

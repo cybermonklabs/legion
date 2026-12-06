@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -65,6 +67,23 @@ func holdsText(t *testing.T, who, task, want, was string) {
 	t.Helper()
 	if !strings.Contains(task, "\n"+want+"\n") || strings.Contains(task, was) {
 		t.Fatalf("the %s's start task = %q,\nwant it to hold %q and not %q", who, task, want, was)
+	}
+}
+
+// holdsStep fails the test unless task names the task it runs by its fields: the task's id, the
+// place of the step the task is for, and the steps of the task in the order they run.
+func holdsStep(t *testing.T, who, task, name string, step int, steps ...string) {
+	t.Helper()
+	fields := testfield.Fields(task)
+	var ran []string
+	for item := range strings.SplitSeq(fields["steps["+strconv.Itoa(len(steps))+"]"], ",") {
+		if unquoted, err := strconv.Unquote(item); err == nil {
+			item = unquoted
+		}
+		ran = append(ran, item)
+	}
+	if fields["task"] != name || fields["step"] != strconv.Itoa(step) || !slices.Equal(ran, steps) {
+		t.Fatalf("the %s's start task = %q,\nwant it at step %d of the task %s, whose steps run %v", who, task, step, name, steps)
 	}
 }
 
@@ -290,7 +309,5 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	task := takeText(r.worker(claim.RoleImplementer))
 	holdsText(t, r.key+"'s implementer", task, three, "The project's default steps.")
-	if !strings.Contains(task, "Task: default. Step 2 of ") || !strings.Contains(task, "1 planner, 2 implementer") {
-		t.Fatalf("%s's implementer's task %q does not run the project's default steps", r.key, task)
-	}
+	holdsStep(t, r.key+"'s implementer", task, "default", 2, "planner", "implementer", "tester", "reviewer", "acceptance:owner")
 }

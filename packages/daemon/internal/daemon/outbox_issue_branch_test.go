@@ -176,20 +176,24 @@ func (r *nextBranchRig) run(from *record.BranchFrom) {
 	}
 }
 
-// told is the kind and the reason of every notice the rows queued for LEGION-208.
-func (r *nextBranchRig) told() [][2]string {
+// told is every notice the rows queued for LEGION-208, with its record fields.
+func (r *nextBranchRig) told() []record.Notice {
 	r.t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select payload->>'kind', payload->>'reason' from outbox where issue = $1 and kind = $2 order by id`,
+	rows, err := r.pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 order by id`,
 		"LEGION-208", string(record.OutboxKindNotice))
 	if err != nil {
 		r.t.Fatalf("read the notices: %v", err)
 	}
 	defer rows.Close()
-	var notices [][2]string
+	var notices []record.Notice
 	for rows.Next() {
-		var notice [2]string
-		if err := rows.Scan(&notice[0], &notice[1]); err != nil {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
 			r.t.Fatalf("read a notice: %v", err)
+		}
+		var notice record.Notice
+		if err := json.Unmarshal(payload, &notice); err != nil {
+			r.t.Fatalf("decode a notice: %v", err)
 		}
 		notices = append(notices, notice)
 	}
@@ -244,7 +248,7 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 		t.Fatalf("creates %v and moves %v, the branch at %s; want it left at %s", creates, moves, tip, nextLater)
 	}
 	told := r.told()
-	if len(told) != 1 || told[0][0] != "next-change-workspace" || !strings.Contains(told[0][1], nextLater) || !strings.Contains(told[0][1], nextBranch) {
+	if len(told) != 1 || told[0].Kind != "next-change-workspace" || told[0].Tip != nextLater || told[0].Branch != nextBranch {
 		t.Fatalf("told %v, want one next-change-workspace notice naming %s at %s", told, nextBranch, nextLater)
 	}
 }
@@ -315,7 +319,7 @@ func TestAPushBetweenTheReadAndTheMoveStaysOnTheBranch(t *testing.T) {
 		t.Fatalf("moves %v, the branch at %s; want the push %s kept on the branch", moves, tip, nextLater)
 	}
 	told := r.told()
-	if len(told) != 1 || told[0][0] != "next-change-workspace" || !strings.Contains(told[0][1], nextLater) {
+	if len(told) != 1 || told[0].Kind != "next-change-workspace" || told[0].Tip != nextLater {
 		t.Fatalf("told %v, want one next-change-workspace notice naming the pushed tip %s", told, nextLater)
 	}
 }

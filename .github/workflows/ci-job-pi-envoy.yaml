@@ -35,9 +35,14 @@ jobs:
     # under the calibrated load, or this room where the room is less: six times 98 295 ms (the
     # markdown-upload row at the 240 rung, Job infra-6557-r3-mdu240-l7l5j; package.json's "//") is
     # 590 s, so the guard is the room, 375 s, just inside it. A slower step lowers the guard.
-    timeout-minutes: 15
+    # INFRA-3686's real Oh My Pi cases of a low card each watch a session for 30 seconds for a turn
+    # that must not come, which their check states, so over the pull request's 4 green runs from
+    # 2026-12-01T11:17Z to 2026-12-01T18:24Z the job's other steps at their longest took 68 s, its
+    # clock over its steps 5 s, and its test step's longest 607 s (all three job 142787732184 of run
+    # 46686753744): 680 s, and with the one guard, 375 s, 1055 s. 18 minutes holds that guard.
+    timeout-minutes: 18
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 18 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The NATS server extensions/card-delivery-omp.test.ts delivers Envoy cards and a person's Send
     # through (LEGION_TEST_NATS_URL on the test step): the copy of nats:2.15.1, the version the
     # deployment runs, pinned by digest as this file's other service images are.

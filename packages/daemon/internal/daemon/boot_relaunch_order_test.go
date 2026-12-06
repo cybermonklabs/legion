@@ -273,7 +273,7 @@ func recordedDeathOwed(t *testing.T, owed time.Time) supervise.Claim {
 
 // A claim that holds only the daemon's own notice of its relaunch (queueRelaunch) owes no work, so
 // it goes behind every claim owed a task, however long ago its notice was queued: the notice is
-// the daemon's sentence of what the last process ended, not work a person waits on.
+// the daemon's note of what the last process ended, not work a person waits on.
 func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *testing.T) {
 	t.Parallel()
 	const n = 4

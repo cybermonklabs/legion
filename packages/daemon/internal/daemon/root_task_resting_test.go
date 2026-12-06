@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -22,13 +23,17 @@ import (
 func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testing.T) {
 	t.Parallel()
 	const resting = "LEGION-320"
-	restingTask := "These roots rest on the approval of LEGION-310 and are still in the workflow: LEGION-320 (its spec step, in implementing). " +
-		"The daemon refuses the sign-off and the close of LEGION-310, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-		"Each root's own architect, or a person, moves it."
+	restingTask, err := texts.Render(texts.RestingRootsRecord{TaskHead: texts.TaskHead{Kind: texts.RestingRoots, Issue: heldTaskRoot},
+		Resting: []texts.RestingRootStep{{Root: resting, Step: string(record.DesignStepSpec), Phase: phase.Implementing}}})
+	if err != nil {
+		t.Fatalf("render the resting-roots task: %v", err)
+	}
 	approval := record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 4}
-	approvalTask := "A person approved version 2 of the primary document, and the primary document is now at version 4. " +
-		"Request approval of version 4, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. " +
-		"The other way is to write LEGION-310 as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says."
+	approvalTask, err := texts.Render(texts.KeptDecisionsRecord{TaskHead: texts.TaskHead{Kind: texts.KeptDecisions, Issue: heldTaskRoot},
+		ApprovalStep: string(approval.Step), ApprovalDocument: "dispatch://" + heldTaskRoot + "/spec", Approved: approval.Approved, Latest: approval.Latest})
+	if err != nil {
+		t.Fatalf("render the kept-decisions task: %v", err)
+	}
 	root := record.Issue{Key: heldTaskRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: heldTaskProject, Tree: heldTaskRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A"}
 	// The deployment gates spec, so a person approves the step the approval kept is of: a kept

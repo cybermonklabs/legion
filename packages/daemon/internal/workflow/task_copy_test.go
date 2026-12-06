@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -30,9 +29,8 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.Branch != "legion/LEGION-208" {
 		t.Errorf("the branch of task %s after the first step = %q, want the issue's own, legion/LEGION-208", task.Task, task.Branch)
 	}
-	const working = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
-	if implementer := lastStart(t, pool, root.Key, claim.RoleImplementer); !strings.HasPrefix(implementer, working) {
-		t.Errorf("the implementer's task at the first step = %q,\nwant it to open with the issue's working copy %q", implementer, working)
+	if at := stoodIn(readTaskOf(t, lastStart(t, pool, root.Key, claim.RoleImplementer))); at.branch != "legion/LEGION-208" || at.directory != "/work/LEGION-208" {
+		t.Errorf("the implementer's task at the first step stands at %+v, want it to name the issue's working copy, branch legion/LEGION-208 and directory /work/LEGION-208", at)
 	}
 	if rows := outboxOf(t, pool, string(record.OutboxKindIssueBranch)); len(rows) != 1 {
 		t.Errorf("the issue_branch rows = %+v, want one", rows)

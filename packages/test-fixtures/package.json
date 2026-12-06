@@ -53,6 +53,10 @@
       "types": "./src/names-whole.ts",
       "bun": "./src/names-whole.ts"
     },
+    "./notice-fields": {
+      "types": "./src/notice-fields.ts",
+      "bun": "./src/notice-fields.ts"
+    },
     "./package-build": {
       "types": "./src/package-build.ts",
       "bun": "./src/package-build.ts"

@@ -39,7 +39,7 @@ package daemon
 
 import (
 	"errors"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -48,11 +48,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
-
-// launchWithPodSentence is what the notice of a launch's delete of the issue's Sandbox over a live
-// pod of it says of that pod (launchTakenMessage).
-const launchWithPodSentence = "The Sandbox ran pod " + podUpdatePod + ", and the pod went with it."
 
 // podlessKeptVolumeRound is a rig whose implementer the daemon suspended with the round over a
 // drift that breaks the pod recorded, unasked, with no process in the pod, over a workspace that
@@ -100,10 +97,9 @@ func (r *podUpdateRig) wantToldOnceByTheLaunch(what string) {
 		r.tick()
 	}
 	told := r.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "deleted the Sandbox of "+podUpdateIssue+" (uid "+keptSandboxUID+")") ||
-		!strings.Contains(told[0].Reason, launchWithPodSentence) || !strings.Contains(told[0].Reason, launchReadCommit) {
-		r.t.Fatalf("the architect was told %+v %s, want one workspace-taken notice, the launch's, naming the Sandbox it deleted, the pod that went with it and the commit %s its read found",
-			told, what, launchReadCommit)
+	if len(told) != 1 || told[0].Issue != podUpdateIssue || told[0].Sandbox != keptSandboxUID || !told[0].WithPod || told[0].Pod != podUpdatePod || !slices.Contains(told[0].CommitIDs, launchReadCommit) {
+		r.t.Fatalf("the architect was told %+v %s, want one workspace-taken notice, the launch's, of %s, naming the Sandbox it deleted, the pod that went with it and the commit %s its read found",
+			told, what, podUpdateIssue, launchReadCommit)
 	}
 	if messages := r.messages(); len(messages) != 0 {
 		r.t.Fatalf("the issue was written %q %s, want nothing: the launch's notice is the one word of the act", messages, what)
@@ -217,8 +213,8 @@ func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T)
 		rig.tick()
 	}
 	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "deleted the Sandbox of "+podUpdateIssue+" (uid "+keptSandboxUID+")") ||
-		!strings.Contains(told[0].Reason, passedOverCommit) || strings.Contains(told[0].Reason, "No read of the workspace could be made") {
+	if len(told) != 1 || told[0].TakenBy != texts.TakenByLaunch || told[0].Issue != podUpdateIssue || told[0].Sandbox != keptSandboxUID ||
+		!slices.Contains(told[0].CommitIDs, passedOverCommit) || told[0].ReadError != "" {
 		t.Fatalf("the architect was told %+v, want one workspace-taken notice, the launch's, naming the commit %s the round's read found, and not that no read could be made",
 			told, passedOverCommit)
 	}
@@ -284,16 +280,18 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 		// the cluster as the sweep finds it.
 		rig   func(*testing.T) *podUpdateRig
 		write func(*podUpdateRig)
-		// says is what the one notice names, "" for a case that tells nobody; records is how many
-		// records stand after; open is whether the round stays open.
+		// says is what the one notice names, "" for a case that tells nobody; withPod is whether
+		// that notice is the launch's delete over the pod (it names the pod that went with the
+		// Sandbox); records is how many records stand after; open is whether the round stays open.
 		says    string
+		withPod bool
 		records int
 		open    bool
 	}{
 		{
 			// An earlier launch's delete of the same Sandbox, which stopped before its delete, is
 			// older: the finish of the launch's delete over the pod takes it.
-			name: "gone", says: launchWithPodSentence,
+			name: "gone", says: keptSandboxUID, withPod: true,
 			rig: func(t *testing.T) *podUpdateRig { return newPodUpdateRig(t, readyWorker(claim.RoleImplementer)) },
 			write: func(r *podUpdateRig) {
 				if err := r.s.recordLaunchTakes(r.ctx, volumeResetTaken(r, "launch-reset-1", "")); err != nil {
@@ -338,7 +336,7 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 			// The launch deleted the Sandbox over the round's pod, and the round's record of the
 			// pod is newer: the launch's record decides the pod, its finish takes the round's
 			// record, and the round ends with no notice of its own.
-			name: "another_round's", says: launchWithPodSentence, rig: podlessBreakingRound,
+			name: "another_round's", says: keptSandboxUID, withPod: true, rig: podlessBreakingRound,
 			write: func(r *podUpdateRig) {
 				if err := r.s.recordLaunchTakes(r.ctx, withPodTaken(r, "launch-volume-1")); err != nil {
 					r.t.Fatalf("record the launch's act: %v", err)
@@ -362,8 +360,11 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 			}
 			rig.settleAll()
 			told := rig.architectNotices(record.WorkspaceTakenNotice)
-			if want := map[bool]int{true: 1, false: 0}[tc.says != ""]; len(told) != want || want == 1 && !strings.Contains(told[0].Reason, tc.says) {
+			if want := map[bool]int{true: 1, false: 0}[tc.says != ""]; len(told) != want || want == 1 && !noticeNames(told[0], tc.says) {
 				t.Fatalf("the architect was told %+v, want %d workspace-taken notice(s), naming %q", told, want, tc.says)
+			}
+			if tc.withPod && (!told[0].WithPod || told[0].Pod != podUpdatePod) {
+				t.Fatalf("the architect was told %+v, want the launch's delete over the pod %s, naming the Sandbox and the pod that went with it", told, podUpdatePod)
 			}
 			if records := rig.replacementRecords(); records != tc.records {
 				t.Fatalf("the store holds %d records after the sweeps, want %d", records, tc.records)

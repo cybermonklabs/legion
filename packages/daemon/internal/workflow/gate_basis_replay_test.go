@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The events of an ancestor's document, request and issue can reach a step that waits on the
@@ -48,14 +48,14 @@ func stillPending(t *testing.T, pool *pgxpool.Pool, what string) {
 }
 
 // ended fails t unless LEGION-208's spec step no longer waits and stands closed on its own
-// document with no basis, after one basis-ended notice naming act, and nothing opened.
-func ended(t *testing.T, pool *pgxpool.Pool, act string) {
+// document with no basis, after one basis-ended notice of the end, and nothing opened.
+func ended(t *testing.T, pool *pgxpool.Pool, end texts.BasisEnd) {
 	t.Helper()
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) || gate.ArtifactID != gateDoc {
 		t.Errorf("the spec step = %#v, want it closed on the root's own document with no basis", gate)
 	}
-	if got := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(got) != 1 || !strings.Contains(got[0].Reason, act) {
-		t.Errorf("basis-ended notices = %#v, want one naming %q", got, act)
+	if got := noticesOfKind(t, pool, gatedRoot, texts.BasisEnded); len(got) != 1 || endedOf(got[0]) != end {
+		t.Errorf("basis-ended notices = %#v, want one with %+v", got, end)
 	}
 	if got := noticesOfKind(t, pool, gatedRoot, "design-approved"); len(got) != 0 {
 		t.Errorf("design-approved notices = %#v, want none: the step did not open", got)
@@ -117,13 +117,13 @@ func TestALateEventOnAPendingBasisChangesNothingDispatchNoLongerShows(t *testing
 	t.Run("an approval a later changes request superseded", func(t *testing.T) {
 		pool, _, apply := registeredPending(t)
 		superseding := ancestorReview(intake.DispatchArtifactChangesRequested, 4, 62, reason)
-		changes := `user:alice requested changes on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec): "name the rollback path".`
+		changes := texts.BasisEnd{EndedBy: texts.EndedByChangesRequested}
 
 		cueThenRead(t, pool, apply, "late", ancestorReview(intake.DispatchArtifactApproved, 4, 60, ""), currentRead(superseding))
 
 		ended(t, pool, changes)
-		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 2 || !strings.Contains(got[1].Reason, changes) {
-			t.Errorf("resting-root notices = %#v, want the registration's and the end naming the changes request", got)
+		if got := noticesOfKind(t, pool, basisAncestor, texts.RestingRoot); len(got) != 2 || endedOf(got[1]) != changes {
+			t.Errorf("resting-root notices = %#v, want the registration's and the end by the changes request", got)
 		}
 
 		apply("superseding", superseding)
@@ -175,8 +175,8 @@ func TestAnApprovalTheReadShowsOpensTheStepAndAnOlderChangesRequestPassesNothing
 
 	apply("newer-changes", ancestorReview(intake.DispatchArtifactChangesRequested, 4, 64, "name the rollback path"))
 
-	if got := noticesOfKind(t, pool, gatedRoot, "basis-changes-requested"); len(got) != 1 || !strings.Contains(got[0].Reason, `"name the rollback path"`) {
-		t.Fatalf("basis-changes-requested notices after the newer changes request = %#v, want one naming its reason", got)
+	if got := noticesOfKind(t, pool, gatedRoot, texts.BasisChangesRequested); len(got) != 1 || got[0].Reason != "name the rollback path" {
+		t.Fatalf("basis-changes-requested notices after the newer changes request = %#v, want one carrying its reason", got)
 	}
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.OnBasis() || !record.GateOpen(gate) {
 		t.Fatalf("the spec step after the newer changes request = %#v, want it still open (R3)", gate)
@@ -239,7 +239,7 @@ func TestALateAncestorDoneEndsNoWaitWhileDispatchShowsItOpen(t *testing.T) {
 
 		cueThenRead(t, pool, apply, "done", done, seedRead(requestOpen(), intake.AncestorRead{Status: record.DoneStatus, HandedOver: true}))
 
-		ended(t, pool, "Dispatch shows LEGION-100 done, so LEGION-100 is accepted.")
+		ended(t, pool, endedByDispatchDone)
 	})
 }
 
@@ -262,16 +262,16 @@ func TestEachSeedsReadDecidesOnlyItsOwnStepsWait(t *testing.T) {
 		ask  string
 		fact intake.Fact
 		read intake.PendingBasisRead
-		act  string
+		end  texts.BasisEnd
 	}{
 		{name: "the person's changes request", ask: "ask-200", fact: changes, read: currentRead(changes),
-			act: `user:alice requested changes on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec): "name the rollback path".`},
+			end: texts.BasisEnd{EndedBy: texts.EndedByChangesRequested}},
 		{name: "a session's close of the request", ask: "ask-100", fact: intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval,
 			Artifact: basisDoc, State: "resolved", Actor: basisPerson, Mark: askSeq(61)}, read: closedBy(basisPerson, ancestorAtWork),
-			act: closedSentence("user:alice")},
+			end: texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "resolved"}},
 		{name: "the ancestor done", ask: "ask-200", fact: intake.DispatchIssue{Key: basisAncestor, Seq: 70, Type: "issue.updated", Status: record.DoneStatus,
 			Title: "ancestor", Rank: "T", HandedOver: true}, read: seedRead(requestOpen(), intake.AncestorRead{Status: record.DoneStatus, HandedOver: true}),
-			act: "Dispatch shows LEGION-100 done, so LEGION-100 is accepted."},
+			end: endedByDispatchDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, _, apply := registeredPending(t)
@@ -284,7 +284,7 @@ func TestEachSeedsReadDecidesOnlyItsOwnStepsWait(t *testing.T) {
 
 			cueThenRead(t, pool, apply, "cue", tc.fact, tc.read)
 
-			ended(t, pool, tc.act)
+			ended(t, pool, tc.end)
 			if gate := gatesOf(t, pool, later)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != tc.ask || record.GateOpen(gate) {
 				t.Errorf("the spec step of %s = %#v, want it still pending on %s: the read was not its seed's", later, gate, tc.ask)
 			}

@@ -76,12 +76,11 @@ func hookCount(hook Hook, counts map[string]int) int {
 
 // fireHook writes one firing, in the move's own transaction: one record.HookPrompt for each role
 // the hook names that a firing of s's task reaches (hookReaches), in the hook's own order with
-// repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
-// fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
-// and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. A firing that reaches none of the roles it names, which only a task of a plan of several
-// with no step of any of them meets, writes nothing: no role was prompted, so there is no firing
-// to record.
+// repeats dropped, with the hook's prompt as written and s's task in its task field (noticeTask),
+// and then one message on the issue naming what fired and whom it reached, and ending with the
+// task's sentence (taskSentence). Each row is written under the key of s's issue. A firing that
+// reaches none of the roles it names, which only a task of a plan of several with no step of any
+// of them meets, writes nothing: no role was prompted, so there is no firing to record.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -98,7 +97,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 	// whose record holds none: a hook can fire on a move made before the pull request exists.
 	pull := ""
 	if pr != nil {
-		pull = fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
+		pull = pullRequestRef(*pr)
 	}
 	prompted := make([]string, 0, len(hook.Roles))
 	for _, role := range hook.Roles {
@@ -109,8 +108,8 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 			continue
 		}
 		prompted = append(prompted, string(role))
-		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, From: from, To: to,
-			Count: count, Counts: counts, PullRequest: pull, Prompt: taskLabel(s.walk) + hook.Prompt}); err != nil {
+		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Task: noticeTask(s.walk), Role: role, From: from, To: to,
+			Count: count, Counts: counts, PullRequest: pull, Prompt: hook.Prompt}); err != nil {
 			return err
 		}
 	}

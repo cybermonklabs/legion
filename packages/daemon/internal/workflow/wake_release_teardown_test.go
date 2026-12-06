@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // R3 and R4 (dispatch://INFRA-3589): a wake report that comes during a release and is applied
@@ -80,9 +80,9 @@ func TestAWakeTakenBeforeTheTeardownLeavesTheRoleInOneTrueState(t *testing.T) {
 		if decision := teardownDecision(t, st, teardown); decision.Act != store.ReleaseActs {
 			t.Fatalf("the teardown after the wake = %s for %s, want it to act: the wake is of a role the release recorded", decision.Act, decision.Cause)
 		}
-		if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || !strings.HasPrefix(starts[0].Task, wakePreamble) {
-			t.Errorf("supervise start rows = %+v, want the wake's one start of the implementer, its task beginning %q: the pod goes away and the wake brings it back",
-				starts, wakePreamble)
+		wokenBy := WakeTask("LEGION-208", pods.WakeAgentMessage, "session-implementer", StoppedByRelease)
+		if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Task != wokenBy {
+			t.Errorf("supervise start rows = %+v, want the wake's one start of the implementer, its task %q: the pod goes away and the wake brings it back", starts, wokenBy)
 		}
 		if resumes := wakeResumes(t, rig.pool); len(resumes) != 1 || resumes[0] != [2]string{string(claim.RoleImplementer), pods.WakeAgentMessage} {
 			t.Errorf("pod resumes = %v, want the wake's one resume of the implementer, of kind %s", resumes, pods.WakeAgentMessage)
@@ -115,8 +115,8 @@ func TestAWakeTakenBeforeTheTeardownLeavesTheRoleInOneTrueState(t *testing.T) {
 
 		// The cancel's resume carries no task here, as the builder above writes it.
 		if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Task != "" {
-			t.Errorf("supervise start rows = %+v, want the cancel's one start of the implementer, with no task and none that begins %q: the release was cancelled (cause %s), so its pod never went away",
-				starts, wakePreamble, decision.Cause)
+			t.Errorf("supervise start rows = %+v, want the cancel's one start of the implementer, with no task, and so none that names stopped_by %s: the release was cancelled (cause %s), so its pod never went away",
+				starts, texts.StoppedByRelease, decision.Cause)
 		}
 		if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
 			t.Errorf("pod resumes = %v, want none: the release was cancelled (cause %s), so no released pod came back", resumes, decision.Cause)

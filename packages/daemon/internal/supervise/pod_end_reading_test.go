@@ -630,8 +630,8 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			} else {
 				h.relaunched()
 			}
-			if told, says := h.wantPrompts(sent + 1)[sent], "ended because "+tc.cause+"."; !strings.Contains(told.Message, says) {
-				t.Errorf("the next process was sent %q, want it to say %q", told.Message, says)
+			if told := h.wantPrompts(sent + 1)[sent]; !strings.HasPrefix(told.Message, "kind: relaunch-note\n") || !strings.Contains(told.Message, saysCause(tc.cause)) {
+				t.Errorf("the next process was sent %q, want it to say %q", told.Message, tc.cause)
 			}
 		})
 	}

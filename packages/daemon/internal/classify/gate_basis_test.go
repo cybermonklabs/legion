@@ -79,7 +79,7 @@ func TestLatestReviewReadsThePersonsOwnReviewsOnABasis(t *testing.T) {
 	kept := record.OpenOnBasis(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4,
 		ApprovedVersion: new(2), ApprovedMark: personal}, basisAt(registered))
 	told := record.OpenOnBasis(RecordChangesTold(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4},
-		3, "name the rollback path", record.EventMark{Seq: 12}), basisAt(registered))
+		3, "name the rollback path", "", record.EventMark{Seq: 12}), basisAt(registered))
 	none := record.OpenOnBasis(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4}, basisAt(registered))
 
 	if mark, version, ok := LatestReview(kept); !ok || version != 2 || mark != personal {

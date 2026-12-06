@@ -87,8 +87,8 @@ func heldWakeStartTask(t *testing.T, st *Store) string {
 	return task
 }
 
-// stoppingPause is the pause a wake of the implementer reads as what stopped it (StoppingPauseTx).
-func stoppingPause(t *testing.T, st *Store) int64 {
+// stoppingPauseOf is the pause a wake of the implementer reads as what stopped it (StoppingPauseTx).
+func stoppingPauseOf(t *testing.T, st *Store) int64 {
 	t.Helper()
 	var pause int64
 	if err := Transact(context.Background(), st.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -332,7 +332,7 @@ func TestTheFinishOfAnActThatTookAPausesHeldPodEndsThatHoldAndRetellsItsWakes(t 
 			if task := heldWakeStartTask(t, st); task != want {
 				t.Errorf("the task of the start of the wake taken before the finish = %q, want %q", task, want)
 			}
-			if got := stoppingPause(t, st); got != stopping {
+			if got := stoppingPauseOf(t, st); got != stopping {
 				t.Errorf("a wake after the finish reads pause %d as what stopped the implementer, want %d", got, stopping)
 			}
 		})

@@ -280,37 +280,40 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 // and on nothing in the task's text. A task the derivation wrote is derived again from the record
 // as it stands (ArchitectStartTask) rather than read off the row, since a text composed once and
 // sent again can name a kept decision another telling has already claimed. That is so of the
-// derivation's every task: the one that ends in a shape's closing sentence, the one it writes for
-// a root past admitted under its own power, which is what a person decided and no closing sentence
-// (its second rule), and no task at all, which the upgrade leaves on the rows it fills. An entry
-// the resume of a person's answer raised is sent the start that resume wrote, built from the wait
-// the row keeps: that wait and no text, claiming nothing, whatever the stored text ends in. Its
-// send renders the task from the record as it stands then (ResumeAwaitedRootTask), so a review the
-// person's approval answered since is not told as standing.
+// derivation's every task: the one that ends in a shape's record, the one it writes for a root past
+// admitted under its own power, which is what a person decided and no first act (its second rule),
+// and no task at all, which the upgrade leaves on the rows it fills. An entry the resume of a
+// person's answer raised is sent the start that resume wrote, built from the wait the row keeps:
+// that wait and no text, claiming nothing, whatever the stored text ends in. Its send renders the
+// task from the record as it stands then (ResumeAwaitedRootTask), so a review the person's
+// approval answered since is not told as standing.
 func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 	t.Parallel()
-	const resumed = "A person answered your ask ask-q on LEGION-208, or replied in its thread; read it. Continue."
+	const resumed = "kind: root-resume\nissue: LEGION-208\nact: ask\nask: \"dispatch://LEGION-208/ask/ask-q\"\ngate_open: false\ngate_armed: true"
+	// freshTail is the last line of the task the derivation writes for this root, a tree nobody
+	// has architected.
+	const freshTail = "\nnothing_else_starts_it: true"
 	answered := &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"}
 	for _, tc := range []struct {
 		name   string
 		stored string
 		// awaiting is the wait the row keeps, set where a resume raised the entry.
 		awaiting *record.Awaiting
-		// tail is whether the stored text ends in the closing sentence of the shape the derivation
-		// writes for this root (freshClosing), which the cases cover both ways for each kind of
-		// entry, so the send is shown to read the row's wait alone.
+		// tail is whether the stored text ends in the last line of the task the derivation writes
+		// for this root (freshTail), which the cases cover both ways for each kind of entry, so the
+		// send is shown to read the row's wait alone.
 		tail bool
 	}{
-		{name: "an entry the derivation raised", stored: seededArchitectTask + freshClosing, tail: true},
+		{name: "an entry the derivation raised", stored: seededArchitectTask + freshTail, tail: true},
 		{name: "an entry the derivation raised for a root past admitted, what was decided alone",
 			stored: ArchitectStartTask(ArchitectStart{Root: rootAt(phase.Planning), Decided: decidedOnTheTree})},
 		{name: "an entry the upgrade gave no task", stored: ""},
 		{name: "an entry a resume raised", stored: resumed, awaiting: answered},
-		{name: "an entry a resume raised whose text ends as the derivation's does", stored: resumed + freshClosing,
+		{name: "an entry a resume raised whose text ends as the derivation's does", stored: resumed + freshTail,
 			awaiting: answered, tail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if strings.HasSuffix(tc.stored, freshClosing) != tc.tail {
+			if strings.HasSuffix(tc.stored, freshTail) != tc.tail {
 				t.Fatalf("the stored task %q ends in the closing sentence = %t, want %t: the case's premise", tc.stored, !tc.tail, tc.tail)
 			}
 			pool := migratedPool(t)

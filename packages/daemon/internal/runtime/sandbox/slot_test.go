@@ -153,7 +153,7 @@ func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 		detail string
 	}{
 		{"the record under its own slot names the moved address", launcherOf(slot), runtime.StaleAddress,
-			movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, opts.DaemonURL}.String()},
+			movedAddress{"LEGION_DAEMON_URL", "LEGION_DAEMON_URL", movedDaemonURL, opts.DaemonURL}.String()},
 		{"another slot's record is not its own", claim.RoleTester, runtime.Alive, "runs generation 1"},
 	} {
 		t.Run(tc.row, func(t *testing.T) {

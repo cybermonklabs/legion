@@ -135,7 +135,7 @@ func TestAMovedAddressIsObservedOnAReroledClaimsGeneration(t *testing.T) {
 	if obs.Kind != runtime.StaleAddress {
 		t.Fatalf("%s, want StaleAddress: %s", obs.Kind, obs.Detail)
 	}
-	if want := (movedAddress{"LEGION_DAEMON_URL", testOptions().DaemonURL, movedDaemonURL}).String(); !strings.Contains(obs.Detail, want) {
+	if want := (movedAddress{key: "LEGION_DAEMON_URL", where: "LEGION_DAEMON_URL", held: testOptions().DaemonURL, handed: movedDaemonURL}).String(); !strings.Contains(obs.Detail, want) {
 		t.Errorf("detail %q lacks %q", obs.Detail, want)
 	}
 }

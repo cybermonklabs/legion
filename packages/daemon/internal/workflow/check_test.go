@@ -421,6 +421,23 @@ func TestTheTestersFailedClaimEndsItsLook(t *testing.T) {
 	}
 }
 
+// A failure that recorded no cause — a fact an older daemon recorded — has no failure for the
+// look's worker-died notice to carry, and the notice still says why the claim failed: the sentence
+// the failing site wrote, as its detail.
+func TestATesterFailureWithNoCauseStillTellsWhyItsLookEnded(t *testing.T) {
+	t.Parallel()
+	rig := childCheckRig(t)
+	const reason = "the agent never registered"
+	rig.apply("tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester, Reason: reason})
+	if check := productionCheck(t, rig.pool, "LEGION-209"); check.LookOpen {
+		t.Fatalf("the check after the tester's claim failed = %+v, want its look ended", check)
+	}
+	died := noticesOfKind(t, rig.pool, "LEGION-209", "worker-died")
+	if len(died) != 1 || died[0].Look != 1 || died[0].Failure != nil || died[0].Detail != reason {
+		t.Fatalf("worker-died notices = %+v, want one of look 1 with no failure and the detail %q", died, reason)
+	}
+}
+
 // A check recorded with the implementer — the shape every check open before the upgrade has, when
 // the implementer worked each of them — stays the implementer's for as long as it is open, under
 // an engine whose own checks are the tester's: the look its bound starts is handed to the
@@ -640,8 +657,7 @@ func TestTheBoundStartsTheLastLookWhoseNothingClosesTheCheckAsNotRun(t *testing.
 				t.Fatalf("the check at its bound = %+v, want its last look 2 open, woken by the bound", check)
 			}
 			starts := superviseRowsOf(t, rig.pool, "LEGION-209", "start")
-			if len(starts) != 2 || starts[1].CheckLook != 2 || !strings.Contains(starts[1].Task, "This is the last look: no look follows.") ||
-				!strings.Contains(starts[1].Task, "woken by the bound: 2 days since the check opened.") || !strings.Contains(starts[1].Task, "did not run") {
+			if len(starts) != 2 || starts[1].CheckLook != 2 || !hasLines(starts[1].Task, "last: true", "woken_by: bound", "bound_days: 2") {
 				t.Fatalf("start rows = %+v, want the last look's task saying so", starts)
 			}
 			end := tc.end
@@ -688,7 +704,7 @@ func TestTheBoundsLookIsToldTheBoundTheCheckOpenedWith(t *testing.T) {
 		t.Fatalf("the check at its bound under a rebuilt 3-day bound = %+v, want its last look 2 open, woken by its own 2-day bound", check)
 	}
 	starts := superviseRowsOf(t, rig.pool, "LEGION-209", "start")
-	if len(starts) != 2 || !strings.Contains(starts[1].Task, "woken by the bound: 2 days since the check opened.") {
+	if len(starts) != 2 || !hasLines(starts[1].Task, "woken_by: bound", "bound_days: 2") {
 		t.Fatalf("start rows = %+v, want the last look's task naming the check's own 2-day bound", starts)
 	}
 }
@@ -1513,29 +1529,6 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	}
 }
 
-// The check task holds none of the retired phrases: what a look proves is a result recorded
-// against the issue's after_merge check, so each of the three verdicts asks for
-// `dispatch result` at the merge commit and none asks for the retired Production: line. The task
-// is prose for a pane, so it carries the phrases without their backticks.
-func TestTheCheckTaskAsksForARecordedResultAndNoRetiredLine(t *testing.T) {
-	t.Parallel()
-	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
-	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", OpenedAt: checkOpened, Looks: 1}
-	for _, last := range []bool{false, true} {
-		task := checkTask(issue, check, checkTaskLookID, wakeMerge, "", last, nil)
-		for _, retired := range []string{"Production: line", "pending deploy of", "proof array"} {
-			if strings.Contains(task, retired) {
-				t.Errorf("the check task (last %t) still says %q", last, retired)
-			}
-		}
-		for _, want := range []string{"merge commit merge-43", "dispatch result"} {
-			if !strings.Contains(task, want) {
-				t.Errorf("the check task (last %t) omits %q", last, want)
-			}
-		}
-	}
-}
-
 // Each look of a check gets a look id of its own when it starts: crypto/rand's Text, 26 base32
 // characters (lookIDForm). The record holds the id with the look and the check instance it was
 // made for, so the id is the check's CurrentLookID while its look is current, and the look's start
@@ -1567,7 +1560,7 @@ func TestEachLookGetsALookIDOfItsOwn(t *testing.T) {
 			t.Fatalf("the check at look %d = look %d with look id %q made for look %d of the check opened %s (current %q), want 26 base32 characters made for look %d of the check opened %s",
 				n, look.check.Looks, id, look.check.LookIDLook, look.check.LookIDOpenedAt, look.check.CurrentLookID(), n, look.check.OpenedAt)
 		}
-		if look.start.CheckLook != n || look.start.LookID != id || !strings.Contains(look.start.Task, "look id `"+id+"`") {
+		if look.start.CheckLook != n || look.start.LookID != id || readTaskOf(t, look.start.Task).fields["look_id"] != id {
 			t.Fatalf("look %d's start row = look %d with look id %q, want the look id the check holds for it on the row and in its task", n, look.start.CheckLook, look.start.LookID)
 		}
 		if strings.Contains(rig.logged.String(), id) {
@@ -1577,6 +1570,62 @@ func TestEachLookGetsALookIDOfItsOwn(t *testing.T) {
 	if first.LookID == second.LookID {
 		t.Fatalf("look 2's look id is look 1's, want an id of its own")
 	}
+}
+
+// The look that the retry of a look nobody reported starts records the cause it started under
+// (record.WakeRetry), also where a late pending report of the look before it left its time on the
+// check (ReportedAt), which is what the checking role's own wake leaves. The boot's new task for
+// that look (RepairOpenChecks) tells the same cause as the look's first task: a retry, naming why,
+// with no summary of the role's. The state shows the record's kind as a check wake.
+func TestARetriedLooksRecordKeepsItsCauseForTheBootsNewTask(t *testing.T) {
+	t.Parallel()
+	rig := childCheckRig(t)
+	const issue = "LEGION-209"
+	ended := checkOpened.Add(CheckLookBound)
+	rig.clock.now = ended
+	rig.apply("look-1-bound", intake.CheckLookEnded{Issue: issue, Look: 1, Cause: "look bound", OpenedAt: checkOpened})
+	rows := checkWakeRows(t, rig.pool, issue)
+	if len(rows) != 1 {
+		t.Fatalf("check_wake rows after look 1 nobody reported = %d, want its retry alone", len(rows))
+	}
+	retry := decodeWake(t, rows[0])
+	if !retry.Retry {
+		t.Fatalf("the row look 1's end queued = %+v, want it marked as a retry", retry)
+	}
+	wake := ended.Add(CheckLookBound + time.Hour)
+	rig.clock.now = ended.Add(5 * time.Minute)
+	rig.apply("late-pending", intake.CheckReport{Issue: issue, Look: 1, Verdict: "pending", Summary: "the deploy has not carried the merge", WakeAt: &wake})
+	rig.clock.now = ended.Add(CheckLookBound)
+	rig.apply("look-1-retry", intake.CheckWakeDue{Issue: issue, Look: retry.Look, OpenedAt: retry.OpenedAt, Reason: retry.Reason, Retry: retry.Retry})
+	check := productionCheck(t, rig.pool, issue)
+	if check == nil || check.Looks != 2 || !check.LookOpen || check.LastWakeKind != wakeRetry || check.ReportedAt == nil || check.WakeKindShown() != wakeNamed {
+		t.Fatalf("the check after the retry started look 2 = %+v, want look 2 open, woken as %q with the late report's time kept, shown as %q", check, wakeRetry, wakeNamed)
+	}
+	wantRetry := func(when, task string) {
+		t.Helper()
+		read := readTaskOf(t, task)
+		for _, block := range read.blocks {
+			t.Errorf("the task %s carries the block %+v, want none: the retry's words are the daemon's, no summary of the role's", when, block)
+		}
+		if read.fields["woken_by"] != "retry" || read.fields["retry_of"] != "look bound" || read.fields["look"] != "2" {
+			t.Errorf("the task %s says look %q woken_by %q with retry_of %q, want look 2 woken by a retry naming look bound",
+				when, read.fields["look"], read.fields["woken_by"], read.fields["retry_of"])
+		}
+	}
+	starts := superviseRowsOf(t, rig.pool, issue, "start")
+	wantRetry("the retry's start row holds", starts[len(starts)-1].Task)
+
+	unnamed := *check
+	unnamed.LookID, unnamed.LookIDLook, unnamed.LookIDOpenedAt = "", 0, time.Time{}
+	putProductionCheck(t, rig.pool, unnamed)
+	if looks, _ := repairOpenChecks(t, rig.pool, rig.engine); looks != 1 {
+		t.Fatalf("the boot gave %d looks an id, want look 2's", looks)
+	}
+	starts = superviseRowsOf(t, rig.pool, issue, "start")
+	if latest := starts[len(starts)-1]; !latest.LookReissue || latest.CheckLook != 2 {
+		t.Fatalf("the boot's start row = %+v, want look 2's new task, marked a reissue", latest)
+	}
+	wantRetry("the boot's reissue holds", starts[len(starts)-1].Task)
 }
 
 // outboxKindCount is how many outbox rows of kind issue has, settled or not.

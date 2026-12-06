@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A slots reading rides the controller's tick notice and no other notice: the tick is the turn
@@ -13,9 +15,8 @@ import (
 // passes; another controller notice and an architect notice carrying one are refused, by name.
 func TestOnlyTheTickNoticeCarriesASlotsReading(t *testing.T) {
 	oldest := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
-	reading := SlotsReading{InUse: 1, Cap: 2, Working: StateCount{Count: 1, Oldest: &oldest},
-		BelowFirstWaiting: BelowFirstWaiting{First: "ACME-2"}}
-	reading.Line = SlotsLine(reading)
+	reading := TickSlots{SlotsReading: texts.SlotsReading{InUse: 1, Cap: 2, Working: texts.StateCount{Count: 1, Oldest: &oldest},
+		BelowFirstWaiting: texts.BelowFirstWaiting{First: "ACME-2"}}}
 
 	tick, err := NewOutboxRow("ACME", ControllerNotice{Kind: TickNotice, Slots: &reading}, oldest)
 	if err != nil {

@@ -3,13 +3,13 @@ package workflow
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // lastWake is the newest check_wake row of issue: when it is due, and the wake it carries.
@@ -175,15 +175,16 @@ func TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook(t *testing.T) {
 			if len(died) != before+1 {
 				t.Fatalf("worker-died notices = %d after the failure between looks, want %d: the architect is told", len(died), before+1)
 			}
-			reason := died[len(died)-1].Reason
-			for _, want := range []string{
-				fmt.Sprintf("production check of LEGION-209 lost its tester after look %d ended: ", look),
-				"its cause is never_registered",
-				fmt.Sprintf("look %d retries the claim at %s with one attempt left of the budget its failure spent", look+1, due.Format(time.RFC3339)),
-			} {
-				if !strings.Contains(reason, want) {
-					t.Errorf("the worker-died of the failure between looks reads %q, want it to say %q", reason, want)
-				}
+			told := died[len(died)-1]
+			if told.Role != claim.RoleTester || told.Look != look || !told.LookEnded {
+				t.Errorf("the worker-died of the failure between looks = %+v, want the production check's tester lost after look %d ended", told, look)
+			}
+			if told.Failure == nil || told.Failure.Cause != string(supervise.CauseNeverRegistered) {
+				t.Errorf("the worker-died of the failure between looks carries the failure %+v, want its cause %s", told.Failure, supervise.CauseNeverRegistered)
+			}
+			if told.RetryLook != look+1 || !told.RetryAt.Equal(due) || told.RetryAtBound || !told.OneAttemptLeft {
+				t.Errorf("the worker-died of the failure between looks = %+v, want look %d to retry the claim at %s with one attempt left of the budget its failure spent",
+					told, look+1, due.Format(time.RFC3339))
 			}
 
 			rig.clock.now = stood

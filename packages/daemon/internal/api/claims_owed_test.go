@@ -420,7 +420,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	t.Run("pending task with no phase", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		planner := planned(t, h)
-		queueTask(t, h, planner.token, "outbox:wake", workflow.WakeTask(pods.WakeRoleMessage, "notifications.role.legion-legion-legion-208-planner", workflow.StoppedByRelease), 0, 1)
+		queueTask(t, h, planner.token, "outbox:wake", workflow.WakeTask("LEGION-208", pods.WakeRoleMessage, "notifications.role.legion-legion-legion-208-planner", workflow.StoppedByRelease), 0, 1)
 		if pending := planner.claimNow(t).Pending; pending == nil || pending.Phase != "" || !pending.ConfirmedAt.IsZero() {
 			t.Fatalf("the planner holds %+v, want the wake's task of no phase, unconfirmed: the case's own premise", pending)
 		}
@@ -436,7 +436,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		seedIssueAt(t, h, "LEGION-208", phase.Testing)
 		seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
 		tester := untaskedClaim(t, h, "LEGION-208", claim.RoleTester)
-		holdingTask(t, h, tester, supervise.RequestDeliver{Task: workflow.WakeTask(pods.WakeRoleMessage, "notifications.role.legion-legion-legion-208-tester", workflow.StoppedByRelease),
+		holdingTask(t, h, tester, supervise.RequestDeliver{Task: workflow.WakeTask("LEGION-208", pods.WakeRoleMessage, "notifications.role.legion-legion-legion-208-tester", workflow.StoppedByRelease),
 			ID: "outbox:wake", Generation: 1})
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NO_RUN")
@@ -938,7 +938,7 @@ func TestClaimOwedIsNoLookItsTesterHasNotTaken(t *testing.T) {
 }
 
 // The daemon's own delivery of a relaunch's record is no work of the claim's (supervise.HoldsTask,
-// dispatch://INFRA-3276): it carries the sentence of what the last let-go ended and no run, no
+// dispatch://INFRA-3276): it carries the note of what the last let-go ended and no run, no
 // entry and no look, so a claim holding it is answered by the record and by what it was left
 // serving, as a claim holding nothing is, whether or not a turn has confirmed that delivery. A
 // tester left serving a look of a done issue's open check owes that look. A tester in its own open

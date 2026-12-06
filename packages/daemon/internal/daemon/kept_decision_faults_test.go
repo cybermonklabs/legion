@@ -485,7 +485,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if wake.resume || wake.parked {
 		return false, 0
 	}
-	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
+	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole, supervise.SaidReady(r.runner.claimState(architect)), r.runner.now); earlier != 0 {
 		return false, earlier
 	}
 	return true, 0

@@ -10,18 +10,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// The texts that turn an approval into words never say that a person approved the root's own
+// The records that turn an approval into facts never say that a person approved the root's own
 // document for a step an ancestor's approval opened (dispatch://INFRA-3320, R2): the messages a
 // gate's opening sends the roles of the tree (tellGateMoved), the resume task of a root waiting on
 // a person (resumeTask), and the start task of a re-admission (KeptDecisionsTask).
 
-// basisOpening is the part of an opening of LEGION-208's gate that names its spec step, at
-// version 4 of artifact-208, standing open on the person's approval that stands for version 3 of
-// LEGION-100's primary document.
-const basisOpening = " The spec step stands open on an ancestor's approval: a person's approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) stands for its version 3. " +
-	"No person approved version 4 of its spec document (artifact-208)."
+// basisOpened is opened, the message of an opening of LEGION-208's gate, naming the spec step, at
+// version 4 of artifact-208, as standing open on the person's approval that stands for version 3
+// of LEGION-100's primary document (GateMovedRecord.Bases): no person approved version 4.
+func basisOpened(opened texts.GateMovedRecord) texts.GateMovedRecord {
+	opened.Bases = []texts.BasisStep{{Step: string(record.DesignStepSpec), Document: "dispatch://LEGION-208/spec", Version: 4,
+		BasisIssue: "LEGION-100", BasisDocument: "dispatch://LEGION-100/spec", BasisVersion: 3}}
+	return opened
+}
 
 // An opening of the standing gate on an ancestor's approval names that approval: the ancestor, its
 // document and the version the approval stands for, and says that no person approved the root's version.
@@ -33,26 +37,29 @@ const basisOpening = " The spec step stands open on an ancestor's approval: a pe
 func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		steps  []record.DesignStep
-		want   string
-		took   map[record.DesignStep]int
-		opened int
+		name  string
+		steps []record.DesignStep
+		// opened is the message the opening sends: the gate opened, by the step whose approval opened
+		// it, with the spec step named as standing open on the ancestor's approval (Bases).
+		opened texts.GateMovedRecord
+		// took is the version of the opening step each holder took.
+		took map[record.DesignStep]int
+		// unchanged is that version.
+		unchanged int
 	}{
 		{
-			name:   "a registration on an approved basis opens the gate",
-			steps:  config.DesignGateRootIssues.Steps(),
-			want:   "The design gate of LEGION-208 opened: every step the deployment gates now stands open. A merge the closed gate held is released." + basisOpening,
-			took:   map[record.DesignStep]int{record.DesignStepSpec: 4},
-			opened: 4,
+			name:      "a registration on an approved basis opens the gate",
+			steps:     config.DesignGateRootIssues.Steps(),
+			opened:    basisOpened(gateMoved(record.DesignStepSpec, gateDoc, 4, true)),
+			took:      map[record.DesignStep]int{record.DesignStepSpec: 4},
+			unchanged: 4,
 		},
 		{
-			name:  "a person's approval of another step opens the gate beside a step on a basis",
-			steps: twoSteps(),
-			want: "The design gate of LEGION-208 opened: a person approved version 2 of its criteria document (artifact-criteria), " +
-				"and every step the deployment gates now stands open. A merge the closed gate held is released." + basisOpening,
-			took:   map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 2},
-			opened: 2,
+			name:      "a person's approval of another step opens the gate beside a step on a basis",
+			steps:     twoSteps(),
+			opened:    basisOpened(gateMoved(record.DesignStepCriteria, criteriaDoc, 2, true)),
+			took:      map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 2},
+			unchanged: 2,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,9 +84,9 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 				applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 12}))
 			}
 
-			assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-				{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: tc.want + " " + nothingChangedClause(tc.opened)},
-				{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: tc.want + " " + treeNothingChangedClause(tc.opened)},
+			assertRoleMessages(t, pool, gatedRoot, []roleTold{
+				toldMed(treeRoleToken(t, gatedRoot, claim.RoleMerger), unchangedSince(tc.opened, tc.unchanged)),
+				toldMed(treeRoleToken(t, gatedRoot, claim.RoleArchitect), unchangedSince(tc.opened, tc.unchanged)),
 			})
 		})
 	}
@@ -102,33 +109,52 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 		// read is the read of Dispatch the pending-basis seed act queues makes, nil for an act
 		// that queues none.
 		read *intake.PendingBasisRead
-		want []string
-		not  []string
+		// check holds the resume record to what the case says.
+		check func(t *testing.T, resume texts.RootResumeRecord)
 	}{
 		{
+			// The ancestor's approval opened the spec step at version 4, which a person approved
+			// version 3 of the ancestor's primary document to hold open: the act is the approval
+			// the basis gave (basis: opened), the gate is open and the resume is the design-approved
+			// wake, and it names no end of a wait.
 			name:  "a registration on an approved basis",
 			basis: approvedBasis(),
-			want: []string{"An ancestor's approval opened the spec step of LEGION-208 at version 4: a person's approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) stands for its version 3. No person approved your primary document at that version.",
-				"The step stands open on that approval at version 4", DesignApprovedWake},
-			not: []string{"was approved", "is approved at version"},
+			check: func(t *testing.T, resume texts.RootResumeRecord) {
+				if resume.Act != texts.ActApproved || resume.Version != 4 || resume.Basis != texts.BasisOpened || resume.BasisDocument != "dispatch://LEGION-100/spec" ||
+					resume.BasisVersion != 3 || resume.GateOpen == nil || !*resume.GateOpen || len(resume.Kept()) != 1 || len(resume.BasisEnded) != 0 {
+					t.Errorf("the resume = %+v, want act approved at version 4 on the basis opened by version 3 of dispatch://LEGION-100/spec, the gate open, and no end of a wait", resume)
+				}
+			},
 		},
 		{
+			// The ancestor's changes request ended the wait of the spec step on its approval request:
+			// the act is the end of that wait, with the daemon's record of it, and no person's changes
+			// request on the root's own document, whose reason block it carries none of.
 			name:  "the ancestor's changes request on the version the step waited on",
 			basis: pendingBasis(),
 			act:   changes,
 			read:  new(currentRead(changes)),
-			want: []string{"The wait of your spec step on an ancestor's approval request ended: user:alice requested changes on version 4 of the primary document of LEGION-100",
-				"no longer waits on approval request ask-100", "Read that document before you register the spec step again."},
-			not: []string{"A person requested changes to your", "revise the primary document as they ask"},
+			check: func(t *testing.T, resume texts.RootResumeRecord) {
+				if resume.Act != texts.ActBasisEnded || len(resume.BasisEnded) != 1 || resume.Reason != nil ||
+					!strings.Contains(resume.BasisEnded[0], "user:alice requested changes on version 4 of the primary document of LEGION-100") ||
+					!strings.Contains(resume.BasisEnded[0], "no longer waits on approval request ask-100") {
+					t.Errorf("the resume = %+v, want act basis_ended with the ancestor's changes request on version 4 of dispatch://LEGION-100/spec as its one end, and no reason", resume)
+				}
+			},
 		},
 		{
+			// A person approved the root's own document while the step waited on the ancestor's
+			// request: the act is that approval, which the gate stands open on, and the end of the
+			// wait follows it.
 			name:  "a person's approval of the root's own document while its step waited",
 			basis: pendingBasis(),
 			act:   stepApproval(gatedRoot, gateDoc, 4, askSeq(9)),
-			want: []string{"Your primary document version 4 on LEGION-208 was approved.",
-				"The wait of your spec step on an ancestor's approval request also ended: user:alice approved version 4 of the primary document of LEGION-208",
-				"Your primary document is approved at version 4", DesignApprovedWake},
-			not: []string{"\n"},
+			check: func(t *testing.T, resume texts.RootResumeRecord) {
+				if resume.Act != texts.ActApproved || resume.Version != 4 || resume.Basis != "" || resume.GateOpen == nil || !*resume.GateOpen || len(resume.Kept()) != 1 ||
+					len(resume.BasisEnded) != 1 || !strings.Contains(resume.BasisEnded[0], "user:alice approved version 4 of the primary document of LEGION-208") {
+					t.Errorf("the resume = %+v, want act approved at version 4 with the gate open, no basis, and the end of the wait by user:alice's approval of version 4 of dispatch://LEGION-208/spec", resume)
+				}
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,39 +181,34 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 				t.Fatalf("the waiting root = %#v, want its wait answered", root.Awaiting)
 			}
 			gates := gatesOf(t, pool, gatedRoot)
-			task := resumeTask(gatedRoot, *root.Awaiting, stepInQuestion(engine.cfg.Steps, gates), gates, nil, true)
-			for _, want := range tc.want {
-				if !strings.Contains(task, want) {
-					t.Fatalf("resume task %q, want it to name %q", task, want)
-				}
-			}
-			for _, not := range tc.not {
-				if strings.Contains(task, not) {
-					t.Fatalf("resume task %q, want no %q", task, not)
-				}
-			}
+			resume := RootResume(gatedRoot, *root.Awaiting, stepInQuestion(engine.cfg.Steps, gates), gates, nil, true)
+			t.Logf("the resume:\n%s", taskText(resume))
+			tc.check(t, resume)
 		})
 	}
 }
 
 // The start task of a re-admission names the person's approval of an earlier version of the
 // root's own document, never the version an ancestor's approval opened (admission keeps the
-// person's approval alone, Admission.keepStaleApproval). Beside its request of the latest version
-// it names R1's path: a registration on an approved ancestor's approval, where the root is a view
-// on that ancestor (dispatch://INFRA-3320, R2). A task with no approval kept names neither.
+// person's approval alone, Admission.keepStaleApproval): its approval fields name the step, the
+// document, the version a person approved and the version the document has reached since, and
+// the root architect's prompt gives the two ways on: request approval of the latest version, or
+// write the root as a view on an approved ancestor and register the step on that ancestor's
+// approval (dispatch://INFRA-3320, R2). A task with no approval kept names neither.
 func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {
 	t.Parallel()
-	task, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",
+	task, kept := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",
 		record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 5}})
-	want := "A person approved version 2 of the primary document, and the primary document is now at version 5. " +
-		"Request approval of version 5, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. " +
-		"The other way is to write LEGION-208 as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says."
-	if task != want {
-		t.Fatalf("the start task = %q, want %q", task, want)
+	rec := KeptDecisionsOf("LEGION-208", kept)
+	if rec.ApprovalStep != string(record.DesignStepSpec) || rec.ApprovalDocument != "dispatch://LEGION-208/spec" || rec.Approved != 2 || rec.Latest != 5 || len(rec.Kept) != 0 {
+		t.Fatalf("the start task's record = %+v, want the approval of version 2 of the spec document with the document at version 5, and no decision", rec)
 	}
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-208/spec",
+	if fields := readTaskOf(t, task).fields; fields["approval_step"] != "spec" || fields["approved"] != "2" || fields["latest"] != "5" {
+		t.Fatalf("the start task names %v, want approval_step spec, approved 2 and latest 5", fields)
+	}
+	decided, kept := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-208/spec",
 		Decision: record.DecisionDesignApproved, Actor: "user:alice"}}})
-	if strings.Contains(decided, "view on an approved ancestor") || strings.Contains(decided, "Request approval") {
-		t.Fatalf("the start task %q with no approval kept names a request or R1's path", decided)
+	if rec := KeptDecisionsOf("LEGION-208", kept); rec.ApprovalStep != "" || rec.Approved != 0 {
+		t.Fatalf("the start task %q with no approval kept names the approval %q at version %d", decided, rec.ApprovalStep, rec.Approved)
 	}
 }

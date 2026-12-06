@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // basisPerson is the person whose acts on LEGION-100's document these tests apply.
@@ -29,6 +30,21 @@ func ancestorReview(kind intake.DispatchArtifactKind, version int, seq int64, re
 	}
 	return fact
 }
+
+// endedOf is what a basis-ended or resting-root notice says ended a step's wait on an ancestor's
+// approval request, as facts (texts.BasisEnd).
+func endedOf(n record.Notice) texts.BasisEnd {
+	return texts.BasisEnd{EndedBy: n.EndedBy, NewerVersion: n.NewerVersion, OwnVersion: n.OwnVersion, RequestState: n.RequestState,
+		AcceptedBy: n.AcceptedBy, AncestorStatus: n.AncestorStatus, AncestorPhase: n.AncestorPhase}
+}
+
+// The ends of a wait on LEGION-100's request by the ancestor's leave of R1's first condition: the
+// daemon records it in retro, Dispatch shows it done, and it no longer carries the legion label.
+var (
+	endedByRecordRetro  = texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByRecord, AncestorPhase: phase.Retro}
+	endedByDispatchDone = texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: record.DoneStatus}
+	endedUnlabelled     = texts.BasisEnd{EndedBy: texts.EndedByAncestorUnlabelled}
+)
 
 // ancestorAtWork is LEGION-100's issue as Dispatch shows it at work: in progress and carrying the
 // legion label, as R1's first condition asks.
@@ -171,14 +187,14 @@ func TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion(t *testing.
 	}
 	opened := noticesOfKind(t, pool, gatedRoot, "design-approved")
 	if len(opened) != 1 || opened[0].Ref != "dispatch://LEGION-100/spec" || opened[0].Version != 4 || opened[0].Actor != "user:alice" ||
-		!strings.Contains(opened[0].Reason, "No person approved that version") {
+		opened[0].Ancestor != basisAncestor || opened[0].UnapprovedVersion != 4 {
 		t.Fatalf("design-approved notices = %#v, want one naming version 4 of LEGION-100's document as the basis", opened)
 	}
 	if bodies := messageBodies(t, pool); len(bodies) != 1 || !strings.HasPrefix(bodies[0], basisOpenedLine+"\n") || !strings.Contains(bodies[0], "A person's approval of this document stands for its version 4.") {
 		t.Fatalf("Dispatch messages = %q, want the one that records the basis of version 4", bodies)
 	}
 	resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-	if len(resting) != 2 || !strings.Contains(resting[1].Reason, "An ancestor's approval opened the spec step of LEGION-208") {
+	if len(resting) != 2 || resting[1].Change != texts.RestingOpened || resting[1].RestingRoot != gatedRoot || !slices.Equal(resting[1].Steps, []string{"spec"}) {
 		t.Fatalf("resting-root notices = %#v, want the pending registration's and the opening's", resting)
 	}
 	if got := outboxKindCount(t, pool, gatedRoot, record.OutboxKindGateSeed); got != 2 {
@@ -238,7 +254,10 @@ func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 		// read is the pending-basis seed's read the event's seed makes, nil for an event of the
 		// root's own document, which ends the wait itself.
 		read *intake.PendingBasisRead
-		act  string
+		// ended is what ended the wait, as the basis-ended notice names it as facts, and reason the
+		// person's words of the changes request that ended it.
+		ended  texts.BasisEnd
+		reason string
 		// actor is who made the act, as the basis-ended notice names it ("" for nobody).
 		actor   string
 		version int
@@ -251,33 +270,37 @@ func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 		unrecorded bool
 	}{
 		{name: "a changes request on the ancestor's version", fact: changes, read: new(currentRead(changes)),
-			act: `user:alice requested changes on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec): "name the rollback path".`, actor: "user:alice"},
+			ended: texts.BasisEnd{EndedBy: texts.EndedByChangesRequested}, reason: "name the rollback path", actor: "user:alice"},
 		{name: "a newer version of the ancestor's document", fact: newer, read: new(currentRead(newer)),
-			act: "Version 5 of the primary document of LEGION-100 (dispatch://LEGION-100/spec) is newer than version 4"},
+			ended: texts.BasisEnd{EndedBy: texts.EndedByNewerVersion, NewerVersion: 5}},
 		{name: "a session's close of the request", fact: closed(session), read: new(closedBy(session, ancestorAtWork)),
-			act: closedSentence("session:session-other"), actor: "session:session-other"},
+			ended: texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "resolved"}, actor: "session:session-other"},
 		{name: "the person's close of the request with no review", fact: closed(basisPerson), read: new(closedBy(basisPerson, ancestorAtWork)),
-			act: closedSentence("user:alice"), actor: "user:alice"},
+			ended: texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "resolved"}, actor: "user:alice"},
 		{name: "the ancestor's close, which withdraws the request", fact: closed(basisPerson), read: new(closedBy(basisPerson, done)),
-			act: "Dispatch shows LEGION-100 done, so LEGION-100 is accepted. " + closedSentence("user:alice"), actor: "user:alice"},
+			ended: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, RequestState: "resolved", AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: record.DoneStatus},
+			actor: "user:alice"},
 		// The withdrawal read after the ancestor's reopen, which left ask-100 closed: the read shows
 		// the ancestor at work, so the end names no acceptance of it.
 		{name: "the ancestor's close, which withdraws the request, read after its reopen", fact: closed(basisPerson),
-			read: new(closedBy(basisPerson, ancestorAtWork)), act: closedSentence("user:alice"), actor: "user:alice"},
-		{name: "the ancestor done", fact: ancestorAt("done", true), read: shown("done", true), act: "Dispatch shows LEGION-100 done"},
+			read: new(closedBy(basisPerson, ancestorAtWork)), ended: texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "resolved"}, actor: "user:alice"},
+		{name: "the ancestor done", fact: ancestorAt("done", true), read: shown("done", true),
+			ended: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: record.DoneStatus}},
 		{name: "the ancestor done, a member issue of another live tree", fact: intake.DispatchIssue{Key: basisAncestor, Seq: 5, Type: "issue.updated",
 			Status: "done", Title: "ancestor", Rank: "T", HandedOver: true, Parent: "LEGION-090"}, read: shown("done", true),
-			act: "Dispatch shows LEGION-100 done", member: true},
+			ended: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: record.DoneStatus}, member: true},
 		{name: "the ancestor done, with no tree the daemon records", fact: ancestorAt("done", true), read: shown("done", true),
-			act: "Dispatch shows LEGION-100 done", unrecorded: true},
-		{name: "the ancestor in Dispatch's retro", fact: ancestorAt("retro", true), read: shown("retro", true), act: "Dispatch shows LEGION-100 retro"},
+			ended:      texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: record.DoneStatus},
+			unrecorded: true},
+		{name: "the ancestor in Dispatch's retro", fact: ancestorAt("retro", true), read: shown("retro", true),
+			ended: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: "retro"}},
 		{name: "the ancestor without the legion label", fact: ancestorAt("in_progress", false), read: shown("in_progress", false),
-			act: "LEGION-100 no longer carries the legion label."},
+			ended: texts.BasisEnd{EndedBy: texts.EndedByAncestorUnlabelled}},
 		{name: "a newer version of the root's own document", fact: intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc,
-			Kind: intake.DispatchArtifactVersion, Version: 5, Mark: askSeq(9)}, act: "Version 5 of the primary document of LEGION-208", version: 5},
+			Kind: intake.DispatchArtifactVersion, Version: 5, Mark: askSeq(9)}, ended: texts.BasisEnd{EndedBy: texts.EndedByOwnNewerVersion, OwnVersion: 5}, version: 5},
 		{name: "a changes request on the root's own document", fact: intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc,
 			Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "say more", Actor: basisPerson, Mark: askSeq(9)},
-			act:   `user:alice requested changes on version 4 of the primary document of LEGION-208 (dispatch://LEGION-208/spec), the root's own document: "say more".`,
+			ended: texts.BasisEnd{EndedBy: texts.EndedByOwnChangesRequested, OwnVersion: 4}, reason: "say more",
 			actor: "user:alice", changes: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -315,18 +338,18 @@ func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 			if gate.Basis != nil || record.GateOpen(gate) || gate.ArtifactID != gateDoc || gate.LatestVersion != version || gate.RestsOnIssue(basisAncestor) {
 				t.Fatalf("the spec step = %#v, want it closed at version %d on the root's own document, with no basis and resting on nothing", gate, version)
 			}
-			ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
-			if len(ended) != 1 || ended[0].Ref != "dispatch://LEGION-100/spec" || ended[0].Version != 4 || ended[0].Role != claim.RoleArchitect ||
-				ended[0].Actor != tc.actor || !strings.Contains(ended[0].Reason, tc.act) ||
-				!strings.Contains(ended[0].Reason, "no longer waits on approval request ask-100 of version 4") {
-				t.Fatalf("basis-ended notices = %#v, want one naming %q, made by %q, and the end of the wait on ask-100", ended, tc.act, tc.actor)
+			ended := noticesOfKind(t, pool, gatedRoot, texts.BasisEnded)
+			if len(ended) != 1 || ended[0].Ref != "dispatch://LEGION-100/spec" || ended[0].Version != 4 || ended[0].Ancestor != basisAncestor ||
+				ended[0].Ask != "ask-100" || ended[0].Actor != tc.actor || endedOf(ended[0]) != tc.ended || ended[0].Reason != tc.reason {
+				t.Fatalf("basis-ended notices = %#v, want one of the end of the wait on ask-100 of version 4 made by %q, with %+v and the words %q",
+					ended, tc.actor, tc.ended, tc.reason)
 			}
-			resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
+			resting := noticesOfKind(t, pool, basisAncestor, texts.RestingRoot)
 			switch {
 			case tc.unrecorded && len(resting) != 0:
 				t.Fatalf("resting-root notices = %#v, want none: the daemon records no tree of the ancestor", resting)
-			case !tc.unrecorded && (len(resting) != 2 || !strings.Contains(resting[1].Reason, tc.act)):
-				t.Fatalf("resting-root notices = %#v, want the pending registration's and its end naming %q", resting, tc.act)
+			case !tc.unrecorded && (len(resting) != 2 || endedOf(resting[1]) != tc.ended):
+				t.Fatalf("resting-root notices = %#v, want the pending registration's and its end with %+v", resting, tc.ended)
 			}
 			if got := noticesOfKind(t, pool, gatedRoot, "design-changes-requested"); len(got) != tc.changes {
 				t.Fatalf("design-changes-requested notices = %#v, want %d", got, tc.changes)
@@ -407,8 +430,8 @@ func TestTheAncestorsMoveIntoMergingEndsAPendingBasis(t *testing.T) {
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) {
 		t.Fatalf("the spec step = %#v, want it closed with no basis", gate)
 	}
-	ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
-	if len(ended) != 1 || !strings.Contains(ended[0].Reason, "The daemon moved LEGION-100 into merging") {
+	ended := noticesOfKind(t, pool, gatedRoot, texts.BasisEnded)
+	if len(ended) != 1 || endedOf(ended[0]) != (texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByMove, AncestorPhase: phase.Merging}) {
 		t.Fatalf("basis-ended notices = %#v, want one naming the ancestor's move into merging", ended)
 	}
 }
@@ -476,13 +499,16 @@ func TestARootWhoseWaitARefusedAcceptanceEndedRegistersAgainOnceTheAncestorIsOpe
 		name   string
 		stands phase.Phase
 		ended  intake.PendingBasisRead
-		act    string
-		again  func() *record.GateBasis
-		check  func(record.DesignGate) bool
+		// end is what the basis-ended notice names as having ended the wait, as facts, and actor
+		// who made the act ("" for nobody).
+		end   texts.BasisEnd
+		actor string
+		again func() *record.GateBasis
+		check func(record.DesignGate) bool
 	}{
 		{name: "sign_off: another project's seed read the ancestor in retro with the person's approval present", stands: phase.Accepting,
 			ended: seedRead(approved, intake.AncestorRead{Status: "retro", HandedOver: true}),
-			act:   "Dispatch shows LEGION-100 retro",
+			end:   texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: "retro"},
 			again: func() *record.GateBasis {
 				basis := pendingBasis()
 				basis.Pending, basis.Approval, basis.Approver = nil, record.EventMark{Seq: 60, At: approvedAt}, basisPerson.Name()
@@ -493,7 +519,9 @@ func TestARootWhoseWaitARefusedAcceptanceEndedRegistersAgainOnceTheAncestorIsOpe
 			}},
 		{name: "close_root: another project's seed read the ancestor done and its approval request closed", stands: phase.Admitted,
 			ended: closedBy(basisPerson, intake.AncestorRead{Status: "done", HandedOver: true}),
-			act:   closedSentence(basisPerson.Name()),
+			end: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, RequestState: "resolved", AcceptedBy: texts.AcceptedByDispatch,
+				AncestorStatus: record.DoneStatus},
+			actor: basisPerson.Name(),
 			again: pendingBasis,
 			check: func(gate record.DesignGate) bool {
 				return gate.PendingOnBasis() && gate.Basis.Pending.Ask == "ask-100"
@@ -510,8 +538,8 @@ func TestARootWhoseWaitARefusedAcceptanceEndedRegistersAgainOnceTheAncestorIsOpe
 			if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) {
 				t.Fatalf("the spec step after the end = %#v, want it closed with no basis", gate)
 			}
-			if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || !strings.Contains(ended[0].Reason, tc.act) {
-				t.Fatalf("basis-ended notices = %#v, want one naming %q: what the root's architect sees", ended, tc.act)
+			if ended := noticesOfKind(t, pool, gatedRoot, texts.BasisEnded); len(ended) != 1 || endedOf(ended[0]) != tc.end || ended[0].Actor != tc.actor {
+				t.Fatalf("basis-ended notices = %#v, want one naming %+v, made by %q: what the root's architect sees", ended, tc.end, tc.actor)
 			}
 
 			// The fact was refused and its status written back: the daemon never recorded the
@@ -545,9 +573,8 @@ func TestAPersonsApprovalOfTheRootsOwnDocumentEndsAPendingBasisWithBothNotices(t
 	if len(opened) != 1 || opened[0].Ref != "dispatch://LEGION-208/spec" || opened[0].Version != 4 {
 		t.Fatalf("design-approved notices = %#v, want one naming the root's own document at version 4", opened)
 	}
-	ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
-	if len(ended) != 1 || !strings.Contains(ended[0].Reason, "user:alice approved version 4 of the primary document of LEGION-208") ||
-		!strings.Contains(ended[0].Reason, "That approval opened the spec step of LEGION-208 and ended its wait") {
+	ended := noticesOfKind(t, pool, gatedRoot, texts.BasisEnded)
+	if len(ended) != 1 || ended[0].Actor != "user:alice" || endedOf(ended[0]) != (texts.BasisEnd{EndedBy: texts.EndedByOwnApproved, OwnVersion: 4}) {
 		t.Fatalf("basis-ended notices = %#v, want one saying the person's approval of the root's own version 4 opened the step and ended the wait", ended)
 	}
 	if bodies := messageBodies(t, pool); len(bodies) != 0 {
@@ -763,12 +790,12 @@ func TestAnOpenBasisPassesOnOnlyAPersonsChangesRequestOnItsVersion(t *testing.T)
 	apply("header-changes", asked)
 	stillOpen("the changes request")
 	told("the changes request", 1)
-	root, ancestor := noticesOfKind(t, pool, gatedRoot, "basis-changes-requested")[0], noticesOfKind(t, pool, basisAncestor, "basis-changes-requested")[0]
-	if root.Ref != "dispatch://LEGION-100/spec" || root.Version != 3 || root.Actor != "user:alice" || !strings.Contains(root.Reason, `"name the rollback path"`) ||
-		!strings.Contains(root.Reason, "The step stays open.") {
-		t.Fatalf("the root's basis-changes-requested = %#v, want it naming LEGION-100's version 3, the person, the reason and the step left open", root)
+	root, ancestor := noticesOfKind(t, pool, gatedRoot, texts.BasisChangesRequested)[0], noticesOfKind(t, pool, basisAncestor, texts.BasisChangesRequested)[0]
+	if root.Ref != "dispatch://LEGION-100/spec" || root.Version != 3 || root.Actor != "user:alice" || root.Reason != "name the rollback path" ||
+		root.Ancestor != basisAncestor || root.RestingRoot != gatedRoot {
+		t.Fatalf("the root's basis-changes-requested = %#v, want it naming LEGION-100's version 3, the person, the reason, the ancestor and the root", root)
 	}
-	if !strings.Contains(ancestor.Reason, "The step of LEGION-208 stays open.") || !strings.Contains(ancestor.Reason, "dispatch://LEGION-100/spec#b-r1@v3") {
+	if ancestor.RestingRoot != gatedRoot || ancestor.Ancestor != basisAncestor || !slices.Contains(ancestor.Serves, "dispatch://LEGION-100/spec#b-r1@v3") {
 		t.Fatalf("the ancestor's basis-changes-requested = %#v, want it naming the root and the requirements it serves", ancestor)
 	}
 
@@ -827,21 +854,22 @@ func TestThePendingBasisReadOpensOrEndsOnlyAStepStillPendingOnIt(t *testing.T) {
 		fact    intake.PendingBasisRead
 		open    bool
 		pending bool
-		ended   string
+		ended   texts.BasisEnd
+		reason  string
 	}{
 		{name: "approved by the person", fact: read(approved, as), open: true},
 		{name: "approved and then sent back", fact: read(sentBack, as),
-			ended: `user:alice requested changes on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec): "name the rollback path".`},
+			ended: texts.BasisEnd{EndedBy: texts.EndedByChangesRequested}, reason: "name the rollback path"},
 		{name: "approved by the person, with the ancestor in Dispatch's retro", fact: read(approved, func(f *intake.PendingBasisRead) {
 			f.Read.Ancestor.Status = "retro"
-		}), ended: "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."},
+		}), ended: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: "retro"}},
 		{name: "approved by the person, with the ancestor no longer labelled", fact: read(approved, func(f *intake.PendingBasisRead) {
 			f.Read.Ancestor.HandedOver = false
-		}), ended: "LEGION-100 no longer carries the legion label."},
-		{name: "a newer version", fact: read(newer, as), ended: "Version 5 of the primary document of LEGION-100 (dispatch://LEGION-100/spec) is newer than version 4"},
+		}), ended: endedUnlabelled},
+		{name: "a newer version", fact: read(newer, as), ended: texts.BasisEnd{EndedBy: texts.EndedByNewerVersion, NewerVersion: 5}},
 		{name: "the request closed with no approval", fact: read(requestClosed(), func(f *intake.PendingBasisRead) {
 			f.Read.Closed = &intake.BasisClose{Actor: basisPerson, State: "resolved"}
-		}), ended: closedSentence("user:alice")},
+		}), ended: texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "resolved"}},
 		{name: "still waiting", fact: read(requestOpen(), as), pending: true},
 		{name: "another generation", fact: read(approved, func(f *intake.PendingBasisRead) { f.Generation = 2 }), pending: true},
 		{name: "another request", fact: read(approved, func(f *intake.PendingBasisRead) { f.Ask = "ask-99" }), pending: true},
@@ -861,9 +889,9 @@ func TestThePendingBasisReadOpensOrEndsOnlyAStepStillPendingOnIt(t *testing.T) {
 			if tc.open && gate.Basis.Approval != (record.EventMark{Seq: 60, At: approvedAt}) {
 				t.Fatalf("the basis = %#v, want the approval the read found", gate.Basis)
 			}
-			ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
-			if (tc.ended == "") != (len(ended) == 0) || len(ended) > 1 || tc.ended != "" && !strings.Contains(ended[0].Reason, tc.ended) {
-				t.Fatalf("basis-ended notices = %#v, want one naming %q, or none", ended, tc.ended)
+			ended := noticesOfKind(t, pool, gatedRoot, texts.BasisEnded)
+			if (tc.ended == texts.BasisEnd{}) != (len(ended) == 0) || len(ended) > 1 || tc.ended != (texts.BasisEnd{}) && (endedOf(ended[0]) != tc.ended || ended[0].Reason != tc.reason) {
+				t.Fatalf("basis-ended notices = %#v, want one with %+v and the words %q, or none", ended, tc.ended, tc.reason)
 			}
 			if got := noticesOfKind(t, pool, gatedRoot, "basis-changes-requested"); len(got) != 0 {
 				t.Fatalf("basis-changes-requested notices = %#v, want none: no step opened before the changes request", got)
@@ -900,15 +928,15 @@ func TestThePendingBasisReadOpensNoStepOnAnAcceptedAncestor(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		accept func(t *testing.T, pool *pgxpool.Pool)
-		act    string
+		ended  texts.BasisEnd
 	}{
 		{"the daemon records it in retro", func(t *testing.T, pool *pgxpool.Pool) {
 			seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Retro, Generation: 1, Status: "retro", Rank: "T",
 				HandedOver: true, LastDispatchSeq: 1})
-		}, "The daemon records LEGION-100 in retro, so LEGION-100 is accepted."},
+		}, endedByRecordRetro},
 		{"the mirror of Dispatch shows it done", func(t *testing.T, pool *pgxpool.Pool) { seedMirror(t, pool, basisAncestor, "done") },
-			"Dispatch shows LEGION-100 done, so LEGION-100 is accepted."},
+			endedByDispatchDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, _, apply := registeredPending(t)
@@ -919,8 +947,8 @@ func TestThePendingBasisReadOpensNoStepOnAnAcceptedAncestor(t *testing.T) {
 			if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) || gate.RestsOnIssue(basisAncestor) {
 				t.Fatalf("the spec step = %#v, want it closed with no basis, resting on nothing", gate)
 			}
-			if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || !strings.Contains(ended[0].Reason, tc.act) {
-				t.Fatalf("basis-ended notices = %#v, want one naming %q", ended, tc.act)
+			if ended := noticesOfKind(t, pool, gatedRoot, texts.BasisEnded); len(ended) != 1 || endedOf(ended[0]) != tc.ended {
+				t.Fatalf("basis-ended notices = %#v, want one with %+v", ended, tc.ended)
 			}
 			if opened := noticesOfKind(t, pool, gatedRoot, "design-approved"); len(opened) != 0 {
 				t.Fatalf("design-approved notices = %#v, want none: the step did not open", opened)
@@ -941,17 +969,17 @@ func TestAnApprovalEventOpensNoPendingStepOnAnAncestorThatLeftR1(t *testing.T) {
 		name     string
 		leave    func(t *testing.T, pool *pgxpool.Pool)
 		ancestor intake.AncestorRead
-		act      string
+		ended    texts.BasisEnd
 	}{
 		{"the daemon records it in retro", func(t *testing.T, pool *pgxpool.Pool) {
 			seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Retro, Generation: 1, Status: "retro", Rank: "T",
 				HandedOver: true, LastDispatchSeq: 1})
-		}, ancestorAtWork, "The daemon records LEGION-100 in retro, so LEGION-100 is accepted."},
+		}, ancestorAtWork, endedByRecordRetro},
 		{"the mirror of Dispatch shows it done", func(t *testing.T, pool *pgxpool.Pool) { seedMirror(t, pool, basisAncestor, "done") },
-			ancestorAtWork, "Dispatch shows LEGION-100 done, so LEGION-100 is accepted."},
+			ancestorAtWork, endedByDispatchDone},
 		{"the read shows it without the legion label", func(*testing.T, *pgxpool.Pool) {}, intake.AncestorRead{Status: "in_progress"},
-			"LEGION-100 no longer carries the legion label."},
+			endedUnlabelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, _, apply := registeredPending(t)
@@ -963,8 +991,8 @@ func TestAnApprovalEventOpensNoPendingStepOnAnAncestorThatLeftR1(t *testing.T) {
 			if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) || gate.RestsOnIssue(basisAncestor) {
 				t.Fatalf("the spec step = %#v, want it closed with no basis, resting on nothing", gate)
 			}
-			if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || !strings.Contains(ended[0].Reason, tc.act) {
-				t.Fatalf("basis-ended notices = %#v, want one naming %q", ended, tc.act)
+			if ended := noticesOfKind(t, pool, gatedRoot, texts.BasisEnded); len(ended) != 1 || endedOf(ended[0]) != tc.ended {
+				t.Fatalf("basis-ended notices = %#v, want one with %+v", ended, tc.ended)
 			}
 			if opened := noticesOfKind(t, pool, gatedRoot, "design-approved"); len(opened) != 0 {
 				t.Fatalf("design-approved notices = %#v, want none: the step did not open", opened)

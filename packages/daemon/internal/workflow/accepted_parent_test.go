@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // seedBeneath records a child of parent in tree, standing in at with the Dispatch status its
@@ -429,27 +430,27 @@ func TestAPersonsTodoUnderAnAcceptedAncestorIsHeldAtAdmitted(t *testing.T) {
 	if got := record.AcceptedAncestor(held, treeByKey(t, pool, "LEGION-208")); got != "LEGION-208" {
 		t.Fatalf("the accepted ancestor of the grandchild = %q, want LEGION-208, found by walking past the done parent", got)
 	}
-	var reason string
+	var change, ancestor string
 	if err := pool.QueryRow(context.Background(),
-		"select payload->>'reason' from outbox where kind = 'notice' and issue = 'LEGION-300' and payload->>'kind' = 'child-status'").Scan(&reason); err != nil {
+		"select payload->>'change', payload->>'accepted_ancestor' from outbox where kind = 'notice' and issue = 'LEGION-300' and payload->>'kind' = 'child-status'").
+		Scan(&change, &ancestor); err != nil {
 		t.Fatalf("read the child-status notice: %v", err)
 	}
-	for _, want := range []string{"LEGION-300", "LEGION-208", "admitted"} {
-		if !strings.Contains(reason, want) {
-			t.Fatalf("the child-status notice %q does not say %q", reason, want)
-		}
+	if change != texts.ChangeBeneathAccepted || ancestor != "LEGION-208" {
+		t.Fatalf("the child-status notice names change %q under accepted ancestor %q, want %q under LEGION-208", change, ancestor, texts.ChangeBeneathAccepted)
 	}
 }
 
-// The notice of a person's todo beneath an accepted ancestor names the head the daemon accepted
-// as the head the last step of the ancestor's task passed, which is true of each plan: a plan with
-// no reviewer step has no reviewed head, and an issue stands in merging once its task's last step
-// passed whatever that step is (record.Accepted). The ancestor walks today's line in one case and
-// the plan `implementer tester`, which has no reviewer step, in the other; the text is one.
+// The notice of a person's todo beneath an accepted ancestor names the ancestor whose head the
+// daemon accepted, which is the head the last step of the ancestor's task passed, whatever that
+// step is: a plan with no reviewer step has no reviewed head, and an issue stands in merging once
+// its task's last step passed (record.Accepted). The notice is a record whose facts are fields
+// (dispatch://INFRA-3686): `change: beneath-accepted` and the ancestor, with no reason, and the
+// architect's prompt says what that change means. The ancestor walks today's line in one case and
+// the plan `implementer tester`, which has no reviewer step, in the other; the notice is one.
 func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t *testing.T) {
 	t.Parallel()
-	const want = "LEGION-300 is beneath LEGION-208, whose head the last step of its task passed and the daemon has already accepted, " +
-		"so LEGION-300 is recorded at admitted and nothing starts it while LEGION-208 stands in retro or merging."
+	var first string
 	for _, tc := range []struct {
 		name  string
 		steps []string
@@ -473,13 +474,21 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 				intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated",
 					Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "Z"})
 
-			var reason string
+			var change, ancestor, reason, payload string
 			if err := pool.QueryRow(context.Background(),
-				"select payload->>'reason' from outbox where kind = 'notice' and issue = 'LEGION-300' and payload->>'kind' = 'child-status'").Scan(&reason); err != nil {
+				"select payload->>'change', coalesce(payload->>'accepted_ancestor', ''), coalesce(payload->>'reason', ''), payload::jsonb::text "+
+					"from outbox where kind = 'notice' and issue = 'LEGION-300' and payload->>'kind' = 'child-status'").
+				Scan(&change, &ancestor, &reason, &payload); err != nil {
 				t.Fatalf("read the child-status notice: %v", err)
 			}
-			if reason != want {
-				t.Fatalf("the child-status notice = %q, want %q", reason, want)
+			if change != texts.ChangeBeneathAccepted || ancestor != "LEGION-208" || reason != "" {
+				t.Fatalf("the child-status notice names change %q under accepted ancestor %q with the reason %q, want %q under LEGION-208 and no reason",
+					change, ancestor, reason, texts.ChangeBeneathAccepted)
+			}
+			if first == "" {
+				first = payload
+			} else if payload != first {
+				t.Fatalf("the child-status notice under an ancestor whose plan has no reviewer step is %s, want the one today's steps give: %s", payload, first)
 			}
 		})
 	}
@@ -495,7 +504,10 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 // ends a child, released or not,
 // by the same write. The why the daemon posts beside a person's todo on a held parent is for that
 // person, and carries none of this (heldParentWait's reason, held in restart_task_test.go). Each
-// row holds only that much of the wording.
+// row holds only that much of the wording. The pr-merged, children-first and retro-held notices are
+// records whose facts are fields (dispatch://INFRA-3686), and each keeps those texts word for word
+// as fields of its own, as R8 keeps INFRA-3178's R6 (the architect's ruling), so their rows read
+// the notice as the outbox carries it.
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -525,18 +537,29 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			}
 			return result.Refusal.Message
 		}},
-		{"pr-merged into a stacked base", true, func(*testing.T) string {
-			return otherIssueBaseReason(record.Issue{Key: "LEGION-209", Tree: "LEGION-208", DefaultBranch: "main"},
-				&record.PullRequest{Number: 41, Base: "legion/LEGION-208"}, stackedCheckPath{waitFor: "legion/LEGION-208"}, true)
+		{"pr-merged into a stacked base", true, func(t *testing.T) string {
+			notice, err := record.NoticeOf(mergedIntoOtherBase(record.Issue{Key: "LEGION-209", Tree: "LEGION-208", DefaultBranch: "main"},
+				&record.PullRequest{Number: 41, Base: "legion/LEGION-208"}, stackedCheckPath{waitFor: "legion/LEGION-208"}, true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return notice.StatusNotTakenYet + " " + notice.EndChildRule
 		}},
-		{"children-first", false, func(*testing.T) string {
-			return ChildrenFirstNotice(record.ChildWait{Parent: "LEGION-208", Open: []record.OpenChild{{Key: "LEGION-209", Status: "triage"}}}).Reason
+		{"children-first", false, func(t *testing.T) string {
+			notice, err := record.NoticeOf(ChildrenFirstNotice(record.ChildWait{Parent: "LEGION-208",
+				Open: []record.OpenChild{{Key: "LEGION-209", Status: "todo", Released: true}}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return notice.EndChildRule
 		}},
 		{"retro-held", true, func(*testing.T) string {
-			return retroHeldNotice("LEGION-208", acceptanceHold{code: signOffChildInWorkflow, names: "LEGION-209"}, false).Reason
+			held := retroHeldNotice("LEGION-208", heldBy(signOffChildInWorkflow, []string{"LEGION-209"}), false)
+			return held.StatusNotTakenYet + " " + held.EndChildRule
 		}},
 		{"retro-held over an open Dispatch child", true, func(*testing.T) string {
-			return retroHeldNotice("LEGION-208", acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (backlog)"}, true).Reason
+			held := retroHeldNotice("LEGION-208", heldBy(signOffChildOpen, []string{"LEGION-209 (backlog)"}), true)
+			return held.StatusNotTakenYet + " " + held.EndChildRule
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

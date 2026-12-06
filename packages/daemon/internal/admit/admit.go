@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -474,8 +475,11 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		store.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
+	tick, err := record.ControllerNoticeOf(TickNotice(a.project, read.held, read.blocked, read.silent, read.slots))
+	if err != nil {
+		return err
+	}
+	_, err = a.wakeController(ctx, tx, tick, a.project, a.now())
 	return err
 }
 
@@ -611,7 +615,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
 				return nil, nil, err
 			}
-		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
+		} else if err := a.tellControllerOf(ctx, tx, observation.Key, TriageNotice(observation.Key)); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -653,7 +657,11 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err != nil || !a.slotFree(judged) {
 			return released, nil, err
 		}
-		_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, a.now().Add(todoWakeDelay))
+		todo, err := record.ControllerNoticeOf(TodoNotice(observation.Key))
+		if err != nil {
+			return released, nil, err
+		}
+		_, err = a.wakeController(ctx, tx, todo, observation.Key, a.now().Add(todoWakeDelay))
 		return released, nil, err
 	}
 	a.mu.Lock()
@@ -779,8 +787,68 @@ func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []s
 	if err != nil || !a.slotFree(judged) {
 		return err
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
+	notice, err := record.ControllerNoticeOf(SlotFreeNotice(released[0]))
+	if err != nil {
+		return err
+	}
+	_, err = a.wakeController(ctx, tx, notice, released[0], a.now())
 	return err
+}
+
+// TriageNotice is the triage controller notice of key, an issue in triage whose root no architect
+// owns. The issue is the whole of it.
+func TriageNotice(key string) texts.TriageRecord {
+	return texts.TriageRecord{NoticeHead: texts.NoticeHead{Kind: texts.Triage, Issue: key}}
+}
+
+// TodoNotice is the todo controller notice of key, an issue not handed to Legion that changed in
+// todo while a slot stood free. The issue is the whole of it.
+func TodoNotice(key string) texts.TodoRecord {
+	return texts.TodoRecord{NoticeHead: texts.NoticeHead{Kind: texts.Todo, Issue: key}}
+}
+
+// SlotFreeNotice is the slot-free controller notice of key, the first issue whose slot admission
+// released while nothing waiting took it. The issue is the whole of it.
+func SlotFreeNotice(key string) texts.SlotFreeRecord {
+	return texts.SlotFreeRecord{NoticeHead: texts.NoticeHead{Kind: texts.SlotFree, Issue: key}}
+}
+
+// tellControllerOf queues rec, the record of a notice kind on the list, as a controller notice on
+// issue at the admission's clock.
+func (a *Admission) tellControllerOf(ctx context.Context, tx pgx.Tx, issue string, rec any) error {
+	notice, err := record.ControllerNoticeOf(rec)
+	if err != nil {
+		return err
+	}
+	return a.enqueue(ctx, tx, issue, notice, a.now())
+}
+
+// tellArchitectOf queues rec, the record of a notice kind on the list, as a notice on issue to the
+// architect that owns it, at now.
+func (a *Admission) tellArchitectOf(ctx context.Context, tx pgx.Tx, issue string, rec any, now time.Time) error {
+	notice, err := record.NoticeOf(rec)
+	if err != nil {
+		return err
+	}
+	return a.enqueue(ctx, tx, issue, notice, now)
+}
+
+// TickNotice is the tick controller notice of project, the daemon's periodic wake of the
+// controller, whose issue is the project key. It names its lists whole, since the controller's
+// daily report reads them there (dispatch://INFRA-2837's R1, dispatch://INFRA-2964's R3): every
+// issue held in neither the active set nor the waiting line with the one word for why, every issue
+// blocked by another, and every phase worker nothing will prompt (tickRows). Beside them it states
+// the counts of slots, the project's slots reading (tickRead), where the reading was read. The open
+// rows of the capability report are added when the wake is queued (wakeController).
+func TickNotice(project string, held []record.HeldIssue, blocked []record.BlockedIssue, silent []record.SilentIssue, slots *record.SlotsReading) texts.TickRecord {
+	tick := texts.TickRecord{NoticeHead: texts.NoticeHead{Kind: texts.Tick, Issue: project}, Blocked: blocked, Silent: silent}
+	for _, issue := range held {
+		tick.Held = append(tick.Held, texts.HeldIssue{Issue: issue.Issue, Reason: string(issue.Reason), HeldBy: issue.HeldBy})
+	}
+	if slots != nil {
+		tick.Slots = &slots.SlotsReading
+	}
+	return tick
 }
 
 // todoWakeDelay is how long a `todo` controller notice waits in the outbox before it is published.
@@ -1301,11 +1369,16 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		if !owed {
 			continue
 		}
-		// A rule answered true, so this run has a claim, and its record holds the last step and,
-		// for a background stall, the moment of the report the rule judged it by.
+		// A rule answered true, so this run has a claim. Its record holds the last step where the
+		// silence rule judged it (SilentPhaseWorker reads a step past the bound), and, for a
+		// background stall, the moment of the report that rule judged it by; a background stall
+		// is judged by the report alone, so a claim whose agent the record holds no step of names
+		// no last step and no time quiet, rather than a step at year 1 and the 292 years since.
 		lastStep := run.Claim.Step.LastStep()
-		entry := record.SilentIssue{Issue: held.issue.Key, Role: held.role, LastStep: lastStep,
-			Silent: now.Sub(lastStep).Round(time.Minute).String()}
+		entry := record.SilentIssue{Issue: held.issue.Key, Role: held.role, LastStep: lastStep}
+		if !lastStep.IsZero() {
+			entry.Silent = now.Sub(lastStep).Round(time.Minute).String()
+		}
 		if background {
 			entry.BackgroundSince = run.Claim.ActivityAt
 		}
@@ -1973,12 +2046,26 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		}
 	}
 	var gates map[record.DesignStep]record.DesignGate
+	// documents is the issue of each old row's document that the old row records none of, as the
+	// store's rows on that document say it (record.Store.DocumentIssues): read here, before this
+	// issue's own record moves to its new generation, so a copy it holds from an earlier hand-over
+	// is not read as that document's registration.
+	var documents map[string]string
 	var pr *record.PullRequest
 	var err error
 	if orphan {
 		gates, err = a.store.GatesOf(ctx, tx, oldTree)
 		if err != nil {
 			return fmt.Errorf("read gate of re-admitted orphan %s: %w", stored.Key, err)
+		}
+		var unnamed []string
+		for _, gate := range gates {
+			if gate.DocumentIssue == "" {
+				unnamed = append(unnamed, gate.ArtifactID)
+			}
+		}
+		if documents, err = a.store.DocumentIssues(ctx, tx, unnamed); err != nil {
+			return fmt.Errorf("read the document issues of the gate of re-admitted orphan %s: %w", stored.Key, err)
 		}
 		pr, err = a.store.PullRequest(ctx, tx, stored.Key)
 		if err != nil {
@@ -2176,6 +2263,15 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 				return fmt.Errorf("read the gates of re-admitted orphan %s: %w", stored.Key, err)
 			}
 			for _, gate := range gates {
+				// The copy stays bound to the old row's document: the issue the old row records,
+				// or the one the store's rows on that document say (documents, read above), and
+				// none where they say none. The old root is that issue only where its row is the
+				// document's registration, so a copy of a copy names no old root that never held the
+				// document, and a text names a row that records none from Dispatch rather than from
+				// a guess (workflow's stepDocuments).
+				if gate.DocumentIssue == "" {
+					gate.DocumentIssue = documents[gate.ArtifactID]
+				}
 				carried, err := a.carriedGate(ctx, tx, stored.Key, gate)
 				if err != nil {
 					return fmt.Errorf("carry gate to re-admitted orphan %s: %w", stored.Key, err)
@@ -2298,16 +2394,17 @@ func (a *Admission) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate
 //
 // Rows are freed here only under a pause, and they reach neither the pass's released list nor the
 // controller's slot-free wake (wakeForFreeSlot): the project is still paused, so a wake would call
-// the controller to fill capacity it cannot use, and the resume's notice tells it of the capacity
-// instead. The resume's pass promotes the root into one of them at most, and into none while its
-// tree's cleanup is reserved or a Dispatch blocker holds it, and its own release finds nothing, so
-// no slot-free wake follows for these rows. A member arriving from another tree keeps the row it
-// held there (Waiting's queued-root loop), so only the tree's own root coming back reaches this.
-// Each release is logged with the slots the project holds after it, lowered in slot order, as
-// releaseSlots logs its own; the count is read here, where every caller of logSlot counts, and
-// only when something was released. The releases are a pass's moves of their own, so they also
-// write the record line of a pass that took slots back (logPassMoves), each slot taken back for
-// the re-admission (record.TakenRootReadmitted): the paused project's own pass moves nothing.
+// the controller to fill capacity it cannot use, and the resume's notice names the pause it ended,
+// who resumed and when, and no capacity. The resume's pass promotes the root into one of them at
+// most, and into none while its tree's cleanup is reserved or a Dispatch blocker holds it, and its
+// own release finds nothing, so no slot-free wake follows for these rows. A member arriving from
+// another tree keeps the row it held there (Waiting's queued-root loop), so only the tree's own
+// root coming back reaches this. Each release is logged with the slots the project holds after
+// it, lowered in slot order, as releaseSlots logs its own; the count is read here, where every
+// caller of logSlot counts, and only when something was released. The releases are a pass's moves
+// of their own, so they also write the record line of a pass that took slots back (logPassMoves),
+// each slot taken back for the re-admission (record.TakenRootReadmitted): the paused project's own
+// pass moves nothing.
 func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) error {
 	released, err := a.store.ReleaseTreeSlots(ctx, tx, tree)
 	if err != nil || len(released) == 0 {
@@ -2330,13 +2427,14 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 // keepStaleApproval keeps, for the architect start of the root key re-admission is clearing, the
 // person's approval a gate of its holds that no longer stands for the version its document has
 // since moved to: the new generation's architect registers each step again on a cleared gate, and
-// its start task (workflow.Engine.ParkedDecisionTask) tells it to request approval of the latest
-// version. One approval is kept, read from the first required step that holds such an approval,
-// because readmitted_approvals keeps one row for each root; it carries that step, so the task
-// names the document the person reviewed rather than the spec of every deployment. The required
-// steps are the ones the root's tree is gated on (record.TreeSteps), so a Verification document
-// its architect registered as criteria beside a deployment that gates spec and not criteria is
-// read after the spec, as every other rule of the gate reads it.
+// its start task (workflow.Engine.ParkedDecisionTask) names the version the person approved and
+// the latest version, and the architect's prompt has it request approval of the latest version.
+// One approval is kept, read from the first required step that holds such an approval, because
+// readmitted_approvals keeps one row for each root; it carries that step, so the task names the
+// document the person reviewed rather than the spec of every deployment. The required steps are
+// the ones the root's tree is gated on (record.TreeSteps), so a Verification document its
+// architect registered as criteria beside a deployment that gates spec and not criteria is read
+// after the spec, as every other rule of the gate reads it.
 //
 // Whether the approval stands is the gate's own rule (record.GateOpen, dispatch://INFRA-6065 R5),
 // not a comparison of version numbers: with a Dispatch that gives its verdict on the document, an
@@ -3125,12 +3223,12 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// releaseUnslotted takes out of the workflow on this same pass. Its links hold
 				// nothing here: a root waiting on a person keeps its row through a wait
 				// (blockers.waitsOf).
-				reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
+				why, claimedBy, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
 				if err != nil {
 					return admitted, released, fmt.Errorf("check whether answered root %s can resume: %w", issue.Key, err)
 				}
-				if reason != "" {
-					a.log.Warn("admission skips an answered root it may not resume", "issue", issue.Key, "reason", reason)
+				if why != "" {
+					a.log.Warn("admission skips an answered root it may not resume", "issue", issue.Key, "unresumable", why, "claimedBy", claimedBy)
 					moves.pass(candidate, place, record.PassedNotResumable)
 					continue
 				}
@@ -3591,7 +3689,7 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 		if !told {
 			continue
 		}
-		if err := a.enqueue(ctx, tx, key, workflow.ChildrenFirstNotice(facts.ChildWaits[key]), now); err != nil {
+		if err := a.tellArchitectOf(ctx, tx, key, workflow.ChildrenFirstNotice(facts.ChildWaits[key]), now); err != nil {
 			return err
 		}
 		children := len(facts.ChildWaits[key].Open)
@@ -3692,23 +3790,25 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 		if respectHolds && a.held(issue.Key) {
 			continue
 		}
-		why, awaiting, err := a.awaitingUnresumable(ctx, tx, issue)
+		why, claimedBy, err := a.awaitingUnresumable(ctx, tx, issue)
 		if err != nil {
 			return released, fmt.Errorf("check whether awaiting root %s can resume: %w", issue.Key, err)
 		}
-		if !awaiting && !a.unslotted(issue, live, waits) {
+		if why == "" && !a.unslotted(issue, live, waits) {
 			continue
-		}
-		reason := fmt.Sprintf("%s was %s, a status only a running tree has, while no tree of it runs: its lifecycle is not open, it waits in no line and on no person, so nothing would ever start it", issue.Key, issue.Status)
-		if why != "" {
-			reason = fmt.Sprintf("%s awaits a person, but %s", issue.Key, why)
 		}
 		if err := a.engine.LeaveUnslotted(ctx, tx, issue); err != nil {
 			return released, fmt.Errorf("release unslotted root %s: %w", issue.Key, err)
 		}
+		attributes := []any{"issue", issue.Key, "status", issue.Status, "phase", issue.Phase, "generation", issue.Generation}
+		if why != "" {
+			attributes = append(attributes, "unresumable", why)
+		}
+		if claimedBy != "" {
+			attributes = append(attributes, "claimedBy", claimedBy)
+		}
 		store.OnCommit(ctx, func() {
-			a.log.Warn("admission: released a root no tree of which runs and nothing would ever start", "issue", issue.Key, "status", issue.Status, "phase", issue.Phase, "generation", issue.Generation,
-				"reason", reason)
+			a.log.Warn("admission: released a root no tree of which runs and nothing would ever start", attributes...)
 		})
 		released = true
 	}
@@ -3716,16 +3816,16 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 }
 
 // awaitingUnresumable returns why an awaiting root of this project may not resume (workflow's
-// Unresumable, the one rule ReconcileAwaiting also asks) and whether this pass must remove it. It
-// asks nothing of the slots because a row answers none of what it asks: the question is whether
-// this root may come back at all, which its label and its Dispatch claim decide, and the root
-// keeps its row through the whole wait either way (record.KeepsSlot).
-func (a *Admission) awaitingUnresumable(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
+// Unresumable, the one rule ReconcileAwaiting also asks), with who holds its Dispatch claim where
+// that is why; a why this pass must remove it for, and "" for a root it leaves. It asks nothing of
+// the slots because a row answers none of what it asks: the question is whether this root may come
+// back at all, which its label and its Dispatch claim decide, and the root keeps its row through
+// the whole wait either way (record.KeepsSlot).
+func (a *Admission) awaitingUnresumable(ctx context.Context, tx pgx.Tx, issue record.Issue) (why, claimedBy string, err error) {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || !issue.AwaitingPerson() {
-		return "", false, nil
+		return "", "", nil
 	}
-	reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
-	return reason, reason != "", err
+	return workflow.Unresumable(ctx, a.store, tx, a.project, issue)
 }
 
 // Held reports whether any key currently waits on the Dispatch consumer reaching the stream
@@ -4119,7 +4219,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		if err != nil {
 			return err
 		}
-		if err := a.enqueue(ctx, tx, root.Key, notice, now); err != nil {
+		if err := a.tellArchitectOf(ctx, tx, root.Key, notice, now); err != nil {
 			return err
 		}
 	}
@@ -4844,9 +4944,10 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 // while a controller is registered (architectStalls, wakeStalledArchitects), so a root the pass
 // could still do something for is wholly served before the controller is woken about it. The
 // arms read the holders as the pass read them before its sends, and the roots whose architect
-// start the pass wrote are handed to them, so the second arm reads that start and its reason
-// says what the pass did. floor is the floor the arms count from, which the caller read with the
-// project's pause (readStallFloor) and found the project not paused, so this reads no pause.
+// start the pass wrote are handed to them, so the second arm reads that start and its notice
+// says the pass wrote it (start_written). floor is the floor the arms count from, which the caller
+// read with the project's pause (readStallFloor) and found the project not paused, so this reads
+// no pause.
 func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, floor stallFloor,
 ) error {

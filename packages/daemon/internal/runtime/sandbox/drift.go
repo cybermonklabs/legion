@@ -253,11 +253,13 @@ func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
 }
 
 // podShapeDrift names what the pod of the Sandbox read as s was built from that the runtime would
-// build a pod from otherwise now (want, podShape), one reason per key, each of the key's own kind:
-// `image`, `resources`, `volumes`, `mounts`, `disk` or `sandbox`, with what the pod holds and
-// would be handed now. `sandbox` is where a microVM pod runs (sandboxShape) and null for a gVisor
-// pod, so a pod whose issue moved from one sandbox to the other reads null on one side. A
-// recorded shape this daemon cannot read is one reason of its own kind
+// build a pod from otherwise now (want, podShape), one reason per key, each of the key's own kind
+// and with the item that names the key (runtime.DriftItem): the image, which the item names by
+// the image a pod is built from now, and the settings `resources`, `volumes`, `mounts`, `disk` and
+// `sandbox`, which it names by their keys alone. Each reason's text is the key with what the pod
+// holds and would be handed now. `sandbox` is where a microVM pod runs (sandboxShape) and null
+// for a gVisor pod, so a pod whose issue moved from one sandbox to the other reads null on one
+// side. A recorded shape this daemon cannot read is one reason of its own kind
 // (runtime.DriftUnreadableShape). Nil means nothing drifted.
 //
 // It reads the stored Sandbox's template, never the pod: GKE Autopilot rewrites a pod's
@@ -268,7 +270,8 @@ func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
 // image alone, exactly as imageDrift compares a pod (its roles are read apart, from its launcher's
 // command, rolesDrift): such a Sandbox never reads as having drifted resources, volumes or mounts,
 // whatever its pod holds, since nothing recorded what it was built from and a guess would replace
-// pods the operator never changed.
+// pods the operator never changed. A recorded shape that cannot be read is drift of the shape as a
+// whole, under the key `shape`.
 //
 // Equality is semantic, not textual: a quantity spelled otherwise (1024Mi for 1Gi) is the same
 // reservation and the same disk, and a configuration that encodes differently but means the same
@@ -287,26 +290,36 @@ func podShapeDrift(s *sandbox, want string) runtime.DriftReasons {
 	}
 	var was podShapeRecord
 	if err := json.Unmarshal([]byte(held), &was); err != nil {
-		return runtime.DriftReasons{{Kind: runtime.DriftUnreadableShape, Text: fmt.Sprintf("its recorded shape %q cannot be read: %v", held, err)}}
+		return runtime.DriftReasons{runtime.MovedSetting(runtime.DriftUnreadableShape, "shape", fmt.Sprintf("its recorded shape %q cannot be read: %v", held, err))}
 	}
 	var drifted runtime.DriftReasons
 	named := func(kind runtime.DriftKind, inPod, handed any) {
 		if equality.Semantic.DeepEqual(inPod, handed) {
 			return
 		}
-		drifted = append(drifted, runtime.DriftReason{Kind: kind, Text: string(kind) + " " + shapeValue(inPod) + ", now " + shapeValue(handed)})
+		drifted = append(drifted, runtime.MovedSetting(kind, string(kind), string(kind)+" "+shapeValue(inPod)+", now "+shapeValue(handed)))
 	}
 	if was.Image != now.Image {
-		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftImage, Text: "image " + was.Image + ", now " + now.Image})
+		drifted = append(drifted, movedImage(was.Image, now.Image))
 	}
 	named(runtime.DriftResources, was.Resources, now.Resources)
 	named(runtime.DriftVolumes, was.Volumes, now.Volumes)
 	named(runtime.DriftMounts, was.Mounts, now.Mounts)
 	if !sameQuantity(was.Disk, now.Disk) {
-		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftDisk, Text: "disk " + was.Disk + ", now " + now.Disk})
+		drifted = append(drifted, runtime.MovedSetting(runtime.DriftDisk, string(runtime.DriftDisk), "disk "+was.Disk+", now "+now.Disk))
 	}
 	named(runtime.DriftSandbox, was.Sandbox, now.Sandbox)
 	return drifted
+}
+
+// movedImage is the drift of the image a pod was built from, held, against the one a pod is built
+// from now, handed: the item names the image now, and the reason's text both.
+func movedImage(held, handed string) runtime.DriftReason {
+	return runtime.DriftReason{
+		Kind:      runtime.DriftImage,
+		DriftItem: runtime.DriftItem{Key: string(runtime.DriftImage), Image: handed},
+		Text:      "image " + held + ", now " + handed,
+	}
 }
 
 // shapeValue is one part of a shape as a drift reason names it: its own JSON, which is how the
@@ -339,7 +352,7 @@ func sameQuantity(held, want string) bool {
 // built whole from one image, so one container's drift is the pod's.
 func templateImageDrift(s *sandbox, image string) runtime.DriftReasons {
 	if other, drifted := imageOtherThan(&s.Spec.PodTemplate.Spec, image); drifted {
-		return runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image " + other + ", now " + image}}
+		return runtime.DriftReasons{movedImage(other, image)}
 	}
 	return nil
 }
@@ -398,8 +411,9 @@ func podImageDrift(s *sandbox, want string) bool {
 }
 
 // PodDrift satisfies runtime.Runtime: why the pod k's process runs in no longer matches the
-// configuration a pod created now is built from, each reason with its kind (runtime.DriftKind)
-// and a phrase an operator reads in a task and in a log line, nil when nothing drifted.
+// configuration a pod created now is built from, each reason with its kind (runtime.DriftKind),
+// the item that names the part in a text (runtime.DriftItem) and a phrase an operator reads in a
+// task and in a log line, nil when nothing drifted.
 //
 // It is the configuration a running pod cannot be changed to carry, read from four sources: what
 // its template was built from (shapeDrift — the image, the kind's reservation, the operator's
@@ -538,13 +552,13 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	// in a pod on an account the operator replaced, so the round over it replaces the pod after the
 	// read of its workspace whatever the read finds (R7 of #5285, spec v23).
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
-		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
+		drifted = append(drifted, runtime.MovedSetting(runtime.DriftAccount, "account", "account "+account+", now "+serviceAccountOr(r.pod.ServiceAccount)))
 	}
 	// The facets of the pod for each role, lacked where the live pod was built without it
 	// (driftedFacets).
 	for _, role := range roles {
 		for _, facet := range r.driftedFacets(pod, role, slices.Contains(lacking, role)) {
-			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
+			drifted = drifted.Union(runtime.MovedSetting(facet.kind, facet.moved.key, facet.moved.String()))
 		}
 	}
 	if reason, below := r.floorDrift(annotations); below {
@@ -600,17 +614,23 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 		if c.FirstFloor >= floor {
 			return runtime.DriftReason{}, false
 		}
-		return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract (no record, read as the first floor %d), below the floor %d",
-			c.FirstFloor, floor)}, true
+		return floorReason(fmt.Sprintf("contract (no record, read as the first floor %d), below the floor %d",
+			c.FirstFloor, floor)), true
 	}
 	made, err := strconv.Atoi(pod.Recorded)
 	if err != nil {
-		return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %q (cannot be read), below the floor %d", pod.Recorded, floor)}, true
+		return floorReason(fmt.Sprintf("contract %q (cannot be read), below the floor %d", pod.Recorded, floor)), true
 	}
 	if made >= floor {
 		return runtime.DriftReason{}, false
 	}
-	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
+	return floorReason(fmt.Sprintf("contract %d, below the floor %d", made, floor)), true
+}
+
+// floorReason is the floor's reason with the text an operator reads, which the item names by the
+// kind's own key.
+func floorReason(text string) runtime.DriftReason {
+	return runtime.MovedSetting(runtime.DriftFloor, string(runtime.DriftFloor), text)
 }
 
 // BelowTaskBranch is whether pod, whose template records its maker's contract, was made below c's
@@ -883,12 +903,13 @@ func podKindFor(role claim.Role) podKind {
 // with lacks none and gets no reason, whatever roles the deployment defined since: those roles keep
 // working in it, and a role it lacks waits for it only once a start or a claim of that role does
 // (the outbox's roleWaitsForItsPod, and a launch's refusal in relaunch). A pod that names no role
-// lacks none, so it gets no reason either.
+// lacks none, so it gets no reason either. The reason names its item by the key `roles`
+// (runtime.MovedSetting), which the update ask carries as a setting.
 func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 	if len(lacking) == 0 {
 		return nil
 	}
-	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(built) + ", without " + runtime.JoinRoles(lacking)}}
+	return runtime.DriftReasons{runtime.MovedSetting(runtime.DriftRoles, string(runtime.DriftRoles), "roles "+runtime.JoinRoles(built)+", without "+runtime.JoinRoles(lacking))}
 }
 
 // livePodOf is the issue's live pod (livePod, which also reads the runtime's clock), and nil where
@@ -952,7 +973,9 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // runtime's roles, as a plan of roles alone does, it reads nothing of the pod. Its slots are the
 // ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose first step's role
 // names no App, which no build gives a slot, is no reason either: a round over it would build the
-// same pod again, and the next sweep would open another.
+// same pod again, and the next sweep would open another. The reason names its item by the key
+// `slots` (runtime.SlotsDriftKey, runtime.MovedSetting), which the update ask carries as a setting,
+// as rolesDrift's names `roles`.
 func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod) runtime.DriftReasons {
 	var slots []claim.Role
 	for _, agent := range r.agentSlots(r.issueRoles, agents) {
@@ -966,7 +989,7 @@ func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod)
 		return nil
 	}
 	now := append(slices.Clone(r.issueRoles), slots...)
-	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}
+	return runtime.DriftReasons{runtime.MovedSetting(runtime.DriftRoles, runtime.SlotsDriftKey, "slots "+runtime.JoinRoles(built)+", now "+runtime.JoinRoles(now))}
 }
 
 // PodLacks satisfies runtime.IssuePodRoles: what the issue's live pod was built without of a launch

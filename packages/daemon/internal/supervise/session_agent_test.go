@@ -2,12 +2,12 @@ package supervise
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -121,10 +121,12 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 // The agent a start for another step's agent starts is new on that step, not the agent of the
 // session left behind: the claim records the session it left as the earlier agent's, another
 // agent's than the one it records now (AbandonedSession.OfAnotherAgent), and the new agent's first
-// task names that session, the issue's branch and the command that reads the earlier steps'
-// records, the sentence abandonedTask gives a session of another agent. The control, a session the
-// operator's fresh session left behind, is recorded as the same agent's. The fault: the session
-// left behind was recorded as the new agent's own, which abandonedTask tells as its own lost work.
+// task is sent behind the abandoned-session note that names that session and the issue's branch
+// and says the session was another agent's (of_another_agent: true, AbandonedSessionNote), from
+// which its role prompt reads the earlier steps' records. The control, a session the operator's
+// fresh session left behind, is recorded as the same agent's, and its note says nothing of another
+// agent. The fault: the session left behind was recorded as the new agent's own, which the note
+// tells as its own lost work.
 func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -160,19 +162,11 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 			if !strings.HasSuffix(first, "Continue Workflow. Issue: LEGION-209. Phase: implementing.") {
 				t.Errorf("the first task is %q, want it to end with the task itself", first)
 			}
+			wantSays(t, first, "kind: "+string(texts.AbandonedSessionNote), "session: "+session, "branch: legion/LEGION-209")
 			if tc.another {
-				for _, want := range []string{"You are a new agent on this step", strconv.Quote(session), "legion/LEGION-209", "dispatch handoff-read --issue LEGION-209 --phase", handoffWordsClause()} {
-					if !strings.Contains(first, want) {
-						t.Errorf("the first task of the new agent does not name %q:\n%s", want, first)
-					}
-				}
+				wantSays(t, first, "of_another_agent: true")
 			} else {
-				if !strings.Contains(first, "was abandoned where it stood") {
-					t.Errorf("the first task of the control does not say its own session was abandoned where it stood:\n%s", first)
-				}
-				if strings.Contains(first, "new agent") {
-					t.Errorf("the first task of the control calls it a new agent, want the own-session sentence:\n%s", first)
-				}
+				wantSaysNot(t, first, "of_another_agent")
 			}
 		})
 	}
@@ -185,7 +179,7 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 // The start for the new agent leaves no session behind, but what the claim keeps of that loss is
 // the other agent's: the new agent's launch is built with no cause of a forget (Claim.SessionLost),
 // the claim records the lost session as another agent's than the new one
-// (AbandonedSession.OfAnotherAgent), the record abandonedTask tells a session of another agent by,
+// (AbandonedSession.OfAnotherAgent), which the abandoned-session note tells (of_another_agent),
 // and the first task names that session. The fault: the lost session was recorded with no agent,
 // so the new agent was told, in its first task, that a session of its own was lost.
 func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
@@ -225,12 +219,7 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	r.must(RequestDeliver{Claim: testToken, Task: "Continue Workflow. Issue: LEGION-209. Phase: implementing."})
 
 	first := r.wantPrompts(base + 1)[base].Message
-	if !strings.Contains(first, strconv.Quote(idSession)) {
-		t.Errorf("the first task of %s does not name %s, the session of the agent before:\n%s", keyAgentB, idSession, first)
-	}
-	if !strings.Contains(first, "You are a new agent on this step") {
-		t.Errorf("the first task of %s does not say it is a new agent on this step:\n%s", keyAgentB, first)
-	}
+	wantSays(t, first, idSession, "of_another_agent: true")
 }
 
 // A start that the admission refuses changes nothing of the claim, its session among it: a start
@@ -486,8 +475,9 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 
 // Where a start both names another agent and asks for a new session, the admission records the
 // session it leaves behind under the other agent's reason, not the new session's, so the fresh
-// agent's first task names it as another agent's work (abandonedTask). The control, `if another &&
-// newSession == ""` swapped into revive, records it under the new session's reason.
+// agent's first task names it as another agent's (of_another_agent, AbandonedSessionNote). The
+// control, `if another && newSession == ""` swapped into revive, records it under the new
+// session's reason.
 func TestAnotherAgentsReasonForLeavingASessionWinsOverANewSessions(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/issuestatus"
 )
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
@@ -198,6 +199,17 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 // child of another project is a child as well: Dispatch takes a parent of any project, the
 // controller tick writes such a child's row under its own project (workflowRuntime.readObserved),
 // and the parent waits for it as for a child of its own (ChildOpen).
+//
+// The children of a parent come in the order `dispatch issues --parent` lists them: by status, in
+// the order of Dispatch's lifecycle (issuestatus.Order, the list Dispatch's own listing sorts by),
+// then by rank, compared as bytes (the order rank.Between builds a rank in, and the collation of
+// Dispatch's own column), then by key. Dispatch's listing (issueListOrder) puts the creation time
+// between rank and key; the mirror holds none, and Dispatch's ranks have no tie on any live tree,
+// the one case the creation time would decide. A status the list does not name sorts after every
+// one it does. Every text that names a parent's open children — the phase-ended message, the
+// awaiting-children notice and the children-first notice — takes them in this order, from the
+// ChildWait.Open that childWaits builds from these rows, so a person reads them in the order
+// Dispatch's list gives.
 func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error) {
 	children := make(map[string][]DispatchIssueRow, len(parents))
 	if len(parents) == 0 {
@@ -205,7 +217,8 @@ func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []st
 	}
 	mirrored, err := queryDispatchIssues(ctx, tx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank
 		from dispatch_issues i left join dispatch_claims c on c.key = i.key
-		where i.parent = any($1) order by i.key`, parents)
+		where i.parent = any($1)
+		order by array_position($2::text[], i.status) nulls last, i.rank collate "C", i.key`, parents, issuestatus.Order)
 	if err != nil {
 		return nil, fmt.Errorf("read the Dispatch children of %v: %w", parents, err)
 	}

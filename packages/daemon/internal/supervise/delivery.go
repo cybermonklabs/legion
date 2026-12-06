@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
-
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -172,9 +172,9 @@ type Delivery struct {
 	ConfirmedAt time.Time
 	// Interrupted says a turn of the task was running when the process the claim recorded was let
 	// go (interrupted) — a death, a displacement, a repoint, a stall, a stale plugin, a held
-	// suspension's stop — so the task is sent behind the sentence that says so from then on: the
-	// claim's untold record of that let-go while it tells, and interruptedTask after (message). The
-	// task text stays as the workflow wrote it.
+	// suspension's stop — so the task is sent behind the note that says so from then on: the
+	// claim's untold record of that let-go while it tells (RelaunchNote), and the cut-turn note
+	// after (CutTurnNote, message). The task text stays as the workflow wrote it.
 	Interrupted bool
 	// Prompted says the daemon has put a prompt of this task to the agent, whatever came of it —
 	// a refusal, a busy answer, an acknowledgement, a turn. It is set when the send goes out
@@ -188,8 +188,9 @@ type Delivery struct {
 	// (Delivery.Carried, unsentNews).
 	Prompted bool
 	// OutOfMemory says the end that cut a turn of this task off was its pod running out of memory
-	// (runtime.Observation.OutOfMemory), so the task is sent behind outOfMemoryTask as well as
-	// behind the sentence of its interruption from then on (message). The task text stays as the
+	// (runtime.Observation.OutOfMemory), so the task of a role of an issue pod is sent behind the
+	// out-of-memory note (texts.NewOutOfMemoryNote) as well as behind the note of its interruption
+	// from then on (message), and the controller's behind no such note. The task text stays as the
 	// workflow wrote it.
 	OutOfMemory bool
 	// SendFailures, LastSendFailureAt and LastSendError are the diagnosis record of this task's
@@ -283,11 +284,11 @@ type Delivery struct {
 	// middle of a ladder goes on climbing it rather than starting again at the first step. It is
 	// the task's own count, not the claim's: a new task starts at 0.
 	ProviderErrorRetries int
-	// ProviderErrorNote is the sentence such a task is sent behind, as an Interrupted task is
-	// sent behind the sentence of its interruption: what ended the previous turn, and that the
-	// daemon is sending the task again. It is built from structured fields alone — the HTTP
-	// status the provider answered, else nothing more than "a provider error" — because a
-	// refusal's own explanation is itself refused when it is sent back
+	// ProviderErrorNote is the provider-error note such a task is sent behind (ProviderErrorNote,
+	// rendered), as an Interrupted task is sent behind the cut-turn note: that a provider error
+	// ended the previous turn, which the kind says, and the daemon sends the task again. Its one
+	// field is structured — the HTTP status the provider answered, absent where it answered none —
+	// because a refusal's own explanation is itself refused when it is sent back
 	// (dispatch://INFRA-956/artifact/cause-evidence-md), so no provider text reaches a prompt.
 	// Empty for a task no provider error has taken back.
 	ProviderErrorNote string
@@ -334,32 +335,39 @@ func (s StartAt) Set() bool { return s.Bookmark != "" }
 // not answered yet.
 func (s StartAt) owed() bool { return s.Set() && s.Started == nil }
 
-// note is what the task is sent behind once its start ran (startedNote), "" before.
-func (s StartAt) note() string {
+// note is the note the task of issue is sent behind once its start ran (startedNote), "" before.
+func (s StartAt) note(issue string) string {
 	if s.Started == nil {
 		return ""
 	}
-	return startedNote(s.StartAt, *s.Started)
+	return startedNote(issue, s.StartAt, *s.Started)
 }
 
-// startedNote is the sentences a task starts with once the runtime started its working copy at
-// the branch at names: that the working copy moved, from which commit to which, and, where
-// origin's base holds commits the branch does not, that the role merges the base forward first.
-// A start that moved nothing and finds the branch level with its base says nothing.
-func startedNote(at runtime.StartAt, started runtime.StartedAt) string {
-	var sentences []string
-	if started.Moved {
-		sentences = append(sentences, fmt.Sprintf("Legion moved your working copy from commit %s to %s, the head of %s after the merge.",
-			started.From, started.At, at.Bookmark))
-	}
-	if started.BehindBase {
-		sentences = append(sentences, fmt.Sprintf("Branch %s on origin holds commits that %s does not hold.", at.Base, at.Bookmark),
-			fmt.Sprintf("Merge %s into %s before you start this task.", at.Base, at.Bookmark))
-	}
-	if len(sentences) == 0 {
+// startedNote is the branch-start note a task of issue starts with once the runtime started its
+// working copy at the branch at names (BranchStartNote), as its text, and "" where the start moved
+// nothing and found the branch level with its base.
+func startedNote(issue string, at runtime.StartAt, started runtime.StartedAt) string {
+	note, ok := BranchStartNote(issue, at, started)
+	if !ok {
 		return ""
 	}
-	return strings.Join(sentences, " ") + "\n\n"
+	return partText(note)
+}
+
+// BranchStartNote is the note of the start of issue's working copy at the branch at names
+// (texts.BranchStartNoteRecord): the branch, the commit the working copy moved from and the one it
+// moved to, the head of the branch after the merge, where it moved, and the base, where origin's
+// base holds commits the branch does not. It answers false where the start moved nothing and found
+// the branch level with its base, which says nothing.
+func BranchStartNote(issue string, at runtime.StartAt, started runtime.StartedAt) (texts.BranchStartNoteRecord, bool) {
+	note := texts.BranchStartNoteRecord{TaskHead: texts.TaskHead{Kind: texts.BranchStartNote, Issue: issue}, Branch: at.Bookmark}
+	if started.Moved {
+		note.MovedFrom, note.MovedTo = started.From, started.At
+	}
+	if started.BehindBase {
+		note.Base, note.BaseAhead = at.Base, true
+	}
+	return note, started.Moved || started.BehindBase
 }
 
 // BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when
@@ -389,7 +397,7 @@ func (d Delivery) StillWorked(generation uint64, p phase.Phase, state ClaimState
 // at a lower entry, and d carries a run and an entry of its own. A task of no run (generation 0),
 // an operator's own and the daemon's delivery of a relaunch's record among them, is superseded by
 // nothing here, and so is a task of no entry: a wake's task (workflow's wakeRow), which is the
-// sentence that says why the pod came back and is no entry's work, and every task a daemon
+// record that says why the pod came back and is no entry's work, and every task a daemon
 // delivered before it numbered entries. A newer task is refused behind such a task while it is
 // untaken, as behind any untaken task, and it is sent first (queue). Three tasks are the
 // exceptions, each replaced by another rule than this one. The two a newer task replaces whatever
@@ -414,90 +422,111 @@ func (d Delivery) SupersededBy(generation uint64, entry int64) bool {
 	return d.Generation < generation || (d.Generation == generation && d.Entry < entry)
 }
 
-// sentences is which of the claim's two untold records a prompt carries the sentence of: the
-// session the claim abandoned (AbandonedSession, abandonedTask), and what the last let-go of its
-// process ended (EndedWork, relaunchSentence). Delivery.message answers it beside the prompt it
+// sentences is which of the claim's two untold records a prompt carries the note of: the session
+// the claim abandoned (AbandonedSession, AbandonedSessionNote), and what the last let-go of its
+// process ended (EndedWork, RelaunchNote). Delivery.message answers it beside the prompt it
 // composes, so what a prompt is marked as telling is what its text holds (Machine.carried, which
 // confirmCarrying reads).
 type sentences struct{ abandoned, ended bool }
 
 // message is the prompt a delivery is sent as, and which of the claim's two untold records it
-// tells (sentences): its task, behind the sentences the claim's state gives it that say what
-// became of the agent's earlier work, and then the provider's. In order:
+// tells (sentences): its task, behind the notes the claim's state gives it that say what became
+// of the agent's earlier work, and then the provider's. Each note is a record of its kind,
+// rendered (texts.Render), and the parts are joined by a blank line. In order:
 //
 //   - The first task the agent that replaced an abandoned session is given names that session
-//     (abandonedTask), and says that everything of the old session is gone. A record that still
-//     tells beside it is one of the fresh session's own processes (forgetStored), and that
-//     record's sentence follows the abandoned session's (the next item): the prompt tells both.
-//     What the abandoned session's sentence stands in place of is the old session's turn: the
-//     note of an interruption (interruptedTask) and the out-of-memory note behind it, which a
-//     task taken back from a turn of the old session's process still carries. A turn of the
-//     fresh process that was cut off on this task is the fresh process's own, and the record
-//     that tells says so (EndedWork.TaskTurn): the let-go that wrote it took the task back from
-//     that turn and wrote its interruption anew (recordEnd, interrupted). So the record's
-//     sentence says that turn was interrupted, and the out-of-memory note follows it as it does
-//     where no session was abandoned.
+//     (AbandonedSessionNote). A record that still tells beside it is one of the fresh session's
+//     own processes (forgetStored), and that record's note follows the abandoned session's (the
+//     next item): the prompt tells both. What the abandoned session's note stands in place of is
+//     the old session's turn: the cut-turn note (CutTurnNote) and the out-of-memory note behind
+//     it, which a task taken back from a turn of the old session's process still carries. A turn
+//     of the fresh process that was cut off on this task is the fresh process's own, and the
+//     record that tells says so (EndedWork.TaskTurn): the let-go that wrote it took the task back
+//     from that turn and wrote its interruption anew (recordEnd, interrupted). So the record's
+//     note says that turn was cut off, and the out-of-memory note follows it as it does where no
+//     session was abandoned.
 //   - While the claim's record of what its last let-go ended is untold (EndedWork.Tells), every
-//     prompt carries that record's sentence in front of its task (relaunchSentence): the cause,
-//     the turn and the background work that let-go cut off, whatever the task. It also says what
-//     interruptedTask would say of a task taken back from that turn — it begins with the turn of
-//     this task being interrupted where the record says the claim's task was in it
-//     (EndedWork.TaskTurn) and this is the task that let-go took back (Interrupted) — so a task
-//     carries the one sentence and not both. In front of any other task, such as the new task of
-//     its phase that a retry of the stopped claim (endStopped's comment names each) gives a worker
-//     a stop cut off in its task's turn, it says instead that the turn the agent was in was
-//     interrupted (EndedWork.inFrontOf).
+//     prompt carries that record's note in front of its task (RelaunchNote): the cause, the turn
+//     and the background work that let-go cut off, whatever the task. It also states what the
+//     cut-turn note would say of a task taken back from that turn — task_turn, where the record
+//     says the claim's task was in it (EndedWork.TaskTurn) and this is the task that let-go took
+//     back (Interrupted) — so a task carries the one note and not both. In front of any other
+//     task, such as the new task of its phase that a retry of the stopped claim (endStopped's
+//     comment names each) gives a worker a stop cut off in its task's turn, it states instead
+//     that the turn the agent was in was cut off (EndedWork.inFrontOf).
 //   - A task taken back from a turn (Interrupted) whose record has been told, or that no record
-//     names, still says its turn was interrupted, under the cause the claim's record names
-//     (interruptedTask): the let-go that took it back, whichever path that was, rather than the
-//     last death's words. With an abandoned session still to tell, that turn was the old
-//     session's, and the abandoned session's sentence stands in its place (the first item). A
-//     false death a read found running names no cause here: where its record replaced the told
-//     record of the end that took the task back, it kept that record (EndedWork.Earlier) and the
-//     read put it back (reportedProcess), told by the confirmation that told it. Where the
-//     death's take-back was refused, the result of that confirmation's prompt that takes the
-//     task back, a provider error or one that ran no turn, takes that telling back too
-//     (takeBackPending, moveTelling), so the retry tells that end in its own sentence, with its
-//     background work, and with its death kind's out-of-memory note where the task carries that
-//     end's out-of-memory mark (the item above), as with no false death.
+//     names, carries the cut-turn note under the cause the claim's record names (CutTurnNote):
+//     the let-go that took it back, whichever path that was, rather than the last death's words.
+//     With an abandoned session still to tell, that turn was the old session's, and the
+//     abandoned session's note stands in its place (the first item). A false death a read found
+//     running names no cause here: where its record replaced the told record of the end that took
+//     the task back, it kept that record (EndedWork.Earlier) and the read put it back
+//     (reportedProcess), told by the confirmation that told it. Where the death's take-back was
+//     refused, the result of that confirmation's prompt that takes the task back, a provider
+//     error or one that ran no turn, takes that telling back too (takeBackPending, moveTelling),
+//     so the retry tells that end in its own note, with its background work, and with its death
+//     kind's out-of-memory note where the task carries that end's out-of-memory mark (the item
+//     above), as with no false death.
 //   - A task a death the daemon judged of its process took back, sent again to that same process
-//     after a read found it running (EndedWork.SentAgain), says in one sentence that it is sent
-//     again because the daemon read the process wrongly as ended, and nothing of that death, its
-//     cause or a turn it cut off (sentAgainTask): the process never ended, and the record of that
-//     death is told already, by no delivery, or gone (reportedProcess). Where the read put back
-//     an earlier launch's end that still tells (EndedWork.Earlier, Tells), that end's sentence
-//     leads, with the out-of-memory note of the marks the read put back on the task
-//     (Interrupted, EndedWork.TookBackEarlierTask), and the sentence of the task sent again
-//     follows, since both are true: the earlier process ended, and this one did not. The death's
-//     take-back stores that end untold where the confirmation it takes back told it and this
-//     daemon has taken no clean result of that prompt (interrupted), as untellInFlight does while
-//     the result is still awaited, so the task sent again carries it and the turn that confirms
-//     that prompt tells it. An earlier end put back told tells nothing in front of the task sent
-//     again, which goes behind its own sentence alone. Where the prompt that told it ran to a
-//     clean result this daemon took (Machine.ranTask), that turn was not interrupted, and the
-//     take-back saves no marks of that end for the read to put back (interrupted). That holds for
-//     a result taken since the daemon started, since ranTask is memory only: after a restart
-//     between that result and the death, the take-back reads no clean result, so it stores that
-//     end untold and saves its marks, and the task sent again tells that end again with its
-//     interruption, as where the take-back makes a result that comes after it stale. The result
-//     of the prompt the death's take-back replaced is stale (fence), so the task sent again
-//     carries no provider-error note and no retry for that prompt. The sentence of a task sent
-//     again is that task's alone, and only while the process it went to again lives: a task of
-//     another id never carries it, a prompt of the task that comes to nothing, or a send that
-//     rewrites it for its news, moves the mark to the id the task takes (takeBackPending,
-//     rewritePending), a turn that runs the task's prompt to its result and the task's retirement
-//     end the mark (promptResulted, retirePending), and so does the let-go of the process
-//     (letGo), so the next process's prompt carries none.
+//     after a read found it running (EndedWork.SentAgain), carries the sent-again note, which
+//     states that the daemon read the process as ended and that it runs on, and nothing of that
+//     death, its cause or a turn it cut off (SentAgainNote): the process never ended, and the
+//     record of that death is told already, by no delivery, or gone (reportedProcess). Where the
+//     read put back an earlier launch's end that still tells (EndedWork.Earlier, Tells), that
+//     end's note leads, with the out-of-memory note of the marks the read put back on the task
+//     (Interrupted, EndedWork.TookBackEarlierTask), and the sent-again note follows, since both
+//     are true: the earlier process ended, and this one did not. The death's take-back stores
+//     that end untold where the confirmation it takes back told it and this daemon has taken no
+//     clean result of that prompt (interrupted), as untellInFlight does while the result is still
+//     awaited, so the task sent again carries it and the turn that confirms that prompt tells it.
+//     An earlier end put back told tells nothing in front of the task sent again, which goes
+//     behind its own note alone. Where the prompt that told it ran to a clean result this daemon
+//     took (Machine.ranTask), that turn was not interrupted, and the take-back saves no marks of
+//     that end for the read to put back (interrupted). That holds for a result taken since the
+//     daemon started, since ranTask is memory only: after a restart between that result and the
+//     death, the take-back reads no clean result, so it stores that end untold and saves its
+//     marks, and the task sent again tells that end again with its interruption, as where the
+//     take-back makes a result that comes after it stale. The result of the prompt the death's
+//     take-back replaced is stale (fence), so the task sent again carries no provider-error note
+//     and no retry for that prompt. The sent-again note is that task's alone, and only while the
+//     process it went to again lives: a task of another id never carries it, a prompt of the task
+//     that comes to nothing, or a send that rewrites it for its news, moves the mark to the id
+//     the task takes (takeBackPending, rewritePending), a turn that runs the task's prompt to its
+//     result and the task's retirement end the mark (promptResulted, retirePending), and so does
+//     the let-go of the process (letGo), so the next process's prompt carries none.
 //
 // Composing a prompt tells nothing (confirmCarrying).
 //
-// Behind the interruption, when its end was the pod running out of memory, comes outOfMemoryTask
-// — the agent reads that its turn was interrupted, then why, then the task. Where the record the
-// interruption's sentence tells is of a death whose cause already says so with the container's
-// memory limit (EndedWork.Death), the note is its guidance alone (outOfMemoryNote), so the task
-// says once that the pod ran out of memory. A task a provider error took back carries its own
-// sentence last of all (ProviderErrorNote), so the agent reads what the provider did and then the
-// task; each of these says something the others do not.
+// Behind the interruption, when its end was the pod running out of memory, comes the
+// out-of-memory note (OutOfMemoryNote) — the agent reads that its turn was cut off, then why, then
+// the task. Where the record the interruption's note tells is of a death whose cause already says
+// so with the container's memory limit (EndedWork.Death), the note names no reason and carries its
+// guidance alone, so the task says once that the pod ran out of memory. The note is written for a
+// role of an issue pod, as the one list names its readers: it says that the container ran every
+// role of the issue, that another role's work can have filled the pod, and that an issue pod runs
+// no heavy build. The controller runs alone in a pod of its own and reads no worker guide, so its
+// task carries no such note, whatever the delivery's mark says (the runtime marks no end of the
+// controller's pod: sandbox's outOfMemory). A task a provider error took back carries its own note
+// last of all (ProviderErrorNote, as the delivery holds it rendered), so the agent reads what the
+// provider did and then the task; each of these says something the others do not.
+//
+// The notes go in front of a task the daemon drew joined by texts.InFront, which draws the task's
+// blocks of another author's words again under tags chosen against the notes as well: a note's
+// cause or reason quotes the runtime's or the provider's own words, which can carry a tail of the
+// role's own log, a line that opens a block's tag among it, and the task was drawn before any note
+// was. The notes stay word for word. A task that no record of this release drew is another
+// author's words, which go as that author wrote them, tags and all: an operator's task, and a task
+// an earlier release queued (a start row or a pending delivery that release stored, which this release
+// runs or sends after the upgrade's restart, behind the relaunch's note or the cut-turn note),
+// whose prose can quote a role's summary as that role wrote it, a log in two `<details>` sections
+// among it. The notes go in front of it joined by texts.InFrontOfWords, which draws again any
+// block a note holds under a tag chosen against that text, and renames no line of it; the news
+// records this release drew after such a start (the daemon's followedBy) have their blocks drawn
+// again against the notes too. Which of the two a task is, is read from the text itself, never
+// from the run the task is of: a text this release drew opens with a record line (texts.Drawn),
+// and prose holds none, whereas a task an earlier release queued carries its issue's run as a task
+// of this release does. The controller's start message, a fixed sentence with no record line and
+// no block, goes as it is either way.
 //
 // In front of all of them goes what the start of the working copy at the issue's branch did, once
 // it ran (Delivery.StartAt, startedNote): the agent reads where its working copy stands now before
@@ -505,13 +534,11 @@ type sentences struct{ abandoned, ended bool }
 // the prompt it composed before the start (startSend), so every send of the task carries them.
 //
 // The daemon's own delivery of a relaunch's record (Delivery.Relaunch, queueRelaunch) has no task:
-// its text is the record's sentence alone (RelaunchSentence), composed from the record as it
+// its text is the record's note alone (RelaunchNote with no task), composed from the record as it
 // stands when the prompt goes, so a let-go recorded after it was queued is told in it too. One
 // whose record no longer tells has nothing to say, and sendPending retires it rather than send it.
-// The abandoned session's sentence, the out-of-memory note and the provider's go in front of that
-// text as they go in front of a task, the abandoned session's without the task's instruction,
-// since there is no task to continue (abandonedTask); the record's sentence does not, because it
-// is the text.
+// The abandoned session's note, the out-of-memory note and the provider's go in front of that
+// text as they go in front of a task; the record's note does not, because it is the text.
 //
 // A task of the reviewer ends with the daemon's two sentences of its review round, the last two
 // of each task the reviewer is sent (reviewround.Sentences), and this is the one place each
@@ -519,54 +546,74 @@ type sentences struct{ abandoned, ended bool }
 // it. A task that says it ends with them (RoundNamed), as each task the workflow queues for the
 // reviewer does (workflow's queuedRow) and each the start executor names on a reviewer's start
 // queued for news alone (the daemon's newsForStart), is sent as it stands. A task of the reviewer
-// that does not say so is given them at its end, naming no commit and no entry: a start row or a
-// delivery the release before this one stored, whose text can end with words of the same shape
-// that no review recorded, or a task an operator wrote. Its reviewer reads the whole change and
-// keeps the entry of its round. It is the fact and never the task's text that tells the two
-// apart, since two such texts can be the same word for word. The relaunch's record is no task, and
-// is sent as it is.
+// that does not say so is given them at its end, on a line of their own (reviewround.Ending),
+// naming no commit and no entry: a start row or a delivery the release before this one stored,
+// whose text can end with words of the same shape that no review recorded, or a task an operator
+// wrote. Its reviewer reads the whole change and keeps the entry of its round. It is the fact and
+// never the task's text that tells the two apart, since two such texts can be the same word for
+// word. The relaunch's record is no task, and is sent as it is.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
 // the mark, and a roll-forward sends the note for that end.
 func (d Delivery) message(c Claim) (string, sentences) {
+	parts, text, carried := d.messageParts(c)
+	return inFront(parts, text), carried
+}
+
+// messageParts is what message joins: the notes in front of the task, the note of the start of
+// the working copy at the issue's branch first (StartAt.note) where its start ran, and the task's
+// text. The send that runs the start joins them again behind the note its start's answer gives
+// (startSend).
+func (d Delivery) messageParts(c Claim) ([]string, string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
 	if relaunch && c.EndedWork.Tells() {
-		text, carried.ended = RelaunchSentence(c.EndedWork), true
+		text, carried.ended = partText(RelaunchNote(c.Issue, c.EndedWork, false)), true
 	}
 	if !relaunch && !d.RoundNamed && c.Role == claim.RoleReviewer {
-		text += reviewround.Sentences("", 0)
+		text = reviewround.Ending(text, "", 0)
 	}
 	again := !relaunch && c.sentAgain(d)
-	var prefix string
+	var parts []string
+	if started := d.StartAt.note(c.Issue); started != "" {
+		parts = append(parts, started)
+	}
 	if c.Abandoned.Tells() {
-		// The task's instruction ends the last sentence before the task, so the abandoned
-		// session's carries it only where no record's sentence follows it.
-		prefix, carried.abandoned = abandonedTask(c, &d, !relaunch && !c.EndedWork.Tells() && !again), true
+		parts = append(parts, partText(AbandonedSessionNote(c.Issue, c.Role, d.BranchOf(c.Issue), c.Abandoned.Session, c.Abandoned.Why, c.Abandoned.OfAnotherAgent(c.SessionAgent))))
+		carried.abandoned = true
 	}
 	// oldTurn is whether a turn this task was taken back from is the abandoned session's, whose
-	// sentence stands in place of the notes of that turn: an abandoned session still tells, and
-	// no record of the fresh process says the task was in a turn of its own.
+	// note stands in place of the notes of that turn: an abandoned session still tells, and no
+	// record of the fresh process says the task was in a turn of its own.
 	oldTurn := c.Abandoned.Tells() && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn)
 	switch {
 	case relaunch:
-		// Its text is the record's sentence already.
+		// Its text is the record's note already.
 	case c.EndedWork.Tells():
-		prefix, carried.ended = prefix+relaunchSentence(c.EndedWork.inFrontOf(d), true)+"\n\n", true
+		parts, carried.ended = append(parts, partText(RelaunchNote(c.Issue, c.EndedWork.inFrontOf(d), true))), true
 	case d.Interrupted && !oldTurn && !again:
-		prefix += interruptedTask(c.EndedWork.Cause)
+		parts = append(parts, partText(CutTurnNote(c.Issue, c.EndedWork)))
 	}
-	if d.Interrupted && d.OutOfMemory && !oldTurn && (!again || carried.ended) {
-		prefix += outOfMemoryNote(c.EndedWork)
+	if d.Interrupted && d.OutOfMemory && !oldTurn && (!again || carried.ended) && c.Role != claim.RoleController {
+		parts = append(parts, partText(OutOfMemoryNote(c.Issue, c.EndedWork)))
 	}
 	if again {
-		prefix += sentAgainTask
+		parts = append(parts, partText(SentAgainNote(c.Issue)))
 	}
 	if d.ProviderErrorNote != "" {
-		prefix += d.ProviderErrorNote + "\n\n"
+		parts = append(parts, d.ProviderErrorNote)
 	}
-	return d.StartAt.note() + prefix + text, carried
+	return parts, text, carried
+}
+
+// inFront is parts in front of text, as a send puts the notes in front of a task: by
+// texts.InFront where the daemon drew text, and by texts.InFrontOfWords where it did not.
+func inFront(parts []string, text string) string {
+	if texts.Drawn(text) {
+		return texts.InFront(parts, text)
+	}
+	return texts.InFrontOfWords(parts, text)
 }
 
 // HashBootToken is the one hash a boot token is stored and looked up by. A launch mints the token
@@ -658,8 +705,8 @@ func pendingID(p *Delivery) string {
 // (dispatch://INFRA-956 R2: a newer task replaces the owed one). The newer task takes its place:
 // it is work for this claim, queued since, and R2 has the newer of the two go. The other is the
 // daemon's own delivery of a relaunch's record (queueRelaunch) while no prompt of it waits on a
-// result: it holds no work of the claim's, only the sentence, and the newer task carries that same
-// sentence in front of itself while the record is untold (message), so nothing is lost and the
+// result: it holds no work of the claim's, only the note, and the newer task carries that same
+// note in front of itself while the record is untold (message), so nothing is lost and the
 // phase worker's resume task the ready queued is not held behind it. Once a prompt of it is
 // outstanding, its turn is the session's next, and the newer task waits for that turn to end as
 // behind any untaken task.
@@ -721,7 +768,7 @@ func pendingID(p *Delivery) string {
 // and the task queued behind it is never taken for the running turn's.
 //
 // What the ladder counted belongs to the delivery it counted for, and goes with it: the attempt
-// count and the sentence the next prompt would have carried are the delivery's own fields
+// count and the note the next prompt would have carried are the delivery's own fields
 // (ProviderErrorRetries, ProviderErrorNote), so the task that replaces it starts its own ladder
 // at the first step. The claim's run of provider-error turns is the claim's and stays
 // (Claim.ProviderErrorRun): the provider failed this claim's turns whichever task they worked,
@@ -1039,7 +1086,7 @@ func (c Claim) openRoundHoldsTask() bool {
 //
 // A third drop takes the same shape: the daemon's own delivery of a relaunch's record
 // (Delivery.Relaunch, queueRelaunch) whose record no longer tells. Its text is that record's
-// sentence and nothing else, so once the record is told it has nothing to say. The claim holds
+// note and nothing else, so once the record is told it has nothing to say. The claim holds
 // one in that state when its session is abandoned before the delivery's turn (forgetStored), and
 // sending it would tell the fresh agent the old session's record in the text it was queued with.
 // So does a fourth: a task queued for news of the approved design alone that has nothing left to
@@ -1049,16 +1096,16 @@ func (c Claim) openRoundHoldsTask() bool {
 // ran in the tree within the last hour, which the tree's readmission, or that hour passing with no
 // retro open, makes false. And a sixth: the task of the retro Legion runs after an issue's close
 // (Delivery.RetroRun) once that retro is no longer open (Deps.RetroAfterCloseHolds): it names no
-// phase either, and its text says the issue is closed and the retro moves it nowhere, which a
-// `todo` that takes the issue into a new run makes false. That todo ends the retro and stops no
-// claim, so the task still waiting on the claim — behind a turn of another task, or for the ready
-// of a process a resume started — would otherwise reach the agent in the new run, ahead of that
-// run's first task, and the report it asks for would be refused.
+// phase either, and its record names closed: true, an issue that is closed and a retro that moves
+// it nowhere, which a `todo` that takes the issue into a new run makes false. That todo ends the
+// retro and stops no claim, so the task still waiting on the claim — behind a turn of another
+// task, or for the ready of a process a resume started — would otherwise reach the agent in the
+// new run, ahead of that run's first task, and the retro's report would be refused.
 //
 // A drop that leaves the claim holding nothing while its record of the last let-go still tells
 // gives it the daemon's own delivery of that record and sends it (relaunchAfterDrop): the ready
 // gives that delivery only to a claim that holds nothing then (finishReady, queueRelaunch), so a
-// held task dropped at the ready's own send would otherwise leave the sentence waiting for
+// held task dropped at the ready's own send would otherwise leave the note waiting for
 // whatever task comes next.
 //
 // Before all of it, a claim the project's pause holds is handed nothing at all (decision 8 of
@@ -1348,7 +1395,7 @@ const (
 	// is never the claim's to send; its issue's phase is not asked about.
 	dropUpdateAsk
 	// dropSpentRelaunch is the daemon's own delivery of a relaunch's record whose record no longer
-	// tells (EndedWork.Tells), whose sentence is all it carries; it names no phase either.
+	// tells (EndedWork.Tells), whose note is all it carries; it names no phase either.
 	dropSpentRelaunch
 	// dropPhaseLeft is a task of a phase or a run its issue has left (phaseHolds).
 	dropPhaseLeft
@@ -1829,10 +1876,10 @@ var ErrTaskSending = wait.New("the task is on its way to the agent")
 // a busy answer recorded the claim working for (recordBusyTurn), are then no task's turn, and the
 // end of each sends the next task. A record of the last let-go that a turn's confirmation of this
 // task told stays told, as it does where a newer task retires one a turn has taken (queue): that
-// turn read the sentence the prompt carried. A record that still tells is handled as at each of
+// turn read the note the prompt carried. A record that still tells is handled as at each of
 // sendPending's drops (relaunchAfterDrop): the claim, which holds nothing now, is given the
 // daemon's own delivery of that record and sent it, since the task that would have carried the
-// sentence in front of itself is gone. That delivery names no phase, so this row never retires it.
+// note in front of itself is gone. That delivery names no phase, so this row never retires it.
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1943,7 +1990,7 @@ func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error)
 // is ready (finishReady), before the send that ready makes; a held task that send then drops —
 // its phase gone, an older daemon's ask of an update round, a task queued for news of the
 // approved design alone with nothing left to say (currentNews), or a root architect's held task
-// left naming nothing (currentRootTask) — leaves the claim holding nothing, and the sentence
+// left naming nothing (currentRootTask) — leaves the claim holding nothing, and the note
 // would wait for whatever task came next. The retirement of the task of a phase the workflow
 // stopped (RetireStoppedTask) leaves the claim the same way, and ends the same way.
 //
@@ -1960,7 +2007,7 @@ func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error)
 // holds an untaken task runs sendPending first (queue), and when that send drops the held task
 // the delivery queued here takes the slot and goes at once. The newer task, retried by its row,
 // then waits for that delivery's turn, as it would behind any prompt still outstanding, rather than
-// carrying the sentence in front of itself. The agent reads the sentence alone in that turn and
+// carrying the note in front of itself. The agent reads the note alone in that turn and
 // the newer task in the next one.
 func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 	if err := m.queueRelaunch(ctx); err != nil {
@@ -2237,20 +2284,21 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // relaunch, goes out with the line its start was composed with. The task is marked as put to the
 // agent before the goroutine starts (Delivery.Prompted), whatever the agent then answers: from
 // here on, a prompt of it has gone out. Of the claim's two untold records, this marks which the
-// prompt carries the sentence of, as message composed it (Machine.carried), and tells neither, as
+// prompt carries the note of, as message composed it (Machine.carried), and tells neither, as
 // confirmCarrying states. Whether the send starts the working copy at the issue's branch and
 // adopts it first is decided here, under the machine's lock, so the goroutine acts on the claim
 // the hold in sendPending was decided against.
 //
 // A send that starts the working copy (Delivery.StartAt) does so before the adoption, since the
 // start puts a new working copy on the branch, which the adoption then gives the role's identity.
-// What the start answered goes in front of this prompt (startedNote) and with the outcome back to
-// the machine (PromptAcked.Started), whose fence keeps it on the delivery (keepStarted). A start
-// that failed sends nothing and adopts nothing: the outcome is that failure (refused).
+// What the start answered goes in front of this prompt as a note of its own (startedNote,
+// messageParts) and with the outcome back to the machine (PromptAcked.Started), whose fence keeps
+// it on the delivery (keepStarted). A start that failed sends nothing and adopts nothing: the
+// outcome is that failure (refused).
 //
 // The issue's mark that its generation's start ran (Deps.BranchStarted, Deps.MarkBranchStarted)
 // brackets the start. A send that still owes its start reads the mark first and, where it stands at
-// the task's generation, starts nothing and sends the task without the start's sentences: another
+// the task's generation, starts nothing and sends the task without the start's note: another
 // task of the generation started the working copy, and a worker may have worked in it since. A send
 // whose task's start ran, here or at an earlier send (StartAt.Started), writes the mark next,
 // before the adoption and the prompt, so the mark stands before any worker of the generation begins
@@ -2278,7 +2326,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if d.StartAt.Set() {
 		holder = m.current()
 	}
-	prompt, carried := d.message(m.claim)
+	parts, text, carried := d.messageParts(m.claim)
+	prompt, issue := inFront(parts, text), m.claim.Issue
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
@@ -2303,7 +2352,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 				var answer runtime.StartedAt
 				if answer, err = m.startAtBranch(working, token, loc, &d); err == nil {
 					started = &answer
-					prompt = startedNote(d.StartAt.StartAt, answer) + prompt
+					if note := startedNote(issue, d.StartAt.StartAt, answer); note != "" {
+						prompt = inFront(append([]string{note}, parts...), text)
+					}
 				}
 			}
 		}
@@ -2342,7 +2393,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 // a tmux pane's or the relaunch into the pod its update round builds. The line names the
 // workspace the agent that reads it is in, and a relaunch moves it. Only a worker's task is asked:
 // a task of a phase, and the task of the retro Legion runs after an issue's close (RetroRun),
-// which names no phase and opens with the same line, composed at the close. A task of news alone
+// which names no phase and holds the same working copy, composed at the close. A task of news alone
 // (NewsOnly) holds none of the phase's text, and no other task of no phase (an operator's own, a
 // look's, a wake's) is composed with the line. The daemon's answer (its workingCopy) reads no
 // record: what can fail is its decoding of the news the task holds, which fails the same way at
@@ -2563,17 +2614,17 @@ func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) 
 // This is also where the claim's two records of what became of the agent's earlier work — the
 // session the claim abandoned (AbandonedSession) and what the last let-go of its process ended
 // (EndedWork) — become told, and it is the rule every other mention of their telling points to.
-// A record is told at the confirmation of a prompt that carried its sentence to this process
+// A record is told at the confirmation of a prompt that carried its note to this process
 // (Delivery.message, Machine.carried), since the turn starting is the agent reading that prompt,
 // and it records the delivery whose confirmation told it (ToldBy). A confirmation later taken
-// back takes that telling back with it, so the next prompt carries the sentence again
+// back takes that telling back with it, so the next prompt carries the note again
 // (moveTelling); one a let-go takes back once the prompt's result has come keeps it
 // (interrupted). Neither is marked at the prompt's acknowledgement (acked): the pinned Oh My Pi
-// acknowledges a prompt at its admission and can then answer it busy, and a sentence marked told
+// acknowledges a prompt at its admission and can then answer it busy, and a note marked told
 // there would never reach the agent, since the prompt sent after the busy answer would carry none.
-// A turn whose prompt carried no sentence — one sent before the record was written, or one an
+// A turn whose prompt carried no note — one sent before the record was written, or one an
 // earlier daemon sent, of which this machine knows nothing — tells nothing, and the next prompt
-// carries the sentence again: told twice, never not at all. So it goes where a let-go cuts off a
+// carries the note again: told twice, never not at all. So it goes where a let-go cuts off a
 // turn that confirmed the task while the send of its prompt was still in flight or a prompt of the
 // task still waited on its result: that turn may have been another input's, so the let-go takes
 // the telling back (untellInFlight). Both records are the claim's fields, so they go in the same
@@ -2774,31 +2825,39 @@ func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool
 	return m.chargePrompt(ctx, o)
 }
 
-// interruptedTask begins a task taken back from a turn its process could no longer finish
-// (interrupted), once nothing untold stands in front of it: the claim's record of the let-go that
-// cut the turn off has been told, or no record names it (message). Oh My Pi does not continue an
-// interrupted turn when its session is resumed, and the resumed session already holds the task,
-// so the agent is told to carry on from where the turn stopped, not start over. It is the record's
-// own sentence for a task whose turn was cut off (relaunchSentence), under cause, the cause the
-// claim's record names (EndedWork.Cause): the let-go that took the task back, whichever path that
-// was — a death, a displacement, a repoint, a stall, a stale plugin, a suspension — rather than
-// the last death's words, which named a death for every one of them. It says what that end took
-// with it: a tool call in flight answered nobody, and the daemon cannot say which subagents and
+// CutTurnNote is the cut-turn note of issue (texts.CutTurnNoteRecord): it begins a task taken
+// back from a turn its process could no longer finish (interrupted), once nothing untold stands
+// in front of it: the claim's record of the let-go that cut the turn off has been told, or no
+// record names it (Delivery.message). Oh My Pi does not continue an interrupted turn when its
+// session is resumed, and the resumed session already holds the task, so the agent is told to
+// carry on from where the turn stopped, not start over. The cause is the one the claim's record
+// names (ended, EndedWork.Cause): the let-go that took the task back, whichever path that was — a
+// death, a displacement, a repoint, a stall, a stale plugin, a suspension — rather than the last
+// death's words, which named a death for every one of them. The note says what that end took with
+// it: a tool call in flight answered nobody, and the daemon cannot say which subagents and
 // background jobs went with the process, so it says that every one of them is gone, none of which
 // the resumed transcript shows as missing — a worker relaunched six times in an hour and told none
 // of this read its own transcript as work in progress (dispatch://INFRA-714 R6). A record with no
-// cause says so plainly rather than inventing one.
-func interruptedTask(cause string) string {
-	return relaunchSentence(EndedWork{Cause: cause, Turn: true, TaskTurn: true}, true) + "\n\n"
+// cause says so plainly rather than inventing one. dispatch://INFRA-3353's R2 keeps the note's
+// words as they were, so the record carries them whole (texts.CutTurnNoteRecord.Kept). The cause
+// can carry the runtime's own bytes, so it is made valid UTF-8 (validText), as RelaunchNote's is.
+// The record's death kind, its count of the pod's test database, and R9's large-files step for a
+// disk eviction go beside the sentence as fields (EndedWork.Death, TestDatabaseCounted,
+// diskLargeFiles), as the relaunch note states them.
+func CutTurnNote(issue string, ended EndedWork) texts.CutTurnNoteRecord {
+	return texts.CutTurnNoteRecord{TaskHead: texts.TaskHead{Kind: texts.CutTurnNote, Issue: issue}, Cause: validText(ended.Cause),
+		Death: string(ended.Death), TestDatabaseCounted: ended.TestDatabaseCounted, LargeFiles: diskLargeFiles(ended.Death)}
 }
 
-// sentAgainTask is the sentence in front of a task a death the daemon judged of its process took
-// back, sent again to that same process after a read found it running (Claim.sentAgain): it says
-// why the task comes again and that the process did not end, and nothing of a cause or a turn. It
-// need not open the prompt: the sentence and the out-of-memory note of an earlier end the read
-// put back untold go in front of it (Delivery.message).
-const sentAgainTask = "This task is sent to you again because the daemon wrongly read your process as ended; " +
-	"your process did not end, so carry on from where your conversation stands.\n\n"
+// SentAgainNote is the sent-again note of issue (texts.SentAgainNoteRecord), in front of a task a
+// death the daemon judged of its process took back, sent again to that same process after a read
+// found it running (Claim.sentAgain): it states that the daemon read the process as ended and that
+// the process runs on, and nothing of a cause or a turn. It need not open the prompt: the note and
+// the out-of-memory note of an earlier end the read put back untold go in front of it
+// (Delivery.message). What the agent does on it is its role prompt's.
+func SentAgainNote(issue string) texts.SentAgainNoteRecord {
+	return texts.NewSentAgainNote(issue)
+}
 
 // sentAgain is whether d is the task a death the daemon judged of the claim's process took back,
 // sent again to that process, which a read found running (EndedWork.SentAgain): the record names
@@ -2811,7 +2870,8 @@ func (c Claim) sentAgain(d Delivery) bool {
 	return c.EndedWork.SentAgain != "" && d.ID == c.EndedWork.SentAgain
 }
 
-// abandonedTask begins the first prompt given to the agent that replaced a session the claim
+// AbandonedSessionNote is the abandoned-session note of issue (texts.AbandonedSessionNoteRecord),
+// which begins the first prompt given to the agent of role that replaced a session the claim
 // abandoned (forgetStored): one whose last turns the provider refused, one left behind by a
 // fresh session the operator or the controller asked for or by the operator's forget-session
 // (forgottenBy), one no session store holds any more, one left behind by a start for another agent
@@ -2819,134 +2879,59 @@ func (c Claim) sentAgain(d Delivery) bool {
 // controller (replaceEndedSession, replaceAgedSession). Nothing in a new session says that an
 // older one existed, so a worker reading an empty transcript takes its task for a fresh start and
 // does again what is already pushed (item 4 of the refusal section of the phase-workflow spec). It
-// names the session that was left behind and why in the words the claim recorded, and then the
-// two things that outlive a session: the branch of the delivery's task (d.BranchOf(c.Issue)), and
-// the handoff records the issue's phases wrote on the Dispatch issue.
+// names the session that was left behind and why, in the words the claim recorded, and branch, the
+// branch of the delivery's task (Delivery.BranchOf), which outlives a session. The controller is
+// given no branch, since it works no checkout. What the agent reads next, the handoff records
+// among it, is its role prompt's.
 //
-// The controller works no checkout and has no architect, so it is told neither: its sentence
-// (controllerAbandonedTask) names the session it replaces and why, and says that Envoy messages
-// sent to that session may be lost, before the start message its keeper sends it
-// (dispatch://INFRA-2045 R4).
+// ofAnotherAgent is whether the session was another agent's than the one the claim records now
+// (AbandonedSession.OfAnotherAgent): the agent it is told to is new on its step, so the note says
+// that the session was another agent's, of an earlier step (of_another_agent), and its role
+// prompt tells it that nothing of that session is its own and where the earlier steps' work is,
+// not that work of its own was lost. That holds whether the start of the new agent left the
+// session behind or the earlier agent lost it before that start. The controller's note never says
+// it, as the controller's sentence of an earlier release never did.
 //
-// last is whether this sentence is the last one before the task, and so ends in the task's own
-// instruction: in front of a task with no record's sentence after it. Where the record's sentence
-// follows it (EndedWork.Tells), that sentence is the last and carries the instruction instead
-// (relaunchSentence); in front of the daemon's own delivery of a relaunch's record, which has no
-// task (Delivery.Relaunch), neither carries one (Delivery.message).
-//
-// The reason can be far-side text read into an agent's prompt — a runtime's account of a death,
-// or the provider's own words in a failure an earlier daemon wrote — so it is quoted as a Go
-// string with %q, the way a check run's name is where the daemon reads one into a prompt
-// (workflow's namedConclusions): the quotes bound it, and a newline or a quote inside it is
-// escaped rather than ending the sentence that carries it, so no refusal text can read as an
-// instruction of the daemon's own. The abandoned session's id is quoted the same way, with %q.
-//
-// A session that was another agent's than the one the claim records now
-// (AbandonedSession.OfAnotherAgent) gets a sentence of its own: the agent it is told to is new on
-// its step, so it is told that the session was another agent's, of an earlier step, and that the
-// branch and the earlier steps' handoff records say what was done, not that work of its own was
-// lost and must not be repeated. That holds whether the start of the new agent left the session
-// behind or the earlier agent lost it before that start.
-func abandonedTask(c Claim, d *Delivery, last bool) string {
-	if c.Role == claim.RoleController {
-		return controllerAbandonedTask(c, last)
+// The reason can be far-side text — a runtime's account of a death, or the provider's own words
+// in a failure an earlier daemon wrote — so it is a field of its own, which the renderer quotes
+// where it must (texts.Render): a newline or a quote inside it is escaped rather than read as a
+// line of the daemon's own. The abandoned session's id, which the agent's registration chose, is
+// a field of its own for the same reason.
+func AbandonedSessionNote(issue string, role claim.Role, branch, session, why string, ofAnotherAgent bool) texts.AbandonedSessionNoteRecord {
+	note := texts.AbandonedSessionNoteRecord{
+		TaskHead: texts.TaskHead{Kind: texts.AbandonedSessionNote, Issue: issue},
+		Session:  validText(session),
+		Why:      validText(why),
 	}
-	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
-		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
-		d.BranchOf(c.Issue), c.Issue, handoffWords())
-	another := c.Abandoned.OfAnotherAgent(c.SessionAgent)
-	var sentence string
-	if another {
-		sentence = fmt.Sprintf("You are a new agent on this step. The session this claim ran before this one, %q, was another "+
-			"agent's, of an earlier step, and was left behind: %q. You start in a session of your own, and nothing of that "+
-			"session is yours: what the earlier steps did is in what they pushed and committed and in what they reported. "+
-			"Before you begin, %s.", c.Abandoned.Session, c.Abandoned.Why, read)
-		if last {
-			sentence += " Then do the task."
-		}
-	} else {
-		sentence = fmt.Sprintf("The session this claim ran before this one, %q, was abandoned where it stood: %q. "+
-			"This session is a new one: the turns, tool calls, subagents and background jobs of that session are "+
-			"gone, and only what it pushed and committed survives. Before you repeat any of that work, %s, and "+
-			"tell the architect your Legion addressing line names what you found, unless that is you or it names none.",
-			c.Abandoned.Session, c.Abandoned.Why, read)
-		if last {
-			sentence += " Then continue the task."
-		}
+	if role != claim.RoleController {
+		note.Branch = branch
+		note.OfAnotherAgent = ofAnotherAgent
 	}
-	return sentence + "\n\n"
+	return note
 }
 
-// controllerAbandonedTask is abandonedTask for the project's controller: the session it replaces
-// and why, quoted as abandonedTask quotes them, that the old session's work is gone, and that an
-// Envoy message sent to the old session may never reach this one, so the controller reads the
-// records its start procedure reads rather than wait for a message it may never get.
-func controllerAbandonedTask(c Claim, last bool) string {
-	sentence := fmt.Sprintf("The session this controller ran before this one, %q, was replaced by this one: %q. "+
-		"This session is a new one: the turns, tool calls, subagents and background jobs of that session are "+
-		"gone, and Envoy messages sent to that session may be lost, so read the daemon's state and the Dispatch "+
-		"records your start procedure reads before you act on any of that session's work.",
-		c.Abandoned.Session, c.Abandoned.Why)
-	if last {
-		sentence += " Then continue the task."
-	}
-	return sentence + "\n\n"
-}
-
-// handoffWords is every phase word an issue's handoff records are written under, in the
-// transition table's order: the records the replacement of an abandoned session is told to read.
-// It is built from the phases themselves (phase.All, phase.Handoff) rather than spelled here, so
-// a phase that gains a handoff later is named in this prompt without anyone remembering to come
-// back.
-func handoffWords() string {
-	names := make([]string, 0, len(phase.All))
-	for _, p := range phase.All {
-		if word, _, ok := phase.Handoff(p); ok {
-			names = append(names, word)
-		}
-	}
-	return strings.Join(names, ", ")
-}
-
-// outOfMemoryTask follows the sentence of a task's interruption on a task whose turn ended when
-// its pod ran out of memory. The agent cannot see why the kubelet ended its container, and the
-// heavy work that filled the pod is the thing it must stop doing there, so it is told what
-// happened and where the rule about work a pod does not run is written.
-const outOfMemoryTask = outOfMemoryStatement + outOfMemoryGuidance
-
-// outOfMemoryStatement is outOfMemoryTask's account of what happened, and outOfMemoryGuidance what
-// the agent does about it. In front of a task whose record already says the pod ran out of memory
-// in the daemon's plain sentence, which names the container's memory limit (EndedWork.Death), the
-// note is the guidance alone (outOfMemoryNote), so the task says once that the pod ran out of
-// memory, in the sentence that names the limit (dispatch://INFRA-1117 R9).
-const (
-	outOfMemoryStatement = "Your pod ran out of memory. Kubernetes ended the container that runs " +
-		"every role of this issue, with the reason OOMKilled, and that end is what stopped your turn. "
-	outOfMemoryGuidance = "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy " +
-		"build and no whole test suite, so read skill://legion-worker/references/tools.md before you " +
-		"run such work again, and send it to CI on the pull request or where your deployment's " +
-		"instructions say.\n\n"
-)
-
-// outOfMemoryNote is the out-of-memory note in front of a task taken back from a turn its pod's
-// running out of memory cut off, where ended is the record the sentence in front of it tells:
-// outOfMemoryTask, or its guidance alone where that record is of the `roles` container killed for
-// passing its memory limit (runtime.DeathMemoryLimit), whose cause opens with the plain sentence
-// naming that limit (plainCause, endDied).
-func outOfMemoryNote(ended EndedWork) string {
+// OutOfMemoryNote is the out-of-memory note of issue in front of a task taken back from a turn its
+// pod's running out of memory cut off, where ended is the record the note in front of it tells:
+// the whole note (texts.NewOutOfMemoryNote), or its guidance alone, naming no reason, where that
+// record is of the `roles` container killed for passing its memory limit
+// (runtime.DeathMemoryLimit), whose cause opens with the plain sentence naming that limit
+// (plainCause, endDied), so the task says once that the pod ran out of memory
+// (dispatch://INFRA-1117 R9).
+func OutOfMemoryNote(issue string, ended EndedWork) texts.OutOfMemoryNoteRecord {
+	note := texts.NewOutOfMemoryNote(issue)
 	if ended.Death == runtime.DeathMemoryLimit {
-		return outOfMemoryGuidance
+		note.Reason = ""
 	}
-	return outOfMemoryTask
+	return note
 }
 
 // interrupted takes back the pending task whose turn the claim's process can no longer finish — it
 // died, or a forced stop is about to end it — so the relaunched agent's ready sends it again: Oh My
 // Pi does not resume the turn itself. why names which, for the line it logs. The turn ran,
 // so the agent read the task and it keeps its read mark; it goes back unconfirmed under a new id
-// the new process's shim has no record of, marked Interrupted, so it is sent behind the sentence
-// of its interruption (message). outOfMemory says that end was the pod running out of memory,
-// which adds outOfMemoryTask to what is sent; it is written on every call, true or false, so a
+// the new process's shim has no record of, marked Interrupted, so it is sent behind the note of
+// its interruption (message). outOfMemory says that end was the pod running out of memory, which
+// adds the out-of-memory note to what is sent; it is written on every call, true or false, so a
 // second interruption of the same task for another reason clears a note that no longer
 // describes it.
 // The task is neither retired nor its run marked served, since the turn never finished. A task
@@ -2981,7 +2966,7 @@ func outOfMemoryNote(ended EndedWork) string {
 // id it holds (recordGoneEnd), and this moves the mark to the new id.
 //
 // What the confirmation it clears told stays told (confirmCarrying) where the result of the prompt
-// it confirmed has come: that result says a turn ran the prompt, so the agent read the sentence the
+// it confirmed has come: that result says a turn ran the prompt, so the agent read the note the
 // prompt carried, and the let-go that cuts that turn off takes no telling back (moveTelling). A
 // confirmation a turn took while the send of its prompt was still in flight, or while a prompt of
 // the task still waited on its result, may be another input's, and goes back to untold before the
@@ -3282,10 +3267,10 @@ func (m *Machine) turnNews() []byte {
 //
 // A confirmation it clears was taken by a turn that was not the task's — another input's, or one
 // the prompt's own answer says came to nothing — so what it told goes back to untold with it, and
-// the next prompt carries that sentence again (moveTelling). One caller clears a confirmation a
+// the next prompt carries that note again (moveTelling). One caller clears a confirmation a
 // turn of the task itself may have taken, and the untelling is right for it: a provider error
 // (providerErrored) is a model call that failed, often the turn's first, so the agent never read
-// the prompt, and where an earlier call of the turn did, the sentence is told twice rather than
+// the prompt, and where an earlier call of the turn did, the note is told twice rather than
 // lost. A compaction takes nothing back: it is Oh My Pi's handoff, which aborts no turn
 // (compactStart). A confirmation kept for an outstanding prompt keeps its telling too,
 // moved with it to the new id, so that a later take-back of the same confirmation under that id
@@ -3416,7 +3401,7 @@ func (m *Machine) carryTakeBack(cleared bool) {
 // that confirmation stands under from here on, and reports whether any record had a telling to
 // hand: each of the claim's two records whose ToldBy is from names to instead. to "" is the
 // confirmation taken back, which tells nothing any more, so such a record goes back to untold and
-// the next prompt carries its sentence again. The told record of an earlier launch that a death's
+// the next prompt carries its note again. The told record of an earlier launch that a death's
 // record keeps (EndedWork.Earlier) follows the confirmation that told it too, so a read that
 // finds the process running puts it back told or untold as that telling now stands, as with no
 // false death; no prompt carries it while it is kept, so its untelling is not logged. Its callers:
@@ -3481,11 +3466,11 @@ func (m *Machine) confirmationInDoubt() bool {
 // outstanding (letGo, forgetSend; interrupted), so that answer is fenced out (fenceOutcome,
 // fence) and never takes anything back. So the let-go takes back what the confirmation told
 // (moveTelling): the record goes back to untold, the record of this let-go joins it rather than
-// replacing it (recordEnd, joined), and the next prompt carries its sentence again. Where the turn
+// replacing it (recordEnd, joined), and the next prompt carries its note again. Where the turn
 // was the task's own, the agent is told twice, which is the accepted cost: told twice, never not
 // at all. A confirmation whose prompt's result has come stands, whether or not the outcome of that
 // prompt's send has been read yet (sending.resulted): that result says a turn ran the prompt
-// (promptResulted), so the agent read the sentence the prompt carried, and a let-go after it, in
+// (promptResulted), so the agent read the note the prompt carried, and a let-go after it, in
 // that turn or later, keeps the record told. The take-back of the task gives the claim's handshake's
 // confirmation back by the same reading (interrupted).
 //

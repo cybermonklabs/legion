@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // LEGION-755's proof that the daemon itself queues a person's handover: a person's legion label on
@@ -951,6 +952,52 @@ func (r *personHandoverRig) processed(source, id string) bool {
 		r.t.Fatalf("read the processed mark %s %s: %v", source, id, err)
 	}
 	return marked
+}
+
+// roleMessages is every message the daemon has queued to a role of key, oldest first, still in
+// its outbox, as notices are. A message of a kind on the list is its record (Fields), and one the
+// daemon still writes as words carries a Body.
+func (r *personHandoverRig) roleMessages(key string) []record.RoleMessage {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.t.Context(), `select payload from outbox where kind = $1 and issue = $2 order by id`,
+		string(record.OutboxKindRoleMessage), key)
+	if err != nil {
+		r.t.Fatalf("read the role messages queued on %s: %v", key, err)
+	}
+	defer rows.Close()
+	var messages []record.RoleMessage
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			r.t.Fatalf("scan a role message queued on %s: %v", key, err)
+		}
+		var message record.RoleMessage
+		if err := json.Unmarshal(payload, &message); err != nil {
+			r.t.Fatalf("decode a role message queued on %s: %v", key, err)
+		}
+		messages = append(messages, message)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the role messages queued on %s: %v", key, err)
+	}
+	return messages
+}
+
+// gateMoves is the gate-moved record of each role message queued on key (roleMessages), oldest first.
+func (r *personHandoverRig) gateMoves(key string) []texts.GateMovedRecord {
+	r.t.Helper()
+	var moves []texts.GateMovedRecord
+	for _, message := range r.roleMessages(key) {
+		if message.Kind != texts.GateMoved {
+			continue
+		}
+		rec, err := message.Record()
+		if err != nil {
+			r.t.Fatalf("read the gate-moved message queued on %s: %v", key, err)
+		}
+		moves = append(moves, *rec.(*texts.GateMovedRecord))
+	}
+	return moves
 }
 
 // record is the daemon's own record of key, which it must hold.

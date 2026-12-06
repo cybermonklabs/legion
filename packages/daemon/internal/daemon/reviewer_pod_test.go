@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -226,8 +227,9 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 	row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
 	held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
 		token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
-		message: hold.Message(podUpdateIssue, podUpdateRepo), attributes: []any{"row", row.ID},
-		claimEnded: "ended", delivered: "delivered"}
+		summary: noticeSummary(hold.Kind(), podUpdateIssue), payload: hold.Record(podUpdateIssue, podUpdateRepo),
+		urgency:    texts.UrgencyOf(hold.Kind(), reviewer, texts.Variant{Phase: hold.Phase}),
+		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
 	if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
 		t.Fatalf("the held message's attempt in the pod below the floor = %v, want a routine wait", err)
 	}
@@ -262,7 +264,8 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 	if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
 		t.Fatalf("the held message's attempt in the new pod = %v, want it published", err)
 	}
-	if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].message != held.message || delivered[0].topic != rig.roleTopic(reviewer) {
+	if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].message != held.summary || !reflect.DeepEqual(delivered[0].payload, held.payload) ||
+		delivered[0].topic != rig.roleTopic(reviewer) {
 		t.Fatalf("delivered %+v, want the hold once to the reviewer's topic", delivered)
 	}
 	if c := rig.claimOf(reviewer); podOf(c.Locator) != podUpdateReplacementPod {

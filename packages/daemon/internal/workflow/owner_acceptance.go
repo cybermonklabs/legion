@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The owner's acceptance is the step `acceptance:owner`, the one step of the owner's that a plan
@@ -88,18 +88,23 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 }
 
 // tellOwner queues the one notice owner-step of step, the owner's acceptance of issue, to the
-// owner (record.OwnerStepNotice): the step's role, the phase the issue stands in, task, the text
-// the owner is told to work, as its Reason, and the run it tells, the step's place and starts, the
+// owner (record.OwnerStepNotice, texts.OwnerStepRecord): the step's role, the phase the issue
+// stands in, task, the text the owner is told to work (a task record as it is written, in a block
+// of its own by the daemon), as its reason, and the run it tells, the step's place and starts, the
 // count of starts that began its run (record.Notice.OwnerStep), which the daemon's executor holds
 // the notice to, so a notice of a run that ended is never delivered. A later version of the plan
 // can change the text of the task's block while the notice waits, so the executor publishes the
-// Reason with the text the plan in force gives at the publish in its owners part (WithTaskText,
-// the daemon's deliverNotice), as the daemon's send of a held task does. It is the one writer of
-// the notice.
+// reason with the text the plan in force gives at the publish in its task_text block
+// (WithTaskText, the daemon's deliverNotice), as the daemon's send of a held task does. It is the
+// one writer of the notice.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
-	run := stepRun(step.place, starts)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: issue.Phase,
-		Reason: task, OwnerStep: &run})
+	run := texts.OwnerStepRun(stepRun(step.place, starts))
+	return e.notice(ctx, tx, issue.Key, texts.OwnerStepRecord{
+		NoticeHead: texts.NoticeHead{Kind: texts.OwnerStep, Issue: issue.Key},
+		Role:       claim.Role(step.role), Phase: issue.Phase, Reason: task,
+		OwnerStep: &run,
+		Words:     map[string]texts.WordsMeta{"reason": {By: texts.ByDaemon, At: e.now().UTC()}},
+	})
 }
 
 // stepRun is the run of place begun by its count of starts, as an owner-step notice names it
@@ -365,8 +370,8 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 	if err := e.tellOwedStep(ctx, tx, *issue, owed, toldByBackstop); err != nil {
 		return err
 	}
-	detail := fmt.Sprintf("the backstop armed for %s's architect came due, and its acceptance waits", issue.Key)
-	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail)
+	role := string(claim.RoleArchitect)
+	_, err = e.wakeReleased(ctx, tx, issue, released, PodWake(issue.Key, pods.WakeBackstop, role), role)
 	return err
 }
 
@@ -455,40 +460,21 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	return ownerRestarted, nil
 }
 
-// childRestartReason is the reason of the worker-died that tells the architect above a child of
-// the failure of the child's own architect, by what restartFailedOwner did (claimFailed). Where
-// the daemon starts the owner again, or a start of it is queued, the reason says how the architect
-// above stops an owner that fails at each start for a cause that stays: stop_task, or, where that
-// answers PLAN_NOT_TAKEN, a person's word to park the child, since an architect writes backlog only
-// when a person asked for it.
-func childRestartReason(issue record.Issue, restart ownerRestart) string {
-	start := "the daemon starts it again now"
+// ownerRestartWord is the word a worker-died names what restartFailedOwner did with
+// (texts.WorkerDiedRecord.OwnerRestart, claimFailed): that it started the owner again at once, or
+// that a start of it was queued already. Any other outcome says nothing, which is a child's own
+// architect away from its acceptance, whose notice names no restart, since the daemon starts it
+// again at the child's next phase start. The same notice of a root's architect, which the
+// controller reads, says it the same way.
+func ownerRestartWord(restart ownerRestart) string {
 	switch restart {
 	case ownerRestarted:
+		return texts.OwnerRestartNow
 	case ownerStartQueued:
-		start = "a start of it is queued already"
-	default:
-		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
-	}
-	return fmt.Sprintf("%[1]s's own architect failed at its acceptance, which only it is told: %[2]s, and its notices come to you until it runs again. "+
-		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)
-}
-
-// rootRestartSentence is what the worker-died to the controller adds to the cause of the failure
-// of a root's architect (deathReason) where restartFailedOwner started it again or found a start
-// queued (claimFailed), and "" where it did neither. stop_task is the architect's, and the
-// controller writes a root's backlog only on a person's word, so for an owner of a root that fails
-// at each start for a cause that stays the controller asks whether to park the root.
-func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
-	start := "so the daemon starts it again now"
-	switch restart {
-	case ownerRestarted:
-	case ownerStartQueued:
-		start = "and a start of it is queued already"
+		return texts.OwnerRestartQueued
 	default:
 		return ""
 	}
-	return fmt.Sprintf(" It is the owner of %[1]s's acceptance, which only it is told, %[2]s. Where it fails at each start for a cause that stays, ask whether to park %[1]s.", issue.Key, start)
 }
 
 // stoppedAtAcceptance is whether issue's task was stopped at its acceptance (stop_task), which is

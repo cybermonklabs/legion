@@ -448,11 +448,15 @@ function legionToolDescription(request: Request): string {
 }
 
 /** How one pane differs from the implementer pane the phase-stall cases run: the runner's
- * `legion`, `settledWhen`, `selfCheck` and environment, what the stand-in answers ahead of this
- * file's own routes, the stand-in's open-ask snapshot, the claim's role, the stand-in daemon's
- * record and completion answer, and the prompts and steps of the pane's first life. */
+ * `legion`, `settledWhen`, `selfCheck`, environment and `during` hook, what the stand-in answers
+ * ahead of this file's own routes, the stand-in's open-ask snapshot, the claim's role, the
+ * stand-in daemon's record and completion answer, and the prompts and steps of the pane's first
+ * life. */
 interface PaneOptions
-  extends Pick<LegionPaneOptions, "legion" | "settledWhen" | "selfCheck" | "env" | "answer"> {
+  extends Pick<
+    LegionPaneOptions,
+    "legion" | "settledWhen" | "selfCheck" | "env" | "answer" | "during"
+  > {
   /** The count the stand-in Dispatch's open-ask snapshot answers with. */
   readonly openAsks?: number;
   /** The held ask questions the stand-in returns in the session's open-ask snapshot. */
@@ -588,6 +592,7 @@ async function stallPane(
       legion: options.legion,
       settledWhen: options.settledWhen,
       selfCheck: options.selfCheck,
+      during: options.during,
       // The record's module first, so it holds every timer the plugins arm.
       extensions:
         options.timerRecord === undefined
@@ -2251,6 +2256,111 @@ test.skipIf(skip)(
       expect(wake).toBeGreaterThan(300_000);
       expect(wake).toBeLessThanOrEqual(900_000);
     }
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// A `low` card from the daemon goes into the session's stored context with no turn (pi-envoy,
+// `lowCard`): it raises no `message_start`, so the phase reminder, which every turn's start makes
+// stale (`turnStarted`) and which reads every inbound event, sees nothing of it. The reminder the
+// turn's end armed comes when its time comes, and its turn reads the card.
+test.skipIf(skip)(
+  "a low card leaves the phase reminder as it was",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const run = setup();
+    const reminderMs = 8_000;
+    // Every request the stand-in served, with the moment it was served: whether the reminder came
+    // when its time came is a matter of elapsed time alone.
+    const seen: { readonly path: string; readonly at: number }[] = [];
+    const card = `LOW-${randomUUID().slice(0, 8)}`;
+    let cardAt = 0;
+    const connection = await connect({ servers: run.nats });
+    cleanup.push(() => connection.close());
+    // No stream another suite left on this server may answer the frame
+    // (`deleteRelayCapturingStreams`).
+    await deleteRelayCapturingStreams(connection);
+    const pane = await stallPane(
+      run,
+      [
+        [{ type: "text", text: "Pushed the change." }],
+        [{ type: "text", text: "Still pushing." }],
+        [{ type: "text", text: "WAITING: CI on the pull request." }],
+        // Scripted so a turn that should not happen shows up as a turn.
+        [{ type: "text", text: "A turn that should never start." }],
+      ],
+      {
+        env: { LEGION_STALL_REMINDER_MS: String(reminderMs) },
+        // The pane's own timer starts the reminder's turn, the third, after the run the second
+        // turn ended, so the case settles on that turn and holds a span after it.
+        settledWhen: {
+          what: "the timer reminder's turn, the third",
+          done: (progress) => progress.turns().length >= 3,
+          quiet: {
+            ms: reminderMs + 6_000,
+            why:
+              "a card the host stores starts no turn and leaves no record the stand-in sees " +
+              "that none follows the reminder's",
+          },
+        },
+        answer: (url) => {
+          seen.push({ path: url.pathname, at: Date.now() });
+          return undefined;
+        },
+        during: async ({ sessionID, turns, stopped }) => {
+          // The second turn is the continuation reminder's; its end arms the timer's reminder.
+          // A real clock, deliberately: the host reports that settle to no one this case hears.
+          while (turns().length < 2) {
+            if (stopped.error !== undefined) throw stopped.error;
+            await Bun.sleep(50);
+          }
+          await Bun.sleep(1_000);
+          const label = `low-${randomUUID()}`;
+          await sendRelayFrame({
+            connection,
+            newHeaders: headers,
+            sessionID,
+            subject: `notifications.agent.${sessionID}`,
+            payload: StringCodec().encode(
+              JSON.stringify({
+                event_id: `evt-${label}`,
+                source: "agent",
+                source_event_id: `source-${label}`,
+                topic: "notifications.role.legion-stall-stall-2-implementer",
+                dedupe_key: `envoy.role.forward.${label}`,
+                issued_at: Date.now(),
+                payload_summary: card,
+                trace_id: `trace-${label}`,
+                urgency: "low",
+              })
+            ),
+            seq: 1,
+            stopped,
+          });
+          cardAt = Date.now();
+        },
+      }
+    );
+
+    const turns = pane.turns();
+    // Three turns: the assignment's, the continuation reminder's and the timer reminder's. The
+    // card started none.
+    expect(turns).toHaveLength(3);
+    const [, second, reminded] = turns as [Request, Request, Request];
+    expect(JSON.stringify(second.body.messages)).not.toContain(card);
+    const messages = Array.isArray(reminded.body.messages) ? reminded.body.messages : [];
+    expect(JSON.stringify(messages.at(-1))).toContain("repeats at the end of every turn");
+    expect(JSON.stringify(messages.slice(0, -1))).toContain(card);
+    // The reminder came when its time came: a whole reminder delay after the turn that armed it,
+    // though the card came in between.
+    const [, armedAt = 0, remindedAt = 0] = seen
+      .filter((request) => request.path === "/anthropic/v1/messages")
+      .map((request) => request.at);
+    expect(cardAt).toBeGreaterThan(armedAt);
+    expect(cardAt).toBeLessThan(remindedAt);
+    expect(remindedAt - armedAt).toBeGreaterThanOrEqual(reminderMs - 100);
+    // One entry per delivered reminder, the card's moment in between counting nothing.
+    expect(stallCounts(await pane.phaseEntries()).slice(0, 3)).toEqual([0, 1, 2]);
   },
   COLD_PANE_GUARD_MS
 );

@@ -2516,18 +2516,18 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
     '{key:$key, repo:$repo, pr:$pr, branch:("legion/" + $key), head:$head}' >"$R/world.json"
 }
 
-# handoff_line WORD VERSION ISSUE prints the sentence the daemon's task names a predecessor's
-# handoff record in (task, packages/daemon/internal/workflow/effects.go), read from the daemon's
-# copy of it with its placeholders filled. That copy is the one a workflow test holds to the task
-# the daemon writes (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so the rig keeps no
-# sentence of its own that could drift from the daemon's.
-handoff_line() {
-  local extract=$root/packages/daemon/internal/workflow/handoff_line_extract.txt line
-  line=$(awk 'body { print; exit } /^$/ { body = 1 }' "$extract") || fail "could not read $extract"
-  [[ -n $line ]] || fail "$extract holds no sentence after the blank line under its header"
-  line=${line//"{word}"/"$1"}
-  line=${line//"{version}"/"$2"}
-  printf '%s\n' "${line//"{issue}"/"$3"}"
+# handoff_fields WORD VERSION prints the two lines the daemon's task names a predecessor's handoff
+# record in (task, packages/daemon/internal/workflow/effects.go: the handoff_phase and
+# handoff_version fields), read from the daemon's copy of them with their placeholders filled. That
+# copy is the one a workflow test holds to the task the daemon writes
+# (TestTheHandoffLineExtractIsTheFieldsTheTaskWrites), so the rig keeps no fields of its own that
+# could drift from the daemon's.
+handoff_fields() {
+  local extract=$root/packages/daemon/internal/workflow/handoff_line_extract.txt lines
+  lines=$(awk 'body { print } /^$/ { body = 1 }' "$extract") || fail "could not read $extract"
+  [[ -n $lines ]] || fail "$extract holds no fields after the blank line under its header"
+  lines=${lines//"{word}"/"$1"}
+  printf '%s\n' "${lines//"{version}"/"$2"}"
 }
 
 # hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
@@ -2596,15 +2596,16 @@ role_pane() {
   } | owner_only "$R/pane.env"
 }
 
-# tester_prompt PR HEAD writes $R/prompt.txt: the architect's assignment of a tester, with the
-# Handoff line the daemon's task names the predecessor's record in (handoff_line), naming the
-# implement record in $R/fixture.json.
+# tester_prompt PR HEAD writes $R/prompt.txt: the architect's assignment of a tester, with the task
+# the daemon writes the tester for the implementer's record in $R/fixture.json: its kind, the
+# issue, the phase, the handoff as the two fields the daemon names it in (handoff_fields) and the
+# commit the record names.
 tester_prompt() {
   local version handoff
   version=$(jq -r .implement.version "$R/fixture.json")
-  handoff=$(handoff_line implement "$version" "$worker_key")
-  printf 'Architect → tester, %s. The implementer has finished: PR #%s (%s, repository %s) is at %s. %s Test it and finish your phase.\n' \
-    "$worker_key" "$1" "https://github.com/$worker_repo/pull/$1" "$worker_repo" "$2" "$handoff" >"$R/prompt.txt"
+  handoff=$(handoff_fields implement "$version")
+  printf 'Architect → tester, %s. The implementer has finished: PR #%s (%s, repository %s) is at %s. Its task, as the daemon writes it:\nkind: phase-assignment\nissue: %s\nphase: testing\n%s\nhandoff_commit: %s\nTest it and finish your phase.\n' \
+    "$worker_key" "$1" "https://github.com/$worker_repo/pull/$1" "$worker_repo" "$2" "$worker_key" "$handoff" "$2" >"$R/prompt.txt"
 }
 
 run_tester_proof() {

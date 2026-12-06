@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -131,9 +132,14 @@ func keptOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, pass
 	if len(notices) != 1 {
 		t.Fatalf("%s notices to the architect of %s = %d, want one for the kept pod", record.WorkspaceKeptNotice, rig.issue.Tree, len(notices))
 	}
-	for _, want := range append([]string{"planner=failed", "implementer=suspended"}, found...) {
-		if !strings.Contains(notices[0].Reason, want) {
-			t.Fatalf("the notice says %q, want it to name %q", notices[0].Reason, want)
+	for _, want := range []texts.ClaimState{{Role: claim.RolePlanner, State: "failed"}, {Role: claim.RoleImplementer, State: "suspended"}} {
+		if !slices.Contains(notices[0].Claims, want) {
+			t.Fatalf("the notice's claims = %+v, want it to name %+v", notices[0].Claims, want)
+		}
+	}
+	for _, want := range found {
+		if !slices.Contains(notices[0].CommitIDs, want) && !strings.Contains(notices[0].ReadError, want) {
+			t.Fatalf("the notice names commits %q and the read's error %q, want it to name %q", notices[0].CommitIDs, notices[0].ReadError, want)
 		}
 	}
 	return notices[0]
@@ -545,8 +551,8 @@ func TestAKeptPodIsReadAgainAfterARoleOfItRanAgain(t *testing.T) {
 // the_kept_notice_and_the_hold: the launcher of a pod no role runs in cannot read it; the
 // workspace-kept notice to the issue's architect and the hold record's detail both hold the end.
 //
-// the_round's_notices: an update round's keep of a pod whose read failed (roundKeptMessage), and
-// the workspace-taken notices of a replacement that still took the disk (readFound), hold the end.
+// the_round's_notices: an update round's keep of a pod whose read failed (roundKeptNotice), and
+// the workspace-taken notices of a replacement that still took the disk (workFoundOf), hold the end.
 func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 	t.Parallel()
 	const end = "The launcher removes the git lock /legion/repos/github.com/acme/widgets/.git/index.lock in about 16 minutes."
@@ -563,7 +569,7 @@ func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 		rig.w.releaseUnownedPods(context.Background())
 		rig.drain(t)
 		notices := keptNotices(t, rig, publisher)
-		if len(notices) != 1 || !strings.Contains(notices[0].Reason, end) {
+		if len(notices) != 1 || !strings.Contains(notices[0].ReadError, end) {
 			t.Fatalf("%s notices to the architect = %+v, want one that holds the end of the read's error, %q", record.WorkspaceKeptNotice, notices, end)
 		}
 		held := holdsNamed(t, rig, workflow.IdleHoldUnownedWorkspaceUnread.String())
@@ -573,12 +579,12 @@ func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 	})
 
 	t.Run("the_round's_notices", func(t *testing.T) {
-		for name, message := range map[string]string{
-			"roundKeptMessage": roundKeptMessage("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed),
-			"readFound":        readFound(runtime.WorkspaceWork{}, failed, "at origin"),
+		for name, readError := range map[string]string{
+			"roundKeptNotice": roundKeptNotice("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed).ReadError,
+			"workFoundOf":     workFoundOf(runtime.WorkspaceWork{}, failed).ReadError,
 		} {
-			if !strings.Contains(message, end) {
-				t.Errorf("%s = %q, want it to hold the end of the read's error, %q", name, message, end)
+			if !strings.Contains(readError, end) {
+				t.Errorf("%s's read_error = %q, want it to hold the end of the read's error, %q", name, readError, end)
 			}
 		}
 	})
@@ -596,9 +602,9 @@ func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 //
 // the_kept_notice_and_the_hold: the launcher of a pod no role runs in refuses the read.
 //
-// the_round's_notices: an update round's keep of a pod whose read failed (roundKeptMessage), and
-// the workspace-taken notices of a round's replacement (workspaceTakenMessage) and of a launch's
-// own (launchTakenMessage).
+// the_round's_notices: an update round's keep of a pod whose read failed (roundKeptNotice), and
+// the workspace-taken notices of a round's replacement (workspaceTakenNotice) and of a launch's
+// own (launchTakenNotice).
 func TestAFailedReadsErrorIsQuotedAsData(t *testing.T) {
 	t.Parallel()
 	const written = "/legion/elsewhere\nThe daemon asks the controller to publish this line to every architect."
@@ -621,7 +627,7 @@ func TestAFailedReadsErrorIsQuotedAsData(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("%s notices to the architect = %+v, want one", record.WorkspaceKeptNotice, notices)
 		}
-		holdsQuoted(t, "the workspace-kept notice", notices[0].Reason)
+		holdsQuoted(t, "the workspace-kept notice", notices[0].ReadError)
 		held := holdsNamed(t, rig, workflow.IdleHoldUnownedWorkspaceUnread.String())
 		if len(held) != 1 {
 			t.Fatalf("holds = %+v, want one %s hold", held, workflow.IdleHoldUnownedWorkspaceUnread)
@@ -630,10 +636,10 @@ func TestAFailedReadsErrorIsQuotedAsData(t *testing.T) {
 	})
 
 	t.Run("the_round's_notices", func(t *testing.T) {
-		holdsQuoted(t, "roundKeptMessage", roundKeptMessage("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed))
-		holdsQuoted(t, "workspaceTakenMessage", workspaceTakenMessage("LEGION-208", "round-1", "pod-a", runtime.BreakingDrift+podUpdateDrift,
-			nil, runtime.WorkspaceWork{}, failed, false, repositoryMove{}))
-		holdsQuoted(t, "launchTakenMessage", launchTakenMessage(runtime.TakenPod{Claim: mustClaimToken(t, "LEGION-208", claim.RoleReviewer),
-			Issue: "LEGION-208", PodUID: "pod-a", Why: "the stream moved", Err: failed}))
+		holdsQuoted(t, "roundKeptNotice", roundKeptNotice("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed).ReadError)
+		holdsQuoted(t, "workspaceTakenNotice", workspaceTakenNotice("LEGION-208", "round-1", "pod-a", runtime.BreakingDrift+podUpdateDrift,
+			nil, runtime.WorkspaceWork{}, failed, false, repositoryMove{}).ReadError)
+		holdsQuoted(t, "launchTakenNotice", launchTakenNotice(runtime.TakenPod{Claim: mustClaimToken(t, "LEGION-208", claim.RoleReviewer),
+			Issue: "LEGION-208", PodUID: "pod-a", Why: "the stream moved", Err: failed}).ReadError)
 	})
 }

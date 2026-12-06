@@ -1,19 +1,26 @@
 // The extension's consumer-delivery rows on the card a frame becomes: a late BTW, the notice of a
 // frame the session was never shown, a BTW whose side turn runs on, a card Escape cleared, a
-// payload the card shows as its text, the time a card reached the session, and a body an event
-// carried only in part. The relay's own rows are in `consumer-delivery.test.ts`, which says why
-// the three files are apart. Each has the `describe` "consumer delivery", and they boot one
-// session (`../test/consumer-delivery-session`) on one harness (`../test/extension-harness`).
+// payload the card shows as its text, the time a card reached the session, a body an event
+// carried only in part, and a delivery whose post was deleted before the read. The relay's own
+// rows are in `consumer-delivery.test.ts`, which says why the three files are apart. Each has the
+// `describe` "consumer delivery", and they boot one session
+// (`../test/consumer-delivery-session`) on one harness (`../test/extension-harness`).
 import { describe, expect, test } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
+import { type SplitText, splitWordsBlocks } from "@legion/envoy-client/words-block";
 import { until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
+import { decode } from "@toon-format/toon";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { AGENT, bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import {
+  DIRECT_MESSAGE_BODY,
+  DIRECT_MESSAGE_ID,
+  directDispatchEnvelope,
   ledgerSeam,
   sessionContext,
   settle,
+  targetedCommentEnvelope,
   targetedDispatchEnvelope,
   useExtensionHarness,
 } from "../test/extension-harness";
@@ -569,9 +576,9 @@ describe("consumer delivery", () => {
       });
 
       expect(reads).toEqual([`/api/v1/comments/${CUT_COMMENT}`]);
-      // Byte for byte: the body the route answered, written as the card writes a text holding
-      // blank lines (one quoted scalar), and no note, because nothing is missing.
-      expect(card).toContain(`body: ${JSON.stringify(WHOLE)}`);
+      // Byte for byte: the body the route answered, in the block after the card's fields that
+      // holds the author's words as they are, and no note, because nothing is missing.
+      expect(card).toContain(`\n<body>\n${WHOLE}\n</body>`);
       expect(card).not.toContain("first part only");
     });
 
@@ -605,7 +612,7 @@ describe("consumer delivery", () => {
       );
 
       expect(reads).toEqual([`/api/v1/comments/${CUT_COMMENT}`]);
-      expect(card).toContain(`body: ${JSON.stringify(WHOLE)}`);
+      expect(card).toContain(`\n<body>\n${WHOLE}\n</body>`);
       expect(card).not.toContain("too large for the bus");
     });
 
@@ -625,11 +632,25 @@ describe("consumer delivery", () => {
       );
     });
 
+    /** The fields of the comment event's payload on `card`, read from the TOON before its blocks,
+     *  and the card's blocks. */
+    function cardParts(card: string): {
+      readonly payload: Record<string, unknown>;
+      readonly blocks: SplitText["blocks"];
+    } {
+      const { head, blocks } = splitWordsBlocks(card);
+      const fields = decode(head) as {
+        readonly envoy: { readonly dispatch: { readonly payload: Record<string, unknown> } };
+      };
+      return { payload: fields.envoy.dispatch.payload, blocks };
+    }
+
     // The comment changed after its event was written. The card re-reads it, so it prints the
-    // comment as it stands: the deleted line every read prints in place of the body a delete
-    // cleared, or the words an edit wrote with the edited mark beside them. The part the event
-    // carried is in neither, nor the note that the body was cut.
-    test("is prompted with the deleted line for a comment deleted since", async () => {
+    // comment as it stands: a delete as the fields that say when and by whom (`deleted_at`,
+    // `deleted_by`), where the body the delete cleared would stand, with no block for words that
+    // are gone; an edit as the words it wrote in the body's block, and the time it was written in
+    // `edited_at`. The part the event carried is in neither, nor the note that the body was cut.
+    test("is prompted with the delete's time and author for a comment deleted since", async () => {
       const card = await cardForCutComment("cut-comment-deleted", (path) =>
         path === `/api/v1/comments/${CUT_COMMENT}`
           ? response({
@@ -645,14 +666,18 @@ describe("consumer delivery", () => {
           : undefined
       );
 
-      expect(card).toContain(
-        `body: ${JSON.stringify("Deleted by user alice at 2026-11-03T00:00:00Z")}`
-      );
+      const { payload, blocks } = cardParts(card);
+      expect(payload).toMatchObject({
+        deleted_at: "2026-11-03T00:00:00Z",
+        deleted_by: { kind: "user", id: "alice" },
+      });
+      expect(payload["body"]).toBeUndefined();
+      expect(blocks).toEqual([]);
       expect(card).not.toContain(CARRIED);
       expect(card).not.toContain("first part only");
     });
 
-    test("is prompted with the words an edit wrote and the edited mark for a comment edited since", async () => {
+    test("is prompted with the words an edit wrote and the edit's time for a comment edited since", async () => {
       const card = await cardForCutComment("cut-comment-edited", (path) =>
         path === `/api/v1/comments/${CUT_COMMENT}`
           ? response({
@@ -667,11 +692,138 @@ describe("consumer delivery", () => {
           : undefined
       );
 
-      expect(card).toContain(
-        `body: ${JSON.stringify("The paragraph as edited.\n\nAnd a second one. · edited 2026-11-03T00:00:00Z")}`
-      );
+      const { payload, blocks } = cardParts(card);
+      expect(payload["edited_at"]).toBe("2026-11-03T00:00:00Z");
+      expect(blocks).toEqual([
+        { tag: "body", name: "body", text: "The paragraph as edited.\n\nAnd a second one." },
+      ]);
       expect(card).not.toContain(CARRIED);
       expect(card).not.toContain("first part only");
+    });
+
+    // A delivery Dispatch aims at this session whose post was deleted before the session read it
+    // whole. Dispatch lets an author delete an issue message or a comment, so an issue message or a
+    // comment mention can be one. It refuses to delete a person's Send, aside or BTW in a
+    // conversation (`NOT_AN_ISSUE_MESSAGE`,
+    // packages/envoy/internal/dispatch/api/message_corrections.go); those rows hold the session to
+    // the same rule for any delivery whose read answers its post deleted. Nothing of the post is
+    // left to show or to work on: the session shows no card of it, the part the event carried
+    // included, starts no turn of any mode and no side turn, posts no reply, and settles the frame
+    // `done` on the session it names, also where the host moved to another conversation inside the
+    // read, a BTW included. The render keeps the delivery the frame names (`renderInbound`), so the
+    // frame never falls through to the conversation the host has open as a card of no delivery
+    // would.
+    //
+    // A person's direct Send or aside is asked of Dispatch's accept before any read
+    // (`acceptUserTurn`), and an accepted one is the turn of Dispatch's stored body with no read at
+    // all, so such a frame reaches the read only once Dispatch refused its accept. The stand-in
+    // answers that accept as Dispatch does for an attempt its post's delete failed: the delete
+    // fails each attempt still `pending` (`queueDeletedPostSettlement`, post_history.go), and the
+    // accept of a failed attempt is `409 ACCEPT_FAILED` (`acceptDeliveryAs`, message_delivery.go).
+    // So each Send and aside row makes that one accept, before the read, and the rest none: a BTW
+    // is no user turn, and an issue message and a comment mention reply on their issue. Every other
+    // attempt stays as Dispatch recorded it, as a card's attempt does.
+    describe("a delivery whose post was deleted before the read", () => {
+      const deletion = {
+        body: "",
+        deleted_at: "2026-11-03T00:00:00Z",
+        deleted_by: { kind: "user", id: "alice" },
+      };
+      const ISSUE_MESSAGE_ID = "11111111-1111-4111-8111-111111111111";
+      const COMMENT_ID = "22222222-2222-4222-8222-222222222222";
+      const ACCEPT = `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`;
+      const direct = (mode: "aside" | "btw" | "steer") => ({
+        envelope: (key: string) => directDispatchEnvelope(mode, key, { bodyTruncated: true }),
+        carried: () => DIRECT_MESSAGE_BODY,
+        read: `/api/v1/messages/${DIRECT_MESSAGE_ID}`,
+        deleted: () => response({ message: { id: DIRECT_MESSAGE_ID, ...deletion }, replies: [] }),
+        accepts: mode !== "btw",
+      });
+      const rows = [
+        { name: "a person's Send", key: "deleted-send", ...direct("steer") },
+        { name: "a person's aside", key: "deleted-aside", ...direct("aside") },
+        { name: "a person's BTW", key: "deleted-btw", ...direct("btw") },
+        {
+          name: "an issue message sent as an aside",
+          key: "deleted-issue-message",
+          envelope: (key: string) =>
+            targetedDispatchEnvelope("aside", key, { bodyTruncated: true }),
+          carried: (key: string) => `Delivery aside ${key}`,
+          read: `/api/v1/issues/CORE-1/messages/${ISSUE_MESSAGE_ID}`,
+          deleted: () => response({ message: { id: ISSUE_MESSAGE_ID, ...deletion }, replies: [] }),
+          accepts: false,
+        },
+        {
+          name: "a comment mention",
+          key: "deleted-comment-mention",
+          envelope: (key: string) => targetedCommentEnvelope("steer", key, { bodyTruncated: true }),
+          carried: (key: string) => `Comment ${key}`,
+          read: `/api/v1/comments/${COMMENT_ID}`,
+          deleted: () => response({ comment: { id: COMMENT_ID, ...deletion }, replies: [] }),
+          accepts: false,
+        },
+      ];
+      for (const row of rows) {
+        for (const moves of [false, true]) {
+          const key = moves ? `${row.key}-moved` : row.key;
+          const where = moves ? "after the host moved inside the read" : "in the session it names";
+          const accept = row.accepts ? "the refused accept before the read" : "no accept";
+          test(`${row.name}: no card, no turn, ${accept} and a done frame ${where}`, async () => {
+            /** Every Dispatch route the session asked, in order. */
+            const reads: string[] = [];
+            const sideTurns: string[] = [];
+            let open = "ses_delivery";
+            const session = await bootConsumer(key, {
+              hostSessionID: () => open,
+              runEphemeralTurn: async ({ promptText }) => {
+                sideTurns.push(promptText);
+                return { replyText: "An answer." };
+              },
+              dispatch: (url) => {
+                if (!url.pathname.startsWith("/api/v1/")) return undefined;
+                reads.push(url.pathname);
+                if (url.pathname === ACCEPT) {
+                  return Response.json(
+                    {
+                      code: "ACCEPT_FAILED",
+                      error:
+                        "attempt 1 failed, and only a pending, sent or queued attempt is taken as the session's turn",
+                    },
+                    { status: 409 }
+                  );
+                }
+                if (url.pathname !== row.read) return undefined;
+                if (moves) open = "ses_moved";
+                return row.deleted();
+              },
+            });
+
+            const inbox = session.relay(1, row.envelope(key));
+            await until("the frame's answer", () =>
+              session.replies(inbox).some((word) => word === "done" || word === "nak")
+            );
+
+            expect(session.replies(inbox)).toContain("done");
+            expect(session.replies(inbox)).not.toContain("nak");
+            // The one read of the post, after the one accept a Send or an aside asks, and no
+            // accept for any other row.
+            expect(reads.filter((path) => path === row.read || path.endsWith("/accept"))).toEqual(
+              row.accepts ? [ACCEPT, row.read] : [row.read]
+            );
+            // Nothing was answered.
+            expect(session.dispatchReplies).toEqual([]);
+            // No card in either conversation, no turn of any mode, no side turn.
+            expect(session.cards(`dispatch-${key}`)).toEqual([]);
+            expect(
+              session.fixture.deliveries.filter((delivery) =>
+                String(delivery.content).includes(row.carried(key))
+              )
+            ).toEqual([]);
+            expect(session.fixture.userMessages).toEqual([]);
+            expect(sideTurns).toEqual([]);
+          });
+        }
+      }
     });
   });
 });

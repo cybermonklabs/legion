@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // An envoy_url whose made-up password holds an unencoded "@" leaves the password's tail where the
@@ -25,7 +27,7 @@ func TestThePublishersErrorsHoldNoTailOfThePassword(t *testing.T) {
 		// Publish answers the session the listener stored the message for as well as its error
 		// (Publisher.Publish); a dial that got no answer names no holder, and this test reads the
 		// error alone.
-		_, publishErr := publisher.Publish(ctx, "notifications.role.implementer", "hello", map[string]string{}, "key-1")
+		_, publishErr := publisher.Publish(ctx, "notifications.role.implementer", "hello", map[string]string{}, texts.Med, "key-1")
 		for request, err := range map[string]error{
 			"a publish":           publishErr,
 			"a role lookup":       lookupErr,

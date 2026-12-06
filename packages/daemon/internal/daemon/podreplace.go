@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -224,12 +225,12 @@ func movedRead(onto store.PodReplacement, both []store.PodReplacement) ([]byte, 
 	return json.Marshal(to)
 }
 
-// launchMessage is the notice of a launch's own replacement, taken (launchTakenMessage), over the
+// launchMessage is the notice of a launch's own replacement, taken (launchTakenNotice), over the
 // read the notice tells (tellingRecord) in place of the launch's own.
-func launchMessage(taken runtime.TakenPod) func(recordedRead) string {
-	return func(read recordedRead) string {
+func launchMessage(taken runtime.TakenPod) func(recordedRead) texts.WorkspaceTakenRecord {
+	return func(read recordedRead) texts.WorkspaceTakenRecord {
 		taken.Work, taken.Err, taken.Repository = read.work, read.err, read.repository
-		return launchTakenMessage(taken)
+		return launchTakenNotice(taken)
 	}
 }
 
@@ -307,7 +308,7 @@ func (s *supervision) forgetReplacement(ctx context.Context, recorded store.PodR
 // (store.PodReplacementFinish.Found) and no error, nothing is queued for it here (the Legion
 // reviewer's Important 1 on #5285 at 7da847c0), and the finish that took it ended its round
 // (endTakenRound). attrs name the replacement on its lines.
-func (s *supervision) finishReplacement(ctx context.Context, operation, issue, pod string, yield bool, message func(recordedRead) string,
+func (s *supervision) finishReplacement(ctx context.Context, operation, issue, pod string, yield bool, message func(recordedRead) texts.WorkspaceTakenRecord,
 	attrs ...any) (store.PodReplacementFinish, error) {
 	attrs = append([]any{"issue", issue, "pod", pod, "operation", operation}, attrs...)
 	noticed := false
@@ -316,7 +317,11 @@ func (s *supervision) finishReplacement(ctx context.Context, operation, issue, p
 		if at < 0 {
 			return nil, nil
 		}
-		row, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceTakenNotice, Role: claim.RoleArchitect, Reason: message(read)}, s.plan.clock.Now())
+		told, err := record.NoticeOf(message(read))
+		if err != nil {
+			return nil, fmt.Errorf("encode the issue's architect's notice of what the replacement took: %w", err)
+		}
+		row, err := record.NewOutboxRow(issue, told, s.plan.clock.Now())
 		if err != nil {
 			return nil, fmt.Errorf("encode the issue's architect's notice of what the replacement took: %w", err)
 		}
@@ -375,7 +380,7 @@ func (s *supervision) recordLaunchTakes(ctx context.Context, taken runtime.Taken
 // (runtime.TakenPod.Tells), the record the launch wrote before the act (recordLaunchTakes) is
 // finished with the issue's architect's notice of what it took, in one transaction
 // (finishReplacement): each commit and the working-copy change by name, or that no read could be
-// made and why (launchTakenMessage). A read that found nothing tells nobody. The record is the
+// made and why (launchTakenNotice). A read that found nothing tells nobody. The record is the
 // launch's one write of it: a record a sweep finished already is not written again
 // (the Legion reviewer's points B and minor 7), and a store that refuses the finish leaves the
 // record for a later sweep (finishReplacements), so the launch, which is done, loses nothing of it.

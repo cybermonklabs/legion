@@ -1,13 +1,13 @@
-import { envoyNoticeText } from "./delivery-ledger";
 import { messageFor } from "./errors";
+import { noticeKind, noticeText } from "./notice-text";
 import { EnvoyApiError, isBusUnanswered } from "./transport";
 
 /**
  * The kind of failure an outage report (`inboundUnavailable`) tells a session of, sorted once,
  * where the failure is first seen: `refused` reads it from the typed error, and `noRelay` is its
- * own kind. Each host looks up the words of its own texts by it (a `Record` of every kind), and so
- * do `inboundUnavailableNoticeText` and `inboundRestoredNoticeText` for the session's notices, so
- * no host reads a message or a reason to tell the kinds apart.
+ * own kind. Each host looks up the words of its own texts by it (a `Record` of every kind), and
+ * the session's notices state it as their `outage` field (`inboundUnavailableNoticeText`,
+ * `inboundRestoredNoticeText`), so no host reads a message or a reason to tell the kinds apart.
  *
  * - `unrecorded`: the listener answered the registration with the bus-outage 503
  *   (`isBusUnanswered`). Its message bus did not answer in time, so the listener may or may not
@@ -78,76 +78,47 @@ const OUTAGE_DEPTH: Record<InboundOutageKind, number> = {
   no_relay: 2,
 };
 
-/** The words of a session that has no consumer: a refusal's, and a missing relay subject's. */
-const NO_CONSUMER_NOTICE = {
-  notice: "Envoy inbound unavailable",
-  detail:
-    "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again at every heartbeat; what the stream stored meanwhile arrives once a registration is accepted.",
-} as const;
-
-/** The `notice:` and `detail:` of what a session is told of each kind of outage. */
-const UNAVAILABLE_NOTICES: Record<
-  InboundOutageKind,
-  { readonly notice: string; readonly detail: string }
-> = {
-  unrecorded: {
-    notice: "Envoy inbound unavailable",
-    detail:
-      "This session's registration is not recorded for certain: the listener's message bus did not answer in time, so the listener may or may not have recorded it. Envoy messages may still reach the session, but nothing confirms it until a registration is accepted. Everything else works, and the session registers again at every heartbeat.",
-  },
-  github_withheld: {
-    notice: "Envoy GitHub topics withheld",
-    detail:
-      "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
-  },
-  refused: NO_CONSUMER_NOTICE,
-  no_relay: NO_CONSUMER_NOTICE,
-};
-
-/** The words of a session that receives again after it received nothing. */
-const RECEIVES_AGAIN_NOTICE = {
-  notice: "Envoy inbound restored",
-  detail:
-    "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now.",
-} as const;
-
-/** The `notice:` and `detail:` of what a session is told once an outage of each kind ends. */
-const RESTORED_NOTICES: Record<
-  InboundOutageKind,
-  { readonly notice: string; readonly detail: string }
-> = {
-  unrecorded: {
-    notice: "Envoy inbound restored",
-    detail:
-      "The listener recorded a registration of this session. A message the stream stored that has not reached the session arrives now.",
-  },
-  github_withheld: {
-    notice: "Envoy GitHub topics followed again",
-    detail:
-      "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing.",
-  },
-  refused: RECEIVES_AGAIN_NOTICE,
-  no_relay: RECEIVES_AGAIN_NOTICE,
-};
+/**
+ * The notice a session gets when an outage report tells it of an outage (`inboundUnavailable`'s
+ * `tell`): `outage`, the outage's kind (`InboundOutageKind`), which says how much still reaches
+ * the session, and `error`, the failure's own message, which for a refusal carries the
+ * listener's machine-readable reason. What each kind leaves the session, and the step its reader
+ * takes, are in `envoy_inbox`'s description (`tool-contract.ts`), which its kind names
+ * (`notice-text.ts`).
+ */
+export const INBOUND_UNAVAILABLE_NOTICE = noticeKind(
+  "envoy",
+  "Envoy inbound unavailable (envoy_inbox)",
+  ["outage", "error"]
+);
 
 /**
- * What a session is told of an outage (`inboundUnavailable`'s `tell`), worded once for every host
- * by its kind (`InboundOutageKind`), with `why`, the failure's own message. Each host shows it where
- * it shows a gap notice.
+ * The notice a session that was told of an outage gets once a registration is accepted again:
+ * without it the outage notice is the last word the session has, and a session that recovered a
+ * few seconds later reads itself as deaf for its life. `outage` is the kind of the outage that
+ * ended (`InboundOutageKind`). The step its reader takes is in `envoy_inbox`'s description
+ * (`tool-contract.ts`), which its kind names.
+ */
+export const INBOUND_RESTORED_NOTICE = noticeKind("envoy", "Envoy inbound restored (envoy_inbox)", [
+  "outage",
+]);
+
+/**
+ * What a session is told of an outage (`inboundUnavailable`'s `tell`), built once for every host
+ * from its kind (`InboundOutageKind`) and `why`, the failure's own message. Each host shows it
+ * where it shows a gap notice.
  */
 export function inboundUnavailableNoticeText({ kind, why }: InboundOutage): string {
-  const { notice, detail } = UNAVAILABLE_NOTICES[kind];
-  return envoyNoticeText({ notice, error: why, detail });
+  return noticeText(INBOUND_UNAVAILABLE_NOTICE, { outage: kind, error: why });
 }
 
 /**
  * What a session is told when a registration is accepted after an outage it was told of
- * (`inboundUnavailable`'s `restored`), worded once for every host by the kind of that outage
+ * (`inboundUnavailable`'s `restored`), built once for every host from the kind of that outage
  * (`InboundOutageKind`), and shown where that outage's notice was shown.
  */
 export function inboundRestoredNoticeText(kind: InboundOutageKind): string {
-  const { notice, detail } = RESTORED_NOTICES[kind];
-  return envoyNoticeText({ notice, detail });
+  return noticeText(INBOUND_RESTORED_NOTICE, { outage: kind });
 }
 
 /**

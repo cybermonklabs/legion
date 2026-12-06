@@ -44,9 +44,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// updateStateFixtures is this package's `-update` flag: it writes the state fixtures the test
-// below composes again, and state-events.json, the state lane's golden (TestStateEventsGolden).
-var updateStateFixtures = flag.Bool("update", false, "rewrite the daemon-api state fixtures this package writes")
+// updateStateFixtures is this package's one `-update` flag: it writes the state fixtures the test
+// below composes again, state-events.json, the state lane's golden (TestStateEventsGolden), and
+// testdata/texts.golden.json, the golden file of the daemon's texts
+// (TestEveryKindOnTheListStatesItsFields).
+var updateStateFixtures = flag.Bool("update", false, "rewrite the daemon-api state fixtures and the golden file of the daemon's texts this package writes")
 
 // apiGoldenFile is internal/api's file of goldens, which declares the two legion.yaml files the
 // goldens load: settingsFixtureFile, the maximal kubernetes file, and minimalSettingsFile, the

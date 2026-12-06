@@ -156,7 +156,7 @@ func childCatchUp(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep) m
 		if err != nil || child == nil {
 			t.Fatalf("read the child: %#v, %v", child, err)
 		}
-		if err := workflow.QueueCatchUp(ctx, tx, records, steps, *child, 1, "", fixedNow); err != nil {
+		if err := workflow.QueueCatchUp(ctx, tx, records, steps, *child, 1, nil, fixedNow); err != nil {
 			t.Fatalf("queue the child's catch-up: %v", err)
 		}
 	})
@@ -314,9 +314,9 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 					mergerTasks = append(mergerTasks, start.task)
 				}
 			}
-			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Resume the existing phase work."
-			if len(mergerTasks) != 1 || mergerTasks[0] != want {
-				t.Fatalf("the carried merger's tasks = %q, want one resuming merging with no view sentence: %q", mergerTasks, want)
+			want := phaseResume(t, record.Issue{Key: carryChild, Title: carryChild, Phase: phase.Merging})
+			if len(mergerTasks) != 1 || mergerTasks[0] != want || hasField(mergerTasks[0], "view_of") {
+				t.Fatalf("the carried merger's tasks = %q, want one resuming merging with no view_of field: %q", mergerTasks, want)
 			}
 		})
 	}

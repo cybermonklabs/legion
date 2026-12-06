@@ -164,6 +164,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -830,13 +831,10 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 	implementer := claim.RoleImplementer
 	answered, kept := kind == answeredInPod, kind.keptVolume() && !kind.losesKeptVolume()
 	var namedRoles []claim.Role
-	var namedStates []string
+	var statesNamed []string
 	if named != "" {
-		namedRoles, namedStates = []claim.Role{implementer}, []string{named}
+		namedRoles, statesNamed = []claim.Role{implementer}, []string{named}
 	}
-	// keptTaken is the workspace-taken notice's sentence that the pod's disk is a kept volume that
-	// is still there (workspaceTakenMessage).
-	const keptTaken = "The pod is gone. Its disk is a kept volume, and the volume is still there."
 	messages := rig.messages()
 	replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
 	switch end {
@@ -870,7 +868,7 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 		} else {
 			wantReadThroughTheTester(t, rig, line, "found work")
 		}
-		wantKeptSaid(t, wantToldTaken(t, rig, namedStates...), kept, keptTaken)
+		wantVolumeKept(t, wantToldTaken(t, rig, statesNamed...), kept)
 		return
 	case endAtALaunch, endByIssue:
 		by := "atLaunch"
@@ -890,7 +888,7 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 		if line := replaced[0]; line["workspaceRead"] != "found work" || line["workspaceReadBy"] != "launcher" {
 			t.Errorf("the replacement's line names the read %+v, want the launcher's read, which found work", line)
 		}
-		wantKeptSaid(t, wantToldTaken(t, rig, namedStates...), kept, keptTaken)
+		wantVolumeKept(t, wantToldTaken(t, rig, statesNamed...), kept)
 		return
 	default:
 		if calls := rig.replacements(); len(calls) != 0 || len(replaced) != 0 {
@@ -916,7 +914,7 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 				!strings.Contains(messages[0], "before the pod went: "+named+".") {
 				t.Fatalf("the issue was written %q, want one message that its pod went and that %s lost what it had not pushed", messages, named)
 			}
-			wantKeptSaid(t, messages[0], kept, "The pod's disk is a kept volume, and the volume is still there.")
+			wantKeptSaid(t, messages[0], kept)
 			return
 		case answered:
 			if len(overs) != 1 || len(lost)+len(noWorker) != 0 {
@@ -940,14 +938,24 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 // roundKeptVolume): what that member had not pushed is still on the volume.
 const podWentKeptOnVolumeLine = "supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it"
 
-// wantKeptSaid holds message, written on the issue at a round's end, to saying says, its sentence
-// that the pod's disk is a kept volume that is still there, where kept is true, and to not saying
-// it otherwise.
-func wantKeptSaid(t *testing.T, message string, kept bool, says string) {
+// wantKeptSaid holds message, written on the issue at a round's end, to saying that the pod's disk
+// is a kept volume that is still there, where kept is true, and to not saying it otherwise.
+func wantKeptSaid(t *testing.T, message string, kept bool) {
 	t.Helper()
+	const says = "The pod's disk is a kept volume, and the volume is still there."
 	if strings.Contains(message, says) != kept {
 		t.Errorf("the message says %q: %t, want %t, whether the pod's disk is a kept volume that is still there:\n%s",
 			says, !kept, kept, message)
+	}
+}
+
+// wantVolumeKept holds notice, the architect's workspace-taken notice of a replacement round, to
+// saying that the pod's disk is a kept volume that is still there (volume_kept), where kept is
+// true, and to not saying it otherwise.
+func wantVolumeKept(t *testing.T, notice record.Notice, kept bool) {
+	t.Helper()
+	if notice.VolumeKept != kept {
+		t.Errorf("the notice says volume_kept: %t, want %t, whether the pod's disk is a kept volume that is still there:\n%+v", notice.VolumeKept, kept, notice)
 	}
 }
 

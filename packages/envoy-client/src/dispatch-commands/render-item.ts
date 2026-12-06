@@ -18,6 +18,7 @@ import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "../ask-answer";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import { ownerTitle } from "../dispatch-owner";
+import { oneLine } from "../line-text";
 import { leftOutAt, leftOutWords, orLeftOut } from "./as-of";
 import type { ResolvedArtifact } from "./context";
 import { dispatchAnswered } from "./failures";
@@ -202,11 +203,17 @@ export function waitsOnPerson(ask: { readonly waiting_on_person?: string }): str
  *  then says nobody rather than printing an empty name (`waitsOnPerson`). At a cut (`asOf`) a
  *  person that rests on a project default the records cannot give is left out. The priority is
  *  the one the ask's issue works at, with the issue it takes it from where that is another
- *  (`priorityText`); an ask on a project document has none. */
+ *  (`priorityText`); an ask on a project document has none. The issue's title or the document's
+ *  name, and the question, are other authors' words on this one line, and the SessionStart hooks
+ *  of claude-envoy put the list in front of a model unasked, so the line is made one line
+ *  (`oneLine`): a line those words started could stand as another row or as a line of the list's
+ *  own. */
 function openAskLine(ask: OpenAsk, linkBase: string | undefined, asOf: string | undefined): string {
   const priority = priorityText(ask);
   const person = waitsOnPerson(ask) ?? (asOf === undefined ? "nobody" : `(${leftOutAt(asOf)})`);
-  return `- ${openAskAge(ask.age_seconds)} · ${priority === undefined ? "" : `${priority} · `}${ownerTitle(ask.owner)} · asked of ${person} · ${ask.question} · ${linkFor(ask.ref, linkBase)}`;
+  return oneLine(
+    `- ${openAskAge(ask.age_seconds)} · ${priority === undefined ? "" : `${priority} · `}${ownerTitle(ask.owner)} · asked of ${person} · ${ask.question} · ${linkFor(ask.ref, linkBase)}`
+  );
 }
 
 /** `dispatch open-asks` as text, each ask linked against `linkBase`, the base `linkBaseOf`

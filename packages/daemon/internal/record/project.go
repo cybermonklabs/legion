@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -67,27 +68,29 @@ func OutOfWorkflow(status string) bool {
 }
 
 // EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
-// and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
-// backlog, icebox or triage on a child as it takes a person's move (workflow's
-// sessionStatusWrite). So the move is the architect's own status write in Dispatch, and no
-// operation of the legion tool makes it. Each thing the rule says stops a loss
-// that the move alone does not stop. A fold names its carrier, and the issues that wait on the
-// folded child wait on the carrier first, because done starts them. A running child's worker
-// pushes first, because done ends its turn and its pod at once, except for the agent and session
-// of a retro that the close starts or finds running (workflow's retro.go). An open pull request
-// leaves the merge queue and closes unless its work should land, because the daemon changes no
-// pull request.
-// Backlog and icebox are for a person's request or a restart, and finished work is done. A child
-// already done takes no status, because a move out of done ends its production check. And a read
-// back after each move finds a move that the daemon set back.
+// carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done, backlog, icebox
+// or triage on a child as it takes a person's move (workflow's sessionStatusWrite). So the move is
+// the architect's own status write in Dispatch, and no operation of the legion tool makes it. Each
+// thing the rule says stops a loss that the move alone does not stop. A fold names its carrier,
+// and the issues that wait on the folded child wait on the carrier first, because done starts
+// them. A running child's worker pushes first, because done ends its turn and its pod at once,
+// except for the agent and session of a retro that the close starts or finds running (workflow's
+// retro.go). An open pull request leaves the merge queue and closes unless its work should land,
+// because the daemon changes no pull request. Backlog and icebox are for a person's request or a
+// restart, and finished work is done. A child already done takes no status, because a move out of
+// done ends its production check. And a read back after each move finds a move that the daemon set
+// back.
 //
 // It lives here because two packages send it, and api does not import workflow: workflow's
-// refusals and notices over children still in the workflow, and api's refusals of close_root on a
-// child and of the removed child route. The architect prompts carry the same rules whole
-// (prompts/go/architect-common.md). The legion tool's description carries these words
-// (packages/pi-legion/src/tools.ts), and these tests hold the copies together:
-// TestTheEndChildRuleGolden in internal/api writes this constant and StatusNotTakenYet to
-// packages/contracts/fixtures/daemon-api/end-child-rule.json, and
+// refusals over children still in the workflow and its notices that tell an architect to end a
+// child, which keep it word for word as R8 of dispatch://INFRA-3686 keeps INFRA-3178's R6
+// (PRMergedNotice of a close that waits, PRMergedIntoBaseNotice of a child, retroHeldNotice and
+// ChildrenFirstNotice; internal/daemon's goldenKept holds each to it), and api's refusals of
+// close_root on a child and of the removed child route.
+// The architect prompts carry the same rules whole (prompts/go/architect-common.md). The legion
+// tool's description carries these words (packages/pi-legion/src/tools.ts), and these tests hold
+// the copies together: TestTheEndChildRuleGolden in internal/api writes this constant and
+// StatusNotTakenYet to packages/contracts/fixtures/daemon-api/end-child-rule.json, and
 // packages/pi-legion/src/tools.test.ts holds the description to that file.
 const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
@@ -107,12 +110,16 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"After each move, read the child back (dispatch read --issue <KEY>). " +
 	"When the daemon set the move back, write it again."
 
-// StatusNotTakenYet is the sentence that the architect's refusals over children still in the
-// workflow and the retro-held notice carry; workflow's endChildWords holds it with EndChildRule
-// and names each text that carries them. The daemon reads the architect's status write on a child
-// from that write's Dispatch event, and the event consumer can deliver the event after the
-// architect calls again. Until then the record holds the child in the workflow and the refusal
-// names it, so the architect waits for read_record to show its move (dispatch://INFRA-3178 R1).
+// StatusNotTakenYet is the sentence that each refusal over children still in the workflow adds:
+// sign_off's and close_root's (workflow's endChildrenFirst). The pr-merged-into-base notice of a
+// child and the retro-held notice keep it word for word too, as an earlier release's did
+// (workflow's PRMergedIntoBaseNotice and retroHeldNotice), and the architect prompts give it as
+// well (prompts/go/architect-common.md); workflow's endChildWords holds it with EndChildRule and
+// names each text that carries them.
+// The daemon reads the architect's status write on a child from that write's Dispatch event, and
+// the event consumer can deliver the event after the architect calls again. Until then the record
+// holds the child in the workflow and the refusal names it, so the architect waits for
+// read_record to show its move (dispatch://INFRA-3178 R1).
 //
 // It lives here, beside EndChildRule, because the legion tool's description carries both texts
 // (packages/pi-legion/src/tools.ts). The tests that hold EndChildRule to that description
@@ -272,7 +279,8 @@ func Accepted(issue Issue) bool {
 // daemon's own close of a root (workflow's closeRoot) writes done in the transaction that queues
 // the status write to Dispatch, so a reader inside a later transaction sees the close before
 // Dispatch's event of it comes back to the mirror. The answer is a sentence's subject and verb,
-// naming the ancestor and what holds it ("Dispatch shows LEGION-100 done").
+// naming the ancestor and what holds it ("Dispatch shows LEGION-100 done"), which a refusal and a
+// log line name; a notice names the same as fields (BasisAccepted).
 //
 // The record is read by key, whatever project it is in (Store.IssuesByKey): on the database every
 // project's daemon shares, the ancestor's own project's daemon records its acceptance in the
@@ -291,18 +299,49 @@ func Accepted(issue Issue) bool {
 // person's approval as its live event read it before either opens a step; and a step carried onto
 // a child keeps a basis or a rest only on an ancestor it passes (admit's carriedGate).
 func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, *Issue, error) {
+	accepted, recorded, err := BasisAccepted(ctx, store, tx, ancestor)
+	return accepted.Sentence(ancestor), recorded, err
+}
+
+// Acceptance is how an ancestor no longer meets the daemon's half of R1's first condition for a
+// basis, as BasisAccepted reads it, the zero value where it still does: where the daemon read it
+// (By: texts.AcceptedByDispatch for the status Dispatch shows, texts.AcceptedByRecord for the
+// daemon's own record), and the status (Status) or the phase (Phase) that accepts it.
+type Acceptance struct {
+	By     string
+	Status string
+	Phase  phase.Phase
+}
+
+// Sentence is a's subject and verb, naming ancestor and what holds it (BasisAcceptance), "" for
+// the zero value.
+func (a Acceptance) Sentence(ancestor string) string {
+	switch {
+	case a.By == texts.AcceptedByDispatch:
+		return fmt.Sprintf("Dispatch shows %s %s", ancestor, a.Status)
+	case a.By == texts.AcceptedByRecord && a.Status != "":
+		return fmt.Sprintf("The daemon records %s %s", ancestor, a.Status)
+	case a.By == texts.AcceptedByRecord:
+		return fmt.Sprintf("The daemon records %s in %s", ancestor, a.Phase)
+	}
+	return ""
+}
+
+// BasisAccepted is BasisAcceptance's reading as facts (Acceptance), with the same record of the
+// ancestor.
+func BasisAccepted(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (Acceptance, *Issue, error) {
 	mirrored, err := store.DispatchIssuesOf(ctx, tx, []string{ancestor})
 	if err != nil {
-		return "", nil, fmt.Errorf("read the Dispatch mirror of ancestor %s: %w", ancestor, err)
+		return Acceptance{}, nil, fmt.Errorf("read the Dispatch mirror of ancestor %s: %w", ancestor, err)
 	}
 	for _, row := range mirrored {
 		if row.Key == ancestor && AcceptedStatus(row.Status) {
-			return fmt.Sprintf("Dispatch shows %s %s", ancestor, row.Status), nil, nil
+			return Acceptance{By: texts.AcceptedByDispatch, Status: row.Status}, nil, nil
 		}
 	}
 	rows, err := store.IssuesByKey(ctx, tx, []string{ancestor})
 	if err != nil {
-		return "", nil, fmt.Errorf("read the record of ancestor %s: %w", ancestor, err)
+		return Acceptance{}, nil, fmt.Errorf("read the record of ancestor %s: %w", ancestor, err)
 	}
 	var recorded *Issue
 	for i := range rows {
@@ -312,15 +351,15 @@ func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor strin
 	}
 	switch {
 	case recorded == nil:
-		return "", nil, nil
+		return Acceptance{}, nil, nil
 	case AcceptedStatus(recorded.DispatchStatus):
-		return fmt.Sprintf("Dispatch shows %s %s", ancestor, recorded.DispatchStatus), recorded, nil
+		return Acceptance{By: texts.AcceptedByDispatch, Status: recorded.DispatchStatus}, recorded, nil
 	case recorded.Status == DoneStatus:
-		return fmt.Sprintf("The daemon records %s %s", ancestor, recorded.Status), recorded, nil
+		return Acceptance{By: texts.AcceptedByRecord, Status: recorded.Status}, recorded, nil
 	case Accepted(*recorded):
-		return fmt.Sprintf("The daemon records %s in %s", ancestor, StandsAt(*recorded)), recorded, nil
+		return Acceptance{By: texts.AcceptedByRecord, Phase: StandsAt(*recorded)}, recorded, nil
 	}
-	return "", recorded, nil
+	return Acceptance{}, recorded, nil
 }
 
 // HeldFor says whether issue stands in held for reason.
@@ -814,9 +853,10 @@ func (f LineFacts) InSlotlessPhase(issue Issue) bool {
 	return f.Rule.InSlotlessPhase(issue)
 }
 
-// ChildWait is why one parent's own first phase waits: the open Dispatch children under it, in
-// Dispatch key order. It is data alone — the rule that fills it is childWaits — so that the
-// waiting line, the state's `blocked` and the architect's notice all read one judgement.
+// ChildWait is why one parent's own first phase waits: the open Dispatch children under it, in the
+// order Store.DispatchChildren reads them (Dispatch's listing order: status, rank, key). It is
+// data alone — the rule that fills it is childWaits — so that the waiting line, the state's
+// `blocked` and the architect's notice all read one judgement.
 type ChildWait struct {
 	Parent string
 	Open   []OpenChild

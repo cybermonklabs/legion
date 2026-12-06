@@ -2,7 +2,7 @@ package workflow
 
 import (
 	"context"
-	"strings"
+	"reflect"
 	"testing"
 	"time"
 
@@ -22,12 +22,14 @@ const cyberPolicyFailure = "a provider error that cannot clear ended a turn this
 
 // A claim that failed on OpenAI's cyber-policy refusal is started again by the daemon's own starts
 // as a claim that failed for any other cause (dispatch://LINUX-2309), so its worker-died notices
-// promise what any failure's promise: a child's own architect is started again at its child's next
-// phase start, a role that fails outside its issue's phase holds nothing and starts again at that
-// phase's next start, and the held phase's worker is held for its architect, with nothing more said
-// (the checking role's notice is TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt's).
-// The daemon before said in place of each start that the role "does not start again by itself". A
-// claim that died is the control: each notice reads the same for it.
+// carry what any failure's carry: a child's own architect's names no owner_restart away from the
+// child's acceptance, so the daemon starts it again at its child's next phase start; a role that
+// fails outside its issue's phase names the phase the issue works (Working) and that nothing is
+// held (NothingHeld), and starts again at that phase's next start; and the held phase's worker is
+// held for its architect, and its notice names neither (the checking role's notice is
+// TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt's). The daemon before said
+// in place of each start that the role does not start again by itself. A claim that died is the
+// control: each notice carries the same fields for it, but the cause its failure record names.
 func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -35,7 +37,7 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
 		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
-	apply := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, cause supervise.FailureCause) string {
+	apply := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, cause supervise.FailureCause) record.Notice {
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: role, Cause: cause, Reason: cyberPolicyFailure,
 			Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
@@ -46,40 +48,49 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		if len(notices) != 1 {
 			t.Fatalf("worker-died notices = %+v, want one", notices)
 		}
-		return notices[0].Reason
+		return notices[0]
 	}
-	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseDied} {
-		for _, tc := range []struct {
-			name string
-			role claim.Role
-			want string
-		}{
-			{"a child's own architect", claim.RoleArchitect, "the daemon starts it again at LEGION-209's next phase start"},
-			{"a role outside its issue's phase", claim.RoleReviewer, "the reviewer does not work LEGION-209's phase testing; nothing is held"},
-			{"the held phase's worker", claim.RoleTester, ""},
-		} {
-			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		role claim.Role
+		// outside is whether the role does not work the child's phase, so the notice names the
+		// phase the child works (Working) and holds nothing (NothingHeld). held is whether the
+		// child's worker failed in its phase, which holds the child.
+		outside, held bool
+	}{
+		{"a child's own architect", claim.RoleArchitect, false, false},
+		{"a role outside its issue's phase", claim.RoleReviewer, true, false},
+		{"the held phase's worker", claim.RoleTester, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			told := map[supervise.FailureCause]record.Notice{}
+			for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseDied} {
 				pool := migratedPool(t)
 				seedIssue(t, pool, liveRoot)
 				seedIssue(t, pool, child)
-				reason := apply(t, pool, tc.role, cause)
-				if strings.Contains(reason, "does not start again by itself") {
-					t.Errorf("the worker-died says %q, which denies the start of the daemon's own that comes", reason)
+				died := apply(t, pool, tc.role, cause)
+				if died.Role != tc.role || died.OwnerRestart != "" {
+					t.Errorf("the worker-died of %s = %+v, want the %s's with no owner_restart: the child stands away from its acceptance, so its next phase start starts the role", cause, died, tc.role)
 				}
-				if tc.want == "" {
-					if reason != "" {
-						t.Errorf("the held phase's worker-died says %q, want nothing beyond what any failure's says", reason)
-					}
-					if got := storedIssue(t, pool, child.Key); got.Phase != phase.Held {
-						t.Errorf("the child stands in %s, want it held for its architect", got.Phase)
-					}
-					return
+				if tc.outside != (died.Working != "" || died.NothingHeld) || tc.outside && (died.Working != child.Phase || !died.NothingHeld) {
+					t.Errorf("the worker-died of %s = %+v, want the role %s the child's phase %s: naming the phase the child works and holding nothing only where it does not", cause, died, map[bool]string{true: "outside", false: "inside"}[tc.outside], child.Phase)
 				}
-				if !strings.Contains(reason, tc.want) {
-					t.Fatalf("the worker-died says %q, want %q", reason, tc.want)
+				if got := storedIssue(t, pool, child.Key); tc.held != (got.Phase == phase.Held) {
+					t.Errorf("after the failure of %s the child stands in %s, want it held for its architect only where its worker failed in its phase (%t)", cause, got.Phase, tc.held)
 				}
-			})
-		}
+				if died.Failure == nil || died.Failure.Cause != string(cause) {
+					t.Fatalf("the worker-died of %s carries the failure %+v, want its cause named", cause, died.Failure)
+				}
+				named := *died.Failure
+				named.Cause = ""
+				died.Failure = &named
+				told[cause] = died
+			}
+			if !reflect.DeepEqual(told[supervise.CauseCyberPolicy], told[supervise.CauseDied]) {
+				t.Errorf("the worker-died of a cyber_policy refusal = %+v, want the fields of a death's, %+v, but the cause",
+					told[supervise.CauseCyberPolicy], told[supervise.CauseDied])
+			}
+		})
 	}
 }
 
@@ -114,10 +125,10 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 }
 
 // The checking role of a production check is started again by the look after a failed one, a
-// start of the daemon's own, so its worker-died names that look (checkRoleFailedReason), for a
-// checking role that failed on OpenAI's cyber-policy refusal as for one a provider error that
-// cannot clear failed. The daemon before retried the first by no look, and its worker-died said
-// that the role does not start again by itself.
+// start of the daemon's own, so its worker-died names that look (checkRoleFailed: RetryLook and
+// RetryAt), for a checking role that failed on OpenAI's cyber-policy refusal as for one a provider
+// error that cannot clear failed. The daemon before retried the first by no look, and its
+// worker-died said that the role does not start again by itself.
 func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseProviderError} {
@@ -130,8 +141,8 @@ func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *te
 			if len(notices) != 1 {
 				t.Fatalf("the outbox holds %d worker-died notices of the ended look, want one", len(notices))
 			}
-			if reason := notices[0].Reason; !strings.Contains(reason, "look 2 retries the claim at ") || strings.Contains(reason, "does not start again") {
-				t.Fatalf("the worker-died says %q, want the look that retries the claim", reason)
+			if died := notices[0]; died.RetryLook != 2 || died.RetryAt.IsZero() || died.RetryAtBound {
+				t.Fatalf("the worker-died = %+v, want the look that retries the claim (retry_look 2, with the time)", died)
 			}
 		})
 	}

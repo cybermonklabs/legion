@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // While the reviewer's step runs, the reviewer's phases row names the claim that works it, here
@@ -34,14 +35,15 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	reviewer := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3, Entry: 2,
 		Decision: &record.ReviewDecision{State: "approved", Head: "head-42"}}
 	seedPhase(t, pool, reviewer)
-	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
+	pr := record.PullRequest{Issue: root.Key, Repo: root.GitHubRepo, Number: 42, HeadSHA: "head-42", MergeState: record.MergeStateBlocked}
+	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: record.MergeStateBlocked}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil, nil)
 		if err != nil {
 			return err
 		}
-		if len(addressed) != 1 || addressed[0].token != keyed || addressed[0].role != claim.RoleReviewer {
+		if len(addressed) != 1 || addressed[0].token != keyed || addressed[0].role() != claim.RoleReviewer {
 			t.Errorf("a role message to the reviewer is addressed to %+v, want %s as the reviewer", addressed, keyed)
 		}
 		held, _, err := engine.reviewersClaim(ctx, tx, root)
@@ -51,10 +53,10 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 		if held != keyed {
 			t.Errorf("the reviewer's claim is read as %s, want %s", held, keyed)
 		}
-		if err := engine.tellStuckReview(ctx, tx, root, stuck, "the reviewer"); err != nil {
+		if err := engine.tellStuckReview(ctx, tx, root, reviewer, &pr, stuck, "the reviewer"); err != nil {
 			return err
 		}
-		return engine.tellStuckMergeState(ctx, tx, root, reviewer, stuck, "the reviewer")
+		return engine.tellStuckMergeState(ctx, tx, root, reviewer, pr, stuck, "the reviewer")
 	})
 
 	var told string
@@ -363,4 +365,90 @@ func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Where one claim token is addressed under more than one role (record.WorkerClaim), addressRoles
+// sends it one copy whose urgency is the highest urgency any of those roles gets (texts.Med beats
+// texts.Low). For a CI settlement (tellChecks), the architect is addressed first and gets low while
+// a worker holds the phase, while the worker of the phase gets med; keeping only the first role's
+// urgency would send the shared claim low instead of med.
+//
+// The first two cases put the architect's claim on the phase worker's step (a built-in tester in
+// testing, and a deployment-defined checker at step), where the architect is first (low) and the
+// phase worker is second (med), so both fail without the fix. The third puts the implementer's
+// claim on the deployment-defined checker's step, where the two roles also have differing urgencies
+// (med for the checker, low for the implementer) and the one copy it receives is med.
+func TestASettlementOnASharedClaimTakesTheHighestUrgency(t *testing.T) {
+	t.Parallel()
+	t.Run("architect and phase worker on one claim", func(t *testing.T) {
+		pool := migratedPool(t)
+		root := stepRoot(t, pool, phase.Testing)
+		architect := wakeTokenOf(t, root.Key, claim.RoleArchitect)
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: architect, StepTask: "a", StepPlace: 2, Entry: 1})
+
+		applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
+		told := settledTold(t, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}, phase.Testing, "head", 1, failed("unit"))
+		told[0].Urgency = texts.Med
+		told[1].Urgency = texts.Low
+		assertRoleMessages(t, pool, root.Key, told)
+	})
+
+	t.Run("architect and deployment step worker on one claim", func(t *testing.T) {
+		pool := migratedPool(t)
+		root := stepRoot(t, pool, phase.Step)
+		seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
+		architect := wakeTokenOf(t, root.Key, claim.RoleArchitect)
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: architect, StepTask: "a", StepPlace: 2, Entry: 1})
+
+		applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
+		told := settledTold(t, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}, phase.Step, "head", 1, failed("unit"))
+		told[0].Urgency = texts.Med
+		told[1].Urgency = texts.Low
+		assertRoleMessages(t, pool, root.Key, told)
+	})
+
+	t.Run("implementer and deployment step worker on one claim", func(t *testing.T) {
+		pool := migratedPool(t)
+		root := stepRoot(t, pool, phase.Step)
+		seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
+		implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: implementer, StepTask: "a", StepPlace: 2, Entry: 1})
+
+		applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
+		told := settledTold(t, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}, phase.Step, "head", 1, failed("unit"))
+		told[0].Urgency = texts.Low
+		told[1].Urgency = texts.Med
+		assertRoleMessages(t, pool, root.Key, told)
+	})
+}
+
+// tellGateMoved is the other caller of addressRoles that computes urgency across multiple
+// recipients (every running step worker of the tree plus the root's architect) and sends
+// roleMessages directly. Here a running implementer step names the root architect's claim token,
+// so addressRoles deduplicates [implementer, architect] to one copy on that token. GateMoved has
+// no per-role urgency rule in texts/kinds.go, so its urgencies agree on med for every role
+// (CISettled is the only RoleMessage kind whose urgency varies by reader).
+func TestAGateMovedMessageOnASharedClaimAddressesEveryRoleOnce(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, nil, "implementer", "tester")
+	architect := wakeTokenOf(t, root.Key, claim.RoleArchitect)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: architect, StepTask: "a", StepPlace: 1, Entry: 1})
+
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.tellGateMoved(ctx, tx, root.Key, record.DesignStepSpec, root.Key, "artifact-208", 2, 2, false, nil, nil)
+	})
+
+	assertRoleMessages(t, pool, root.Key, []roleTold{{
+		Role:    string(architect),
+		Urgency: texts.Med,
+		Record:  gateMoved(record.DesignStepSpec, "artifact-208", 2, false),
+	}})
 }

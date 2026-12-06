@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,9 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// providerErrorTaskText is the work the cases below give the claim, so a prompt's own sentence is
+// providerErrorTaskText is the work the cases below give the claim, so a prompt's own note is
 // told from the task behind it.
 const providerErrorTaskText = "implement the plan"
 
@@ -269,12 +271,13 @@ func TestACyberPolicyRefusalIsSentAgainOnTheLadderWhateverItsStatus(t *testing.T
 
 // A session past Oh My Pi's cost cap is the other class the daemon reads: it can clear when a
 // person raises the cap, and a refused send costs nothing, so the task climbs the ladder as a
-// statusless error does, and the cause is named rather than "a provider error", so the
-// controller's notice says what to raise.
+// statusless error does, and the class is named rather than left as a provider error, in the note
+// each re-sent prompt carries and in the notice at providerErrorRunTold, so the notice says what
+// to raise.
 func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
-	var reasons []string
+	var notices []texts.ProviderErrorsRecord
 	h := workingClaim(t, func(d *Deps) {
-		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+		d.ProviderErrorRunReached = func(_ Claim, notice texts.ProviderErrorsRecord) { notices = append(notices, notice) }
 	})
 	refusal := "Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent."
 
@@ -283,15 +286,13 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 		h.errorTurn(StreamPromptResult{Error: refusal, Code: codeCostCap})
 		message := h.climbs(sent, promptRetryDelay(turn+1))
 		sent++
-		if !strings.Contains(message, "the session's cost cap") {
-			t.Fatalf("send %d is %q, want it to name the session's cost cap", sent, message)
-		}
+		wantSays(t, message, "kind: "+string(texts.ProviderErrorNote), "code: "+codeCostCap)
 	}
 	if state := h.state(); state != StateWorking {
 		t.Fatalf("the claim is %s after %d cost-cap turns, want it working the task it was sent again", state, providerErrorRunTold)
 	}
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "cost_cap") {
-		t.Fatalf("the controller was told %q, want one notice naming cost_cap", reasons)
+	if len(notices) != 1 || notices[0].Code != codeCostCap {
+		t.Fatalf("the run was handed on as %+v, want one notice naming cost_cap", notices)
 	}
 }
 
@@ -309,9 +310,9 @@ const (
 )
 
 // A turn that no model the session may use can serve is named by its class, as the cost cap is,
-// so the sentence the task goes behind and the controller's notice say that no model may serve the
-// session, and none of the stop's own text. It fails nothing: a usage limit or reserve that held
-// the models back clears with time, so the task climbs the ladder.
+// so the note the task goes behind and the controller's notice carry its code, no_route, and none
+// of the stop's own text. It fails nothing: a usage limit or reserve that held the models back
+// clears with time, so the task climbs the ladder.
 func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
 	const want = "no model this session may use can serve its turn (no_route)"
 	if class := classifyProviderError(0, noRouteCode); class.cause != want || class.fails != "" {
@@ -326,9 +327,9 @@ func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
 		t.Fatalf("pending %+v, want the task kept and counted one send", p)
 	}
 	message := h.climbs(1, 30*time.Second)
-	if !strings.Contains(message, want) || !strings.HasSuffix(message, providerErrorTaskText) ||
-		strings.Contains(message, "passed over by the turn") {
-		t.Fatalf("the task went again as %q, want it behind a sentence naming %q and none of the stop's own words", message, want)
+	wantSays(t, message, "kind: "+string(texts.ProviderErrorNote), "code: "+noRouteCode)
+	if !strings.HasSuffix(message, providerErrorTaskText) || strings.Contains(message, "passed over by the turn") {
+		t.Fatalf("the task went again as %q, want it behind a note naming code %s and none of the stop's own words", message, noRouteCode)
 	}
 }
 
@@ -336,12 +337,12 @@ func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
 // run, which reaches the daemon before the prompt's result or after it: each turn counts once in
 // the run of provider errors, since its prompt's result judges it and its report, marked prompted,
 // is judged by nothing. So the run reaches six at the sixth turn, not the third, and is handed on
-// once, naming the class. pi-legion reported such a run clean before, and that report ended the
-// run, so the notice never came while the task went again on the ladder.
+// once, its code naming the class. pi-legion reported such a run clean before, and that report
+// ended the run, so the notice never came while the task went again on the ladder.
 func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *testing.T) {
-	var reasons []string
+	var notices []texts.ProviderErrorsRecord
 	h := workingClaim(t, func(d *Deps) {
-		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+		d.ProviderErrorRunReached = func(_ Claim, notice texts.ProviderErrorsRecord) { notices = append(notices, notice) }
 	})
 
 	for turn := 1; turn <= providerErrorRunTold; turn++ {
@@ -356,8 +357,8 @@ func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *tes
 		if got := h.claim().ProviderErrorRun; got != turn {
 			t.Fatalf("after turn %d the run of provider errors is %d, want %d: one turn counts once", turn, got, turn)
 		}
-		if want := turn / providerErrorRunTold; len(reasons) != want {
-			t.Fatalf("after turn %d the run was handed on %d times, want %d", turn, len(reasons), want)
+		if want := turn / providerErrorRunTold; len(notices) != want {
+			t.Fatalf("after turn %d the run was handed on %d times, want %d", turn, len(notices), want)
 		}
 		h.climbs(turn, promptRetryDelay(turn))
 	}
@@ -366,8 +367,12 @@ func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *tes
 	if state := h.state(); state != StateWorking {
 		t.Fatalf("the claim is %s after %d no_route turns, want it working the task it was sent again", state, providerErrorRunTold)
 	}
-	if !strings.Contains(reasons[0], "no model this session may use can serve its turn (no_route)") {
-		t.Fatalf("the controller was told %q, want the notice to name the no_route class", reasons[0])
+	// The last turn ran the daemon's prompt, so the notice names the wait the task goes again
+	// behind, and the stop named no model and no status.
+	want := texts.ProviderErrorsRecord{NoticeHead: texts.NoticeHead{Kind: texts.ProviderErrors, Issue: "LEGION-209"},
+		Role: claim.RoleImplementer, Turns: providerErrorRunTold, Code: noRouteCode, RetryEvery: promptRetryMax.String()}
+	if notices[0] != want {
+		t.Fatalf("the controller was told %+v, want %+v: the notice names the no_route class", notices[0], want)
 	}
 }
 
@@ -424,10 +429,12 @@ func TestANewerTaskQueuedWhileTheLadderWaitsReplacesTheTaskItKept(t *testing.T) 
 
 // olderDaemonsLadderStep is the first step of the ladder an older daemon took over its own ask of
 // an update round, before the deploy replaced it: a turn of the ask ended in a provider error,
-// that daemon took the ask back unconfirmed, and its wait for the next send was that daemon's
-// timer, which went with it.
+// that daemon took the ask back unconfirmed with the sentence it wrote then, and its wait for the
+// next send was that daemon's timer, which went with it.
 func olderDaemonsLadderStep(d *Delivery) {
-	d.ProviderErrorRetries, d.ProviderErrorNote = 1, providerErrorTask(classifyProviderError(529, "").cause)
+	d.ProviderErrorRetries = 1
+	d.ProviderErrorNote = "Your previous turn on this task stopped because of a provider error (HTTP 529). " +
+		"Your work did not cause it. The daemon sends you the task again."
 }
 
 // A question an older daemon queued as a task and kept on the provider-error ladder is dropped
@@ -573,29 +580,29 @@ func TestAWaitLeftArmedForAnOlderTaskHoldsNothing(t *testing.T) {
 	}
 }
 
-// The sentence the re-sent prompt carries is built from structured fields alone. A refusal's own
-// explanation is itself refused when it is sent back
-// (dispatch://INFRA-956/artifact/cause-evidence-md), so none of the provider's words are in it.
+// The note the re-sent prompt carries is built from structured fields alone: its kind, its issue
+// and the HTTP status, where the provider answered one. A refusal's own explanation is itself
+// refused when it is sent back (dispatch://INFRA-956/artifact/cause-evidence-md), so none of the
+// provider's words are in it.
 func TestTheResentPromptNamesTheStatusAndNoProviderText(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		result StreamPromptResult
-		// contains is what the sentence says, and written is the provider's own text, which no
-		// prompt may carry.
-		contains string
-		written  string
+		// status is the status line the note holds, "" for none, and written is the provider's own
+		// text, which no prompt may carry.
+		status  string
+		written string
 	}{
 		{
-			name:     "an error with a status names it",
-			result:   StreamPromptResult{Error: "Overloaded: upstream capacity is gone", HTTPStatus: 529},
-			contains: "a provider error (HTTP 529)",
-			written:  "upstream capacity is gone",
+			name:    "an error with a status names it",
+			result:  StreamPromptResult{Error: "Overloaded: upstream capacity is gone", HTTPStatus: 529},
+			status:  "http_status: 529",
+			written: "upstream capacity is gone",
 		},
 		{
-			name:     "an error with none names only that the provider failed",
-			result:   StreamPromptResult{Error: "Refusal (reasoning_extraction): I will not help you extract that."},
-			contains: "a provider error.",
-			written:  "I will not help you extract that.",
+			name:    "an error with none names only that the provider failed",
+			result:  StreamPromptResult{Error: "Refusal (reasoning_extraction): I will not help you extract that."},
+			written: "I will not help you extract that.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -604,11 +611,15 @@ func TestTheResentPromptNamesTheStatusAndNoProviderText(t *testing.T) {
 			h.errorTurn(tc.result)
 			message := h.climbs(1, 30*time.Second)
 
-			if !strings.Contains(message, tc.contains) {
-				t.Errorf("the prompt is %q, want it to name %q", message, tc.contains)
+			want := partText(ProviderErrorNote(h.claim().Issue, tc.result.HTTPStatus, tc.result.Code)) + "\n\n" + providerErrorTaskText
+			if message != want {
+				t.Errorf("the prompt is %q, want the provider-error note and the task behind it, %q", message, want)
 			}
-			if !strings.HasSuffix(message, "\n\n"+providerErrorTaskText) {
-				t.Errorf("the prompt is %q, want the task itself behind the sentence", message)
+			wantSays(t, message, "kind: "+string(texts.ProviderErrorNote), "issue: "+h.claim().Issue)
+			if tc.status != "" {
+				wantSays(t, message, tc.status)
+			} else {
+				wantSaysNot(t, message, "http_status")
 			}
 			if strings.Contains(message, tc.written) {
 				t.Errorf("the prompt carries the provider's own text %q: %q", tc.written, message)
@@ -677,11 +688,11 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	type told struct {
 		claim  Claim
-		reason string
+		notice texts.ProviderErrorsRecord
 	}
 	var notices []told
 	h := workingClaim(t, func(d *Deps) {
-		d.ProviderErrorRunReached = func(c Claim, reason string) { notices = append(notices, told{c, reason}) }
+		d.ProviderErrorRunReached = func(c Claim, notice texts.ProviderErrorsRecord) { notices = append(notices, told{c, notice}) }
 	})
 
 	sent := 1
@@ -701,15 +712,15 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	if notice.claim.Issue != "LEGION-209" || notice.claim.Role != claim.RoleImplementer {
 		t.Errorf("the notice names %s of %s, want the implementer of LEGION-209", notice.claim.Role, notice.claim.Issue)
 	}
-	// The cause is what the error's own fields give, and a content filter's refusal carries no
+	// The facts are what the error's own fields give, and a content filter's refusal carries no
 	// status at all, so the notice names neither a status nor the filter's own words.
-	for _, want := range []string{"6 turns in a row", "claude-opus-4-8", "ended in a provider error"} {
-		if !strings.Contains(notice.reason, want) {
-			t.Errorf("the reason is %q, want it to name %q", notice.reason, want)
-		}
+	want := texts.ProviderErrorsRecord{NoticeHead: texts.NoticeHead{Kind: texts.ProviderErrors, Issue: "LEGION-209"},
+		Role: claim.RoleImplementer, Turns: providerErrorRunTold, Model: "claude-opus-4-8", RetryEvery: promptRetryMax.String()}
+	if notice.notice != want {
+		t.Errorf("the notice is %+v, want %+v", notice.notice, want)
 	}
-	if strings.Contains(notice.reason, "reasoning_extraction") {
-		t.Errorf("the reason is %q, want none of the provider's own words", notice.reason)
+	if encoded, err := json.Marshal(notice.notice); err != nil || strings.Contains(string(encoded), "reasoning_extraction") {
+		t.Errorf("the notice is %s (%v), want none of the provider's own words", encoded, err)
 	}
 	if got := h.claim().ProviderErrorRun; got != 7 {
 		t.Errorf("the run of provider errors is %d, want 7: the notice bounds nothing", got)

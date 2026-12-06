@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // firstConflictRead is when the first CONFLICTING read of these tests is made. Each later read is
@@ -280,7 +281,7 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		}
 		starts := superviseRowsOf(t, pool, "LEGION-208", "start")
 		if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != 2 || !starts[0].RoundNamed ||
-			!strings.HasSuffix(starts[0].Task, " Resume the existing phase work."+reviewedPartOf("reviewed")+noEntryPart) {
+			starts[0].Task != reviewingResumeTask("root")+reviewedPartOf("reviewed")+noEntryPart {
 			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry 2, naming the round from its row", starts)
 		}
 	})
@@ -303,9 +304,20 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Entry: tc.entry, ReviewedHead: "reviewed"})
 			seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
 			reads := ready(t, pool, claim.RoleReviewer)
-			want := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Task: a. Step 2 of 2: reviewer." +
-				" Steps: 1 implementer, 2 reviewer then Legion's retro and merge. Step 1 (implementer) reported: implement version 1." +
-				" Resume the existing phase work." + ownersText("Build the widget.") + reviewedPartOf("reviewed") + noEntryPart
+			want, err := texts.Render(PhaseResume(root, Standing{
+				facts: texts.Standing{
+					Branch:   claim.IssueBranch(root.Key),
+					Task:     "a",
+					Step:     2,
+					Steps:    []string{"implementer", "reviewer"},
+					Reported: []texts.StepReport{{Step: 1, Role: "implementer", HandoffPhase: "implement", HandoffVersion: 1}},
+				},
+				text: &texts.Words{Text: "Build the widget.", By: treeRoleToken(t, root.Key, claim.RoleArchitect), At: stepClock.UTC()},
+			}))
+			if err != nil {
+				t.Fatalf("render the reviewer's resume task: %v", err)
+			}
+			want += reviewedPartOf("reviewed") + noEntryPart
 			starts := superviseRowsOf(t, pool, root.Key, "start")
 			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != tc.entry || !starts[0].RoundNamed || starts[0].Task != want {
 				t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry %d:\n%q", starts, tc.entry, want)
@@ -320,9 +332,10 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 // While a merge forward asked of the implementer has not landed, the worker on the planner's step
 // waits for it: a start holds it (holdStartedWorker), its completion at a head a merge replaced is
 // told to wait for the landing (mergedForwardRefusalOf), and the implementer's failure is told with
-// the planner held (owedAskClause). Where one claim works the implementer's and the planner's
+// the planner held (owedAskOf). Where one claim works the implementer's and the planner's
 // steps, the merge is that claim's own to make, so none of the three holds it: no hold is queued,
-// the fence names the merge as its own (mergedForwardFence.Own), and the notice holds nobody. The
+// the fence names the merge as its own (mergedForwardFence.Own), and the notice holds nobody, naming
+// the planner as the worker whose step is that agent's too (merge_forward_own). The
 // control is the planner's own claim.
 func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testing.T) {
 	t.Parallel()
@@ -369,8 +382,14 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				if err != nil {
 					return err
 				}
-				if clause, err := engine.owedAskClause(ctx, tx, s, claim.RoleImplementer); err != nil || clause == "" {
-					t.Errorf("the implementer's failure is told with %q (%v), want the merge it owes named", clause, err)
+				died := WorkerDied(issue.Key, claim.RoleImplementer, issue.Phase, nil)
+				if err := engine.owedAskOf(ctx, tx, s, claim.RoleImplementer, &died); err != nil || died.OwedMergeBase == "" || died.OwedMergeHead == "" {
+					t.Errorf("the implementer's failure is told with %+v (%v), want the merge it owes named", died, err)
+				}
+				if wantHeld, wantOwn := claim.RolePlanner, claim.Role(""); tc.one && (died.MergeForwardHold != "" || died.MergeForwardOwn != wantHeld) ||
+					!tc.one && (died.MergeForwardHold != wantHeld || died.MergeForwardOwn != wantOwn) {
+					t.Errorf("the implementer's failure names the hold %q and the merge the planner's agent's own %q, want the planner held only where its claim is another",
+						died.MergeForwardHold, died.MergeForwardOwn)
 				}
 				return nil
 			})
@@ -457,8 +476,10 @@ func askedOnce(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string, 
 		if len(notices) != 1 || notices[0] != "checks-red" {
 			t.Fatalf("notices %v, want the one checks-red", notices)
 		}
-		if reason, stays := checksRedNotice(t, pool); stays != at || !strings.Contains(reason, "the "+string(asker)+" is asked to merge main forward") {
-			t.Fatalf("the checks-red notice names phase %q with reason %q, want %s, the phase the issue stays in, and a reason naming the %s", stays, reason, at, asker)
+		if red := checksRedNotice(t, pool); red.Phase != at || red.Head != conflictHead || red.ConflictsWith != "main" ||
+			red.PullRequest != "sjawhar/legion#42" || red.Why != string(why) || red.Asked != asker || red.Reason != "" {
+			t.Fatalf("the checks-red notice is %+v, want %s, the phase the issue stays in, naming %s conflicting with main on sjawhar/legion#42 for %s, the %s asked, and no reason",
+				red, at, conflictHead, why, asker)
 		}
 	}
 	assertOutboxCount(t, pool, "supervise", 0)
@@ -628,9 +649,9 @@ func TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward(t *testing.T) {
 
 // A conflict confirmed while the issue is held is decided where it stands, the phase its hold came
 // from (record.StandsAt). Held from merging, the merger is asked to merge the base forward, and the
-// architect's checks-red notice names merging and says the issue stays held from it, since it
+// architect's checks-red notice names merging and what holds the issue there (`hold`), since it
 // stands in held, not in merging (mergeForward). The issue stays held. The control is the same
-// issue in merging, not held, whose notice says it stays in merging. Held from testing, the
+// issue in merging, not held, whose notice names merging and no hold. Held from testing, the
 // conflict asks nothing, as in testing: a hold keeps the tester's round
 // (classify.ConflictDefersForRound).
 func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPhase(t *testing.T) {
@@ -640,11 +661,14 @@ func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPha
 		from   phase.Phase
 		status string
 		held   bool
-		// stays is how the checks-red notice ends, "" where nothing is asked.
-		stays string
+		// asks is whether the merger is asked and the architect told; a hold from testing keeps the
+		// tester's round and asks nothing.
+		asks bool
+		// hold is the hold word the checks-red notice names where the issue is held.
+		hold string
 	}{
-		{name: "held from merging", from: phase.Merging, status: "retro", held: true, stays: "and the issue stays held from merging"},
-		{name: "control: in merging", from: phase.Merging, status: "retro", stays: "and the issue stays in merging"},
+		{name: "held from merging", from: phase.Merging, status: "retro", held: true, asks: true, hold: texts.HoldFailure},
+		{name: "control: in merging", from: phase.Merging, status: "retro", asks: true},
 		{name: "held from testing", from: phase.Testing, status: "testing", held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -655,7 +679,7 @@ func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPha
 				at = phase.Held
 			}
 			confirmsConflict(t, pool, requiresCurrent)
-			if tc.stays == "" {
+			if !tc.asks {
 				if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked != nil {
 					t.Fatalf("the record's merge forward = %+v, want none: a hold from testing keeps the tester's round", asked)
 				}
@@ -669,8 +693,8 @@ func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPha
 			if told := capNotices(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("%d checks-red notices, want one", told)
 			}
-			if reason, named := checksRedNotice(t, pool); named != phase.Merging || !strings.HasSuffix(reason, tc.stays) {
-				t.Fatalf("the checks-red notice names phase %q with reason %q, want merging and a reason ending %q", named, reason, tc.stays)
+			if red := checksRedNotice(t, pool); red.Phase != phase.Merging || red.Hold != tc.hold || red.Reason != "" {
+				t.Fatalf("the checks-red notice names phase %q held by %q with the reason %q, want merging held by %q and no reason", red.Phase, red.Hold, red.Reason, tc.hold)
 			}
 			if got := issuePhase(t, pool); got != at {
 				t.Fatalf("the issue is in %s, want it still in %s", got, at)
@@ -846,8 +870,8 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{ask}) {
 		t.Fatalf("merge-forward messages %+v after the move into merging, want the one ask to the merger %+v", got, ask)
 	}
-	if reason, stays := checksRedNotice(t, pool); stays != phase.Merging || !strings.Contains(reason, "the merger is asked to merge main forward") {
-		t.Fatalf("the checks-red notice names %s with reason %q, want merging and the merger asked", stays, reason)
+	if red := checksRedNotice(t, pool); red.Phase != phase.Merging || red.Asked != claim.RoleMerger || red.Reason != "" {
+		t.Fatalf("the checks-red notice is %+v, want merging, the merger asked, and no reason", red)
 	}
 
 	// The merger merges main forward and pushes, as the implement App.
@@ -1327,9 +1351,11 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 // step already ran, queues no review for the reviewer. The architect in accepting and the
 // implementer in retro are told nothing, since the one asked for the merge and the other made it.
 // In merging the merger made the merge (cybermonklabs/legion#4979): as the worker of merging it is
-// told the merge landed and to merge the new head once the checks the repository requires pass,
-// with no wait for an approval. A merger that enters merging at the head a forward merge left is
-// told the same in its task, with no wait for a review or for the retro.
+// told the merge landed and, in the landed record, the head the merge left (landed), which its
+// prompt has it merge once the checks the repository requires pass, with no wait for an approval.
+// A merger that enters merging at the head a forward merge left is told in its task the base that
+// merge brought forward and that head (merged_forward, landed), with no wait for a review or for
+// the retro.
 func TestNoGateAfterTheSignOff(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -1369,9 +1395,10 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 				t.Fatalf("after the merge landed the issue is in %s, want %s", got, tc.at)
 			}
 			for _, message := range got {
-				said := message.Message("LEGION-208", recorded.Repo)
-				if strings.Contains(said, "approval") || !strings.Contains(said, "head "+forwardHead+" "+mergeOnChecks) {
-					t.Fatalf("the merger was told %q, want it to merge head %s %s, with no wait for an approval", said, forwardHead, mergeOnChecks)
+				told, ok := message.Record("LEGION-208", recorded.Repo).(texts.MergeForwardLandedRecord)
+				if !ok || told.Landed != forwardHead {
+					t.Fatalf("the merger was told %+v, want the landed record naming head %s, which it merges once the checks the repository requires pass, with no wait for an approval",
+						message.Record("LEGION-208", recorded.Repo), forwardHead)
 				}
 			}
 		})
@@ -1386,14 +1413,9 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 		if got := issuePhase(t, pool); got != phase.Merging {
 			t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 		}
-		task := startTask(t, pool, claim.RoleMerger)
-		if want := "merge head " + forwardHead + " " + mergeOnChecks; !strings.Contains(task, want) {
-			t.Errorf("the merger's task reads %q, want it to say %q", task, want)
-		}
-		for _, wait := range []string{"approval", "retro"} {
-			if strings.Contains(task, wait) {
-				t.Errorf("the merger's task reads %q, want no wait for a review or for the retro: it names %q", task, wait)
-			}
+		task := readTaskOf(t, startTask(t, pool, claim.RoleMerger))
+		if task.fields["merged_forward"] != "main" || task.fields["landed"] != forwardHead {
+			t.Fatalf("the merger's task has fields %v, want it to name main merged forward and %s as the head the merge left", task.fields, forwardHead)
 		}
 	})
 }
@@ -1919,8 +1941,7 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Merging {
 		t.Fatalf("retro at the current head left the issue in %s, want merging", got)
 	}
-	if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "merge head "+forwardHead+" once the checks that the repository requires pass") ||
-		strings.Contains(task, "approval") {
-		t.Fatalf("the merger's new task reads %q, want it to merge the merged head %s once the required checks pass, with no wait for an approval", task, forwardHead)
+	if task := readTaskOf(t, startTask(t, pool, claim.RoleMerger)); task.fields["merged_forward"] != "main" || task.fields["landed"] != forwardHead {
+		t.Fatalf("the merger's new task has fields %v, want it to name main merged forward and %s as the head the merge left", task.fields, forwardHead)
 	}
 }

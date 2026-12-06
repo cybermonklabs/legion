@@ -13,6 +13,7 @@ package fake
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -297,11 +298,11 @@ func (r *Runtime) FailCleanupTree(err error) { r.fail("CleanupTree", err) }
 func (r *Runtime) ScriptPodDrift(token claim.Token, reasons ...runtime.DriftReason) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if reasons == nil {
+	if len(reasons) == 0 {
 		delete(r.drift, token)
 		return
 	}
-	r.drift[token] = reasons
+	r.drift[token] = slices.Clone(reasons)
 }
 
 // ScriptIssuePodDrift makes every later IssuePodDrift of issue answer reasons for the pod

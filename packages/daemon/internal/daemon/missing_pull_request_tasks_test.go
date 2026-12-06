@@ -122,9 +122,9 @@ func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 	if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
 		t.Fatalf("the read listed the open pull requests on %v, %v; want b's branch alone, no error", got, err)
 	}
-	reasons := noticeReasons(t, pool, "pull-request-missing")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
-		t.Fatalf("the read told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", reasons)
+	notices := noticePayloads(t, pool, "pull-request-missing")
+	if len(notices) != 1 || notices[0]["branch"] != "legion/CAPTURE-1.b" || notices[0]["handoff_commit"] != "handoff-b" {
+		t.Fatalf("the read told pull-request-missing %v, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", notices)
 	}
 }
 
@@ -239,9 +239,9 @@ func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *test
 	if a != 1 || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
 		t.Fatalf("the start read a's #86 %d times and listed the open pull requests on %v, want #86 once and b's branch alone, once", a, got)
 	}
-	reasons := noticeReasons(t, pool, "pull-request-missing")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
-		t.Fatalf("the start told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", reasons)
+	notices := noticePayloads(t, pool, "pull-request-missing")
+	if len(notices) != 1 || notices[0]["branch"] != "legion/CAPTURE-1.b" || notices[0]["handoff_commit"] != "handoff-b" {
+		t.Fatalf("the start told pull-request-missing %v, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", notices)
 	}
 }
 
@@ -293,8 +293,8 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:"+tc.branch {
 				t.Fatalf("the read listed the open pull requests on %v, %v; want the held task's branch %s alone, no error", got, err, tc.branch)
 			}
-			if applied, reasons := headReads(t, pool, "pull-request-missing"), noticeReasons(t, pool, "pull-request-missing"); applied != 0 || len(reasons) != 0 {
-				t.Fatalf("the read applied %d missing pull requests and told %q, want none: task %s is held", applied, reasons, tc.task)
+			if applied, notices := headReads(t, pool, "pull-request-missing"), noticePayloads(t, pool, "pull-request-missing"); applied != 0 || len(notices) != 0 {
+				t.Fatalf("the read applied %d missing pull requests and told %v, want none: task %s is held", applied, notices, tc.task)
 			}
 		})
 	}

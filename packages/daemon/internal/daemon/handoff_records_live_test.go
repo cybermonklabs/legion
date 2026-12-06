@@ -70,6 +70,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -449,18 +450,7 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	r.note("read back: %s is in %s", r.a7, got.Phase)
 
 	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
-	task := reviewer.awaitPrompt()
-	// The prompt names the record as an agent reads it: the command that reads the version the
-	// daemon accepted (handoffLine), the same command with no --version, which reads the newest, and
-	// that a newer version is a correction. internal/workflow holds the line's words
-	// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this proof reads what it names.
-	read := fmt.Sprintf("dispatch handoff-read --issue %s --phase test", r.a7)
-	pinned := handoffLine(r.a7, "test", rewritten.version)
-	newest := slices.ContainsFunc(strings.Split(task.Message, read)[1:], func(rest string) bool { return !strings.HasPrefix(rest, " --version") })
-	if !strings.Contains(task.Message, pinned) || !newest || !strings.Contains(task.Message, "correction") {
-		t.Fatalf("the reviewer was prompted %q, want it to name %q, %q with no --version, and a newer version as a correction",
-			task.Message, pinned, read)
-	}
+	task := reviewer.awaitPhasePrompt(phase.Reviewing, "kind: "+string(texts.PhaseAssignment)+"\n", handoffLine("test", rewritten.version))
 	r.note("the reviewer's shim was prompted: %q", task.Message)
 	meta, _ = r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(rewritten.version))
 	if !strings.Contains(meta, fmt.Sprintf("version %d (id %s)", rewritten.version, rewritten.id)) || !strings.Contains(meta, tester.session) {
@@ -1073,24 +1063,40 @@ func (c *handoffClaimant) endTurn() {
 }
 
 // awaitPrompt waits for the next task the daemon prompts this claim with whose message holds each
-// of want, and returns it. A prompt before it that does not is noted and passed over, so a caller
-// that names its round's task reads that task and no other message the daemon sent the claim; a
-// caller naming nothing takes the next prompt. It waits two minutes, or what is left of the test
-// binary's deadline less a second when that is sooner (testwait.Bounded), and its failure names
-// the bound it waited.
+// of want, and returns it (awaitPromptWhere). A caller that names its round's task reads that task
+// and no other message the daemon sent the claim; a caller naming nothing takes the next prompt.
 func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
+	c.r.t.Helper()
+	return c.awaitPromptWhere(fmt.Sprintf("task holding %q", want), func(message string) bool { return holdsAll(message, want) })
+}
+
+// awaitPhasePrompt is awaitPrompt for a phase task of p: it holds the prompt to a phase-assignment
+// or phase-resume record of p (isPhaseTask), plus each additional substring in want.
+func (c *handoffClaimant) awaitPhasePrompt(p phase.Phase, want ...string) shimwire.Prompt {
+	c.r.t.Helper()
+	return c.awaitPromptWhere(fmt.Sprintf("%s phase task holding %q", p, want), func(message string) bool {
+		return isPhaseTask(message, p) && holdsAll(message, want)
+	})
+}
+
+// awaitPromptWhere waits for the next task the daemon prompts this claim with whose message match
+// holds true of, and returns it. A prompt before it that match refuses is noted and passed over.
+// It waits two minutes, or what is left of the test binary's deadline less a second when that is
+// sooner (testwait.Bounded), and its failure names the prompt it waited for (what) and the bound
+// it waited.
+func (c *handoffClaimant) awaitPromptWhere(what string, match func(string) bool) shimwire.Prompt {
 	c.r.t.Helper()
 	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
 	deadline := time.After(bound)
 	for {
 		select {
 		case prompt := <-c.prompts:
-			if holdsAll(prompt.Message, want) {
+			if match(prompt.Message) {
 				return prompt
 			}
 			c.r.note("%s was first prompted with another task: %q", c.token, prompt.Message)
 		case <-deadline:
-			c.r.t.Fatalf("%s was prompted with no task holding %q within %s", c.token, want, bound)
+			c.r.t.Fatalf("%s was prompted with no %s within %s", c.token, what, bound)
 			return shimwire.Prompt{}
 		}
 	}
@@ -1106,12 +1112,13 @@ func holdsAll(text string, parts []string) bool {
 	return true
 }
 
-// handoffLine is the part of a task's handoff line that names the handoff of word on key at
-// version: the command that reads the version the daemon accepted (workflow's task). It is that
-// command and not the line's words, which internal/workflow holds
-// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so a proof reads what a task names.
-func handoffLine(key, word string, version int) string {
-	return fmt.Sprintf("dispatch handoff-read --issue %s --phase %s --version %d", key, word, version)
+// handoffLine is the part of a task that names the handoff of word at version: the two fields of
+// its record (texts.PhaseAssignmentRecord's handoff_phase and handoff_version), each a whole line
+// with the new lines around it, so a task naming handoff_version: 21 does not hold the part of
+// version 2. A field follows handoff_version in each task this part is waited for in:
+// tester_verdict after a tester's pass, handoff_commit after an implementer's completion.
+func handoffLine(word string, version int) string {
+	return fmt.Sprintf("\nhandoff_phase: %s\nhandoff_version: %d\n", word, version)
 }
 
 // complete posts a completion for this claim with a grant minted for it now, as the `legion`

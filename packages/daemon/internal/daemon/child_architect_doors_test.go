@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -237,16 +238,17 @@ func (r *childArchitectRig) noticesTo(issue string) []record.Notice {
 	return notices
 }
 
-// catchUpKeys is the key of every issue a catch-up lists, in its order.
+// catchUpKeys is the key of every issue a catch-up names, in its order: those it lists with their
+// fields, then the done ones it names by key alone.
 func catchUpKeys(notice record.Notice) []string {
 	if notice.CatchUp == nil {
 		return nil
 	}
-	keys := make([]string, 0, len(notice.CatchUp.Issues))
+	keys := make([]string, 0, len(notice.CatchUp.Issues)+len(notice.CatchUp.Done))
 	for _, listed := range notice.CatchUp.Issues {
 		keys = append(keys, listed.Key)
 	}
-	return keys
+	return append(keys, notice.CatchUp.Done...)
 }
 
 // wantChildsArchitectToldItsIssues is the child's architect claim on the child, in the root's
@@ -387,7 +389,10 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
+			want, err := record.NoticeOf(workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil))
+			if err != nil {
+				t.Fatalf("build the notice of %s's start: %v", doorChild, err)
+			}
 			var started, waiting []record.Notice
 			for _, notice := range rig.noticesTo(tc.above) {
 				if notice.Kind == want.Kind {
@@ -399,7 +404,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			if len(started) != 1 || !reflect.DeepEqual(started[0], want) {
 				t.Fatalf("the architect of %s was published %+v of the child-status kind, want the one notice %+v of %s's start", tc.above, started, want, doorChild)
 			}
-			if len(waiting) != 1 || waiting[0].Kind != workflow.AwaitingChildrenNoticeKind {
+			if len(waiting) != 1 || waiting[0].Kind != texts.AwaitingChildren {
 				t.Fatalf("the architect of %s was published %+v beside the child's start, want the one awaiting-children notice of %s", tc.above, waiting, parent)
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {

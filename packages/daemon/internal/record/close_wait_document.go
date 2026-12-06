@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // CloseWaitDocumentName is the name of the issue's Dispatch document that says what its close
@@ -112,11 +113,115 @@ type WaitChange struct {
 	Since      time.Time    `json:"since"`
 }
 
-// WaitUnread says the newest read of Dispatch's states does not count, and why: no read yet, a
-// failed read, a read before the newest entry into verifying, or a read that names another merge.
+// WaitUnread says the newest read of Dispatch's states does not count: why, as one word from the
+// fixed set (Cause, a texts.Unread word: no read yet, a failed read, a read before the newest entry
+// into verifying, an answer that does not decode, or bases that name no merge commit of the newest
+// merge), and since when. The far side's text is in fields of its own, each as the far side wrote
+// it, bounded as the daemon keeps a far side's text (storetext.FarSideError): a failed read's error
+// (ReadError), and, where no basis names the merge commit, that commit (MergeCommit) and each check
+// Dispatch said something of, with its text (Said).
+//
+// legion-v26.106.0 and later releases of main stored a sentence of why in Cause. Every reader of a
+// stored wait decodes it into this type (UnmarshalJSON), which keeps such a sentence whole in
+// EarlierCause and sets Cause to the word the sentence's fixed start gives (unreadStarts), or to
+// texts.UnreadEarlierRelease where it opens with none of them. So the workflow, close-wait.md and
+// `legion state` all read the same value. Sentence is the sentence close-wait.md and `legion state`
+// write of it.
 type WaitUnread struct {
-	Cause string    `json:"cause"`
-	Since time.Time `json:"since"`
+	Cause        string     `json:"cause"`
+	ReadError    string     `json:"readError,omitempty"`
+	MergeCommit  string     `json:"mergeCommit,omitempty"`
+	Said         []WaitSaid `json:"said,omitempty"`
+	EarlierCause string     `json:"earlierCause,omitempty"`
+	Since        time.Time  `json:"since"`
+}
+
+// WaitSaid is what Dispatch said of one check in a read whose bases name no merge commit: the
+// check's block id and Dispatch's text (dispatch.CheckBlock.ComparedNothing).
+type WaitSaid struct {
+	Check string `json:"check"`
+	Text  string `json:"text"`
+}
+
+// The sentences close-wait.md and `legion state` write of each word of an unread read, or their
+// fixed starts, which the field of the word follows (WaitUnread.Sentence). They are the sentences
+// legion-v26.106.0 and later releases of main stored in the cause.
+const (
+	unreadNoReadSentence      = "no read of the checks since the merge"
+	unreadReadFailedStart     = "the read failed: "
+	unreadBeforeEntrySentence = "the read began before the entry into verifying"
+	unreadUndecodableSentence = "the read's answer does not decode"
+	unreadNoBasisStart        = "no basis of the read names the merge commit "
+)
+
+// unreadStarts gives each word of an unread read the fixed start of the sentence an earlier
+// release stored for it.
+var unreadStarts = []struct{ start, cause string }{
+	{unreadNoReadSentence, texts.UnreadNoRead},
+	{unreadReadFailedStart, texts.UnreadReadFailed},
+	{unreadBeforeEntrySentence, texts.UnreadReadBeforeEntry},
+	{unreadUndecodableSentence, texts.UnreadUndecodable},
+	{unreadNoBasisStart, texts.UnreadNoBasis},
+}
+
+// UnmarshalJSON decodes a stored unread read, reading the sentence an earlier release stored in
+// its cause (WaitUnread's doc says how). A cause that is one of the five words, an empty cause and
+// a wait that keeps an earlier release's sentence already are decoded as they are.
+func (u *WaitUnread) UnmarshalJSON(data []byte) error {
+	type stored WaitUnread
+	var decoded stored
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*u = WaitUnread(decoded)
+	if u.Cause == "" || u.EarlierCause != "" {
+		return nil
+	}
+	for _, word := range unreadStarts {
+		if u.Cause == word.cause {
+			return nil
+		}
+	}
+	u.EarlierCause, u.Cause = u.Cause, texts.UnreadEarlierRelease
+	for _, word := range unreadStarts {
+		if strings.HasPrefix(u.EarlierCause, word.start) {
+			u.Cause = word.cause
+			break
+		}
+	}
+	return nil
+}
+
+// Sentence is the sentence close-wait.md and `legion state` write of why the read does not count:
+// the sentence of its word, built from the word and its fields, with what Dispatch said of each
+// check on a line of its own, or the sentence an earlier release stored where the wait keeps one.
+// A cause that is no word of the set is written as it is.
+func (u WaitUnread) Sentence() string {
+	if u.EarlierCause != "" {
+		return u.EarlierCause
+	}
+	switch u.Cause {
+	case texts.UnreadNoRead:
+		return unreadNoReadSentence
+	case texts.UnreadReadFailed:
+		return unreadReadFailedStart + u.ReadError
+	case texts.UnreadReadBeforeEntry:
+		return unreadBeforeEntrySentence
+	case texts.UnreadUndecodable:
+		return unreadUndecodableSentence
+	case texts.UnreadNoBasis:
+		sentence := unreadNoBasisStart + u.MergeCommit
+		if len(u.Said) == 0 {
+			return sentence
+		}
+		var text strings.Builder
+		text.WriteString(sentence + ". Dispatch said:")
+		for _, said := range u.Said {
+			text.WriteString("\n- " + said.Check + ": " + said.Text)
+		}
+		return text.String()
+	}
+	return u.Cause
 }
 
 // WaitUnapproved names each check removed or reworded since the approved version of the
@@ -185,10 +290,10 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	}
 	if wait.Unread != nil {
 		section("Unread")
-		// The cause keeps Dispatch's own words (a failed read's message, what it said of each check),
-		// so it is written as code, never read as markdown (writeAgentText).
+		// The sentence keeps Dispatch's own words (a failed read's error, what it said of each
+		// check), so it is written as code, never read as markdown (writeAgentText).
 		fmt.Fprintf(&doc, "The newest read of the checks does not count, since %s:\n", waitTime(wait.Unread.Since))
-		writeAgentText(&doc, "", dispatchbody.LineFeeds(wait.Unread.Cause))
+		writeAgentText(&doc, "", dispatchbody.LineFeeds(wait.Unread.Sentence()))
 	}
 	if wait.Unapproved != nil {
 		section("Unapproved")

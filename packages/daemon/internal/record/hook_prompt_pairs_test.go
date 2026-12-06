@@ -2,19 +2,21 @@ package record
 
 import (
 	"reflect"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A task in another order than today's moves back by its own order, so a hook fires on a move
 // back that is a forward pair of phase.Order: the tester of `implementer reviewer tester` sends
 // the work back from testing to reviewing. The outbox takes that hook prompt, its row decodes to
-// the same prompt, every field whole, and its message lists the count of that move. The twin: a
-// move back of today's line is taken. outbox_test's refusals hold the prompt of a phase to itself.
+// the same prompt, every field whole, and its record counts that move (the counts field of its
+// facts). The twin: a move back of today's line is taken. outbox_test's refusals hold the prompt
+// of a phase to itself.
 func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
 	now := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	for _, prompt := range []HookPrompt{
@@ -35,8 +37,12 @@ func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
 			t.Fatalf("the row of a hook prompt of %s to %s decodes to %#v, want %#v", prompt.From, prompt.To, decoded, prompt)
 		}
 		pair := phase.Pair(prompt.From, prompt.To)
-		if message := decoded.(HookPrompt).Message("LEGION-208"); !strings.Contains(message, "Counts by move: "+pair+"=1.") {
-			t.Fatalf("the message of a hook prompt of %s lists no count of it:\n%s", pair, message)
+		hook := decoded.(HookPrompt)
+		if counts := hook.Record("LEGION-208").Counts; !slices.Contains(counts, texts.MoveCount{Move: pair, Count: 1}) {
+			t.Fatalf("the record of a hook prompt of %s counts %+v, want %s counted once", pair, counts, pair)
+		}
+		if _, err := hook.Message("LEGION-208"); err != nil {
+			t.Fatalf("the message of a hook prompt of %s: %v", pair, err)
 		}
 	}
 }
