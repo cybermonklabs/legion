@@ -194,6 +194,12 @@ over the list would let its author probe it (the section above). The list stands
 candidate/, and the helper builds from main's tools module and its pinned, checksummed modules
 (tools/go.mod, tools/go.sum).
 
+Steps 6 and 7 carry `continue-on-error: true`, and no other step does, and each stops at 3
+minutes (`timeout-minutes: 3`), so a failure to set up Go, to build the helper or of the helper
+itself, a hang among them, leaves the job's conclusion, and so `pr-title`, to the text check.
+Such a failure shows as an annotation on the job, and an old row it did not repair is left to
+pr-title-repair.yaml or to the next edit.
+
 ## Why the edit job holds `actions: write`
 
 GitHub keeps the newest row of each check name, workflow and event, and a failed or cancelled

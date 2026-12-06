@@ -99,6 +99,9 @@ TREE_ENV = {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.w
 TEXT_ENV = {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}
 SETUP_GO_WITH = {"go-version-file": "trusted/tools/go.mod", "go-download-base-url": "https://go.dev/dl", "token": "",
                  "cache": False}
+# The keys steps 6 and 7 of the edit job carry beside their own: each stops at 3 minutes, and its
+# failure, that stop among them, leaves the job's conclusion to the text check.
+REPAIR_BOUNDS = {"continue-on-error": True, "timeout-minutes": 3}
 
 
 def checkout(what, fixed, wanted):
@@ -118,9 +121,10 @@ MAIN_CHECKOUT = checkout("step 1, the checkout of main's commit at trusted/", {}
 
 
 # Each job's steps, each as: what it is; the other keys it must carry exactly (`if`, `id`,
-# `working-directory`), none where it names none; the key that names its action or its command, the
-# pattern that value must match and how a reason names it; and the `with:` or `env:` it must carry
-# exactly. A step may carry a `name:` beside them, and nothing else.
+# `working-directory`, `continue-on-error`, `timeout-minutes`), none where it names none; the key
+# that names its action or its command, the pattern that value must match and how a reason names
+# it; and the `with:` or `env:` it must carry exactly. A step may carry a `name:` beside them, and
+# nothing else.
 SCAN_STEPS = (
     MAIN_CHECKOUT,
     checkout("step 2, the checkout of the head at candidate/", {}, HEAD_WITH),
@@ -135,9 +139,10 @@ EDIT_STEPS = (
             {"if": f"${{{{ !cancelled() && {SAME_REPOSITORY} }}}}"}, TEXT_RUN, TEXT_ENV),
     command("step 5, the public-only check of a fork's text", {"if": f"${{{{ !cancelled() && !({SAME_REPOSITORY}) }}}}"},
             TEXT_RUN, {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_PUBLIC_ONLY": "yes"}),
-    setup_go("step 6, the setup of Go for the repair", {"id": "setup-go", "if": NOT_CANCELLED}),
+    setup_go("step 6, the setup of Go for the repair", {"id": "setup-go", "if": NOT_CANCELLED, **REPAIR_BOUNDS}),
     command("step 7, the repair of the head's newest pr-title.yaml row",
-            {"if": "${{ !cancelled() && steps.setup-go.outcome == 'success' }}", "working-directory": "trusted/tools"},
+            {"if": "${{ !cancelled() && steps.setup-go.outcome == 'success' }}", **REPAIR_BOUNDS,
+             "working-directory": "trusted/tools"},
             REPAIR_RUN, {"GITHUB_TOKEN": "${{ github.token }}", "PR_NUMBER": "${{ github.event.pull_request.number }}",
                          "PR_HEAD": "${{ github.event.pull_request.head.sha }}",
                          "PR_UPDATED_AT": "${{ github.event.pull_request.updated_at }}"}),
@@ -286,9 +291,12 @@ def scanner_gap(document, name, job, shared):
     checkout, the scan and the text check with the list, each only where the head is of this
     repository (SAME_REPOSITORY); the text check public-only, with no secret, only where it is not;
     and setup-go pinned to a commit and trusted/tools' repair helper, which alone uses the
-    `actions: write` the edit job holds beside the read scopes. No other job, workflow or job
-    default, container, service, shell, working directory, environment variable or extra step may
-    change what those run, so the head's files are only ever read."""
+    `actions: write` the edit job holds beside the read scopes. Those two alone carry
+    `continue-on-error: true` and `timeout-minutes: 3`, so their failure, a hang stopped at 3
+    minutes among them, leaves the job's conclusion, and so `pr-title`, to the text check; no other
+    step carries `continue-on-error`, so each other step's failure fails its job. No other job,
+    workflow or job default, container, service, shell, working directory, environment variable or
+    extra step may change what those run, so the head's files are only ever read."""
     jobs = set(document["jobs"])
     if jobs - set(SCANNER_JOBS):
         return (f"its workflow holds jobs beside {shown(SCANNER_JOBS)} ({shown(jobs - set(SCANNER_JOBS))}), "
@@ -326,19 +334,24 @@ def scanner_gap(document, name, job, shared):
 def steps_gap(steps, wanted_steps):
     """The first of a job's steps that is not its fixed one, or None where each is: as many steps as
     wanted, each carrying its name and its fixed keys alone, by its fixed action or command, with
-    its fixed `with:` or `env:`, and naming no stored secret in its name."""
+    its fixed `with:` or `env:`, and naming no stored secret in its name. A fixed key holds its
+    value's type as well, so `continue-on-error: 1` is no `true` and `timeout-minutes: "3"` no 3. A
+    step whose fixed keys hold no `continue-on-error` carries none, so its failure fails the job."""
     if not isinstance(steps, list) or len(steps) != len(wanted_steps) or not all(isinstance(s, dict) for s in steps):
         return f"it does not run exactly its {len(wanted_steps)} steps"
     for step, (what, fixed_keys, does, pattern, fixed, given, wanted) in zip(steps, wanted_steps):
-        keys = {"name", does, given} | set(fixed_keys)
-        if set(step) - keys:
-            return f"{what} carries {shown(set(step) - keys)}, which can change what it runs"
+        extra = set(step) - ({"name", does, given} | set(fixed_keys))
+        if "continue-on-error" in extra:
+            return f"{what} carries continue-on-error, which would let the job succeed where this step fails"
+        if extra:
+            return f"{what} carries {shown(extra)}, which can change what it runs"
         value = str(step.get(does, "")).strip()
         if not pattern.fullmatch(value):
             return f"{what} {'uses' if does == 'uses' else 'runs'} `{value}`, not {fixed}"
         for key, fixed_value in fixed_keys.items():
-            if step.get(key) != fixed_value:
-                return f"{what} carries {carried(key, step.get(key))}, not {carried(key, fixed_value)}"
+            held = step.get(key)
+            if type(held) is not type(fixed_value) or held != fixed_value:
+                return f"{what} carries {carried(key, held)}, not {carried(key, fixed_value)}"
         if step.get(given) != wanted:
             fixed_lines = ", ".join(f"`{as_yaml(key, wanted[key])}`" for key in sorted(wanted))
             return (f"{what} carries another {given}: than its fixed one: {differences(step.get(given), wanted)}; "

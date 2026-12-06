@@ -131,6 +131,8 @@ jobs:
       - name: Set up Go for the repair helper
         id: setup-go
         if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: trusted/tools/go.mod
@@ -140,6 +142,8 @@ jobs:
 
       - name: Re-run the head's newest pr-title.yaml run where it failed or was cancelled before this edit
         if: ${{ !cancelled() && steps.setup-go.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 3
         working-directory: trusted/tools
         env:
           GITHUB_TOKEN: ${{ github.token }}

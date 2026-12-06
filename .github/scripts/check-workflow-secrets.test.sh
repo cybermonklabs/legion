@@ -8,10 +8,10 @@
 # a reusable workflow or hands it every secret with `secrets: inherit`; private-names.yaml's two
 # jobs, the scan and the edit job, read the term list in their fixed shape alone, so a change of
 # that shape that could run the pull request's code, read the list elsewhere or on a fork's path,
-# or add a job, a step or a scope, is refused; pr-title-repair.yaml, the completion handler of old
-# pr-title.yaml rows, holds its fixed trigger, condition, permissions and steps though it names no
-# secret; a directory with no workflow, or one the check cannot read, is UNKNOWN, never clean; and
-# the repository's own workflows pass.
+# add a job, a step or a scope, or change which steps can fail the job, is refused;
+# pr-title-repair.yaml, the completion handler of old pr-title.yaml rows, holds its fixed trigger,
+# condition, permissions and steps though it names no secret; a directory with no workflow, or one
+# the check cannot read, is UNKNOWN, never clean; and the repository's own workflows pass.
 #
 # Each case writes workflows under a temporary directory and runs the check over that directory, so
 # the check under test is the file CI runs. The trusted scanner's cases start from the repository's
@@ -416,6 +416,39 @@ from_repo "$trusted_file" g-shape-no-list pr-title "$terms_line$tree_env" "$tree
 check "G-shape: the edit job, reading no list, with a step of its own: exits 1" "$(is "$status" 1)"
 check "G-shape: the edit job, reading no list, with a step of its own: says why" \
   "$(contains "$out" "job pr-title: reads no stored secret, but is one of the two jobs of private-names.yaml, which hold their fixed shape on pull_request_target, and it does not run exactly its 7 steps")"
+
+echo "case: the edit job's Go setup and repair alone carry continue-on-error, each stopping at 3 minutes, so the text check alone decides pr-title"
+from_repo "$trusted_file" conclusion-as-is
+check "the repository's private-names.yaml, its steps 6 and 7 carrying continue-on-error and timeout-minutes: exits 0" "$(is "$status" 0)"
+go_keys=$'        continue-on-error: true\n        timeout-minutes: 3\n        uses: actions/setup-go'
+repair_keys=$'        continue-on-error: true\n        timeout-minutes: 3\n        working-directory:'
+refuses "the Go setup without continue-on-error" pr-title \
+  "step 6, the setup of Go for the repair carries no continue-on-error:, not .continue-on-error: true." \
+  "$go_keys" $'        timeout-minutes: 3\n        uses: actions/setup-go'
+refuses "the Go setup without timeout-minutes" pr-title \
+  "step 6, the setup of Go for the repair carries no timeout-minutes:, not .timeout-minutes: 3." \
+  "$go_keys" $'        continue-on-error: true\n        uses: actions/setup-go'
+refuses "the repair without continue-on-error" pr-title \
+  "step 7, the repair of the head.s newest pr-title.yaml row carries no continue-on-error:, not .continue-on-error: true." \
+  "$repair_keys" $'        timeout-minutes: 3\n        working-directory:'
+refuses "the repair with continue-on-error: false" pr-title \
+  "step 7, the repair of the head.s newest pr-title.yaml row carries .continue-on-error: false., not .continue-on-error: true." \
+  "$repair_keys" $'        continue-on-error: false\n        timeout-minutes: 3\n        working-directory:'
+refuses "the repair with continue-on-error: 1, a number and no boolean" pr-title \
+  "step 7, the repair of the head.s newest pr-title.yaml row carries .continue-on-error: 1., not .continue-on-error: true." \
+  "$repair_keys" $'        continue-on-error: 1\n        timeout-minutes: 3\n        working-directory:'
+refuses "the repair with timeout-minutes: 9" pr-title \
+  "step 7, the repair of the head.s newest pr-title.yaml row carries .timeout-minutes: 9., not .timeout-minutes: 3." \
+  "$repair_keys" $'        continue-on-error: true\n        timeout-minutes: 9\n        working-directory:'
+refuses "the repair with timeout-minutes: \"3\", a string and no number" pr-title \
+  "step 7, the repair of the head.s newest pr-title.yaml row carries .timeout-minutes: .3.., not .timeout-minutes: 3." \
+  "$repair_keys" $'        continue-on-error: true\n        timeout-minutes: "3"\n        working-directory:'
+refuses "the edit job's text check with the list carries continue-on-error" pr-title \
+  "step 4, the check of the pull request.s text with the list carries continue-on-error, which would let the job succeed where this step fails" \
+  "        if: \${{ !cancelled() && $same }}"$'\n' "        if: \${{ !cancelled() && $same }}"$'\n        continue-on-error: true\n'
+refuses "the scan job's scan of candidate/ carries continue-on-error" private-names \
+  "step 3, the scan of candidate/ carries continue-on-error, which would let the job succeed where this step fails" \
+  "$tree_env" "$tree_env"$'        continue-on-error: true\n'
 
 echo "case: G-handler: the completion handler of old pr-title.yaml rows holds its fixed shape, though it names no secret"
 check "G-handler: the repository holds .github/workflows/pr-title-repair.yaml" "$(is "$([ -f "$handler_file" ] && echo yes)" yes)"
