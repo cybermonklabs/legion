@@ -15,15 +15,10 @@ import {
   agentResponderFrame,
   DEFAULT_OPENING_FRAMES,
   liveAgent,
-  liveHeartbeatFrame,
   livePipeline,
   liveSnapshotFrame,
 } from "../stub/answers/builders/live";
-import {
-  answerLiveFrame,
-  answerSocketFrame,
-  createRowSocketAnswerer,
-} from "../stub/answers/sockets";
+import { createLiveSocketAnswerer, createRowSocketAnswerer } from "../stub/answers/sockets";
 import type { RegisteredState } from "../stub/answers/states";
 import { defineLiveEntry, defineState, type FixtureRowAnswers } from "../stub/answers/types";
 import agentCapture from "./fixtures/live-frames/agent.frames.json";
@@ -153,11 +148,12 @@ describe("live frame builders and /ws/live socket answerer (plan D10)", () => {
     });
 
     const states = new Map<string, RegisteredState>([[state.id, state]]);
-    const reply = answerLiveFrame(
-      { entries: [entry] },
-      { type: "subscribe", sub: "page-sub-42", view: agentFixture.view },
-      { states }
-    );
+    const answerer = createLiveSocketAnswerer({ entries: [entry] }, { states });
+    const reply = answerer.answer({
+      type: "subscribe",
+      sub: "page-sub-42",
+      view: agentFixture.view,
+    });
 
     expect(reply).toHaveLength(agentFixture.frames.length);
     // Every frame carries the page's subscription id rather than the captured "s2".
@@ -217,11 +213,12 @@ describe("live frame builders and /ws/live socket answerer (plan D10)", () => {
     });
 
     const states = new Map<string, RegisteredState>([[state.id, state]]);
-    const reply = answerLiveFrame(
-      { entries: [entry] },
-      { type: "subscribe", sub: "page-pipe-7", view: pipelineFixture.view },
-      { states }
-    );
+    const answerer = createLiveSocketAnswerer({ entries: [entry] }, { states });
+    const reply = answerer.answer({
+      type: "subscribe",
+      sub: "page-pipe-7",
+      view: pipelineFixture.view,
+    });
 
     expect(reply).toHaveLength(1);
     const frame = reply[0] as DeliveryLiveSnapshot;
@@ -236,20 +233,18 @@ describe("live frame builders and /ws/live socket answerer (plan D10)", () => {
     expect(withoutPointers(reply, minted)).toEqual(withoutPointers(pipelineFixture.frames, minted));
   });
 
-  test("heartbeat is answered as the server answers it, unsubscribe gets nothing, and opening fixtures stay the default", async () => {
+  test("client heartbeats get no echo, unsubscribe gets nothing, and opening fixtures stay the default", async () => {
     const emptyServed: FixtureRowAnswers = { entries: [] };
+    const opening = await createRowSocketAnswerer(emptyServed);
 
-    // Heartbeat -> heartbeat frame.
-    expect(answerLiveFrame(emptyServed, JSON.stringify({ type: "heartbeat" }))).toEqual([
-      liveHeartbeatFrame(),
-    ]);
-
-    // Unsubscribe -> no frames.
-    expect(answerLiveFrame(emptyServed, { type: "unsubscribe", sub: "s1" })).toEqual([]);
+    // Go schedules server heartbeats in liveSocket.write, never as a reply to the page.
+    expect(opening.answer({ kind: "live" }, JSON.stringify({ type: "heartbeat" }))).toEqual([]);
+    expect(
+      opening.answer({ kind: "live" }, JSON.stringify({ type: "unsubscribe", sub: "s1" }))
+    ).toEqual([]);
 
     // Default opening frames from packages/contracts/fixtures/live/*.json carry the page's sub.
-    const eventsReply = await answerSocketFrame(
-      emptyServed,
+    const eventsReply = opening.answer(
       { kind: "live" },
       JSON.stringify({ type: "subscribe", sub: "ev-99", view: { kind: "events" } })
     );
@@ -259,23 +254,25 @@ describe("live frame builders and /ws/live socket answerer (plan D10)", () => {
       sub: "ev-99",
     });
 
-    const agentReply = answerLiveFrame(emptyServed, {
-      type: "subscribe",
-      sub: "ag-3",
-      view: { kind: "agent", session_id: "s-any" },
-    });
+    const agentReply = opening
+      .answer(
+        { kind: "live" },
+        JSON.stringify({
+          type: "subscribe",
+          sub: "ag-3",
+          view: { kind: "agent", session_id: "s-any" },
+        })
+      )
+      .map((frame) => JSON.parse(frame as string));
     const defaultAgent = DEFAULT_OPENING_FRAMES.agent;
     expect(defaultAgent).toBeDefined();
     if (defaultAgent !== undefined) {
       expect(agentReply).toEqual([{ ...defaultAgent, sub: "ag-3" } as LiveServerFrame]);
     }
     // Disabling defaults returns no frame when the row serves no matching entry.
+    const noDefaults = createLiveSocketAnswerer(emptyServed, { defaults: false });
     expect(
-      answerLiveFrame(
-        emptyServed,
-        { type: "subscribe", sub: "ev-99", view: { kind: "events" } },
-        { defaults: false }
-      )
+      noDefaults.answer({ type: "subscribe", sub: "ev-99", view: { kind: "events" } })
     ).toEqual([]);
 
     // Sequences on a live view advance in order and repeat the last.

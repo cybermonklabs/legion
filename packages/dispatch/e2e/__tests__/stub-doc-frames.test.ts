@@ -2,6 +2,8 @@
  *  answerer (`e2e/stub/answers/sockets.ts`) held against captured Hocuspocus / Yjs frames from the
  *  real server (plan D10, section 5 "Doc frames"). */
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -19,7 +21,7 @@ import {
   getDocEngine,
   UNLISTED_BLOCK_NODE_TYPES,
 } from "../stub/answers/builders/doc";
-import { answerSocketFrame, createRowSocketAnswerer } from "../stub/answers/sockets";
+import { createRowSocketAnswerer } from "../stub/answers/sockets";
 import type { RegisteredState } from "../stub/answers/states";
 import { defineDocEntry, defineState } from "../stub/answers/types";
 import issueHeaderCapture from "./fixtures/doc-frames/issue-header-layout.frames.json";
@@ -91,7 +93,7 @@ async function decodeServerFramesToProseMirror(
   expect(syncApplied).toBeGreaterThan(0);
   const engine = await getDocEngine();
   const raw = yXmlFragmentToProsemirrorJSON(ydoc.getXmlFragment("prosemirror"));
-  return engine.schema.nodeFromJSON(raw).toJSON() as Record<string, unknown>;
+  return documentFromJSON(engine.schema, raw as DocumentJSON).toJSON() as Record<string, unknown>;
 }
 
 /** Strips `blockId` solely on structural sub-block nodes (`list_item`, table rows/cells) that
@@ -119,7 +121,119 @@ function withoutUnlistedSubBlockIds(node: unknown): unknown {
   return out;
 }
 
+/** Inspects nodes, including ones with no id, rather than counting already-valid ids. */
+function structuralSubBlocks(node: DocumentJSON, parentType?: string): DocumentJSON[] {
+  const structural =
+    UNLISTED_BLOCK_NODE_TYPES[node.type] === true ||
+    (node.type === "paragraph" && (parentType === "table_cell" || parentType === "table_header"));
+  return [
+    ...(structural ? [node] : []),
+    ...(node.content ?? []).flatMap((child) => structuralSubBlocks(child, node.type)),
+  ];
+}
+
+function expectStructuralIds(nodes: readonly DocumentJSON[]): void {
+  for (const node of nodes) {
+    expect(typeof node.attrs?.blockId, node.type).toBe("string");
+    expect(node.attrs?.blockId, node.type).not.toBe("");
+  }
+}
+
 describe("doc frame builder and /ws/doc socket answerer (plan D10)", () => {
+  test("the empty default keeps its identified paragraph but lists no blocks, as Go renders it", async () => {
+    const built = await buildDocState(docFrames());
+    expect((built.pmJson as DocumentJSON).content?.[0]?.type).toBe("paragraph");
+    expect(extractBlockIds(built.pmJson)).toEqual([]);
+    expect(extractBlockIds(built.pmJson, false)).toEqual([expect.stringMatching(/\S/)]);
+    expect(await decodeYjsUpdateToProseMirrorJson(built.update)).toEqual(built.pmJson);
+    await expect(buildDocState(docFrames({ blockIds: ["extra-id"] }))).rejects.toThrow(
+      /received .* blockIds/
+    );
+  });
+
+  test("table cell paragraphs keep structural ids without consuming the table's listed ids", async () => {
+    const markdown = readFileSync(
+      new URL("../../../envoy/internal/dispatch/pmdoc/testdata/corpus/table.md", import.meta.url),
+      "utf8"
+    );
+    // render.go's block(table) lists each table. render_table.go writes all cell content inline.
+    const blockIds = ["first-table", "second-table"];
+    const built = await buildDocState(docFrames({ markdown, blockIds }));
+    expect(extractBlockIds(built.pmJson)).toEqual(blockIds);
+    const structural = structuralSubBlocks(built.pmJson as DocumentJSON);
+    expect(structural).toHaveLength(24);
+    expectStructuralIds(structural);
+    expect(
+      structural.filter(
+        (node) =>
+          (node.type === "table_cell" || node.type === "table_header") &&
+          node.attrs?.alignment === "none"
+      )
+    ).toHaveLength(4);
+    expect(new Set(structural.map((node) => node.attrs?.blockId)).size).toBe(structural.length);
+    expect(await decodeYjsUpdateToProseMirrorJson(built.update)).toEqual(built.pmJson);
+    await expect(
+      buildDocState(docFrames({ markdown, blockIds: blockIds.slice(0, 1) }))
+    ).rejects.toThrow(/ran out of blockIds/);
+    await expect(
+      buildDocState(docFrames({ markdown, blockIds: [...blockIds, "extra"] }))
+    ).rejects.toThrow(/received .* blockIds/);
+  });
+
+  test("the decode path preserves a picture's null title and refuses unknown node and mark types", async () => {
+    const markdown = readFileSync(
+      new URL(
+        "../../../envoy/internal/dispatch/pmdoc/testdata/corpus/marks-on-images.md",
+        import.meta.url
+      ),
+      "utf8"
+    ).split("\n\n")[0] as string;
+    const parsedPicture = (await getDocEngine()).parseMarkdown(markdown).firstChild?.firstChild;
+    expect(parsedPicture?.type.name).toBe("image");
+    expect(parsedPicture?.attrs.title).toBeNull();
+    const built = await buildDocState(docFrames({ markdown, blockIds: ["picture-paragraph"] }));
+    const decoded = await decodeYjsUpdateToProseMirrorJson(built.update);
+    expect(decoded).toEqual(built.pmJson);
+    const picture = (decoded as DocumentJSON).content?.[0]?.content?.[0];
+    expect(picture?.type).toBe("image");
+    // Go's liveNulls writes the live title as "", unlike the parser's null tree attribute.
+    expect(picture?.attrs?.title).toBe("");
+
+    // Exercise an explicit null on the wire too, rather than letting y-prosemirror omit it.
+    const withNull = new Y.Doc();
+    Y.applyUpdate(withNull, built.update);
+    const imageParagraph = withNull.getXmlFragment("prosemirror").get(0);
+    if (!(imageParagraph instanceof Y.XmlElement)) throw new Error("Missing image paragraph");
+    const image = imageParagraph.get(0);
+    if (!(image instanceof Y.XmlElement) || image.nodeName !== "image") {
+      throw new Error("Missing image node");
+    }
+    (image as Y.XmlElement<{ title: string | null }>).setAttribute("title", null);
+    const expected = structuredClone(built.pmJson) as DocumentJSON;
+    const expectedPicture = expected.content?.[0]?.content?.[0];
+    if (expectedPicture?.attrs === undefined) throw new Error("Missing image attributes");
+    expectedPicture.attrs.title = null;
+    expect(await decodeYjsUpdateToProseMirrorJson(Y.encodeStateAsUpdate(withNull))).toEqual(
+      expected
+    );
+
+    const unknownNode = new Y.Doc();
+    unknownNode.getXmlFragment("prosemirror").insert(0, [new Y.XmlElement("unknown_node")]);
+    await expect(
+      decodeYjsUpdateToProseMirrorJson(Y.encodeStateAsUpdate(unknownNode))
+    ).rejects.toThrow(/unknown_node/);
+
+    const unknownMark = new Y.Doc();
+    const paragraph = new Y.XmlElement("paragraph");
+    const text = new Y.XmlText();
+    paragraph.insert(0, [text]);
+    unknownMark.getXmlFragment("prosemirror").insert(0, [paragraph]);
+    text.insert(0, "Marked text", { unknown_mark: {} });
+    await expect(
+      decodeYjsUpdateToProseMirrorJson(Y.encodeStateAsUpdate(unknownMark))
+    ).rejects.toThrow(/unknown_mark/);
+  });
+
   test("an Update before an empty SyncStep2 remains in the client's document", async () => {
     const doc = fixtures[0]?.[1].documents[0];
     if (doc === undefined) throw new Error("the captured spec has no document");
@@ -230,9 +344,8 @@ describe("doc frame builder and /ws/doc socket answerer (plan D10)", () => {
         expect(extractBlockIds(builtPm, true)).toEqual(listedBlockIds);
         expect(withoutUnlistedSubBlockIds(builtPm)).toEqual(withoutUnlistedSubBlockIds(capturedPm));
 
-        // Every structural sub-block node (such as list_item) still carries a non-empty blockId.
-        const allBuiltBlockIds = extractBlockIds(builtPm, false);
-        expect(allBuiltBlockIds.length).toBeGreaterThanOrEqual(listedBlockIds.length);
+        // Inspect every structural node even if a regression removes its blockId.
+        expectStructuralIds(structuralSubBlocks(builtPm as DocumentJSON));
 
         // 4. Verify the builder's server frames come at the same places among the page's frames:
         //    - opening handshake (auth-token, sync-step-1, awareness) answers with
@@ -270,7 +383,7 @@ describe("doc frame builder and /ws/doc socket answerer (plan D10)", () => {
     }
   }
 
-  test("stateless answerSocketFrame works for /ws/doc, refuses mismatched blockIds counts, and ignores unknown paths", async () => {
+  test("the document builder refuses mismatched blockIds counts and the row answerer ignores unknown paths", async () => {
     const doc = issueSpecCapture.documents[0] as CapturedDoc;
     const blocksBody = JSON.parse(doc.blocks.response.text) as readonly { id: string }[];
     const blockIds = blocksBody.map((b) => b.id);
@@ -296,16 +409,13 @@ describe("doc frame builder and /ws/doc socket answerer (plan D10)", () => {
       )
     ).rejects.toThrow(/received .* blockIds/);
 
-    // Stateless answerSocketFrame returns empty for an unserved artifact path.
+    // The row factory also returns no frames for an unserved artifact path.
     const firstFrame = doc.frames[0];
     expect(firstFrame).toBeDefined();
     const firstPageFrame = new Uint8Array(Buffer.from(firstFrame?.data ?? "", "base64"));
+    const answerer = await createRowSocketAnswerer({ entries: [] });
     expect(
-      await answerSocketFrame(
-        { entries: [] },
-        { kind: "doc", path: "/ws/doc/unknown-artifact" },
-        firstPageFrame
-      )
+      answerer.answer({ kind: "doc", path: "/ws/doc/unknown-artifact" }, firstPageFrame)
     ).toEqual([]);
   });
 });

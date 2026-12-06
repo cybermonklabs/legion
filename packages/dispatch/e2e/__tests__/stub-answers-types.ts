@@ -5,7 +5,13 @@
 // directive, so typecheck fails if any check stops rejecting its invalid input.
 
 import { defineBuilder } from "../stub/answers/answer";
-import type { FixtureRowAnswers, FixtureServeItem } from "../stub/answers/types";
+import type {
+  DocInventoryEntry,
+  FixtureRowAnswers,
+  FixtureServeItem,
+  HttpInventoryEntry,
+  LiveInventoryEntry,
+} from "../stub/answers/types";
 
 // T1: a builder's default with a field its closed shape does not hold.
 export const t1ExcessField = defineBuilder(
@@ -82,3 +88,13 @@ const handWrittenEntry = {
 // @ts-expect-error hand-written answer object lacks StubAnswer's private unique-symbol brand
 const t6Entry: FixtureServeItem = handWrittenEntry;
 acceptFixtureAnswers({ entries: [t6Entry] });
+
+// Only HTTP requests have a hold/release control. Socket sequences remain supported.
+declare const httpEntry: HttpInventoryEntry;
+declare const liveEntry: LiveInventoryEntry;
+declare const docEntry: DocInventoryEntry;
+acceptFixtureAnswers({ entries: [{ hold: httpEntry }, { sequence: [liveEntry, liveEntry] }] });
+// @ts-expect-error a live socket entry cannot be held
+acceptFixtureAnswers({ entries: [{ hold: liveEntry }] });
+// @ts-expect-error a document socket entry cannot be held
+acceptFixtureAnswers({ entries: [{ hold: docEntry }] });

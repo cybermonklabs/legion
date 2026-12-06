@@ -6,13 +6,13 @@ import type { LiveClientFrame, LiveServerFrame, LiveView } from "@legion/contrac
 
 import type { StubDocAnswer, StubLiveAnswer } from "./answer";
 import { answerHocuspocusFrame, type BuiltDocState, buildDocState } from "./builders/doc";
-import { DEFAULT_OPENING_FRAMES, liveHeartbeatFrame, withSubscriptionId } from "./builders/live";
+import { DEFAULT_OPENING_FRAMES, withSubscriptionId } from "./builders/live";
+import { servedItemEntries } from "./match";
 import { type RegisteredState, statesById } from "./states";
 import type {
   DocInventoryEntry,
   FixtureRowAnswers,
   FixtureServeItem,
-  InventoryEntry,
   LiveInventoryEntry,
 } from "./types";
 
@@ -45,15 +45,6 @@ function serveItemsOf(
   served: FixtureRowAnswers | readonly FixtureServeItem[]
 ): readonly FixtureServeItem[] {
   return Array.isArray(served) ? served : (served as FixtureRowAnswers).entries;
-}
-
-function itemEntries(item: FixtureServeItem): {
-  readonly kind: "single" | "sequence" | "hold";
-  readonly entries: readonly InventoryEntry[];
-} {
-  if ("sequence" in item) return { kind: "sequence", entries: item.sequence };
-  if ("hold" in item) return { kind: "hold", entries: [item.hold] };
-  return { kind: "single", entries: [item] };
 }
 
 function sameWindow(
@@ -130,7 +121,7 @@ interface ResolvedLiveEntry {
 }
 
 interface LiveSlot {
-  readonly kind: "single" | "sequence" | "hold";
+  readonly kind: "one" | "sequence" | "hold";
   readonly entries: readonly ResolvedLiveEntry[];
   next: number;
 }
@@ -141,7 +132,7 @@ function resolveLiveSlots(
 ): LiveSlot[] {
   const slots: LiveSlot[] = [];
   for (const item of serveItemsOf(served)) {
-    const { kind, entries } = itemEntries(item);
+    const { kind, entries } = servedItemEntries(item);
     const resolved: ResolvedLiveEntry[] = [];
     for (const entry of entries) {
       if (entry.kind !== "live") continue;
@@ -166,7 +157,7 @@ function resolveDocAnswers(
 ): Map<string, StubDocAnswer> {
   const docs = new Map<string, StubDocAnswer>();
   for (const item of serveItemsOf(served)) {
-    const { entries } = itemEntries(item);
+    const { entries } = servedItemEntries(item);
     for (const entry of entries) {
       if (entry.kind !== "doc") continue;
       const state = states.get(entry.state);
@@ -190,7 +181,6 @@ function answerLiveFromSlots(
 ): readonly LiveServerFrame[] {
   const parsed = parseLiveFrame(pageFrame);
   if (parsed === undefined) return [];
-  if (parsed.type === "heartbeat") return [liveHeartbeatFrame()];
   if (parsed.type === "unsubscribe") return [];
   if (parsed.type !== "subscribe" || parsed.sub === undefined || parsed.view === undefined) {
     return [];
@@ -215,8 +205,7 @@ function answerLiveFromSlots(
 export type LiveInboundFrame =
   | string
   | LiveClientFrame
-  | { readonly type: "subscribe"; readonly sub: string; readonly view: LiveView }
-  | { readonly type: "heartbeat" };
+  | { readonly type: "subscribe"; readonly sub: string; readonly view: LiveView };
 
 export interface LiveSocketAnswerer {
   answer(pageFrame: LiveInboundFrame): readonly LiveServerFrame[];
@@ -237,16 +226,6 @@ export function createLiveSocketAnswerer(
   };
 }
 
-/** Pure stateless `/ws/live` frame answerer: from the entries a row is served and one frame the
- *  page sent, returns the typed `LiveServerFrame`s to send back in order, carrying the page's
- *  subscription id. */
-export function answerLiveFrame(
-  served: FixtureRowAnswers | readonly FixtureServeItem[],
-  pageFrame: LiveInboundFrame,
-  options: LiveSocketOptions = {}
-): readonly LiveServerFrame[] {
-  return createLiveSocketAnswerer(served, options).answer(pageFrame);
-}
 export interface DocSocketAnswerer {
   answer(path: string, pageFrame: Uint8Array): readonly Uint8Array[];
 }
@@ -273,23 +252,6 @@ export async function createDocSocketAnswerer(
   };
 }
 
-/** Pure `/ws/doc/{artifact}` frame answerer: from the entries a row is served, the socket path,
- *  and one binary Hocuspocus frame the page sent, returns the binary frames to send back. */
-export async function answerDocFrame(
-  served: FixtureRowAnswers | readonly FixtureServeItem[],
-  path: string,
-  pageFrame: Uint8Array,
-  options: DocSocketOptions = {}
-): Promise<readonly Uint8Array[]> {
-  const states = options.states ?? statesById;
-  const docAnswers = resolveDocAnswers(served, states);
-  const artifactId = extractArtifactId(path);
-  const answer = docAnswers.get(artifactId);
-  if (answer === undefined) return [];
-  const docState = await buildDocState(answer);
-  return answerHocuspocusFrame(docState, pageFrame);
-}
-
 export interface RowSocketAnswerer {
   answer(socket: SocketTarget, pageFrame: SocketFrame): readonly SocketFrame[];
 }
@@ -314,20 +276,4 @@ export async function createRowSocketAnswerer(
       return doc.answer(socket.path, bytes);
     },
   };
-}
-
-/** Pure unified socket answerer: from the entries a row is served, which socket received the
- *  message (`live` or `doc`), and one frame the page sent, returns the wire frames to send back. */
-export async function answerSocketFrame(
-  served: FixtureRowAnswers | readonly FixtureServeItem[],
-  socket: SocketTarget,
-  pageFrame: SocketFrame,
-  options: SocketAnswererOptions = {}
-): Promise<readonly SocketFrame[]> {
-  if (socket.kind === "live") {
-    if (typeof pageFrame !== "string") return [];
-    return answerLiveFrame(served, pageFrame, options).map((frame) => JSON.stringify(frame));
-  }
-  const bytes = pageFrame instanceof Uint8Array ? pageFrame : new TextEncoder().encode(pageFrame);
-  return answerDocFrame(served, socket.path, bytes, options);
 }

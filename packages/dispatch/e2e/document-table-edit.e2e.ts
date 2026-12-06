@@ -19,7 +19,8 @@ import {
   withinFive,
   withPeer,
 } from "./document-pages";
-import { connectedDot, documentEditor, documentTransport, expectMark, placeCaret } from "./editor";
+import { documentTransport } from "./document-transport";
+import { connectedDot, documentEditor, expectMark, placeCaret } from "./editor";
 import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import { refPicker } from "./ref-picker";
 import { type Browser, expect, type Locator, type Page, test } from "./test";

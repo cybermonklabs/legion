@@ -1356,6 +1356,15 @@ export function checkRow9RowsValid(
         failures.push(`${row.file} › ${row.title}: unknown inventory entry id ${id}`);
       }
     }
+    for (const item of row.entries) {
+      if (typeof item === "string" || !("hold" in item)) continue;
+      const entry = entriesById.get(item.hold);
+      if (entry !== undefined && entry.kind !== "http") {
+        failures.push(
+          `${row.file} › ${row.title}: cannot hold ${entry.kind} entry ${entry.id}; only HTTP entries can be held.`
+        );
+      }
+    }
     if (row.file === "zz-readback.stub.e2e.ts") continue;
     if (!row.file.endsWith(".stub.e2e.ts")) {
       failures.push(`${row.file} › ${row.title}: row file must end with .stub.e2e.ts`);
@@ -1523,6 +1532,32 @@ describe("the inventory's display-tree checks cover answer values", () => {
       expect(eventTreeFailures(written).length).toBeGreaterThan(0);
       expect(eventTreeFailures({ ...written, trees: { "payload.reason": tree } })).toEqual([]);
       expect(eventTreeFailures({ ...event, type: "comment.created" }).length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("the inventory's row controls", () => {
+  test("holds accept HTTP entries and reject document and live entries", () => {
+    const entries = ["http", "doc", "live"].map((kind) => {
+      const entry = inventory.find((entry) => entry.kind === kind);
+      if (entry === undefined) throw new Error(`No ${kind} inventory entry`);
+      return entry;
+    });
+    for (const entry of entries) {
+      const row: RowSpec = {
+        file: "zz-readback.stub.e2e.ts",
+        title: "held entry boundary",
+        state: entry.state,
+        entries: [{ hold: entry.id }],
+      };
+      const failures = checkRow9RowsValid([row], inventoryById, e2eDir);
+      expect(failures).toEqual(
+        entry.kind === "http"
+          ? []
+          : [
+              `${row.file} › ${row.title}: cannot hold ${entry.kind} entry ${entry.id}; only HTTP entries can be held.`,
+            ]
+      );
     }
   });
 });

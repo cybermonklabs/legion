@@ -8,8 +8,9 @@
  *  `Awareness -> Awareness`, `SyncStep2 / Update -> SyncStatus`). */
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/document-json";
 import type * as ProofHeadless from "@legion/proof-editor/headless";
-import { Y } from "@legion/proof-editor/sync-wire";
+import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
@@ -37,11 +38,30 @@ export const UNLISTED_BLOCK_NODE_TYPES: Readonly<Record<string, true>> = {
 
 const shippedBlockSchema = shippedBlockSchemaJson as unknown as ProofHeadless.BlockSchema;
 
-const HOCUSPOCUS_MESSAGE_SYNC = 0;
-const HOCUSPOCUS_MESSAGE_AWARENESS = 1;
-const HOCUSPOCUS_MESSAGE_AUTH = 2;
-const HOCUSPOCUS_MESSAGE_QUERY_AWARENESS = 3;
-const HOCUSPOCUS_MESSAGE_SYNC_STATUS = 8;
+/** Go renders cell paragraphs inline and omits schema-filled opening paragraphs
+ *  (`render_table.go:60-65`, `render.go:177-182,477-479,605-615`). */
+function unlistedBlock(
+  type: string,
+  parentType: string | undefined,
+  index: number,
+  siblings: number,
+  children: number
+): boolean {
+  if (UNLISTED_BLOCK_NODE_TYPES[type] === true) return true;
+  if (type !== "paragraph") return false;
+  if (parentType === "table_cell" || parentType === "table_header") return true;
+  if (index !== 0 || children !== 0) return false;
+  if (parentType === "doc") return siblings === 1;
+  if (siblings < 2) return false;
+  return (
+    parentType === "list_item" ||
+    shippedBlockSchemaJson.types.some(
+      (block) =>
+        block.name === parentType &&
+        (block.content === "paragraph+" || block.content === "paragraph+ bullet_list?")
+    )
+  );
+}
 
 const AUTH_TOKEN = 0;
 const AUTH_AUTHENTICATED = 2;
@@ -72,9 +92,10 @@ export function getDocEngine(): Promise<ProofHeadless.HeadlessProofEditor> {
   return headlessEnginePromise;
 }
 
-/** Replaces every identified block's `blockId` in pre-order: listed blocks take the ordered ids
- *  from `GET /api/v1/artifacts/{id}/blocks`, and structural sub-blocks (`list_item`, table rows
- *  and cells) take deterministic ids. Throws if `blockIds` has too few or too many entries. */
+/** Prepares Go's live attributes and replaces every identified block's `blockId` in pre-order.
+ *  Listed blocks take the ordered ids from `GET /api/v1/artifacts/{id}/blocks`. Structural nodes
+ *  and paragraphs Go does not render as blocks take deterministic ids.
+ *  Throws for too few or too many listed ids. */
 function applyOrderedBlockIds(
   doc: ProseMirrorNode,
   blockIds: readonly string[],
@@ -83,11 +104,33 @@ function applyOrderedBlockIds(
   let listedIndex = 0;
   let subIndex = 0;
 
-  const visit = (node: ProseMirrorNode): ProseMirrorNode => {
+  const visit = (node: ProseMirrorNode, parent?: ProseMirrorNode, index = 0): ProseMirrorNode => {
     if (node.isText) return node;
     let attrs = node.attrs;
+    // Match Go's liveAttrs (`pmdoc/update.go:243-280`). Yjs omits null attributes,
+    // so an unaligned table must carry "none" instead of taking Proof's "left" default.
+    switch (node.type.name) {
+      case "table_cell":
+      case "table_header":
+        if (attrs.alignment === null) attrs = { ...attrs, alignment: "none" };
+        break;
+      case "code_block":
+        if (attrs.language === null) attrs = { ...attrs, language: "" };
+        break;
+      case "image":
+        if (attrs.title === null) attrs = { ...attrs, title: "" };
+        break;
+    }
     if (isIdentifiedBlock(node)) {
-      if (UNLISTED_BLOCK_NODE_TYPES[node.type.name] === true) {
+      if (
+        unlistedBlock(
+          node.type.name,
+          parent?.type.name,
+          index,
+          parent?.childCount ?? 0,
+          node.childCount
+        )
+      ) {
         subIndex += 1;
         attrs = { ...attrs, [BLOCK_ID_ATTR]: `b-sub-${String(subIndex).padStart(6, "0")}` };
       } else {
@@ -103,7 +146,7 @@ function applyOrderedBlockIds(
     }
     const children: ProseMirrorNode[] = [];
     for (let i = 0; i < node.childCount; i += 1) {
-      children.push(visit(node.child(i)));
+      children.push(visit(node.child(i), node, i));
     }
     return node.type.create(attrs, children, node.marks);
   };
@@ -123,6 +166,7 @@ export interface BuiltDocState {
   readonly ydoc: Y.Doc;
   readonly stateVector: Uint8Array;
   readonly update: Uint8Array;
+  /** The live document's ProseMirror JSON, with Go's liveNulls values rather than parser nulls. */
   readonly pmJson: Record<string, unknown>;
 }
 
@@ -188,11 +232,11 @@ export function buildDocState(answer: StubDocAnswer): Promise<BuiltDocState> {
 }
 
 /** Extracts the ordered `blockId` attributes from a ProseMirror JSON tree. When
- *  `listedOnly` is true (default), excludes `UNLISTED_BLOCK_NODE_TYPES` so the result matches
- *  `GET /api/v1/artifacts/{id}/blocks`. */
+ *  `listedOnly` is true (default), excludes structural nodes and unwritten paragraphs
+ *  so the result matches `GET /api/v1/artifacts/{id}/blocks`. */
 export function extractBlockIds(pmJson: unknown, listedOnly = true): string[] {
   const ids: string[] = [];
-  const walk = (node: unknown): void => {
+  const walk = (node: unknown, parentType?: string, index = 0, siblings = 0): void => {
     if (node === null || typeof node !== "object") return;
     const record = node as {
       type?: string;
@@ -204,12 +248,15 @@ export function extractBlockIds(pmJson: unknown, listedOnly = true): string[] {
       typeof id === "string" &&
       id !== "" &&
       (!listedOnly ||
-        (typeof record.type === "string" && UNLISTED_BLOCK_NODE_TYPES[record.type] !== true))
+        (typeof record.type === "string" &&
+          !unlistedBlock(record.type, parentType, index, siblings, record.content?.length ?? 0)))
     ) {
       ids.push(id);
     }
     if (Array.isArray(record.content)) {
-      for (const child of record.content) walk(child);
+      for (const [i, child] of record.content.entries()) {
+        walk(child, record.type, i, record.content.length);
+      }
     }
   };
   walk(pmJson);
@@ -224,14 +271,14 @@ export async function decodeYjsUpdateToProseMirrorJson(
   const ydoc = new Y.Doc();
   Y.applyUpdate(ydoc, update);
   const raw = yXmlFragmentToProsemirrorJSON(ydoc.getXmlFragment("prosemirror"));
-  return engine.schema.nodeFromJSON(raw).toJSON() as Record<string, unknown>;
+  return documentFromJSON(engine.schema, raw as DocumentJSON).toJSON() as Record<string, unknown>;
 }
 
 /** Encodes a Hocuspocus `SyncStep1` frame (`[0, 0, varBytes(stateVector)]`). */
 export function encodeSyncStep1Frame(docName: string, ydoc: Y.Doc): Uint8Array {
   const enc = encoding.createEncoder();
   encoding.writeVarString(enc, docName);
-  encoding.writeVarUint(enc, HOCUSPOCUS_MESSAGE_SYNC);
+  encoding.writeVarUint(enc, MessageType.Sync);
   syncProtocol.writeSyncStep1(enc, ydoc);
   return encoding.toUint8Array(enc);
 }
@@ -244,7 +291,7 @@ export function encodeSyncStep2Frame(
 ): Uint8Array {
   const enc = encoding.createEncoder();
   encoding.writeVarString(enc, docName);
-  encoding.writeVarUint(enc, HOCUSPOCUS_MESSAGE_SYNC);
+  encoding.writeVarUint(enc, MessageType.Sync);
   syncProtocol.writeSyncStep2(enc, ydoc, clientStateVector);
   return encoding.toUint8Array(enc);
 }
@@ -253,7 +300,7 @@ export function encodeSyncStep2Frame(
 export function encodeAuthenticatedFrame(docName: string, scope: string): Uint8Array {
   const enc = encoding.createEncoder();
   encoding.writeVarString(enc, docName);
-  encoding.writeVarUint(enc, HOCUSPOCUS_MESSAGE_AUTH);
+  encoding.writeVarUint(enc, MessageType.Auth);
   encoding.writeVarUint(enc, AUTH_AUTHENTICATED);
   encoding.writeVarString(enc, scope);
   return encoding.toUint8Array(enc);
@@ -266,7 +313,7 @@ export function encodeAwarenessFrame(
 ): Uint8Array {
   const enc = encoding.createEncoder();
   encoding.writeVarString(enc, docName);
-  encoding.writeVarUint(enc, HOCUSPOCUS_MESSAGE_AWARENESS);
+  encoding.writeVarUint(enc, MessageType.Awareness);
   encoding.writeVarUint8Array(enc, payload);
   return encoding.toUint8Array(enc);
 }
@@ -275,7 +322,7 @@ export function encodeAwarenessFrame(
 export function encodeSyncStatusFrame(docName: string, applied: boolean): Uint8Array {
   const enc = encoding.createEncoder();
   encoding.writeVarString(enc, docName);
-  encoding.writeVarUint(enc, HOCUSPOCUS_MESSAGE_SYNC_STATUS);
+  encoding.writeVarUint(enc, MessageType.SyncStatus);
   encoding.writeVarUint(enc, applied ? 1 : 0);
   return encoding.toUint8Array(enc);
 }
@@ -296,7 +343,7 @@ export function decodeHocuspocusFrame(frame: Uint8Array): DecodedHocuspocusFrame
   const dec = decoding.createDecoder(frame);
   const docName = decoding.readVarString(dec);
   const messageType = decoding.readVarUint(dec);
-  if (messageType === HOCUSPOCUS_MESSAGE_SYNC) {
+  if (messageType === MessageType.Sync) {
     const subType = decoding.readVarUint(dec);
     const payload = decoding.readVarUint8Array(dec);
     if (subType === SYNC_STEP_1) {
@@ -310,10 +357,10 @@ export function decodeHocuspocusFrame(frame: Uint8Array): DecodedHocuspocusFrame
     }
     return { docName, kind: "unknown", messageType };
   }
-  if (messageType === HOCUSPOCUS_MESSAGE_AWARENESS) {
+  if (messageType === MessageType.Awareness) {
     return { docName, kind: "awareness", payload: decoding.readVarUint8Array(dec) };
   }
-  if (messageType === HOCUSPOCUS_MESSAGE_AUTH) {
+  if (messageType === MessageType.Auth) {
     const subType = decoding.readVarUint(dec);
     if (subType === AUTH_TOKEN) {
       return { docName, kind: "auth-token", token: decoding.readVarString(dec) };
@@ -323,10 +370,10 @@ export function decodeHocuspocusFrame(frame: Uint8Array): DecodedHocuspocusFrame
     }
     return { docName, kind: "unknown", messageType };
   }
-  if (messageType === HOCUSPOCUS_MESSAGE_QUERY_AWARENESS) {
+  if (messageType === MessageType.QueryAwareness) {
     return { docName, kind: "query-awareness" };
   }
-  if (messageType === HOCUSPOCUS_MESSAGE_SYNC_STATUS) {
+  if (messageType === MessageType.SyncStatus) {
     return { docName, kind: "sync-status", applied: decoding.readVarUint(dec) === 1 };
   }
   return { docName, kind: "unknown", messageType };
@@ -369,7 +416,9 @@ export function answerHocuspocusFrame(
   }
 }
 
-/** Typed `/ws/doc/{artifact}` builder (plan D4, D10). */
+/** Typed `/ws/doc/{artifact}` builder (plan D4, D10).
+ *  The empty default retains Proof's identified paragraph, which Go renders with no listed blocks
+ *  (`pmdoc/render.go:177-182`). */
 export const docFrames = defineDocBuilder(
   { name: "docFrames" },
   {

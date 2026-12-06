@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { defineBuilder } from "../stub/answers/answer";
+import { docFrames } from "../stub/answers/builders/doc";
 import { meReplies } from "../stub/answers/builders/inbox";
 import {
   agentReplayFrame,
@@ -24,9 +25,10 @@ import {
 } from "../stub/answers/match";
 import { createReadbackGuard } from "../stub/answers/readback";
 import { rowKey } from "../stub/answers/rows";
-import { answerLiveFrame, answerSocketFrame } from "../stub/answers/sockets";
+import { createRowSocketAnswerer } from "../stub/answers/sockets";
 import type { RegisteredState } from "../stub/answers/states";
 import {
+  defineDocEntry,
   defineHttpEntry,
   defineLiveEntry,
   defineState,
@@ -431,18 +433,20 @@ describe("the fixture's matcher (plan section 5)", () => {
     });
     expect(matcher.failures()).toEqual([]);
 
-    const served: FixtureRowAnswers = { entries: [agentEntry, eventsEntry] };
+    expect(matcher.served).toEqual([agentEntry, eventsEntry]);
+    const answerer = await createRowSocketAnswerer(matcher.served, { states: liveStates });
 
     // Subscribe to the agent view under the page's subscription id "page-agent-9".
-    const agentReply = answerLiveFrame(
-      served,
-      {
-        type: "subscribe",
-        sub: "page-agent-9",
-        view: { kind: "agent", session_id: sessionId },
-      },
-      { states: liveStates }
-    );
+    const agentReply = answerer
+      .answer(
+        { kind: "live" },
+        JSON.stringify({
+          type: "subscribe",
+          sub: "page-agent-9",
+          view: { kind: "agent", session_id: sessionId },
+        })
+      )
+      .map((frame) => JSON.parse(frame as string));
     expect(agentReply.map((frame) => frame.type)).toEqual(["agent", "agent"]);
     expect(agentReply).toEqual([
       { type: "agent", sub: "page-agent-9", event: "responder", data: { v: 1, responding: true } },
@@ -472,11 +476,9 @@ describe("the fixture's matcher (plan section 5)", () => {
     ]);
 
     // Subscribe to the events view under the page's subscription id "page-events-4".
-    const eventsRaw = await answerSocketFrame(
-      served,
+    const eventsRaw = answerer.answer(
       { kind: "live" },
-      JSON.stringify({ type: "subscribe", sub: "page-events-4", view: { kind: "events" } }),
-      { states: liveStates }
+      JSON.stringify({ type: "subscribe", sub: "page-events-4", view: { kind: "events" } })
     );
     const eventsReply = eventsRaw.map((frame) => JSON.parse(frame as string));
     expect(eventsReply.map((frame) => [frame.type, frame.sub])).toEqual([
@@ -485,6 +487,72 @@ describe("the fixture's matcher (plan section 5)", () => {
     ]);
     expect(eventsReply[0].since).toBe("192");
     expect(eventsReply[1].id).toBe("193");
+  });
+
+  test("missing ids fail resolution without serving a shortened sequence to HTTP or sockets", async () => {
+    for (const entries of [
+      ["missing-entry"],
+      [{ sequence: ["read-first", "missing-entry", "read-first-again"] }],
+      [{ hold: "missing-entry" }],
+    ] as const) {
+      const matcher = matcherFor(entries);
+      expect(matcher.served).toEqual([]);
+      expect(matcher.failures()).toEqual([
+        `row ${FILE} › ${TITLE}: its list names missing-entry, which e2e/stub/answers/inventory.ts does not hold.`,
+      ]);
+      const answerer = await createRowSocketAnswerer(matcher.served, { defaults: false });
+      expect(
+        answerer.answer(
+          { kind: "live" },
+          JSON.stringify({ type: "subscribe", sub: "missing", view: { kind: "events" } })
+        )
+      ).toEqual([]);
+    }
+  });
+
+  test("row resolution rejects socket holds, including untyped fixture input", () => {
+    const doc = defineDocEntry(state, {
+      id: "held-doc",
+      answer: () => docFrames(),
+      compare: [{ kind: "value", pointer: "/content" }],
+      minted: [],
+      request: () => ({
+        artifactId: docFrames().artifactId,
+        principal: { kind: "user", login: "alice" },
+      }),
+    });
+    const live = defineLiveEntry(state, {
+      id: "held-live",
+      answer: () => liveEvents([eventsStartFrame()]),
+      compare: [{ kind: "value", pointer: "/0/type" }],
+      minted: [],
+      request: () => ({
+        subscribe: { type: "subscribe", sub: "s", view: { kind: "events" } },
+        principal: { kind: "user", login: "alice" },
+      }),
+    });
+    for (const entry of [doc, live]) {
+      const row: RowSpec = {
+        file: FILE,
+        title: TITLE,
+        state: state.id,
+        entries: [{ hold: entry.id }],
+      };
+      for (const served of [undefined, { entries: [{ hold: entry }] }]) {
+        const matcher = createRowMatcher({
+          file: FILE,
+          title: TITLE,
+          rows: new Map([[rowKey(FILE, TITLE), row]]),
+          inventory: new Map<string, InventoryEntry>([[entry.id, entry]]),
+          states: testStates,
+          ...(served === undefined ? {} : { served: served as unknown as FixtureRowAnswers }),
+        });
+        expect(matcher.served).toEqual([]);
+        expect(matcher.failures()).toEqual([
+          `row ${FILE} › ${TITLE}: cannot hold ${entry.kind} entry ${entry.id}; only HTTP entries can be held.`,
+        ]);
+      }
+    }
   });
   test("M9: a request the row leaves unanswered is not answered, fails nothing, and a write so left records nothing for the guard", () => {
     const route: UnansweredRoute = "PUT /api/v1/me/issues/{key}/state";

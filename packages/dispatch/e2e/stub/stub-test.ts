@@ -23,13 +23,18 @@ import {
 import { isLiveSocketUrl } from "../live-socket-watch";
 import type { StubHttpAnswer } from "./answers/answer";
 import { dashboardBuilds } from "./answers/builders/shell";
-import { inventoryById } from "./answers/inventory";
-import { createRowMatcher, createRowServer, isApiRequest, requestUrl } from "./answers/match";
+import {
+  createRowMatcher,
+  createRowServer,
+  isApiRequest,
+  requestUrl,
+  servedItemEntries,
+} from "./answers/match";
 import { createReadbackGuard } from "./answers/readback";
 import { rowByKey } from "./answers/rows";
 import { createRowSocketAnswerer } from "./answers/sockets";
 import { statesById } from "./answers/states";
-import type { FixtureServeItem, InventoryEntry, RowSpec, UnansweredRoute } from "./answers/types";
+import type { FixtureServeItem, RowSpec, UnansweredRoute } from "./answers/types";
 
 /** Controls exposed to a stubbed row as the `answers` fixture. */
 export interface StubAnswers {
@@ -61,29 +66,9 @@ function resolveRunningRow(testInfo: TestInfo): {
   return { file, title: testInfo.title, row: undefined };
 }
 
-function resolveRowServeItems(row: RowSpec | undefined): FixtureServeItem[] {
-  if (row === undefined) return [];
-  const items: FixtureServeItem[] = [];
-  for (const item of row.entries) {
-    const ids =
-      typeof item === "string" ? [item] : "sequence" in item ? item.sequence : [item.hold];
-    const entries: InventoryEntry[] = [];
-    for (const id of ids) {
-      const entry = inventoryById.get(id);
-      if (entry !== undefined) entries.push(entry);
-    }
-    const [first, ...rest] = entries;
-    if (first === undefined) continue;
-    if (typeof item === "string") items.push(first);
-    else if ("sequence" in item) items.push({ sequence: [first, ...rest] });
-    else items.push({ hold: first });
-  }
-  return items;
-}
-
 function hasDocEntries(items: readonly FixtureServeItem[]): boolean {
   for (const item of items) {
-    const entries = "sequence" in item ? item.sequence : "hold" in item ? [item.hold] : [item];
+    const { entries } = servedItemEntries(item);
     if (entries.some((entry) => entry.kind === "doc")) return true;
   }
   return false;
@@ -158,7 +143,7 @@ export function stubbed<Scene = unknown>(): StubTest<Scene> {
           );
         }
 
-        const servedItems = resolveRowServeItems(row);
+        const servedItems = matcher.served;
         const sockets = await createRowSocketAnswerer(servedItems);
         const heldRoutes = new Map<number, Route>();
 

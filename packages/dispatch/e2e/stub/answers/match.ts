@@ -143,6 +143,9 @@ export interface HeldRelease extends AnsweredMatch {
 export interface RowMatcher {
   /** `<file> › <title>`, as `rows.ts` keys a row. */
   readonly row: string;
+  /** The row's resolved items, shared with its socket answerers. Resolution failures are
+   *  reported by `failures()` and never leave a partial sequence. */
+  readonly served: readonly FixtureServeItem[];
   match(request: StubRequest): MatchOutcome;
   /** Releases a held entry: it answers every request it held, in order (returned here), and
    *  every later one at once. Throws when the row is served no held entry of that id. */
@@ -203,7 +206,7 @@ function sameRequest(a: ServedHttp, b: ServedHttp): boolean {
   );
 }
 
-function servedItemEntries(item: FixtureServeItem): {
+export function servedItemEntries(item: FixtureServeItem): {
   readonly kind: Slot["kind"];
   readonly entries: readonly InventoryEntry[];
 } {
@@ -246,24 +249,37 @@ export function createRowMatcher(input: RowMatcherInput): RowMatcher {
     servedItems.push(...input.served.entries);
   } else if (row !== undefined) {
     for (const item of row.entries) {
-      const ids =
-        typeof item === "string" ? [item] : "sequence" in item ? item.sequence : [item.hold];
-      const entries: InventoryEntry[] = [];
-      for (const id of ids) {
+      const ids = rowEntryIds([item]);
+      const entries = ids.map((id) => {
         const entry = inventory.get(id);
         if (entry === undefined) {
           fail(
             `row ${key}: its list names ${id}, which e2e/stub/answers/inventory.ts does not hold.`
           );
-        } else {
-          entries.push(entry);
         }
-      }
+        return entry;
+      });
       const [first, ...rest] = entries;
-      if (first === undefined) continue;
+      if (first === undefined || entries.some((entry) => entry === undefined)) continue;
       if (typeof item === "string") servedItems.push(first);
-      else if ("sequence" in item) servedItems.push({ sequence: [first, ...rest] });
-      else servedItems.push({ hold: first });
+      else if ("sequence" in item) {
+        servedItems.push({ sequence: [first, ...(rest as InventoryEntry[])] });
+      } else if (first.kind === "http") {
+        servedItems.push({ hold: first });
+      } else {
+        fail(
+          `row ${key}: cannot hold ${first.kind} entry ${first.id}; only HTTP entries can be held.`
+        );
+      }
+    }
+  }
+  for (let i = servedItems.length - 1; i >= 0; i -= 1) {
+    const item = servedItems[i];
+    if (item === undefined || !("hold" in item)) continue;
+    const held = servedItemEntries(item).entries[0];
+    if (held !== undefined && held.kind !== "http") {
+      fail(`row ${key}: cannot hold ${held.kind} entry ${held.id}; only HTTP entries can be held.`);
+      servedItems.splice(i, 1);
     }
   }
 
@@ -337,6 +353,7 @@ export function createRowMatcher(input: RowMatcherInput): RowMatcher {
 
   return {
     row: key,
+    served: servedItems,
     match(request) {
       if (noList !== undefined) return { kind: "refused", failure: noList };
       const url = requestUrl(request.url);

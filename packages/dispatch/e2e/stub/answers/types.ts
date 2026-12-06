@@ -220,7 +220,7 @@ export function defineDocEntry<Ids extends IdMap, Scene>(
 }
 
 /** One item in a row's entry list (`rows/<family>.ts`): a single entry id, an ordered sequence of
- *  entry ids for one request (the last repeats), or a held entry id the row releases explicitly. */
+ *  entry ids for one request (the last repeats), or a held HTTP entry id the row releases explicitly. */
 export type RowEntryItem =
   | string
   | { readonly sequence: readonly [string, ...string[]] }
@@ -244,11 +244,11 @@ export interface RowSpec {
 }
 
 /** One resolved item accepted by the stub fixture: an inventory entry (whose `answer` returns a
- *  branded `StubAnswer`), an ordered sequence of entries, or a held entry. */
+ *  branded `StubAnswer`), an ordered sequence of entries, or a held HTTP entry. */
 export type FixtureServeItem =
   | InventoryEntry
   | { readonly sequence: readonly [InventoryEntry, ...InventoryEntry[]] }
-  | { readonly hold: InventoryEntry };
+  | { readonly hold: HttpInventoryEntry };
 
 /** What the stub fixture takes for what a row is served (D4, D6). */
 export interface FixtureRowAnswers {
