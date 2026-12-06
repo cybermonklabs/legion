@@ -61,14 +61,10 @@ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string
 			r.err = fmt.Errorf("%w: table cell requires one paragraph", ErrSchema)
 			return
 		}
-		if s := r.sources; s != nil {
-			s.begin(cell.Children[0])
-		}
+		r.sources.begin(cell.Children[0])
 		written, _ := codePipesOutOfCode(hardBreaksAsSpaces(cell.Children[0].Children))
 		r.tableCellInline(written, prefix)
-		if s := r.sources; s != nil {
-			s.finish()
-		}
+		r.sources.finish()
 	}
 	r.writeSyntax(" |")
 }

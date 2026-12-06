@@ -1322,23 +1322,24 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	for _, route := range routes {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
+	// The document service admits a socket by its sign-in cookie alone, so its heartbeat re-checks
+	// that cookie and nothing the request carries beside it (signInStillResolves). Both of its
+	// socket routes are mounted here, behind the same layers.
+	mountDocumentSocket := func(pattern string, serve http.HandlerFunc) {
+		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
+			trackTransactions(s.refuseUnstorableParameters(pattern, serve))), s.clock()))
+	}
 	if websocket, ok := deps.Docs.(interface {
 		ServeHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
-		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
-		const pattern = "/ws/doc/{room}"
-		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+		mountDocumentSocket("/ws/doc/{room}", websocket.ServeHTTP)
 	}
 	if follow, ok := deps.Docs.(interface {
 		ServeFollowHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
 		// A follower's socket: the document socket's route with contracts.DocumentFollowSocketSuffix,
-		// behind the same layers, under an access-log route of its own.
-		const pattern = "/ws/doc/{room}" + contracts.DocumentFollowSocketSuffix
-		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, follow.ServeFollowHTTP))), s.clock()))
+		// under an access-log route of its own.
+		mountDocumentSocket("/ws/doc/{room}"+contracts.DocumentFollowSocketSuffix, follow.ServeFollowHTTP)
 	}
 	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
 	return s

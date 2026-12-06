@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The document view's rows (dispatch://INFRA-7714/spec): a page subscribes
+// The document view's rows: a page subscribes
 // {"kind":"document","artifact_id":...} on GET /ws/live and is sent
 // one document_start, then a document frame at each change of the text read's token or of the
 // editor count, and nothing for a read that changed neither. Every "no frame" row is bracketed: a

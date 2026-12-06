@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -10,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func stampIdentified(id string, node *Node) *Node {
@@ -25,15 +25,15 @@ func stampSplitDirective(body *Node) *Node {
 	}})
 }
 
-func stampLog(t *testing.T) (*slog.Logger, *bytes.Buffer) {
+func stampLog(t *testing.T) (*slog.Logger, *logtest.Buffer) {
 	t.Helper()
-	var output bytes.Buffer
+	var output logtest.Buffer
 	return slog.New(slog.NewJSONHandler(&output, nil)).With("artifact_id", "stamp-fixture"), &output
 }
 
-func requireStampWarnings(t *testing.T, output *bytes.Buffer, wants ...map[string]any) {
+func requireStampWarnings(t *testing.T, output *logtest.Buffer, wants ...map[string]any) {
 	t.Helper()
-	dec := json.NewDecoder(output)
+	dec := json.NewDecoder(strings.NewReader(output.String()))
 	for i, want := range wants {
 		var got map[string]any
 		if err := dec.Decode(&got); err != nil {

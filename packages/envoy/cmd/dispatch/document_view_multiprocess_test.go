@@ -2,7 +2,7 @@
 
 package main
 
-// The document view across two processes (dispatch://INFRA-7714/spec): a reader subscribed on
+// The document view across two processes: a reader subscribed on
 // process A's live socket (GET /ws/live) to a document's
 // `document` view reads the token the document's text read answers and the count of people editing
 // it, then a frame at each change of either, on whichever process the change happens. Each row

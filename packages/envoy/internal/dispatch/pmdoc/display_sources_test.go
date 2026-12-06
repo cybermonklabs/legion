@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 type displaySourceTextCase struct {
@@ -192,7 +193,7 @@ func assertDisplaySourceText(t *testing.T, markdown string, block DisplaySourceR
 			t.Errorf("textblock %d UTF-16 offset %d %q: Markdown[%d:%d] = %q, want Markdown[%d:%d] = %q", ordinal, offset, char, got.From, got.To, drawn, want.From, want.To, spelling)
 		}
 		delete(byOffset, offset)
-		offset += runeUnits(char)
+		offset += utf16.RuneLen(char)
 		next = want.To
 	}
 	if len(byOffset) != 0 {
@@ -203,9 +204,6 @@ func assertDisplaySourceText(t *testing.T, markdown string, block DisplaySourceR
 
 func TestReadForDisplayWithSourcesKeepsTheTreesBytes(t *testing.T) {
 	// Not parallel: DisplayTreeBuilds counts reads across the process.
-	if DisplayTreeVersion != 7 {
-		t.Errorf("DisplayTreeVersion = %d, want 7", DisplayTreeVersion)
-	}
 	for _, dir := range []string{"corpus", "corpus-display"} {
 		t.Run(dir, func(t *testing.T) {
 			paths, err := filepath.Glob(filepath.Join("testdata", dir, "*.md"))

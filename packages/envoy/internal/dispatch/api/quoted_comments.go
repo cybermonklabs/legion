@@ -1,6 +1,6 @@
 package api
 
-// quoted_comments.go is the versioned anchor (dispatch://INFRA-7714/spec R2): POST
+// quoted_comments.go is the versioned anchor: POST
 // /api/v2/issues/{key}/quoted-comments and POST /api/v2/artifacts/{id}/quoted-comments write the
 // comment the comments routes write (writeComment), anchored by the text its quote was read from
 // and its place there, which the server finds in the current text (docs.Service.MarkPlace). Only

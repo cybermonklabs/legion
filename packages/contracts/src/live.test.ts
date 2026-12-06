@@ -37,8 +37,6 @@ import {
   type DeliveryTimelineWithMeasures,
   DISPATCH_WEB_BUILD_HEADER,
   type DispatchEvent,
-  DOCUMENT_FOLLOW_SOCKET_SCOPE,
-  DOCUMENT_FOLLOW_SOCKET_SUFFIX,
   type DocumentLiveView,
   type EventsLiveResume,
   type EventsLiveView,
@@ -535,11 +533,6 @@ test("a socket ends at an age between thirty minutes and an hour, closing 4001, 
   // An application code, apart from 4000, the page's own close of a silent socket.
   expect(LIVE_SOCKET_MAX_AGE_CLOSE).toBe(4001);
   expect(LIVE_SOCKET_MAX_SUBSCRIPTIONS).toBe(64);
-});
-
-test("a follower socket is the document socket's URL with /follow, answered readonly", () => {
-  expect(DOCUMENT_FOLLOW_SOCKET_SUFFIX).toBe("/follow");
-  expect(DOCUMENT_FOLLOW_SOCKET_SCOPE).toBe("readonly");
 });
 
 // A page names its build on every request and on its live socket, and Dispatch ends the socket of

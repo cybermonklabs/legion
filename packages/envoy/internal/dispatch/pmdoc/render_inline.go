@@ -389,9 +389,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			active = next
 			if isAngleURLLink(n, marks, escapePipes) || spelling.angleURLs && isBareURLLink(n, marks, escapePipes) {
 				// An autolink's text is literal to both parsers, so it takes no escape.
-				if s := r.activeSources(); s != nil {
-					s.literal(n.Text, r.b.Len()+1, sourceVerbatim)
-				}
+				r.sources.literal(n.Text, r.b.Len()+1, sourceVerbatim)
 				r.writeSyntax("<" + n.Text + ">")
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
@@ -449,10 +447,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			r.writeSyntax(marker)
 			r.endLine(true)
-			if s := r.activeSources(); s != nil {
-				end := r.b.Len()
-				s.character(1, end-len(marker), end+1)
-			}
+			end := r.b.Len()
+			r.sources.character(1, end-len(marker), end+1)
 			r.writeSyntax("\n" + prefix)
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
@@ -527,9 +523,7 @@ func (r *renderer) endLine(continues bool) {
 	r.b.Truncate(candidate.at)
 	r.b.WriteString(escape)
 	r.b.WriteString(tail)
-	if s := r.activeSources(); s != nil {
-		s.replace(candidate.at+width, len(escape)-width)
-	}
+	r.sources.replace(candidate.at+width, len(escape)-width)
 	// The openers after the escaped character are on its line, the last ones recorded.
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > candidate.at; index-- {
 		r.openers[index].at += len(escape) - width
@@ -717,9 +711,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			// reads back, unless the spelling writes that backslash `\\` (pairBackslash).
 			r.writeSourceText(value[segmentStart:byteOffset], sourceInline)
 			if context.pairBackslash && escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
-				if s := r.activeSources(); s != nil {
-					s.replace(r.b.Len(), 1)
-				}
+				r.sources.replace(r.b.Len(), 1)
 				r.writeSyntax(`\`)
 			}
 			r.writeSourceSpelling(numericEntity(char), char)
