@@ -33,6 +33,9 @@ func (p *PathResult) RanAgainShares() []float64 {
 
 // RunnerMinutesPerMerged is the runner-minutes of every replayed run over the merged changes.
 func (r *Result) RunnerMinutesPerMerged(p writePath) float64 {
+	if r.Merged == 0 {
+		return 0
+	}
 	var total float64
 	for _, run := range r.Paths[p].Runs {
 		total += run.Runner
