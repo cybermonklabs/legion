@@ -61,18 +61,19 @@ func TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables(t *test
 // 20261205103100 takes SHARE ROW EXCLUSIVE on issues and 20261205103101 on issue_components, each
 // in a migration of its own, so neither holds one table while it waits for the other: once the
 // issue write commits, the first applies and lets the component write's event through, and the
-// second waits only for that write's commit. That is the structure R4 of dispatch://INFRA-5609
-// asks for: each migration locks at most one existing table, so a write waits behind a migration
-// for at most the runner's lock_timeout. This test's two-table check holds it, and so does
+// second waits only for that write's commit. That is the structure the deploy of these migrations
+// needs: each migration locks at most one existing table, so a write waits behind a migration for
+// at most the runner's lock_timeout. This test's two-table check holds it, and so does
 // TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables.
 //
 // Negative control: one migration that creates the triggers on both tables, 20261205103101's
 // function and triggers moved into 20261205103100, 20261205103101 removed with its census, and
-// its entry removed from issueResolvedMigrationFiles. The static check fails naming
-// 20261205103100, issues and issue_components; the cycle read fails, with that check on or off,
-// reading the component write waiting on the migration's backend while that backend waits on the
-// component write; and the runner's first attempt at 20261205103100 gives up with 55P03 and its
-// second applies.
+// its entry removed from issueResolvedMigrationFiles. The two-table check fails it on every
+// machine, naming 20261205103100, issues and issue_components, since it reads the migration's
+// statements and no timing. The cycle read fails it only when the cycle forms before the
+// migration's 500 ms lock_timeout ends its first attempt, reading the component write waiting on
+// the migration's backend while that backend waits on the component write; where that attempt
+// gives up first, the second applies with no write open and no cycle forms.
 func TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders(t *testing.T) {
 	t.Parallel()
 	const insertComponents = `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'Lock order')`

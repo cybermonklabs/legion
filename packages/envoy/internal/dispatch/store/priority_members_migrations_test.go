@@ -293,11 +293,12 @@ func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first, last int, s
 //     `advances` tuple, which only an issue write appends.
 //
 // Negative control: 20261203101733's function and trigger, its statements after its `set local`
-// lines, moved into 20261203101732, which then creates the triggers on both tables. The static
-// check fails naming 20261203101732, issues and priority_tuples; the cycle read fails, with that
-// check on or off, reading the priority write waiting on the migration's backend while that
-// backend waits on the priority write; and the runner's first attempt at 20261203101732 gives up
-// with 55P03 and its second applies.
+// lines, moved into 20261203101732, which then creates the triggers on both tables. The two-table
+// check fails it on every machine, naming 20261203101732, issues and priority_tuples, since it
+// reads the migration's statements and no timing. The cycle read fails it only when the cycle
+// forms before the migration's 500 ms lock_timeout ends its first attempt, reading the priority
+// write waiting on the migration's backend while that backend waits on the priority write; where
+// that attempt gives up first, the second applies with no write open and no cycle forms.
 func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testing.T) {
 	t.Parallel()
 	const appendAdvances = `

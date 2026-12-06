@@ -151,9 +151,6 @@ func (s *Store) FillIssueSessions(ctx context.Context) (int64, error) {
 	}
 }
 
-// fillIssueSessionsBatch runs tryFillIssueSessionsBatch until a batch takes its table locks, and
-// after each batch that could not, pauses issueSessionsFillLockRetry on the store's clock
-// (Store.clk), returning ctx's error where ctx ends first.
 func (s *Store) fillIssueSessionsBatch(ctx context.Context, batchSize int) (int64, bool, int, error) {
 	var retries int
 	var lastWaitLog time.Time
