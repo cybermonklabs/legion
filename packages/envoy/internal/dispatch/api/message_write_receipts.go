@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,8 +62,7 @@ func (s *server) writeReceiptRetry() time.Duration {
 // withdrawal, and a pending attempt's state remains the delivery sender's to settle. A receipt
 // that corrects Dispatch's own expiry moves the attempt to sent and clears that expiry.
 func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.AcceptForbidden, "native write confirmation requires an agent bearer token")
+	if !requireBearerCaller(w, r, apicode.AcceptForbidden, "native write confirmation requires an agent bearer token") {
 		return
 	}
 	var input actorInput

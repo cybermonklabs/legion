@@ -192,6 +192,13 @@ const SCOPED_QUERY = [
     fields: exclusions(["follow_up", "reply routing flag"]),
   },
   {
+    match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
+    fields: exclusions([
+      "write_receipt",
+      "receipt mode marker whose one accepted value is required",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v2/projects/{key}/related-searches"]]),
     fields: exclusions(["include", "read-only search selector"]),
   },

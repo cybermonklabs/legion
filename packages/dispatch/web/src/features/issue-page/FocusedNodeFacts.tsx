@@ -21,13 +21,13 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
-import { deliveryOutcome } from "../agents/attempts";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
 import {
   type DeliveryOutcome,
   deliveryMode,
+  deliveryOutcome,
   deliveryOutcomeState,
   duplicateText,
   failureGuidance,

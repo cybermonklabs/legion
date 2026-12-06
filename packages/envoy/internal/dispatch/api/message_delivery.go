@@ -202,8 +202,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 // attempt. It answers 200 the attempt, stored body and settled flag, or the accept's refusal;
 // 409 RECOVER_NO_ACCEPTANCE means this session has no acceptance of this attempt to recover.
 func (s *server) recoverDelivery(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.AcceptForbidden, "recovery requires an agent bearer token")
+	if !requireBearerCaller(w, r, apicode.AcceptForbidden, "recovery requires an agent bearer token") {
 		return
 	}
 	var input actorInput

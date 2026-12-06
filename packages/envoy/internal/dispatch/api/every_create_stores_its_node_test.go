@@ -361,6 +361,8 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/messages/{id}/deliveries":                                noObject,
 	"POST /api/v1/going/requests":                                          noObject,
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":               noObject,
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/recover":              noObject,
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/written":              noObject,
 	"POST /api/v1/agents/{session_id}/stream/_test/publish":                noObject,
 	"POST /api/v1/me/agent-tokens":                                         noObject,
 	"POST /api/v1/me/inbox/read":                                           noObject,

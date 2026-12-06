@@ -193,6 +193,27 @@ export function rowAnsweredWithError(row: {
   return row.state === "failed" && row.envelope_id !== null && row.write_receipt == null;
 }
 
+/** A message's delivery attempt as the delivery rules read it (`attemptOutcome`, `isSafeRetry`,
+ *  `failureGuidance`): how it stands, its receipt evidence and the error stored on it. Every
+ *  surface that draws a message's attempts maps the row here, so each reads the same facts. */
+export function deliveryOutcome(
+  row: MessageDelivery
+): DeliveryOutcome & Pick<MessageDelivery, "error"> {
+  return {
+    // Acceptance reserves the message; only its receipt or stored reply proves delivery.
+    acceptedAs: row.accepted_as,
+    answeredWithError: rowAnsweredWithError(row),
+    createdAt: row.created_at,
+    duplicate: row.duplicate,
+    error: row.error,
+    replyId: row.reply_id,
+    state: deliveryOutcomeState(row.state),
+    withdrawnAt: row.withdrawn_at,
+    writeReceipt: row.write_receipt,
+    writeReceiptExpiredAt: row.write_receipt_expired_at,
+  };
+}
+
 /** The latest attempt's outcome, not the reservation that prevents retrying the same message.
  *  The most definite fact Dispatch holds about the attempt decides, in this order: a withdrawal,
  *  a stored reply or a positive native receipt; a failure of the host or the listener, which a

@@ -1,10 +1,5 @@
 import type { MessageDelivery } from "../../api/types";
-import {
-  type DeliveryOutcome,
-  deliveryMode,
-  deliveryOutcomeState,
-  rowAnsweredWithError,
-} from "../conversation/delivery";
+import { deliveryMode, deliveryOutcome } from "../conversation/delivery";
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
@@ -19,27 +14,6 @@ export function withdrawnFromSession(
     if (attempt?.session_id === sessionId) return attempt.withdrawn_at != null;
   }
   return false;
-}
-
-/** A message's delivery attempt as the delivery rules read it (`attemptOutcome`, `isSafeRetry`,
- *  `failureGuidance`): how it stands, its receipt evidence and the error stored on it. Every
- *  surface that draws a message's attempts maps the row here, so each reads the same facts. */
-export function deliveryOutcome(
-  row: MessageDelivery
-): DeliveryOutcome & Pick<MessageDelivery, "error"> {
-  return {
-    // Acceptance reserves the message; only its receipt or stored reply proves delivery.
-    acceptedAs: row.accepted_as,
-    answeredWithError: rowAnsweredWithError(row),
-    createdAt: row.created_at,
-    duplicate: row.duplicate,
-    error: row.error,
-    replyId: row.reply_id,
-    state: deliveryOutcomeState(row.state),
-    withdrawnAt: row.withdrawn_at,
-    writeReceipt: row.write_receipt,
-    writeReceiptExpiredAt: row.write_receipt_expired_at,
-  };
 }
 
 /** A message's delivery attempts as `TargetedMessageCard` shows them. Each names the session it
