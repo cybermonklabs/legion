@@ -107,6 +107,11 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a delivery's retro run no bigint holds", func() error {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.RetroRun = math.MaxUint64 }))
 		}, supervise.RuleBigintFit},
+		{"a background hold's generation no bigint holds", func() error {
+			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) {
+				d.BackgroundHold = &supervise.BackgroundHold{Holder: held.Token, HolderGeneration: math.MaxUint64}
+			}))
+		}, supervise.RuleBigintFit},
 		{"a claim whose JSON does not encode", func() error {
 			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) {
 				c.Abandoned = supervise.AbandonedSession{Session: "ses_abandoned", Why: "a retry asked for a new session",
