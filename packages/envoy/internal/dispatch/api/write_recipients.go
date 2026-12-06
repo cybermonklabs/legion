@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/routing"
 )
 
 const recipientPreference = `return=representation; include="dispatch-recipients"`
@@ -245,7 +244,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 					continue
 				}
 				if slices.ContainsFunc(interest.Topics, func(topic string) bool {
-					return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+					return topicMatchesSubject(topic, subject)
 				}) {
 					add(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
