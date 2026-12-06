@@ -187,9 +187,11 @@ function HandoffFields({
   // after (`handoffBodyQuery`): this query never reads it itself.
   const held = useQuery({ ...handoffBodyQuery(handoffId), staleTime: Number.POSITIVE_INFINITY });
   const body = held.data;
-  // What an answer brought is drawn: start the loader's wait for the ids it left after the
-  // browser paints the new layout, so a heavy commit cannot expire `LEFT_WAIT_MS` before
-  // layout and `IntersectionObserver` have updated which entries stand in the band.
+  // Once an answer's body or failure is drawn, start the loader's wait for the ids it left at
+  // the next animation frame, which runs before that frame's layout and paint. The wait can end
+  // before `IntersectionObserver` reports a heavy commit's layout. Right before the loader asks
+  // for the ids left, its `beforeAskLeft` runs `HandoffBand.refresh` (`handoff-band.ts`), which
+  // reads the band from the current layout, so the ask names the band that layout shows.
   useEffect(() => {
     if ((body === undefined && failures === 0) || loader === undefined) return;
     const frame = requestAnimationFrame(() => loader.drawn());
