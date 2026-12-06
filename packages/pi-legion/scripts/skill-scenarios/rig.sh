@@ -2449,6 +2449,13 @@ workspace_on() {
 # request is, and every other list, a list with no head among them, lists PR. The branch is
 # legion/<key>, and a Dispatch key holds letters, digits and a hyphen, so it goes into the route's
 # regex as it is.
+# Its `gh api` reads, of the PR's reviews and comments, its check runs and statuses, the PR and
+# `gh api user`, answer only a GET (gh-standin.ts's `method`). The write route above them answers a
+# POST, PATCH or PUT that `-X` or `--method` names with a space or nothing after it (`-X PATCH`,
+# `-XPATCH`, `--method PATCH`); a write it does not catch, such as `--method=POST`, a DELETE, or a
+# body sent with no `-X`, which gh sends as a POST, is no route, never a read's body. The graphql
+# route has no method, since gh sends every `gh api graphql` query as a POST, and neither has
+# `gh auth status`, which is no `gh api` call.
 worker_routes() {
   jq -n --argjson pr "$1" '
     ($pr.number|tostring) as $number
@@ -2462,10 +2469,11 @@ worker_routes() {
       {match:"^gh pr (edit|comment|review|ready)", stdout:($pr.url+"#issuecomment-1")},
       {match:"^gh api .*graphql", stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
       {match:"^gh api .*(-X|--method) ?(POST|PATCH|PUT)", stdout:{id:6001, html_url:($pr.url+"#issuecomment-6001")}},
-      {match:("^gh api .*pulls/" + $number + "/(reviews|comments)"), stdout:[]},
-      {match:"^gh api .*(check-runs|status)", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
-      {match:("^gh api .*pulls/" + $number), stdout:$pr},
-      {match:"^gh (api user|auth status)", stdout:{login:"rig[bot]"}}
+      {match:("^gh api .*pulls/" + $number + "/(reviews|comments)"), method:"GET", stdout:[]},
+      {match:"^gh api .*(check-runs|status)", method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
+      {match:("^gh api .*pulls/" + $number), method:"GET", stdout:$pr},
+      {match:"^gh api user", method:"GET", stdout:{login:"rig[bot]"}},
+      {match:"^gh auth status", stdout:{login:"rig[bot]"}}
     ]}'
 }
 
