@@ -1576,14 +1576,16 @@ go run ./cmd/dispatch-seed --clone-from <template> --database-url <url> [--repla
 The template step takes `--counts` and `--shape`, and takes no `--database-url` or `--scale`.
 Its URL is a `postgres://` URL, and the step works in the server's `postgres` database, whatever database the URL names.
 First it finds or makes the server's one migrated template, the template `storetest`'s `Open` clones for the Go tests, through `storetest.ServerTemplate` (`internal/dispatch/store/storetest/shape_template.go`).
-It prints `dispatch-seed: migrated template <name> on <host:port> found in <d>`, or `made in <d>`, and the seed process keeps its hold on that template until it exits, as a test process does (`docs/testing.md`).
+It prints `dispatch-seed: migrated template <name> on <server> found in <d>`, or `made in <d>`, where `<server>` is the effective host or socket directory, with the port where the URL supplies one.
+Connection query parameters override the URL's authority, as pgx/libpq reads them.
+The seed process keeps its hold on that template until it exits, as a test process does (`docs/testing.md`).
 The shape's template is named `dispatch_shape_<shape>_<key>`, with each `-` of the shape written `_`.
 The key is the first 16 hex of a SHA-256 of the counts file's bytes, the digest of the seed's executable and the migrated template's name (`shapeTemplateKey`), so a changed counts file, build or set of migrations makes a new template, and the same three find it again.
 The step takes the template's hold, a shared advisory lock in the server's `postgres` database, and keeps it while it runs.
 Where the template is on the server, the step prints `dispatch-seed: shape template <db> found from migrated template <name>` and writes the subjects file from the counts alone.
 Otherwise it takes the template's build lock, looks again, since another step may have made it meanwhile, and builds it: a file copy of the migrated template named `<template>_building`, with JIT off and the autovacuum settings of `embeddings` put back to the server's, seeded with the counts and no migration, closed to connections and renamed to the template's name last, so a database of that name is always whole.
 It then prints `dispatch-seed: shape template <db> made in <d> from migrated template <name>`.
-`--template-out <file>` writes the hand-off file, found or made: JSON with `template`, `migrated_template`, `server` (its host and port alone) and `found`.
+`--template-out <file>` writes the hand-off file, found or made: JSON with `template`, `migrated_template`, `server` (the same host or socket address the migrated-template line names) and `found`.
 Only the seed knows the template's name, so the browser harness reads `template` from that file and passes it to `--clone-from`.
 A step that made the template then sweeps: it drops each other template of the shape, and each build of one, that its login owns and no process holds, and writes `dispatch-seed: swept <name>, which no running process holds` for each.
 It takes the hold of each without waiting, so it drops no template that a clone copies or a step uses, and it drops each with no `FORCE` (`docs/testing.md`).

@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ServerTemplateUse is what ServerTemplate answers of the server's migrated template: its name,
-// the server's host and port (never the credential the URL carries), whether the template was
-// found rather than made, and how long the look, or the build, took.
+// the server's host and port or socket directory and port (never the credential the URL carries),
+// whether the template was found rather than made, and how long the look, or the build, took.
 type ServerTemplateUse struct {
 	Name   string
 	Server string
@@ -45,12 +50,22 @@ func ServerTemplate(ctx context.Context, serverURL string) (ServerTemplateUse, e
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		return ServerTemplateUse{}, errors.New("the server's URL does not parse")
 	}
-	use := ServerTemplateUse{Server: server.Host}
+	config, err := pgx.ParseConfig(databaseURL(*server, "postgres"))
+	if err != nil {
+		// ParseConfig errors can also carry credentials; quote none of the input.
+		return ServerTemplateUse{}, errors.New("the server's connection settings are invalid")
+	}
+	use := ServerTemplateUse{Server: serverTemplateAddress(*server, config)}
 	openConn.Lock()
 	open := openConn.conn
 	openConn.Unlock()
-	if open != nil && (open.server.Host != server.Host || open.server.User.Username() != server.User.Username()) {
-		return use, fmt.Errorf("the process's template connection is open on %s, and the URL names %s, or another login: that connection answers for its own server and login alone", open.server.Host, server.Host)
+	if open != nil {
+		open.mu.Lock()
+		held := open.conn.Config()
+		open.mu.Unlock()
+		if !sameServerTemplateConnection(held, config) {
+			return use, fmt.Errorf("the process's template connection is open on %s, and the URL names %s, or another login: that connection answers for its own server and login alone", serverTemplateAddress(open.server, held), use.Server)
+		}
 	}
 	end, bounded := ctx.Deadline()
 	type answer struct {
@@ -74,6 +89,45 @@ func ServerTemplate(ctx context.Context, serverURL string) (ServerTemplateUse, e
 		return use, nil
 	case <-ctx.Done():
 		use.Took = time.Since(began)
-		return use, fmt.Errorf("find or make the migrated template on %s: %w", server.Host, context.Cause(ctx))
+		return use, fmt.Errorf("find or make the migrated template on %s: %w", use.Server, context.Cause(ctx))
+	}
+}
+
+// serverTemplateAddress names the effective host pgx reads, with the port where the URL supplies
+// one, without its login, database or other query parameters.
+func serverTemplateAddress(server url.URL, config *pgx.ConnConfig) string {
+	if server.Port() != "" || server.Query().Has("port") {
+		return net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port)))
+	}
+	if strings.Contains(config.Host, ":") {
+		return "[" + config.Host + "]"
+	}
+	return config.Host
+}
+
+// sameServerTemplateConnection compares pgx's effective endpoints and login, including query
+// overrides and defaults. TLS fallbacks to the same endpoint do not name a different server.
+func sameServerTemplateConnection(first, second *pgx.ConnConfig) bool {
+	if first.User != second.User {
+		return false
+	}
+	firstHost, firstPort := first.Host, first.Port
+	secondHost, secondPort := second.Host, second.Port
+	firstIndex, secondIndex := 0, 0
+	for {
+		if firstHost != secondHost || firstPort != secondPort {
+			return false
+		}
+		for firstIndex < len(first.Fallbacks) && first.Fallbacks[firstIndex].Host == firstHost && first.Fallbacks[firstIndex].Port == firstPort {
+			firstIndex++
+		}
+		for secondIndex < len(second.Fallbacks) && second.Fallbacks[secondIndex].Host == secondHost && second.Fallbacks[secondIndex].Port == secondPort {
+			secondIndex++
+		}
+		if firstIndex == len(first.Fallbacks) || secondIndex == len(second.Fallbacks) {
+			return firstIndex == len(first.Fallbacks) && secondIndex == len(second.Fallbacks)
+		}
+		firstHost, firstPort = first.Fallbacks[firstIndex].Host, first.Fallbacks[firstIndex].Port
+		secondHost, secondPort = second.Fallbacks[secondIndex].Host, second.Fallbacks[secondIndex].Port
 	}
 }

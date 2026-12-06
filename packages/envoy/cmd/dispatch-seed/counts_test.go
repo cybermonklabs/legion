@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -752,12 +754,26 @@ func TestCountsCapDocumentIsStoredAndOneBlockMoreIsRefused(t *testing.T) {
 			if got.Markdown != document.LiveSpec.Markdown {
 				t.Errorf("the stored %d-block document did not read back whole", blocks)
 			}
-			var updates int
-			if err := f.database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1::uuid`, document.ID).Scan(&updates); err != nil {
+			rows, err := f.database.Pool.Query(ctx, `
+				select version::text, encode(update, 'hex') from doc_updates
+				where artifact_id = $1::uuid order by version
+			`, document.ID)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if updates == 0 {
-				t.Errorf("the %d-block document left no stored update", blocks)
+			persisted := crdt.New(crdt.WithFormatCleanup(false))
+			var version, update, content string
+			_, err = pgx.ForEachRow(rows, []any{&version, &update}, func() error {
+				content = decodedShapeUpdate(t, persisted, map[string]any{
+					"artifact_id": document.ID, "version": version, "update": update,
+				})
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if content != document.LiveSpec.Markdown {
+				t.Errorf("the persisted updates did not reconstruct the exact %d-block document", blocks)
 			}
 			t.Logf("stored a copy document of %d blocks", blocks)
 			continue
@@ -882,8 +898,8 @@ var leftOut = []leftOutValue{
 	{table: "block_refs", column: "created_at", rows: ofLiveDocument("artifact_id"),
 		writer: "the document service's block index, at its statement's now() (docs.Service.IndexDocumentReferences)"},
 	{table: "comment_blocks", column: "created_at", writer: "the column's default, now()"},
-	{table: "doc_updates", column: "update",
-		writer: "the document service's ygo update, which carries the random client id of the document's CRDT (docs.Service.SeedText)"},
+	{table: "doc_updates", column: "update", part: "its client id and clock",
+		writer: "the document service's ygo update: compared in its decoded content (decoded_content), left out in its client id and clock (docs.Service.SeedText, docs.decodeStoredState)"},
 	{table: "doc_updates", column: "created_at", writer: "the column's default, now()"},
 	{table: "document_blocks", column: "created_at", writer: "the column's default, now()"},
 	{table: "document_blocks", column: "changed_at", rows: ofLiveDocument("artifact_id"),
@@ -1155,7 +1171,13 @@ func shapeRows(t *testing.T, database *store.Store) (map[string]*shapeTable, []s
 		if each == nil {
 			continue
 		}
-		rows, err := database.Pool.Query(ctx, `select row_to_json(t)::text from `+pgx.Identifier{name}.Sanitize()+` t`)
+		query := `select row_to_json(t)::text from ` + pgx.Identifier{name}.Sanitize() + ` t`
+		if name == "doc_updates" {
+			// Replay each document's updates in the order docs.eachUpdateThrough reads them.
+			query += ` order by artifact_id, version`
+			each.columns = append(each.columns, "decoded_content")
+		}
+		rows, err := database.Pool.Query(ctx, query)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
@@ -1163,12 +1185,22 @@ func shapeRows(t *testing.T, database *store.Store) (map[string]*shapeTable, []s
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
+		var artifact string
+		var document *crdt.Doc
 		for _, text := range texts {
 			decoder := json.NewDecoder(strings.NewReader(text))
 			decoder.UseNumber()
 			var row map[string]any
 			if err := decoder.Decode(&row); err != nil {
 				t.Fatalf("decode a row of %s: %v", name, err)
+			}
+			if name == "doc_updates" {
+				if id := fmt.Sprint(row["artifact_id"]); document == nil || artifact != id {
+					artifact = id
+					// As docs.newDocumentCopy does, replay without adding format-cleanup writes.
+					document = crdt.New(crdt.WithFormatCleanup(false))
+				}
+				row["decoded_content"] = decodedShapeUpdate(t, document, row)
 			}
 			for _, value := range leftOut {
 				if value.table != name || (value.rows != nil && !value.rows(row, reading)) {
@@ -1190,6 +1222,28 @@ func shapeRows(t *testing.T, database *store.Store) (map[string]*shapeTable, []s
 		}
 	}
 	return compared, held
+}
+
+// decodedShapeUpdate reads the content after this row's update, not its random CRDT client id or
+// clock. It uses the server's decoder (docs.decodeStoredState) and Proof reader (docs.treeOf).
+func decodedShapeUpdate(t *testing.T, document *crdt.Doc, row map[string]any) string {
+	t.Helper()
+	update, err := hex.DecodeString(strings.TrimPrefix(fmt.Sprint(row["update"]), `\x`))
+	if err != nil {
+		t.Fatalf("decode doc_updates bytea for %s at version %s: %v", row["artifact_id"], row["version"], err)
+	}
+	if err := crdt.ApplyUpdateV1(document, update, nil); err != nil {
+		t.Fatalf("apply doc_updates for %s at version %s: %v", row["artifact_id"], row["version"], err)
+	}
+	tree, err := pmdoc.Read(document.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read doc_updates content for %s at version %s: %v", row["artifact_id"], row["version"], err)
+	}
+	content, err := pmdoc.Render(tree)
+	if err != nil {
+		t.Fatalf("render doc_updates content for %s at version %s: %v", row["artifact_id"], row["version"], err)
+	}
+	return content
 }
 
 // renamed is value with each minted id it holds, at any depth, named by its natural key.

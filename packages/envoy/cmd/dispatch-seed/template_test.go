@@ -53,7 +53,7 @@ func TestShapeTemplateClonesTheServersMigratedTemplate(t *testing.T) {
 		t.Fatalf("the template step exited %d; it wrote:\n%s", made.code, made)
 	}
 	for _, want := range []string{
-		fmt.Sprintf("dispatch-seed: migrated template %s on %s found in ", migrated.Name, server.Host),
+		fmt.Sprintf("dispatch-seed: migrated template %s on %s found in ", migrated.Name, migrated.Server),
 		"dispatch-seed: the seed ran no migration\n",
 		fmt.Sprintf("dispatch-seed: shape template %s made in ", template),
 		fmt.Sprintf(" from migrated template %s\n", migrated.Name),
@@ -62,12 +62,17 @@ func TestShapeTemplateClonesTheServersMigratedTemplate(t *testing.T) {
 			t.Errorf("the made step's output holds no %q; it wrote:\n%s", want, made)
 		}
 	}
+	for line := range strings.SplitSeq(made.stdout, "\n") {
+		if strings.HasPrefix(line, "dispatch-seed: migrated template ") {
+			t.Log(line)
+		}
+	}
 	assertNoMigrationLine(t, made)
 	lines := shapeLinesOf(t, made.stdout)
 	if len(lines) != 1 || lines[0].Shape != "ci" || lines[0].Step != "seed" || lines[0].Database != template {
 		t.Errorf("the made step printed shape-seed lines %+v; want one, of ci's seed, naming %s", lines, template)
 	}
-	if got, want := readHandOff(t, step.outPath), (handOff{Template: template, MigratedTemplate: migrated.Name, Server: server.Host}); got != want {
+	if got, want := readHandOff(t, step.outPath), (handOff{Template: template, MigratedTemplate: migrated.Name, Server: migrated.Server}); got != want {
 		t.Errorf("the made step's hand-off file holds %+v; want %+v", got, want)
 	}
 
@@ -93,7 +98,7 @@ func TestShapeTemplateClonesTheServersMigratedTemplate(t *testing.T) {
 	if lines := shapeLinesOf(t, found.stdout); len(lines) != 0 || strings.Contains(found.stdout, "the seed ran no migration") {
 		t.Errorf("the second step found the template and still seeded: shape-seed lines %+v; it wrote:\n%s", lines, found)
 	}
-	if got, want := readHandOff(t, foundStep.outPath), (handOff{Template: template, MigratedTemplate: migrated.Name, Server: server.Host, Found: true}); got != want {
+	if got, want := readHandOff(t, foundStep.outPath), (handOff{Template: template, MigratedTemplate: migrated.Name, Server: migrated.Server, Found: true}); got != want {
 		t.Errorf("the found step's hand-off file holds %+v; want %+v", got, want)
 	}
 	madeSubjects, err := os.ReadFile(step.subjectsPath)
