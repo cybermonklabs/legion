@@ -450,6 +450,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		if _, err := conn.run(t, wayBackOf(t, requestAskerVersion, requestAskerRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, which runs before this one: %v", requestAskerRelease, err)
 		}
+		runTheReleaseHoldsWayBack(t, conn)
 		runTheStackedMergeSnapshotsWayBack(t, conn)
 		runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {

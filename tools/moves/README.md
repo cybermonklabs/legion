@@ -60,11 +60,19 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 
 - A `file_rename` pairs each source (a file, or a directory and everything under it) with the destination at the same index.
   It moves every tracked path under the source, rewrites Go imports of the moved package and of the packages below it (the import path comes from the nearest `go.mod`), and, where the directory's last element changes, renames the package clause and names the import in each importer, so qualified references still compile.
+  It rewrites each relative TypeScript and JavaScript specifier (one that starts with `./` or `../`, or is `.` or `..`) that names a moved file, in the moved files and in the files `reads` selects: `import` and `export … from`, `import()` and `typeof import()`, `require()` and `import x = require()`, `new URL(…, import.meta.url)`, and `mock.module()`.
+  It resolves a specifier to every file Bun or TypeScript (`moduleResolution: "Bundler"`) can choose for it, and writes the path from the file's new directory to the target's new path in the specifier's own form: its quote, its ending or none, `.js` for a `.ts` file, a directory without `/index`, and a `?…` or `#…` suffix.
+  Where that form cannot name the target, it writes the nearest form that does (`./lib/entry` for `./lib/widget` when `lib/widget/index.ts` becomes `lib/entry.ts`).
+  A bare specifier, a specifier built at run time (a template with a substitution, or an argument that is no literal), and CSS and HTML are left as they are.
+  It refuses `ambiguous-specifier` where a specifier's targets would move apart or the moved tree would make it name another file, `unscanned-module` for a file it cannot read to its end, and `moved-under-source` for a tree on which a moved path lands at or under a source, which a second application would move again.
 
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
   `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
+  It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
 
 - `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.
+  A `file_rename` reads for their specifiers the TypeScript and JavaScript files `reads` selects, and every moved file whatever `reads` says.
+  A TypeScript move names in `reads` each tree whose files may import a moved file (for a file of `packages/dispatch`: `packages/dispatch/**`, `docs/site/media/**`, `packages/pi-legion/scripts/**` and `scripts/e2e/**`), and the same paths in `writes`.
   `writes` is the move's whole write set: the map test refuses any change outside it.
 
 - Paths are repository-relative, clean, and never leave the tree.
@@ -306,3 +314,32 @@ echo "checked $n open pull requests"
 ```
 
 The map may go when the last line reads `checked <N> open pull requests` and no `predates the move` line came before it; an `UNKNOWN` line means nothing was checked.
+
+## Check the scanner against TypeScript
+
+The specifier rewrite of a `file_rename` reads each file with a scanner of its own, not with TypeScript's parser, so a TypeScript move wave checks the scanner before its map merges.
+`specifier-corpus` compares the two: for each file of a list, the relative specifiers the scanner finds, each with its byte range, its form and its text, must equal those a walk of TypeScript's `createSourceFile` tree finds.
+The list holds every tracked TypeScript and JavaScript file of a commit, set (a), and each such file that an open pull request adds or changes under `packages/dispatch`, `packages/proof-editor`, `docs/site/media`, `packages/pi-legion/scripts` or `scripts/e2e`, read at that pull request's head, set (b).
+It needs Bun on `PATH`, and TypeScript at the version `bun.lock` pins:
+
+```bash
+set -euo pipefail
+run=$(mktemp -d)
+mkdir "$run/ts"
+bun add --cwd "$run/ts" typescript@<the version bun.lock pins>
+gh pr list --repo cybermonklabs/legion --state open --limit 1000 --json number,headRefOid,baseRefOid \
+  --jq '.[] | [.number, .headRefOid, .baseRefOid] | @tsv' > "$run/prs.tsv" ||
+  { echo "UNKNOWN: gh could not list the open pull requests"; exit 1; }
+[ "$(wc -l < "$run/prs.tsv")" -lt 1000 ] || { echo "UNKNOWN: gh listed 1,000 pull requests, so the list may not be whole"; exit 1; }
+cut -f2,3 "$run/prs.tsv" | tr '\t' '\n' | sort -u | xargs -r -n 200 git fetch -q --no-tags origin
+go -C tools run ./moves/cmd/specifier-corpus list -C "$PWD" --head "$(git rev-parse origin/main)" --pull-requests "$run/prs.tsv" > "$run/list.tsv"
+go -C tools run ./moves/cmd/specifier-corpus -C "$PWD" --typescript "$run/ts/node_modules/typescript/lib/typescript.js" --out "$run/corpus" < "$run/list.tsv"
+```
+
+`list` exits 1, naming the pull request, where a head or a base commit is missing or the two have no single merge base, and writes no list.
+The comparison prints `files (a): <n>`, `files (b): <n>` and `specifiers: <n>`, then a `differs:` line, with both lists, for each file whose lists differ, that the scanner refuses, or that TypeScript reads with a parse error.
+A comparison that counts no file or no specifier prints an `UNKNOWN:` line, since it proves nothing.
+It exits 0 only when it counts both and no file differs.
+`specifier-corpus compare <scanner.jsonl> <typescript.jsonl>` compares the two lists a run wrote again; it counts only the files that have a line in either list, so its file counts can be lower than the run's.
+For a file that TypeScript parses with no diagnostic, a difference between the two lists, or a refusal by the scanner, is a scanner defect: fix the scanner before the map merges, since a specifier the scanner misses keeps its old path.
+A file whose `differs:` line names a TypeScript parse diagnostic holds invalid source, which no scanner change fixes: its author fixes it.
