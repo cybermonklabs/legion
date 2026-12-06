@@ -28,7 +28,15 @@ import (
 // nothing.
 // Its prefix is not storetest's dispatch_template_, so a leftover of either is never taken for the
 // other's.
-var dispatchTemplate = template{prefix: "daemon_dispatch_template", clones: "dispatch_scratch_test", digest: dispatchMigrationsDigest}
+//
+// It has no initializer: DispatchDatabase gives it its prefix, clones and digest at its first call
+// (dispatchTemplateSpec). The package's initializer then runs none of this file's code, so a test
+// binary that links testbuild and takes no Dispatch database reaches none of it, which keptfaults
+// reads from each package's init.
+var (
+	dispatchTemplate     template
+	dispatchTemplateSpec sync.Once
+)
 
 // DispatchDatabase is a database of t's own on LEGION_TEST_PG_DSN's server, a clone of the Dispatch
 // template dropped when t ends, as the plain URL a child process reads: cmd/dispatch's store.Open
@@ -43,6 +51,11 @@ func DispatchDatabase(t testing.TB) string {
 		t.Skip(testdb.SkipMessage)
 	}
 	binary := EnvoyBinary(t, "./cmd/dispatch")
+	dispatchTemplateSpec.Do(func() {
+		dispatchTemplate.prefix = "daemon_dispatch_template"
+		dispatchTemplate.clones = "dispatch_scratch_test"
+		dispatchTemplate.digest = dispatchMigrationsDigest
+	})
 	return dispatchTemplate.cloneTemplate(t, dsn, func(ctx context.Context, plainURL string) error {
 		return MigrateDispatchDatabase(ctx, binary, plainURL)
 	})
