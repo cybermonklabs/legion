@@ -57,8 +57,8 @@ A close never excuses an earlier failed write.
 Printing a job's records only at its end is a normal route only where INFRA-8063 has approved that departure for the job.
 
 All processes share the job's sequence lock and journal.
-Stale-lock removal is serialized by the exclusive `sequence.reclaim` marker, with the age and dead-holder checks repeated while that marker is held.
-A second reclaimer cannot unlink a live successor between a separate inode check and unlink.
+Stale-lock removal is serialized by the exclusive `sequence.reclaim` marker; the reclaimer reads the holder from the lock file it opened, and unlinks that file only while the path still names it, by inode and device, with an mtime older than 10 seconds, so a lock released and published again meanwhile stays.
+Each acquirer writes its holder to a private file and links that file to the lock path, so a lock is published whole and the path never names an empty or partial lock.
 If a process dies in reclamation, the marker remains: later observers refuse within the existing 11-second lock bound rather than reclaiming it recursively.
 Warnings use fixed reason strings, and no close can make that stranded collection appear complete.
 Request and collection-error counters are replaced by writing a complete sibling file and renaming it under the lock.

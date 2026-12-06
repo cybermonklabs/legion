@@ -212,8 +212,8 @@ func TestTransportFailuresKeepTheirStartAndAnErrorResponse(t *testing.T) {
 }
 
 // lockProbe loads, in every node process the test starts, a probe that writes the process's pid to
-// the returned FIFO at its first refused exclusive create of lock: the recorder's first EEXIST, so
-// the observer is known to wait for the held lock, not merely to have started.
+// the returned FIFO when the process first fails to link its whole lock file to lock: the
+// recorder's first EEXIST, so the observer is known to wait for the held lock, not merely to have started.
 func lockProbe(t *testing.T, dir, lock string) string {
 	t.Helper()
 	fifo := filepath.Join(dir, "observer-blocked")
@@ -224,12 +224,12 @@ func lockProbe(t *testing.T, dir, lock string) string {
 	fifoJSON, _ := json.Marshal(fifo)
 	probe := filepath.Join(dir, "lock-probe.cjs")
 	script := fmt.Sprintf(`const fs = require('node:fs');
-const open = fs.openSync;
+const link = fs.linkSync;
 let announced = false;
-fs.openSync = function(file, flags, ...args) {
-  try { return open.call(this, file, flags, ...args); }
+fs.linkSync = function(existing, file) {
+  try { return link.call(this, existing, file); }
   catch (err) {
-    if (!announced && file === %s && flags === 'wx' && err.code === 'EEXIST') {
+    if (!announced && file === %s && err.code === 'EEXIST') {
       announced = true;
       fs.writeFileSync(%s, String(process.pid));
     }

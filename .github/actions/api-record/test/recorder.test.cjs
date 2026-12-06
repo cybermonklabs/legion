@@ -181,9 +181,9 @@ say('entered');wait();fs.unlinkSync(file);});`;
 fs.unlinkSync=function(file,...args){if(file===r.file('sequence.lock')&&!held){held=true;say('unlink');wait();}return unlink.call(this,file,...args);};
 ${work}`);
   assert.equal(await b.next(), 'unlink');
-  const a = lockChild(t, x, `const exists=fs.existsSync,open=fs.openSync;let told=false,live=false;
+  const a = lockChild(t, x, `const exists=fs.existsSync,link=fs.linkSync;let told=false,live=false;
 fs.existsSync=function(file){const yes=exists.call(this,file);if(file===r.file('sequence.reclaim')&&yes&&!told){told=true;say('blocked');wait();}return yes;};
-fs.openSync=function(file,...args){try{return open.call(this,file,...args);}catch(error){if(file===r.file('sequence.lock')&&error.code==='EEXIST'&&!live){live=true;say('waiting-live');}throw error;}};
+fs.linkSync=function(from,to){try{return link.call(this,from,to);}catch(error){if(to===r.file('sequence.lock')&&error.code==='EEXIST'&&!live){live=true;say('waiting-live');}throw error;}};
 ${work}`);
   // The broken stat/unlink implementation reports entered here. The corrected reclaimer
   // reports its actual wait on B's reclamation before B is allowed to unlink.
@@ -195,6 +195,71 @@ ${work}`);
   a.release(); assert.equal(await a.next(), 'waiting-live');
   b.release(); assert.equal((await b.ended)[0], 0);
   assert.equal(await a.next(), 'entered'); a.release(); assert.equal((await a.ended)[0], 0);
+});
+// A stale-looking lock whose holder releases it, and whose path an acquirer publishes again,
+// after the reclaimer looked at it and before the reclaimer reads its holder (dead or live).
+test('a reclaimer leaves a successor that replaced the stale lock before the holder read', { timeout: 30000 }, async t => {
+  for (const [kind, pid] of [['dead', 2147483647], ['live', process.pid]]) await t.test(`${kind} stale holder`, async t => {
+    const x = rig(t), lock = x.recorder.file('sequence.lock');
+    fs.writeFileSync(lock, JSON.stringify({ pid, token: 'stale' }));
+    const old = new Date(Date.now() - 11000); fs.utimesSync(lock, old, old);
+    const c = lockChild(t, x, `const open=fs.openSync,read=fs.readFileSync,unlink=fs.unlinkSync,fds=new Set();let paused=false,done=false;
+fs.openSync=function(file,...args){const fd=open.call(this,file,...args);if(file===r.file('sequence.lock'))fds.add(fd);return fd;};
+fs.readFileSync=function(file,...args){if(!paused&&(file===r.file('sequence.lock')||fds.has(file))){paused=true;say('read');wait();}return read.call(this,file,...args);};
+fs.unlinkSync=function(file,...args){const out=unlink.call(this,file,...args);if(file===r.file('sequence.reclaim')&&!done){done=true;say('reclaimed');wait();}return out;};
+r.withLock(()=>say('entered'));`);
+    assert.equal(await c.next(), 'read');
+    // The holder releases its lock, and an acquirer publishes its whole successor the same way.
+    const whole = `${lock}.successor`;
+    fs.writeFileSync(whole, JSON.stringify({ pid: process.pid, token: 'successor' }), { mode: 0o600 });
+    fs.unlinkSync(lock); fs.linkSync(whole, lock); fs.unlinkSync(whole);
+    const successor = fs.statSync(lock);
+    c.release();
+    assert.equal(await c.next(), 'reclaimed');
+    assert.equal(fs.statSync(lock, { throwIfNoEntry: false })?.ino, successor.ino, 'the reclaimer removed the successor lock');
+    // The successor's release lets the waiting reclaimer acquire the lock normally.
+    fs.unlinkSync(lock); c.release();
+    assert.equal(await c.next(), 'entered'); assert.equal((await c.ended)[0], 0);
+  });
+});
+// An acquirer stopped for more than 10 s after its lock appears at the path, before it enters:
+// while it lives, a reclaimer leaves its lock, so the two never run their critical sections together.
+test('an acquirer stalled after its lock appears is never reclaimed while it lives', { timeout: 30000 }, async t => {
+  const x = rig(t), lock = x.recorder.file('sequence.lock');
+  const work = `r.withLock(()=>{const file=r.file('inside');
+try { fs.writeFileSync(file,String(process.pid),{flag:'wx'}); } catch { say('overlap'); return; }
+say('entered');wait();fs.unlinkSync(file);});`;
+  const a = lockChild(t, x, `const open=fs.openSync,link=fs.linkSync;let told=false;
+const appeared=()=>{if(!told){told=true;say('appeared');wait();}};
+fs.openSync=function(file,flags,...args){const fd=open.call(this,file,flags,...args);if(file===r.file('sequence.lock')&&flags==='wx')appeared();return fd;};
+fs.linkSync=function(from,to){const out=link.call(this,from,to);if(to===r.file('sequence.lock'))appeared();return out;};
+${work}`);
+  assert.equal(await a.next(), 'appeared');
+  // The stall outlasts the reclaimer's age bound.
+  const old = new Date(Date.now() - 11000); fs.utimesSync(lock, old, old);
+  const stalled = fs.statSync(lock);
+  const b = lockChild(t, x, `const unlink=fs.unlinkSync;let done=false;
+fs.unlinkSync=function(file,...args){const out=unlink.call(this,file,...args);if(file===r.file('sequence.reclaim')&&!done){done=true;say('reclaimed');wait();}return out;};
+${work}`);
+  assert.equal(await b.next(), 'reclaimed');
+  assert.equal(fs.statSync(lock, { throwIfNoEntry: false })?.ino, stalled.ino, 'the live acquirer\'s lock was reclaimed');
+  a.release(); assert.equal(await a.next(), 'entered');
+  b.release(); a.release(); assert.equal((await a.ended)[0], 0);
+  assert.equal(await b.next(), 'entered'); b.release(); assert.equal((await b.ended)[0], 0);
+});
+// Every lock appears whole, so an unparsable lock is a corrupted one: it is reclaimed as a dead
+// holder's lock, and only once it is older than 10 s.
+test('an unparsable lock is reclaimed only when it is older than 10 s', t => {
+  const x = rig(t), lock = x.recorder.file('sequence.lock');
+  fs.writeFileSync(lock, '{"pid":');
+  // Advance the injected clock across the refusal bound, not the scheduler's clock.
+  let ns = process.hrtime.bigint();
+  const clock = t.mock.method(process.hrtime, 'bigint', () => (ns += 12000000000n));
+  assert.throws(() => x.recorder.withLock(() => assert.fail('entered')), /lock unavailable/);
+  assert.equal(fs.readFileSync(lock, 'utf8'), '{"pid":');
+  clock.mock.restore();
+  const old = new Date(Date.now() - 11000); fs.utimesSync(lock, old, old);
+  assert.equal(start(x.recorder), '1'); assert.ok(rows(x.recorder).some(r => r.summary?.reason === 'stale_lock_taken_over'));
 });
 test('a process killed in reclamation leaves bounded refusal and no apparently complete close', t => {
   const x = rig(t), lock = x.recorder.file('sequence.lock');

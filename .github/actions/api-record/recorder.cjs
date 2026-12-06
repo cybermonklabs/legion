@@ -351,48 +351,65 @@ class Recorder {
   withLock(work) {
     const file = this.file('sequence.lock'), reclaim = this.file('sequence.reclaim');
     const token = crypto.randomUUID();
+    // The lock is published whole: its holder is written to a private file first, then linked to
+    // the lock path, so the path never names an empty or partial lock of a live acquirer.
+    const whole = `${file}.${token}`;
     const deadline = process.hrtime.bigint() + 11000000000n;
     let takeover = false;
-    for (;;) {
-      let fd;
-      try {
-        // A reclaimer killed after unlink must not allow a new, apparently complete journal.
-        // This marker is never reclaimed recursively: a stranded reclamation fails closed.
-        if (fs.existsSync(reclaim)) {
-          if (process.hrtime.bigint() >= deadline) { warning('lock_reclamation_incomplete'); throw new Error('lock unavailable'); }
+    writeFile(whole, JSON.stringify({ pid: process.pid, token }));
+    try {
+      for (;;) {
+        try {
+          // A reclaimer killed after unlink must not allow a new, apparently complete journal.
+          // This marker is never reclaimed recursively: a stranded reclamation fails closed.
+          if (fs.existsSync(reclaim)) {
+            if (process.hrtime.bigint() >= deadline) { warning('lock_reclamation_incomplete'); throw new Error('lock unavailable'); }
+            Atomics.wait(sleepWord, 0, 0, 2);
+            continue;
+          }
+          // The lock's age counts from its publication, not from the write of its holder.
+          const now = new Date();
+          fs.utimesSync(whole, now, now);
+          fs.linkSync(whole, file);
+        } catch (err) {
+          if (err.code !== 'EEXIST') throw err;
+          let claim;
+          try {
+            claim = fs.openSync(reclaim, 'wx', 0o600);
+          } catch (err) { if (err.code !== 'EEXIST') throw err; }
+          if (claim !== undefined) {
+            let held;
+            try {
+              // The holder is read from the open file whose age was checked. Keeping it open until
+              // the decision also keeps a successor from reusing its inode number.
+              held = fs.openSync(file, 'r');
+              const stat = fs.fstatSync(held);
+              if (Date.now() - stat.mtimeMs > 10000) {
+                let holder = {};
+                try { holder = JSON.parse(fs.readFileSync(held, 'utf8')); } catch { /* A corrupted lock: every lock appears whole. */ }
+                if (!alive(holder.pid)) {
+                  // A holder live when read can still release this file, and an acquirer publish a
+                  // successor at the path, before the holder exits. The inode check after the
+                  // liveness check is the guard against that released-and-recreated successor:
+                  // while the dead holder's file is still at the path, only this marker's holder
+                  // can remove it.
+                  const current = fs.statSync(file);
+                  if (current.ino === stat.ino && current.dev === stat.dev && Date.now() - current.mtimeMs > 10000) {
+                    fs.unlinkSync(file);
+                    takeover = true;
+                  }
+                }
+              }
+            } catch (err) { if (err.code !== 'ENOENT') throw err; }
+            finally { if (held !== undefined) fs.closeSync(held); fs.closeSync(claim); fs.unlinkSync(reclaim); }
+          }
+          if (process.hrtime.bigint() >= deadline) throw new Error('lock unavailable');
           Atomics.wait(sleepWord, 0, 0, 2);
           continue;
         }
-        fd = fs.openSync(file, 'wx', 0o600);
-      } catch (err) {
-        if (err.code !== 'EEXIST') throw err;
-        let claim;
-        try {
-          claim = fs.openSync(reclaim, 'wx', 0o600);
-        } catch (err) { if (err.code !== 'EEXIST') throw err; }
-        if (claim !== undefined) {
-          try {
-            const stat = fs.statSync(file);
-            if (Date.now() - stat.mtimeMs > 10000) {
-              let holder = {};
-              try { holder = JSON.parse(readText(file)); } catch { /* A dead partial lock. */ }
-              if (!alive(holder.pid)) {
-                // Only this reclaimer can remove the stale file. No normal acquirer can
-                // replace it until this unlink, so a stat/unlink race cannot remove a successor.
-                fs.unlinkSync(file);
-                takeover = true;
-              }
-            }
-          } catch (err) { if (err.code !== 'ENOENT') throw err; }
-          finally { fs.closeSync(claim); fs.unlinkSync(reclaim); }
-        }
-        if (process.hrtime.bigint() >= deadline) throw new Error('lock unavailable');
-        Atomics.wait(sleepWord, 0, 0, 2);
-        continue;
+        break;
       }
-      try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token })); } finally { fs.closeSync(fd); }
-      break;
-    }
+    } finally { fs.rmSync(whole, { force: true }); }
     this.locking = true;
     try {
       if (takeover) this.errorLocked('stale_lock_taken_over');
