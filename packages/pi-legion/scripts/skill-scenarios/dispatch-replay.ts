@@ -103,10 +103,9 @@ export type DispatchReplay = {
  * dispatch-commands/stored-text.ts). A case whose writes are answered has the route's own handler,
  * built with its parser, answer each (replay-writes.ts `roundTrip`): the status, the headers and
  * the body the route answers, its refusals among them, or the router's own fallback for a route
- * the commit does not serve, as before d25252d5b for the file round trip. Any other case, which
- * builds no parser, has the stand-in answer the
- * text as given, and the file's bytes as UTF-8, making none of the route's refusals; these
- * schemas read its body.
+ * whose handler the commit's api package does not declare. Any other case, which builds no
+ * parser, has the stand-in answer the text as given, and the file's bytes as UTF-8, making none
+ * of the route's refusals; these schemas read its body.
  */
 const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], z.ZodType<string>>> = {
   "/api/v1/markdown/round-trip": z

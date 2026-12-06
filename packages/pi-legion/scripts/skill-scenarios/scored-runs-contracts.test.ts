@@ -1037,7 +1037,7 @@ test("a fault line of the stand-in parses in both logs, and as neither a read no
 // carrying replay fields; or a case entry still accepting a separate parser commit, or one that
 // names no commit Dispatch served.
 test("a replayed run names both glue forms and counts writes stored unchecked", () => {
-  const older = {
+  const otherForms = {
     glue: "writeHandlerError(w, err)",
     docsGlue: "SeedText's and ReplaceText's steps",
   };
@@ -1048,7 +1048,7 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
     reach: [],
     commit: OWNER_CASES_ROW.commit,
     parser: OWNER_CASES_ROW.parser,
-    ...older,
+    ...otherForms,
     uncheckedFilings: 2,
     uncheckedCheckBlockWrites: 3,
     capturedBlockReads: 1,
@@ -1084,7 +1084,7 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
   expect(
     parsing({
       "a row": [RunRow, OWNER_CASES_ROW],
-      "a row with older forms": [RunRow, { ...OWNER_CASES_ROW, ...older }],
+      "a row with the other glue forms": [RunRow, { ...OWNER_CASES_ROW, ...otherForms }],
       "a row of filings stored unchecked": [RunRow, { ...OWNER_CASES_ROW, uncheckedFilings: 3 }],
       "a row of check-block writes stored unchecked": [
         RunRow,
@@ -1093,18 +1093,18 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
       "a row of captured blocks read": [RunRow, { ...OWNER_CASES_ROW, capturedBlockReads: 2 }],
       "a score": [Score, score],
       "a case.json": [OwnerCasesRun, caseRun],
-      "a case.json with older forms": [OwnerCasesRun, { ...caseRun, ...older }],
+      "a case.json with the other glue forms": [OwnerCasesRun, { ...caseRun, ...otherForms }],
       "an entry": [OwnerCase, entry],
     })
   ).toEqual([
     "a row",
-    "a row with older forms",
+    "a row with the other glue forms",
     "a row of filings stored unchecked",
     "a row of check-block writes stored unchecked",
     "a row of captured blocks read",
     "a score",
     "a case.json",
-    "a case.json with older forms",
+    "a case.json with the other glue forms",
     "an entry",
   ]);
   expect(

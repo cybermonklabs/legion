@@ -1,19 +1,21 @@
 // This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the docs glue
 // through which dispatch-blocks.go answers the steps of a write that read the text alone, the form
 // for a commit whose docs package declares none of SeedRendering, ReplacementRendering,
-// refuseCICheckText and introducedCIChecks, as before d25252d5b. dispatch-blocks.ts reads those
-// declarations in the checkout it builds the program in and adds this form to the docs package
-// (`go build -overlay`), beside dispatch-blocks-docs.go, which calls its refuseWrittenText and
+// refuseCICheckText and introducedCIChecks. dispatch-blocks.ts reads those declarations in the
+// checkout it builds the program in and adds this form to the docs package (`go build -overlay`),
+// beside dispatch-blocks-docs.go, which calls its refuseWrittenText and
 // skillScenariosReplaceRefusal; dispatch-blocks-docs-with-renderings.go is the other form. It
 // holds the calls of Dispatch's own functions alone, each step in the order that commit's own code
 // runs it for the text (docs/mutation.go SeedText, ReplaceText and applyLiveWritten), and the
 // form's name, which the program reports.
 //
-// At a18c9c02d65f and 7083559792a0 the shared upload path follows ReplaceText (docs/mutation.go):
-// renderTree (docs/tree.go), parseWrittenReplacing (docs/tree.go), refuseChangedAsks with
-// readWrittenAskBlockStrictly and newAskMarkdown (docs/ask_blocks.go), renderTreeWithLayout
-// (docs/tree.go), then refuseGrowth (docs/growth.go) if the rendering changed. The refusal uses
-// wrapUnlessTooLarge (docs/tree.go).
+// What the form needs of a commit is that its docs package declares none of those four names
+// (dispatch-blocks.ts DOCS_NAMES), and declares each function this form and
+// dispatch-blocks-docs.go call, as they call it. The shared upload path follows ReplaceText
+// (docs/mutation.go): renderTree (docs/tree.go), parseWrittenReplacing (docs/tree.go),
+// refuseChangedAsks with readWrittenAskBlockStrictly and newAskMarkdown (docs/ask_blocks.go),
+// renderTreeWithLayout (docs/tree.go), then refuseGrowth (docs/growth.go) if the rendering changed.
+// The refusal uses wrapUnlessTooLarge (docs/tree.go).
 //
 // The shared edit path follows ApplyOps and finishBatch (docs/mutation.go): for an empty batch only
 // validateEditPrecondition (docs/edits.go) and the held tokens; otherwise renderTree (docs/tree.go),
@@ -23,12 +25,14 @@
 // editBatch.outcome and, when changed, editBatch.readBack (docs/edits.go), renderTree and
 // joinedSchemaError (docs/tree.go and docs/mutation.go), then refuseGrowth (docs/growth.go) when
 // the rendering changed. ApplyOps maps the error with invalidBlockPointerOp and isEditRefusal
-// (docs/edits.go). Both commits define these functions identically.
+// (docs/edits.go). A commit that declares one of these functions otherwise than it is called here
+// does not build the program, which fails its run with the build's error, a rig error.
 //
-// Such a commit has no rule of a check block's own attributes apart from the database:
-// refuseCICheckBlocks (docs/ci_check.go) reads the three rules of a check block's attributes and
-// its recorded result in one walk, inside the write's transaction, so this form leaves that rule
-// out with the rest of that step, a known difference the run's record counts.
+// A commit whose docs package declares none of those four names has no rule of a check block's own
+// attributes apart from the database: refuseCICheckBlocks (docs/ci_check.go) reads the three rules
+// of a check block's attributes and its recorded result in one walk, inside the write's
+// transaction, so this form leaves that rule out with the rest of that step, a known difference the
+// run's record counts.
 
 package docs
 

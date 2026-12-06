@@ -33,10 +33,10 @@ func SkillScenariosRefusal(err error) (int, []byte) {
 }
 
 // skillScenariosMarkdownRoundTrip and skillScenariosFileRoundTrip are the server's handlers of
-// Dispatch's two round trips (markdown_round_trip.go), each the method of its route: a server of
-// a commit whose api package declares that method holds it, and one of a commit that does not, as
-// one before d25252d5b holds no file round trip, does not, which SkillScenariosRoundTrip reads
-// when it is called rather than when it is built.
+// Dispatch's two round trips (markdown_round_trip.go), each the method of its route: a server
+// holds the method where the api package of its commit declares it, and not where that package
+// declares none, which SkillScenariosRoundTrip reads when it is called rather than when it is
+// built.
 type skillScenariosMarkdownRoundTrip interface {
 	postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request)
 }

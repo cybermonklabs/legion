@@ -52,7 +52,7 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // another parser answered; or a parser, built or kept, that another commit stamped than the one it
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
 // The control is this repository's envoy module, which the tests build the program in and which
-// declares writeHandlerError with the request and the four names of the docs glue's newer form.
+// declares writeHandlerError with the request and the four names DOCS_NAMES lists.
 test("a module the program does not build against is a rig error naming the build's error", () => {
   const module = apiModule(WITH_REQUEST);
   const commit = "b".repeat(40);
@@ -71,10 +71,10 @@ test("a module the program does not build against is a rig error naming the buil
 }, 120_000);
 
 // Catches: a glue's form chosen by anything but the declaration of writeHandlerError the module's
-// api package holds, so a commit before 91be99d7c gets the call with the request, which it does
-// not build with; a test file's declaration taken for the package's; or a module that declares it
-// in neither form's way, or not at all, given a form anyway rather than refused naming what it
-// declares.
+// api package holds, so a module that declares it without the request gets the call with the
+// request, which it does not build with; a test file's declaration taken for the package's; or a
+// module that declares it in neither form's way, or not at all, given a form anyway rather than
+// refused naming what it declares.
 test("the glue's form is the one whose call the module declares, and a module that declares neither is a rig error", () => {
   const commit = "c".repeat(40);
   expect(glueForm(apiModule(WITH_REQUEST), commit)).toBe("writeHandlerError(w, r, err)");
@@ -95,8 +95,8 @@ test("the glue's form is the one whose call the module declares, and a module th
   expect(() => glueForm(none, commit)).toThrow(/: it declares none$/);
 });
 
-/** The functions of Dispatch's docs package the docs glue's newer form calls, which d25252d5b
- *  added. */
+/** The functions of Dispatch's docs package that the docs glue's form with renderings calls, the
+ *  form for a module whose docs package declares them. */
 const DOCS_NAMES = [
   "SeedRendering",
   "ReplacementRendering",
@@ -118,11 +118,11 @@ function docsModule(...names: string[]): string {
 }
 
 // Catches: a docs glue's form chosen by anything but what the module's docs package declares of
-// the four names d25252d5b added, so a commit before it gets the form that calls them, which it
-// does not build with, or a commit from it the form that leaves out the rule of a check block's
-// own attributes; a test file's declaration taken for the package's; or a module that declares some
-// of the four and not the others given a form anyway rather than refused naming its commit and what
-// it declares.
+// the four names DOCS_NAMES lists, so a module that declares none of them gets the form that calls
+// them, which it does not build with, or a module that declares them all the form that leaves out
+// the rule of a check block's own attributes; a test file's declaration taken for the package's; or
+// a module that declares some of the four and not the others given a form anyway rather than
+// refused naming its commit and what it declares.
 test("the docs glue's form is the one whose names the module's docs package declares, and a module that declares some of them is a rig error", () => {
   const commit = "d".repeat(40);
   expect(docsGlueForm(docsModule(...DOCS_NAMES), commit)).toBe(

@@ -730,7 +730,8 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
  * how many filings the stand-in stored without Dispatch's near-copy check (`uncheckedFilings`,
  * owner-cases.ts uncheckedFilings); how many writes it stored that add or change a `:::check`
  * block without the rule of a check block's own attributes, which a parser built with the docs
- * glue of a commit before d25252d5b leaves out (`uncheckedCheckBlockWrites`, owner-cases.ts
+ * glue's form for a docs package that declares none of SeedRendering, ReplacementRendering,
+ * refuseCICheckText and introducedCIChecks leaves out (`uncheckedCheckBlockWrites`, owner-cases.ts
  * uncheckedCheckBlockWrites); and how many reads of a captured document's blocks the
  * case's parser answered from the captured text, with a made-up token, no ask and no embedding
  * (`capturedBlockReads`, the `from: "parser"` lines of case/dispatch-reads.jsonl). Writes

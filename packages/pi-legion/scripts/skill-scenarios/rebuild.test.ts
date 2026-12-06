@@ -2713,34 +2713,34 @@ test("a run refuses a parser built from another commit than the one it asks for,
 });
 
 /** The commit production Dispatch served at the turns of infra5573 and infra5908
- * (worlds/owner-cases/cases.json `served`), before d25252d5b: its docs package declares none of the
- * names the docs glue's newer form calls (SeedRendering, ReplacementRendering, refuseCICheckText,
+ * (worlds/owner-cases/cases.json `served`): its docs package declares none of the names the docs
+ * glue's form with renderings calls (SeedRendering, ReplacementRendering, refuseCICheckText,
  * introducedCIChecks), and its api package declares writeHandlerError without the request. */
-const OLDER_DOCS_SERVED = "e60a475c6b3505fe66d2b76b6726dea801915ffe";
+const WITHOUT_RENDERINGS_SERVED = "e60a475c6b3505fe66d2b76b6726dea801915ffe";
 /** infra5573 and infra5908: each case's own commit, the one its owner works in, and the commit
- * Dispatch served at its turn, OLDER_DOCS_SERVED for both. */
-const OLDER_DOCS_CASES = [
+ * Dispatch served at its turn, WITHOUT_RENDERINGS_SERVED for both. */
+const WITHOUT_RENDERINGS_CASES = [
   {
     name: "infra5573",
     commit: "a18c9c02d65f10f277af47df9aad359571661581",
-    served: OLDER_DOCS_SERVED,
+    served: WITHOUT_RENDERINGS_SERVED,
   },
   {
     name: "infra5908",
     commit: "7083559792a0aeafd67ac5556ac64ca3a52344be",
-    served: OLDER_DOCS_SERVED,
+    served: WITHOUT_RENDERINGS_SERVED,
   },
 ] as const;
 /** Each commit the rows below fetch: the cases' own and the one Dispatch served. */
-const OLDER_DOCS_COMMITS = [
-  ...new Set(OLDER_DOCS_CASES.flatMap(({ commit, served }) => [commit, served])),
+const WITHOUT_RENDERINGS_COMMITS = [
+  ...new Set(WITHOUT_RENDERINGS_CASES.flatMap(({ commit, served }) => [commit, served])),
 ];
 /** This repository, which holds those commits where it is a full clone, and not where it is a
  * shallow one, as CI's checkout is (fetch-depth 1). */
 const REPOSITORY_ROOT = path.resolve(ENVOY_MODULE, "../..");
-const OLDER_DOCS_BUILD =
-  "a run of a case Dispatch served a commit before d25252d5b checks out the case's commit and builds its Dispatch parser at the served commit with the docs glue's form for such a commit";
-const holdsOlderDocsCases = OLDER_DOCS_COMMITS.every(
+const WITHOUT_RENDERINGS_BUILD =
+  "a run of a case whose served commit's docs package declares none of SeedRendering, ReplacementRendering, refuseCICheckText and introducedCIChecks checks out the case's commit and builds its Dispatch parser at the served commit with the docs glue's form for such a commit";
+const holdsWithoutRenderingsCases = WITHOUT_RENDERINGS_COMMITS.every(
   (commit) =>
     Bun.spawnSync(["git", "cat-file", "-e", `${commit}^{commit}`], {
       cwd: REPOSITORY_ROOT,
@@ -2750,9 +2750,9 @@ const holdsOlderDocsCases = OLDER_DOCS_COMMITS.every(
       stderr: "ignore",
     }).exitCode === 0
 );
-if (!holdsOlderDocsCases) {
+if (!holdsWithoutRenderingsCases) {
   console.warn(
-    `Skipped "${OLDER_DOCS_BUILD}" and the replacement of infra5573's call 25 in rebuild.test.ts: ${REPOSITORY_ROOT} does not hold each of ${OLDER_DOCS_COMMITS.join(", ")}, so the run cannot fetch them from it. Run it in a full clone.`
+    `Skipped "${WITHOUT_RENDERINGS_BUILD}" and the replacement of infra5573's call 25 in rebuild.test.ts: ${REPOSITORY_ROOT} does not hold each of ${WITHOUT_RENDERINGS_COMMITS.join(", ")}, so the run cannot fetch them from it. Run it in a full clone.`
   );
 }
 /** A checkout of a commit fetched from this repository, read with the file protocol. */
@@ -2763,21 +2763,21 @@ const fromRepository = checkoutFrom({
 /** The run's fetch of the served commit from this repository, its checkout and the build of the
  * program there by the rig's own build (keptParsers), from an empty Go cache; or its opening of
  * that build kept by an earlier run (KEPT_PARSERS), which a run of this commit and digest shares. */
-const OLDER_DOCS_PARSER_BUILD: Wait = {
-  part: "the build of Dispatch's parser at the commit Dispatch served a case, before d25252d5b",
+const WITHOUT_RENDERINGS_PARSER_BUILD: Wait = {
+  part: "the build of Dispatch's parser at the commit Dispatch served a case, whose docs package declares none of the names the docs glue's form with renderings calls",
   boundMs: 900_000,
 };
 
-// Catches: the rig's own build of a real case's parser at the commit Dispatch served its turn,
-// before d25252d5b, failing, as one that takes the docs glue's form for a commit that declares
-// SeedRendering does there; one built at another commit than the served one, the case's own among
-// them; the owner's checkout made at another commit than the case's; or a record that names
-// another form of the glue or of the docs glue than the ones the served commit declares. This
-// repository is the origin of both checkouts, read with the file protocol. Where it does not hold
-// each commit, each row is skipped, naming why, and never passes.
-for (const { name, commit, served } of OLDER_DOCS_CASES) {
-  test.skipIf(!holdsOlderDocsCases)(
-    `${OLDER_DOCS_BUILD}: ${name}`,
+// Catches: the rig's own build of a real case's parser at the commit Dispatch served its turn, a
+// commit whose docs package declares none of the names the docs glue's form with renderings calls,
+// failing, as one that takes that form does there; one built at another commit than the served
+// one, the case's own among them; the owner's checkout made at another commit than the case's; or
+// a record that names another form of the glue or of the docs glue than the ones the served commit
+// declares. This repository is the origin of both checkouts, read with the file protocol. Where it
+// does not hold each commit, each row is skipped, naming why, and never passes.
+for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
+  test.skipIf(!holdsWithoutRenderingsCases)(
+    `${WITHOUT_RENDERINGS_BUILD}: ${name}`,
     async () => {
       let head: string | undefined;
       const { run } = await stagePlanningRun(
@@ -2804,7 +2804,7 @@ for (const { name, commit, served } of OLDER_DOCS_CASES) {
         }
       );
     },
-    rowLimit(OLDER_DOCS_PARSER_BUILD)
+    rowLimit(WITHOUT_RENDERINGS_PARSER_BUILD)
   );
 }
 
@@ -2823,15 +2823,16 @@ function firstDifferingLine(sent: string, stored: string): number {
 // Catches: infra5573's call 25 plan answered otherwise than Dispatch at its turn answered it, the
 // build of the commit it served then, so the run stores a plan its real owner's CLI never uploaded:
 // the stand-in's round trip answering the text as given rather than through the route's own handler
-// built at the served commit, which the CLI then uploads; the docs glue's form for a commit before
-// d25252d5b answering the most permissive replacement with the text as it came, as the round trip
-// does a text it refuses, or refusing it; or the file round trip, which that commit serves no route
-// of, answered as though it did. Where this repository does not hold the commit, the row is
-// skipped, naming why, and never passes.
-test.skipIf(!holdsOlderDocsCases)(
+// built at the served commit, which the CLI then uploads; the docs glue's form for a commit whose
+// docs package declares none of the names its form with renderings calls answering the most
+// permissive replacement with the text as it came, as the round trip does a text it refuses, or
+// refusing it; or the file round trip, which that commit serves no route of, answered as though it
+// did. Where this repository does not hold the commit, the row is skipped, naming why, and never
+// passes.
+test.skipIf(!holdsWithoutRenderingsCases)(
   "at the commit Dispatch served infra5573's turn, the stand-in's round trip and the replacement answer its call 25 plan under another spelling at line 18, as Dispatch did",
   async () => {
-    const [{ served }] = OLDER_DOCS_CASES;
+    const [{ served }] = WITHOUT_RENDERINGS_CASES;
     const at = path.join(fresh(), "checkout");
     await fromRepository(served, at);
     const parser = keptParsers(KEPT_PARSERS)(at, served);
@@ -2892,7 +2893,7 @@ test.skipIf(!holdsOlderDocsCases)(
       ["/api/v1/markdown/file-round-trip", 404, true],
     ]);
   },
-  rowLimit(OLDER_DOCS_PARSER_BUILD)
+  rowLimit(WITHOUT_RENDERINGS_PARSER_BUILD)
 );
 
 // Catches: a bundle staged before the stage put the case's block schema in it replayed under two

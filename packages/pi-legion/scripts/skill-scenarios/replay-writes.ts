@@ -53,15 +53,16 @@
  * run's row counts the unforced filings the stand-in stored so (owner-cases.ts uncheckedFilings,
  * `uncheckedFilings`), and each arm's line their total over its counted runs.
  *
- * A known difference of a case whose parser was built with the docs glue of a commit before
- * d25252d5b (dispatch-blocks.ts DOCS_GLUE_SOURCES): such a commit holds a `:::check` block a write
- * adds or changes to the rule of a check block's own attributes only inside refuseCICheckBlocks
- * (docs/ci_check.go), a step that reads the database, which the parser leaves out, so the stand-in
- * stores such a write without that rule. Each such write names on its line the check blocks it
- * added or changed (`#uncheckedCheckBlocks`), each run's row counts the writes that name any
- * (owner-cases.ts uncheckedCheckBlockWrites, `uncheckedCheckBlockWrites`), and each arm's line
- * their total over its counted runs. A parser built with the other form holds every write to that
- * rule, and names none.
+ * A known difference of a case whose parser was built with the docs glue's form for a docs package
+ * that declares none of SeedRendering, ReplacementRendering, refuseCICheckText and
+ * introducedCIChecks (dispatch-blocks.ts DOCS_GLUE_SOURCES): such a package holds a `:::check`
+ * block a write adds or changes to the rule of a check block's own attributes only inside
+ * refuseCICheckBlocks (docs/ci_check.go), a step that reads the database, which the parser leaves
+ * out, so the stand-in stores such a write without that rule. Each such write names on its line
+ * the check blocks it added or changed (`#uncheckedCheckBlocks`), each run's row counts the writes
+ * that name any (owner-cases.ts uncheckedCheckBlockWrites, `uncheckedCheckBlockWrites`), and each
+ * arm's line their total over its counted runs. A parser built with the other form holds every
+ * write to that rule, and names none.
  *
  * Each read and write of a document's blocks is answered by Dispatch's own parser, built from the
  * commit production Dispatch served at the case's time where the case names it, else from the

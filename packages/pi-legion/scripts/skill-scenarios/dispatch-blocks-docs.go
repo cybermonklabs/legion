@@ -9,14 +9,14 @@
 // block is read against (refuseBatchDroppedAskBlocks), the open anchors an upload marks again, the
 // margin and the live state's decode bound. The rig's stand-in refuses none of those either.
 //
-// The steps whose functions changed at d25252d5b are the form's of the docs glue that
-// dispatch-blocks.ts adds beside this file, the one whose names the checkout's docs package
-// declares: dispatch-blocks-docs-with-renderings.go, which calls SeedRendering,
-// ReplacementRendering, refuseCICheckText and introducedCIChecks, or
-// dispatch-blocks-docs-without-renderings.go, which calls the steps SeedText and ReplaceText run
-// before that commit. Each defines SkillScenariosDocsGlue, SkillScenariosSeed,
-// SkillScenariosReplacement, skillScenariosReplaceRefusal and refuseWrittenText; the functions here
-// call the last two.
+// The steps of a write that read the text alone, which a commit's docs package declares in one of
+// two ways, are the form's of the docs glue that dispatch-blocks.ts adds beside this file, the one
+// whose names the checkout's docs package declares: dispatch-blocks-docs-with-renderings.go, for a
+// docs package that declares SeedRendering, ReplacementRendering, refuseCICheckText and
+// introducedCIChecks, which it calls, or dispatch-blocks-docs-without-renderings.go, for one that
+// declares none of them, which calls the steps SeedText and ReplaceText run there. Each defines
+// SkillScenariosDocsGlue, SkillScenariosSeed, SkillScenariosReplacement,
+// skillScenariosReplaceRefusal and refuseWrittenText; the functions here call the last two.
 
 package docs
 

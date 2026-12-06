@@ -230,17 +230,16 @@ export type DispatchCodeRefusedWrite = z.infer<typeof DispatchCodeRefusedWrite>;
 /** The forms of the glue through which the replay's Dispatch parser answers a refusal as
  * Dispatch's routes answer it (dispatch-blocks.ts GLUE_SOURCES): each the call of Dispatch's own
  * mapping, `writeHandlerError`, as the api package of the commit the parser is built at declares
- * it, with the request from 91be99d7c and without it before. */
+ * it, with the request or without it. */
 const PARSER_GLUE_FORMS = ["writeHandlerError(w, r, err)", "writeHandlerError(w, err)"] as const;
 export const parserGlue = z.enum(PARSER_GLUE_FORMS);
 export type ParserGlue = z.infer<typeof parserGlue>;
 /** The forms of the docs glue through which the replay's Dispatch parser answers the steps of a
  * write that read the text alone (dispatch-blocks.ts DOCS_GLUE_SOURCES): the one for a docs package
- * that declares SeedRendering, ReplacementRendering, refuseCICheckText and introducedCIChecks, as
- * it does from d25252d5b, and the one for a docs package that declares none of them, which calls
- * the steps SeedText and ReplaceText run before that commit and leaves out the rule of a check
- * block's own attributes, which such a commit makes only in a step that reads the database
- * (refuseCICheckBlocks). */
+ * that declares SeedRendering, ReplacementRendering, refuseCICheckText and introducedCIChecks, and
+ * the one for a docs package that declares none of them, which calls the steps SeedText and
+ * ReplaceText run there and leaves out the rule of a check block's own attributes, which such a
+ * package makes only in a step that reads the database (refuseCICheckBlocks). */
 const PARSER_DOCS_GLUE_FORMS = [
   "SeedRendering and ReplacementRendering",
   "SeedText's and ReplaceText's steps",
@@ -284,8 +283,9 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * unforced filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project that no
  * capture can answer (replay-writes.ts, owner-cases.ts uncheckedFilings);
  * `uncheckedCheckBlockWrites`, how many writes the stand-in stored that add a `:::check` block or
- * change one, without the rule of a check block's own attributes, which the docs glue of a commit
- * before d25252d5b leaves out (parserDocsGlue): the answered rows of `case/dispatch-writes.jsonl`
+ * change one, without the rule of a check block's own attributes, which the docs glue's form for a
+ * docs package that declares none of SeedRendering, ReplacementRendering, refuseCICheckText and
+ * introducedCIChecks leaves out (parserDocsGlue): the answered rows of `case/dispatch-writes.jsonl`
  * that name `uncheckedCheckBlocks` (replay-writes.ts, owner-cases.ts uncheckedCheckBlockWrites),
  * none for a parser built with the other form; `capturedBlockReads`, how many reads of a captured
  * document's blocks (`GET /api/v1/artifacts/{id}/blocks`) the case's parser answered from the

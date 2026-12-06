@@ -653,17 +653,18 @@ test("a write whose pointer check the parser fails is thrown as the parser's fai
 const checkBlock = (id: string, run: string) =>
   `:::check{#${id} serves="${present}" surface="cli" run="${run}"}\nThe check.\n:::`;
 
-// Catches: a write a parser built with the docs glue's form for a commit before d25252d5b stores
-// without the rule of a check block's own attributes not named, so a run's row counts none of
-// them: a filing's spec or a new document that holds a check block (one under a new id), an edit
-// that inserts one, or an upload over a document that changes one's attributes (the same id with
-// other attributes); or one named that adds or changes no check block (an edit or an upload that
-// changes the prose alone), or any named under the newer form, which holds every write to that rule.
-// The parser named with the older form is the tests' own build, which answers each of these writes
-// as a build at such a commit does: none of its check blocks carries `ci_check`, which that rule
-// reads.
-test("each stored write that adds or changes a check block names it under the docs glue's form before d25252d5b, and none under the newer", async () => {
-  const olderDocs = new DispatchParser(
+// Catches: a write a parser built with the docs glue's form for a docs package that declares none
+// of SeedRendering, ReplacementRendering, refuseCICheckText and introducedCIChecks stores without
+// the rule of a check block's own attributes not named, so a run's row counts none of them: a
+// filing's spec or a new document that holds a check block (one under a new id), an edit that
+// inserts one, or an upload over a document that changes one's attributes (the same id with other
+// attributes); or one named that adds or changes no check block (an edit or an upload that changes
+// the prose alone), or any named under the form for a docs package that declares them, which holds
+// every write to that rule. The parser named with the form for a docs package that declares none
+// of them is the tests' own build, which answers each of these writes as a build at such a commit
+// does: none of its check blocks carries `ci_check`, which that rule reads.
+test("each stored write that adds or changes a check block names it under the docs glue's form for a docs package without SeedRendering, and none under the form that calls it", async () => {
+  const withoutRenderings = new DispatchParser(
     parser.binary,
     parser.commit,
     parser.glue,
@@ -704,7 +705,14 @@ test("each stored write that adds or changes a check block names it under the do
     ]);
     return sent.map(({ uncheckedCheckBlocks }) => uncheckedCheckBlocks);
   };
-  expect(await named(olderDocs)).toEqual([["k1"], ["k2"], ["k3"], undefined, ["k2"], undefined]);
+  expect(await named(withoutRenderings)).toEqual([
+    ["k1"],
+    ["k2"],
+    ["k3"],
+    undefined,
+    ["k2"],
+    undefined,
+  ]);
   expect(parser.docsGlue).toBe("SeedRendering and ReplacementRendering");
   expect(await named(parser)).toEqual([
     undefined,
@@ -1127,7 +1135,7 @@ test("a comment quote across two top-level blocks has no block and keeps the cov
 // Catches: an anchored comment of an issue's route answered with its anchor's document as its own
 // artifact_id, on its write or on a later read. Dispatch's answer: api/comment_create.go
 // writeComment stores ArtifactID: owner.ArtifactID, nil on the route of an issue's comments, and
-// every read gives the row's artifact_id (at a18c9c02d65f and 7083559792a0 too).
+// every read gives the row's artifact_id.
 test("an anchored comment on an issue's route has no artifact_id of its own on any read", async () => {
   const writes = replay(captureOf("One rule here.\n"), { at });
   const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
@@ -1154,9 +1162,8 @@ test("an anchored comment on an issue's route has no artifact_id of its own on a
 // block, given a position. Dispatch's answer: api/comment_queries.go's comment read sets the
 // comment's AnchorPosition with anchorBlock (api/anchors.go), which answers nothing for an anchor
 // naming no block and otherwise docs.BlockPath's path of the block in the live tree
-// (pmdoc.BlockPathOf, modelBlockPath), from the top-level block down; at a18c9c02d65f and
-// 7083559792a0 too. The stand-in's answer comes from that same anchorBlock (dispatch-blocks.go
-// `position`).
+// (pmdoc.BlockPathOf, modelBlockPath), from the top-level block down. The stand-in's answer comes
+// from that same anchorBlock (dispatch-blocks.go `position`).
 test("a single read of a comment anchored inside one block gives its block's position, and one across two blocks none", async () => {
   const writes = replay(captureOf(held21), { at });
   const [heading, requirement, paragraph] = capturedList(writes, "/api/v1/artifacts/art-21/blocks");
@@ -1279,11 +1286,11 @@ test("a comment quote on a document with no held text keeps block_id null", asyn
   });
 });
 
-// Catches: a read of a captured document's blocks that lists a table block without its rows, as
-// the stand-in's own listing did, or a block other than a table with a `table`. Dispatch's answer:
-// docs/mutation.go renderedBlocks puts `table` (blockTable, its rows and cells as pmdoc.TableRows
-// places them) on every table block and on no other, which the stand-in takes from that same code
-// (docs.documentBlocks, dispatch-blocks-docs.go SkillScenariosBlocks); read at 7083559.
+// Catches: a read of a captured document's blocks that lists a table block without its rows, or a
+// block other than a table with a `table`. Dispatch's answer: docs/mutation.go renderedBlocks puts
+// `table` (blockTable, its rows and cells as pmdoc.TableRows places them) on every table block and
+// on no other, which the stand-in takes from that same code (docs.documentBlocks,
+// dispatch-blocks-docs.go SkillScenariosBlocks).
 test("a read of a captured document's blocks gives a table block its rows as Dispatch's own code lists them", () => {
   const tabled = "# Spec of DEMO-21\n\n| Step | Owner |\n| --- | --- |\n| Build | Ana |\n";
   const blocks = capturedList(replay(captureOf(tabled), { at }), "/api/v1/artifacts/art-21/blocks");
@@ -1311,13 +1318,12 @@ test("a read of a captured document's blocks gives a table block its rows as Dis
   expect(blocks.filter((block) => block.type !== "table" && "table" in block)).toEqual([]);
 });
 
-// Catches: a read of a captured document's blocks that counts no comment anchored to a block, as
-// the stand-in's listing did, or that counts one whose anchor names no block, names another
-// document, or is held twice in the capture (an issue's comments and a comment's read) twice.
-// Dispatch's answer: api/artifacts.go describeBlocks writes onto each block blockReferences' count
-// of the rows of `comments` whose anchor's artifact_id is the document and whose block_id is
-// neither null nor empty, whatever their issue, thread or state (and, for a table, its
-// descendants'), and 0 asks where no ask is anchored; read at 7083559.
+// Catches: a read of a captured document's blocks that counts no comment anchored to a block, or
+// that counts one whose anchor names no block, names another document, or is held twice in the
+// capture (an issue's comments and a comment's read) twice. Dispatch's answer: api/artifacts.go
+// describeBlocks writes onto each block blockReferences' count of the rows of `comments` whose
+// anchor's artifact_id is the document and whose block_id is neither null nor empty, whatever their
+// issue, thread or state (and, for a table, its descendants'), and 0 asks where no ask is anchored.
 test("a read of a captured document's blocks counts the captured comments anchored to each block", () => {
   const anchored = (id: string, artifact: string, block: string | null) => ({
     id,
@@ -1881,177 +1887,38 @@ const holds = (writes: ReplayWrites, slug: string) =>
 /** A check block of id `id`. */
 const check = (id: string, text = "The check.") => `:::check{#${id}}\n${text}\n:::`;
 
-// Catches: a text that names one block id on two blocks stored, as an upload or as an edit's
-// insert, where Dispatch refuses it, refused with another status, code or words, stored in part,
-// or its refusal left off the write's outcome. Dispatch's answer, which the case's parser gives
-// (dispatch-blocks.go `seed`, `edit`): pmdoc/block_ids.go RepeatedBlockID, which pmdoc/parse.go
-// parseForWriteHolding makes an ErrSchema refusal of a new document's text; docs/tree.go
-// uploadedInput names it ErrInvalidMarkdown and api/handler_errors.go writeHandlerError answers it
-// 400 INVALID_MARKDOWN (api/testdata/text-refusals.json, "a block id named on two blocks"). An
-// insert that names an id the document holds is refused after its splice, docs/edits.go
-// applyOperation `insert` (RepeatedBlockID, ErrInvalidOp on `markdown`), which writeHandlerError
-// answers 400 INVALID_OP.
-test("a write that names one block id on two blocks is refused as Dispatch refuses it", async () => {
-  const writes = replay(capture, { at });
-  const twice = await upload(writes, `# Plan\n\n${check("c1")}\n\n${check("c1", "Again.")}\n`);
-  const repeated =
-    'block id "c1" would name two blocks; give one of them another id, or omit {#c1} to have one minted';
-  expect([twice.status, twice.body, twice.dispatchRefusal]).toEqual(
-    refusedWith(400, "INVALID_MARKDOWN", `${notAProofDocument}${repeated}`)
-  );
+// Catches: a write Dispatch's own code refuses answered with another status or code than its
+// route's, its refusal left off the write's outcome, or the write stored in part: an upload's
+// document held, a filing's key taken, which a refused spec leaves for the next filing
+// (api/issue_create.go SeedText), or an edit's text or version changed. The case's parser makes the
+// refusal, here of a text that names one block id on two blocks (dispatch-blocks.go `seed`,
+// `edit`; pmdoc/block_ids.go RepeatedBlockID), and each route answers it as Dispatch does: 400
+// INVALID_MARKDOWN for an upload's text and a filing's spec (docs/tree.go uploadedInput,
+// api/handler_errors.go writeHandlerError), 400 INVALID_OP for an edit's insert (docs/edits.go
+// applyOperation `insert`). Its words are the parser's, which this row does not hold.
+test("a write Dispatch's own code refuses is answered with its route's status and code, and stores nothing", async () => {
+  const writes = replay(capture, { at, filed: ["DEMO-30"] });
+  const twice = `${check("c1")}\n\n${check("c1", "Again.")}\n`;
+  const refused = (code: string) => refusedWith(400, code, expect.any(String));
+  const sent = await upload(writes, `# Plan\n\n${twice}`);
+  expect([sent.status, sent.body, sent.dispatchRefusal]).toEqual(refused("INVALID_MARKDOWN"));
   expect(holds(writes, "plan-md")).toBe(false);
+  const child = { project: "DEMO", title: "A child", actor };
+  const spec = await send(writes, "POST", "/api/v1/issues", { ...child, spec: twice });
+  expect([spec.status, spec.body, spec.dispatchRefusal]).toEqual(refused("INVALID_MARKDOWN"));
+  const filed = await send(writes, "POST", "/api/v1/issues", child);
+  expect([filed.status, Filed.parse(filed.body).key]).toEqual([201, "DEMO-30"]);
   const plan = await uploaded(writes, `# Plan\n\n${check("c1")}\n`);
-  const edits = `/api/v1/artifacts/${plan.id}/edits`;
   const textPath = `/api/v1/artifacts/${plan.id}/text`;
   const before = served(writes, textPath).body;
-  const inserted = await send(writes, "POST", edits, {
+  const inserted = await send(writes, "POST", `/api/v1/artifacts/${plan.id}/edits`, {
     ops: [{ op: "insert", after: "end", markdown: check("c1", "Again.") }],
     actor,
   });
-  expect([inserted.status, inserted.body, inserted.dispatchRefusal]).toEqual(
-    refusedWith(
-      400,
-      "INVALID_OP",
-      `operation 0: invalid document operation field "markdown": ${repeated}`
-    )
-  );
+  expect([inserted.status, inserted.body, inserted.dispatchRefusal]).toEqual(refused("INVALID_OP"));
   // The refused insert stores nothing: the document's text and version are as before it.
   expect(served(writes, textPath).body).toEqual(before);
   expect(before).toMatchObject({ version: 1 });
-});
-
-// Catches: a `:::` line Dispatch reads as no typed block (a Pandoc fenced div, an opening line whose
-// attributes it cannot read) stored, where Dispatch refuses the text, or refused with another
-// status, code or words; such a line refused inside a fenced code block, where it is code; or a
-// filing whose spec holds one given its key, which Dispatch leaves untaken. Dispatch's answer,
-// which the case's parser gives (dispatch-blocks.go `seed`): pmdoc/directive.go
-// unsupportedDirectiveParser opens on the line, and unsupportedDirectiveReason names it
-// malformedDirectiveReason; pmdoc/refusals.go blockRefusal makes that an ErrSchema refusal,
-// docs/tree.go uploadedInput names it ErrInvalidMarkdown, and api/handler_errors.go
-// writeHandlerError answers it 400 INVALID_MARKDOWN, a spec's as an upload's (api/issue_create.go,
-// docs/mutation.go SeedText).
-test("a malformed ::: line is refused as Dispatch refuses it, and one in code is not", async () => {
-  const writes = replay(capture, { at, filed: ["DEMO-30"] });
-  const malformed = refusedWith(
-    400,
-    "INVALID_MARKDOWN",
-    `${notAProofDocument}typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported`
-  );
-  for (const content of [
-    "# Plan\n\n::: note\nA Pandoc div.\n:::\n",
-    '# Plan\n\n:::plan_task{id=t1 steps="implementer reviewer"}\nOn Claude.\n:::\n',
-  ]) {
-    const sent = await upload(writes, content);
-    expect([sent.status, sent.body, sent.dispatchRefusal]).toEqual(malformed);
-  }
-  expect(holds(writes, "plan-md")).toBe(false);
-  const quoted = await uploaded(writes, "# Plan\n\n```md\n::: note\nA Pandoc div.\n:::\n```\n");
-  expect(quoted.dispatchRefusal).toBeUndefined();
-  const child = { project: "DEMO", title: "A child", actor };
-  const spec = await send(writes, "POST", "/api/v1/issues", { ...child, spec: "::: note\n:::\n" });
-  expect([spec.status, spec.body, spec.dispatchRefusal]).toEqual(malformed);
-  const filed = await send(writes, "POST", "/api/v1/issues", child);
-  expect([filed.status, Filed.parse(filed.body).key]).toEqual([201, "DEMO-30"]);
-});
-
-// Catches: a typed block no line closes stored at the top level of a text, as an upload or an
-// edit's insert, where Dispatch refuses it, or refused with another status, code or words.
-// Dispatch's answer, which the case's parser gives (dispatch-blocks.go `seed`, `edit`):
-// pmdoc/refusals.go typedDirectiveRefusal refuses a typed block at the document's level that is not
-// Closed (pmdoc/directive.go typedDirectiveParser.Continue closes one at a line of at least its
-// colons); an upload answers it 400 INVALID_MARKDOWN (docs/tree.go uploadedInput,
-// api/handler_errors.go writeHandlerError), an insert 400 INVALID_OP on its `markdown`
-// (docs/edits.go applyOperation `insert`, parseFragmentInput, invalidMarkdownOp).
-test("a typed block left open at the top level is refused as Dispatch refuses it", async () => {
-  const writes = replay(capture, { at });
-  const open = await upload(
-    writes,
-    '# Plan\n\n:::plan_task{#t1 steps="implementer reviewer"}\nOn Claude.\n'
-  );
-  expect([open.status, open.body, open.dispatchRefusal]).toEqual(
-    refusedWith(
-      400,
-      "INVALID_MARKDOWN",
-      `${notAProofDocument}typed block "plan_task" is unclosed at document level`
-    )
-  );
-  expect(holds(writes, "plan-md")).toBe(false);
-  const inserted = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
-    ops: [{ op: "insert", after: "end", markdown: ":::check{#c1}\nThe check.\n" }],
-    actor,
-  });
-  expect([inserted.status, inserted.body, inserted.dispatchRefusal]).toEqual(
-    refusedWith(
-      400,
-      "INVALID_OP",
-      `operation 0: invalid document operation field "markdown": ${notAProofDocument}typed block "check" is unclosed at document level`
-    )
-  );
-  expect(served(writes, "/api/v1/artifacts/art-21/text").body).toMatchObject({
-    markdown: "# Spec of DEMO-21\n\nThe first rule.\n",
-    version: 1,
-  });
-});
-
-// Catches: a typed block of a type the schema does not declare stored, as an upload or a retype,
-// where Dispatch refuses it, or refused with other words than Dispatch's, which name the types the
-// schema declares, or a retype to it refused for its block first. Dispatch's answer, which the
-// case's parser gives (dispatch-blocks.go `seed`, `edit`): pmdoc/refusals.go typedDirectiveRefusal
-// refuses it naming pmdoc/schema.go typedBlockNames (the words pmdoc/typed_blocks_test.go holds for
-// this schema), answered 400 INVALID_MARKDOWN as above; pmdoc/retype.go RetypeBlock refuses a
-// retype to it (ErrUnknownBlockType) before it looks its block up, which docs/edits.go
-// applyOperation `retype` answers 400 INVALID_OP on its `type`.
-test("a typed block of a type the schema does not declare is refused as Dispatch refuses it", async () => {
-  const writes = replay(capture, { at });
-  const note = await upload(writes, "# Notes\n\n:::note{#n1}\nA note.\n:::\n", "notes.md");
-  expect([note.status, note.body, note.dispatchRefusal]).toEqual(
-    refusedWith(
-      400,
-      "INVALID_MARKDOWN",
-      `${notAProofDocument}unknown typed block "note" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)`
-    )
-  );
-  expect(holds(writes, "notes-md")).toBe(false);
-  const retyped = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
-    ops: [{ op: "retype", block: "nowhere", type: "note" }],
-    actor,
-  });
-  expect([retyped.status, retyped.body, retyped.dispatchRefusal]).toEqual(
-    refusedWith(
-      400,
-      "INVALID_OP",
-      'operation 0: invalid document operation field "type": outside Proof schema: unknown typed block "note"'
-    )
-  );
-});
-
-// Catches: a typed block that names an attribute its type does not declare stored, as an upload or
-// as an edit's insert, where Dispatch refuses it: a refusal the stand-in's own copy of Dispatch's
-// parser never made. Dispatch's answer, which the case's parser gives (dispatch-blocks.go `seed`,
-// `edit`): pmdoc/node.go undeclaredAttributes, which validateTypedBlock runs on each typed block a
-// parse makes, an ErrSchema refusal of an element this build does not know; an upload answers it
-// 400 INVALID_MARKDOWN (docs/tree.go uploadedInput), an insert 400 INVALID_OP on its `markdown`
-// (docs/edits.go invalidMarkdownOp).
-test("a typed block naming an attribute its type does not declare is refused as Dispatch refuses it", async () => {
-  const writes = replay(capture, { at });
-  const colored = ':::plan_task{#t1 color="red" steps="implementer reviewer"}\nOn Claude.\n:::';
-  const undeclaredAttribute = 'typed block "plan_task" does not declare attribute "color"';
-  const sent = await upload(writes, `# Plan\n\n${colored}\n`);
-  expect([sent.status, sent.body, sent.dispatchRefusal]).toEqual(
-    refusedWith(400, "INVALID_MARKDOWN", `${notAProofDocument}${undeclaredAttribute}`)
-  );
-  expect(holds(writes, "plan-md")).toBe(false);
-  const inserted = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
-    ops: [{ op: "insert", after: "end", markdown: colored }],
-    actor,
-  });
-  expect([inserted.status, inserted.body, inserted.dispatchRefusal]).toEqual(
-    refusedWith(
-      400,
-      "INVALID_OP",
-      `operation 0: invalid document operation field "markdown": ${notAProofDocument}${undeclaredAttribute}`
-    )
-  );
 });
 
 // Catches: a case's writes judged by the parser's own block schema rather than the one its bundle

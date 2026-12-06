@@ -1,19 +1,19 @@
 /**
  * The rig's reading of Dispatch's parser: `dispatch-blocks.go`, built with `go build -overlay` as a
- * main inside a checkout's envoy module, beside its files in Dispatch's docs and api packages
- * (dispatch-blocks-docs.go and the form of the docs glue whose names the checkout's docs package
- * declares, DOCS_GLUE_SOURCES; dispatch-blocks-api.go and the form of the glue that calls
- * Dispatch's mapping of an error to its answer as the checkout declares it, GLUE_SOURCES), which
- * is how it reaches the steps Dispatch keeps internal. The Dispatch replay stand-in
- * (replay-writes.ts) asks it for every read and write of a document's blocks rather than restating
- * Dispatch's parser, so the stand-in answers as the build it is compiled from answers. A run builds
- * it at the commit the case's block schema is staged from, the one production Dispatch served at
- * the case's time where the case's world names it (`world.served`), else the case's own, so the
- * case's schema and its parser come from one commit (rebuild.ts runStagedCase); the tests build it
- * from this repository's packages/envoy, at this repository's commit (dispatch-fixtures.ts
- * repositoryParser). A build is kept, one per commit and per digest of the program's sources
- * (keptDispatchBlocks), so the runs of one commit and the test processes of one commit share one
- * build.
+ * main inside a checkout's envoy module, beside its files in Dispatch's docs, api and routes
+ * packages (dispatch-blocks-docs.go, dispatch-blocks-docs-anchor.go and the form of the docs glue
+ * whose names the checkout's docs package declares, DOCS_GLUE_SOURCES; dispatch-blocks-api.go and
+ * the form of the glue that calls Dispatch's mapping of an error to its answer as the checkout
+ * declares it, GLUE_SOURCES; dispatch-blocks-routes.go, SOURCES), which is how it reaches the
+ * steps Dispatch keeps internal. The Dispatch replay stand-in (replay-writes.ts) asks it for every
+ * read and write of a document's blocks rather than restating Dispatch's parser, so the stand-in
+ * answers as the build it is compiled from answers. A run builds it at the commit the case's block
+ * schema is staged from, the one production Dispatch served at the case's time where the case's
+ * world names it (`world.served`), else the case's own, so the case's schema and its parser come
+ * from one commit (rebuild.ts runStagedCase); the tests build it from this repository's
+ * packages/envoy, at this repository's commit (dispatch-fixtures.ts repositoryParser). A build is
+ * kept, one per commit and per digest of the program's sources (keptDispatchBlocks), so the runs of
+ * one commit and the test processes of one commit share one build.
  *
  * Each call runs the built program once, its request as JSON on stdin and its answer as JSON on
  * stdout: a call carries all the program reads (the held document's text and block ids), so the
@@ -98,9 +98,10 @@ const HANDLER_ERROR = /^func \(\w+ \*server\) writeHandlerError\(.*$/gm;
 /** Where the docs glue's form goes in an envoy module, beside dispatch-blocks-docs.go. */
 const DOCS_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_glue.go";
 
-/** The functions d25252d5b added to Dispatch's docs package that one form of the docs glue calls:
- *  the steps of a new document's seed and of the most permissive replacement that read the text
- *  alone, and the rule of a check block's own attributes apart from the database. */
+/** The functions of Dispatch's docs package that one form of the docs glue calls, the form for a
+ *  commit whose docs package declares them: the steps of a new document's seed and of the most
+ *  permissive replacement that read the text alone, and the rule of a check block's own attributes
+ *  apart from the database. */
 const DOCS_NAMES = [
   "SeedRendering",
   "ReplacementRendering",
@@ -109,14 +110,15 @@ const DOCS_NAMES = [
 ] as const;
 
 /** Each form of the docs glue (scored-runs-contracts.ts PARSER_DOCS_GLUE_FORMS), the program's
- *  calls of the steps of a write that read the text alone whose functions changed at d25252d5b:
- *  its source, which holds those calls alone (SkillScenariosSeed, SkillScenariosReplacement,
- *  skillScenariosReplaceRefusal and refuseWrittenText, which dispatch-blocks-docs.go calls), and
- *  whether it is the form for a docs package that declares DOCS_NAMES, every one of them, or for
- *  one that declares none of them. A build takes the form that matches what the module's docs
- *  package declares (docsGlueForm). Only the form that calls refuseCICheckText holds a write to
- *  the rule of a check block's own attributes: before d25252d5b that rule sits inside
- *  refuseCICheckBlocks, which reads the database (DispatchParser checksCheckBlocks). */
+ *  calls of the steps of a write that read the text alone, which a commit's docs package declares
+ *  in one of two ways: its source, which holds those calls alone (SkillScenariosSeed,
+ *  SkillScenariosReplacement, skillScenariosReplaceRefusal and refuseWrittenText, which
+ *  dispatch-blocks-docs.go calls), and whether it is the form for a docs package that declares
+ *  DOCS_NAMES, every one of them, or for one that declares none of them. A build takes the form
+ *  that matches what the module's docs package declares (docsGlueForm). Only the form that calls
+ *  refuseCICheckText holds a write to the rule of a check block's own attributes: in a docs package
+ *  that declares none of DOCS_NAMES that rule sits inside refuseCICheckBlocks, which reads the
+ *  database (DispatchParser checksCheckBlocks). */
 const DOCS_GLUE_SOURCES: Readonly<Record<ParserDocsGlue, { source: string; declares: boolean }>> = {
   "SeedRendering and ReplacementRendering": {
     source: "dispatch-blocks-docs-with-renderings.go",
@@ -638,8 +640,9 @@ export class DispatchParser {
   }
 
   /** Whether the program holds a write to the rule of a check block's own attributes: only the
-   *  form of its docs glue that calls refuseCICheckText does, since before d25252d5b that rule sits
-   *  inside refuseCICheckBlocks, which reads the database (DOCS_GLUE_SOURCES). */
+   *  form of its docs glue that calls refuseCICheckText does, since in a docs package that declares
+   *  none of DOCS_NAMES that rule sits inside refuseCICheckBlocks, which reads the database
+   *  (DOCS_GLUE_SOURCES). */
   get checksCheckBlocks(): boolean {
     return DOCS_GLUE_SOURCES[this.docsGlue].declares;
   }
