@@ -543,6 +543,38 @@ check "the owed jobs decide: replaced with their conclusions, and no second disp
   "$(is "$(wk_states)|$(wk_line 'test / test')|$(wk_line 'test / tooling-checks')|$(wk_posts)" \
     "replaced|replaced	success	$wk_r1|replaced	skipped	$wk_r1|1")"
 
+wk_case "work: WK12d a whole-cancelled replacement whose CL4 lands only on its own ci-ok fails the group"
+# Stated mutations: replacement 1's owed test / test and pr-title (dispatch) succeeded, then the
+# whole replacement run was force-cancelled while its own ci-ok ran, so ci-ok alone carries F-o's
+# CL4 annotation ("The run was canceled forcefully by @github-actions[bot].").
+wk_test_dispatched
+wk_answer 2 200 $wk_r2
+wk_run $wk_r1 test 1 completed cancelled 'job("test / test"; "success")
+  | set("pr-title"; to("success") | .name = "pr-title (dispatch)") | set("ci-ok"; never_ran)'
+wk_serve 144781054449 "$(wk_id $wk_r1 ci-ok)"
+wk_tick
+wk_verdict success
+check "no-replacement naming the cancelled replacement run, and no second dispatch" \
+  "$(is "$(wk_posts)|$(wk_line 'test / test')" "1|no-replacement	replacement run $wk_r1 was cancelled")"
+
+wk_case "work: WK12d a whole-cancelled replacement with both a CL8 owed job and a CL4 job fails with WK12d and makes no second dispatch"
+# Stated mutations: replacement 1's test / test lost its runner (F-b, CL8) and the whole run was
+# force-cancelled (F-o's CL4 annotation on pr-title (dispatch)). WK12d must take precedence over
+# dispatching attempt 2 for a whole-cancelled replacement run.
+wk_test_dispatched
+wk_answer 2 200 $wk_r2
+wk_run $wk_r1 test 1 completed cancelled 'set("pr-title"; never_ran | .name = "pr-title (dispatch)")'
+jq -c --argjson fb "$(wk_record $wk_fb)" \
+  'map(if .name == "test / test" then . as $j | $fb | .id = $j.id | .run_id = $j.run_id | .name = $j.name else . end)' \
+  "$wk_root/gh/attempt1-jobs/$wk_r1.json" > "$wk_root/changed"
+mv "$wk_root/changed" "$wk_root/gh/attempt1-jobs/$wk_r1.json"
+wk_serve $wk_fb "$(wk_id $wk_r1 'test / test')"
+wk_serve 144781054449 "$(wk_id $wk_r1 'pr-title (dispatch)')"
+wk_tick
+wk_verdict success
+check "WK12d fails the group on the whole-cancelled replacement without dispatching attempt 2" \
+  "$(is "$(wk_posts)|$(wk_line 'test / test')" "1|no-replacement	replacement run $wk_r1 was cancelled")"
+
 wk_case "work: WK12c a passing test beside a skipped changes of its replacement fails the group and names changes"
 wk_test_dispatched
 wk_run $wk_r1 test 1 completed success 'job("changes"; "skipped") | job("test / test"; "success")'
