@@ -199,7 +199,7 @@ type resolvedDelivery struct {
 // (TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure).
 //
 // A receipt timeout is worded differently from every other failure, and only here
-// (listenerFailureText, which a publish for a role's first holder words its failures by too). The
+// (listenerFailureText, which a role publish words its failures by too). The
 // listener publishes the envelope before it answers, so a send whose answer missed the window may
 // have landed. A 503 whose code says the message may be stored (dispatchenvoy.ErrStoreUnconfirmed)
 // may have landed too, and is worded as that cause (storeUnconfirmedText), not as a receipt

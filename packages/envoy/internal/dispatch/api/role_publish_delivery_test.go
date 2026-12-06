@@ -14,7 +14,7 @@ import (
 
 // A role no live session holds is still answered while its project's Legion daemon answers: the
 // listener hands a publish for the role to the daemon of the role's newest stopped agent, keeps it
-// for the role's first holder where no agent of the role has run and raises the role's wake, or
+// for the role's first holder where it hands it to no stopped agent, and raises the role's wake, or
 // delivers it to a live holder that took the role meanwhile (cmd/listener/legion_handoff.go,
 // confirmed.go), and its read of the role says so on its no-holder 404
 // (listenerwire.RoleRefusal.Answering). So Dispatch publishes a person's message and mention of

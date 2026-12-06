@@ -608,7 +608,7 @@ type markedCall struct {
 // field the listener takes from Dispatch's identity alone (marked nil): a listener that does not
 // verify Dispatch's identity yet - one of the release before, still serving while a deploy rolls -
 // takes the shared token, and nothing of such a call needs Dispatch's identity. A marked call
-// (markedCall) - a send for a role (Send), and a publish for a role's first holder, which names the
+// (markedCall) - a send for a role (Send), and a publish for a role, which names the
 // post it delivers (PublishToRole) - is never made on the shared token, since the listener takes
 // the role mark and the post from Dispatch's identity alone, and a send without the mark is not
 // copied when the role moves while a publish without the post is not kept. This is the one place
@@ -1181,7 +1181,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 // carried, which the listener takes from that identity alone - for role, after the listener
 // answered 401 to that identity on two tries (do): ErrUnavailable with the listener's own answer,
 // naming the role and the settings an operator checks on both sides. A send for a role and a
-// publish for a role's first holder (Send, PublishToRole) report it alike.
+// publish for a role (Send, PublishToRole) report it alike.
 func identityRefusedError(response *http.Response, route, role, what, carried string) error {
 	return fmt.Errorf("%w: POST %s for role %s: the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and %s is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes %s from ENVOY_DISPATCH_PRINCIPAL alone: %w",
 		ErrUnavailable, route, role, what, carried, listenerResponseError(response))
@@ -1255,8 +1255,8 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	keep := true
 	post := input.Post
 	response, err := c.post(ctx, publishRoute, &markedCall{
-		refusal: "dispatch: a publish for a role's first holder is refused: this Dispatch presents no identity to the Envoy listener",
-		detail:  fmt.Sprintf("a publish for role %s's first holder, delivering %s %s", input.Role, input.Post.Kind, input.Post.ID),
+		refusal: "dispatch: a publish for a role is refused: this Dispatch presents no identity to the Envoy listener",
+		detail:  fmt.Sprintf("a publish for role %s, delivering %s %s", input.Role, input.Post.Kind, input.Post.ID),
 		attrs:   []any{"role", input.Role, "post_kind", input.Post.Kind, "post_id", input.Post.ID},
 	}, listenerwire.PublishRequest{
 		MessageBody:  body,
@@ -1269,7 +1269,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized {
-		return RolePublishResult{}, identityRefusedError(response, publishRoute, input.Role, "a publish for a role's first holder", "the post it delivers")
+		return RolePublishResult{}, identityRefusedError(response, publishRoute, input.Role, "a publish for a role", "the post it delivers")
 	}
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusAccepted {
 		err := listenerResponseError(response)
