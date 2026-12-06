@@ -36,7 +36,9 @@
 -- list as well as the index. With it off, each insert that matches the predicate writes its
 -- entries into the index at once and no read pays for a list.
 --
--- The size of the index was not measured on production. Each insert of an issue.created,
+-- The size of the index was not measured on production. On the database cmd/dispatch-seed writes
+-- at --scale 1 (1,342,000 events, 59,357 of them whole-issue events), its build took 0.5 s and
+-- the index holds 0.9 MB (2026-12-06). Each insert of an issue.created,
 -- issue.updated or issue.closed adds one entry for each issue its blocked_by names, or one entry
 -- where it names none, and the outbox's publish update writes them again for the event's new row
 -- version until vacuum removes the dead version.
