@@ -285,6 +285,38 @@ test("the merge-after editor of an issue that holds an order saves merge_after a
   }
 });
 
+// Dispatch refuses the reopen of a closed issue that holds a merge order where the issue's
+// repository's window does not enforce it (409 MERGE_ORDER_UNAVAILABLE), and the refusal tells the
+// reader to clear the order, which a closed issue takes (merge_after: [], alone or beside the
+// reopen). So the page offers that clear on a closed issue that holds an order: without it a
+// person signed in at a browser cannot reopen the issue at all.
+test("the merge-after editor of a closed issue that holds an order clears it, merge_after alone", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi({
+    ...issue,
+    status: "done",
+    closed_at: "2026-12-06T08:00:00Z",
+    merge_after: ["CORE-4"],
+  });
+  const { unmount } = renderDetails();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: mergeAfterControlName("CORE-1", 1) })
+    );
+    const box = (await screen.findByLabelText("Issues CORE-1 merges after")) as HTMLInputElement;
+    await user.clear(box);
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_merge_after }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { merge_after: [] }, keyedAttempt)
+    );
+    expect(Object.keys(patchIssue.mock.calls.at(-1)?.[1] ?? {})).toEqual(["merge_after"]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 /** Each refusal of a merge-after list Dispatch answers, with what the reader typed, and the
  *  page's sentence for it. */
 const REFUSALS: readonly {
