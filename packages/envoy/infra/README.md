@@ -5945,6 +5945,10 @@ which changes how it is released, and its `PASS` and its release finding each sa
 
 The entrypoint does not check at run time that an object's `commit` is on a branch. The writers
 step is the provenance: each accepted writer applies its program from that program's main only.
+That provenance has a limit: the step reads the renders bucket's IAM as it stands when the run
+reads it, and nothing ties a fetched generation to the principal that wrote it, so a generation
+written by a principal whose write grant was removed before the run passes as if an accepted
+writer had written it.
 The entrypoint reads each object's description with `gcloud storage objects describe --raw` (the
 API's `metadata` and `generation`; gcloud's default format renames them), fetches the object at
 that generation, and adds `{object, commit, run_id, generation}` for each of the five to the
@@ -5952,9 +5956,16 @@ report's `renders`.
 
 The image is `ghcr.io/cybermonklabs/legion/minters-auditor`, published as the worker image is:
 `.github/workflows/release-minters-auditor.yaml` builds it on a push to `main`, pushes its
-`sha-<commit>` tag, and attests the pushed digest with GitHub's artifact attestation. Pin the
-digest, and check it with
-`gh attestation verify oci://ghcr.io/cybermonklabs/legion/minters-auditor@sha256:<digest> --repo cybermonklabs/legion --source-ref refs/heads/main --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-minters-auditor.yaml@refs/heads/main`.
+`sha-<commit>` tag, and attests the pushed digest with GitHub's artifact attestation. It extends
+the published worker image of the `legion-v26.113.0` release, which its Dockerfile
+(`scripts/operator-token-minters/Dockerfile`) pins by digest beside that release's name and the
+commit of its tag. Before each build, the workflow's `verify_base` job checks that digest with the
+worker image's acceptance policy (`docs/kubernetes.md`, "Pin by digest, never by tag") against that
+commit, and a refusal builds nothing. To the worker image's Google Cloud SDK 594.0.0 it adds
+`gke-gcloud-auth-plugin` 0.5.21, the component archive that SDK's component list names, checked
+against the SHA-256 the list gives. Pin the digest, and check it with
+`gh attestation verify oci://ghcr.io/cybermonklabs/legion/minters-auditor@sha256:<digest> --repo cybermonklabs/legion --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-minters-auditor.yaml@refs/heads/main --source-ref refs/heads/main --source-digest <the merge commit, 40 hex> --deny-self-hosted-runners`,
+where the merge commit is the commit on `main` that the image's `sha-` tag names.
 Pods pull it by digest with no pull secret, as they pull the worker image, so the package must be
 public; if the first push leaves it private, a package administrator sets it public in the
 package's settings on GitHub.

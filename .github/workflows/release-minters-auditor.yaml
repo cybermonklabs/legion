@@ -1,15 +1,18 @@
 name: Release Minter Auditor
 
 # The minter auditor's image, published as the listener image is (release-envoy-listener.yaml): a
-# main push builds it into an OCI archive in a job that holds no write scope, a job of its own
-# pushes that archive to its sha- tag, and a third attests the pushed digest with GitHub's
-# artifact attestation, whose Sigstore certificate names this workflow on refs/heads/main. A
-# consumer pins the digest and checks it with
+# main push first checks the attestation of the worker image the Dockerfile builds on, then builds
+# the image into an OCI archive in a job that holds no write scope, a job of its own pushes that
+# archive to its sha- tag, and a fourth attests the pushed digest with GitHub's artifact
+# attestation, whose Sigstore certificate names this workflow on refs/heads/main. A consumer pins
+# the digest and checks it with the acceptance policy docs/kubernetes.md ("Pin by digest, never by
+# tag") gives the worker image, the merge commit being the commit on main the sha- tag names:
 #   gh attestation verify oci://ghcr.io/cybermonklabs/legion/minters-auditor@sha256:<digest> \
-#     --repo cybermonklabs/legion --source-ref refs/heads/main \
-#     --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-minters-auditor.yaml@refs/heads/main
-# (docs/kubernetes.md, "Pin by digest, never by tag", says the same for the worker image). Pods
-# pull it by digest with no pull secret, as they pull the worker image, so the package must be
+#     --repo cybermonklabs/legion \
+#     --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-minters-auditor.yaml@refs/heads/main \
+#     --source-ref refs/heads/main --source-digest <the merge commit, 40 hex> \
+#     --deny-self-hosted-runners
+# Pods pull it by digest with no pull secret, as they pull the worker image, so the package must be
 # public: a new GHCR package can come out private, and setting it public is a package-settings
 # action on GitHub with no API.
 on:
@@ -20,19 +23,72 @@ on:
       - ".github/workflows/release-minters-auditor.yaml"
       - "packages/envoy/infra/scripts/operator-token-minters.sh"
       - "packages/envoy/infra/scripts/operator-token-minters/**"
+      # The test rows and fakes, which Dockerfile.dockerignore keeps out of the image.
+      - "!packages/envoy/infra/scripts/operator-token-minters/test-*.sh"
 
-# Every job declares its own permissions; nothing runs under this default. build runs the
-# repository's script and the image build, so it holds no write scope and no secret and ends in
-# the tripwire; push and attest hold the credentials and run no dependency code.
+# Every job declares its own permissions; nothing runs under this default. verify_base holds
+# attestations: read alone and runs no dependency code; build runs the repository's script and the
+# image build, so it holds no write scope and no secret and ends in the tripwire; push and attest
+# hold the credentials and run no dependency code.
 # why: .github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty-and-the-three-kinds-of-job
 permissions: {}
 
 jobs:
+  # Checks the base image, the Dockerfile's one FROM, with the worker image's acceptance policy
+  # (docs/kubernetes.md, "Pin by digest, never by tag") against the commit the Dockerfile records
+  # beside it, and fails on any refusal: build needs this job, so it builds on no base that a run of
+  # worker-image.yaml on main did not build from that commit. attestations: read is what the read of
+  # the digest's attestations needs; the checkout needs no contents: read, since this repository is
+  # public (main-bypass-check.yaml's checkout). It runs bash, grep and gh, and no dependency code.
+  verify_base:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      attestations: read
+    steps:
+      # The job reads nothing of the tree but the Dockerfile, so its directory is the whole checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: packages/envoy/infra/scripts/operator-token-minters
+          persist-credentials: false
+      - name: Verify the base image's attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKERFILE: packages/envoy/infra/scripts/operator-token-minters/Dockerfile
+        run: |
+          from_form='^FROM (ghcr\.io/cybermonklabs/legion-worker@sha256:[0-9a-f]{64})$'
+          mapfile -t froms < <(grep -iE '^[[:space:]]*FROM([[:space:]]|$)' "$DOCKERFILE")
+          if [ "${#froms[@]}" -ne 1 ] || [[ ! ${froms[0]} =~ $from_form ]]; then
+            echo "::error file=$DOCKERFILE::$DOCKERFILE must hold exactly one FROM, of the form FROM ghcr.io/cybermonklabs/legion-worker@sha256:<64 hex>; it holds ${#froms[@]} FROM lines"
+            exit 1
+          fi
+          base=${BASH_REMATCH[1]}
+          commit_form='^ARG WORKER_COMMIT=([0-9a-f]{40})$'
+          mapfile -t commits < <(grep -iE '^[[:space:]]*ARG[[:space:]]+WORKER_COMMIT([=[:space:]]|$)' "$DOCKERFILE")
+          if [ "${#commits[@]}" -ne 1 ] || [[ ! ${commits[0]} =~ $commit_form ]]; then
+            echo "::error file=$DOCKERFILE::$DOCKERFILE must record the commit worker-image.yaml built its base from in exactly one ARG WORKER_COMMIT=<40 hex>; it holds ${#commits[@]} such lines"
+            exit 1
+          fi
+          commit=${BASH_REMATCH[1]}
+          release_form='^ARG WORKER_RELEASE=(legion-v[0-9]+\.[0-9]+\.[0-9]+)$'
+          mapfile -t releases < <(grep -iE '^[[:space:]]*ARG[[:space:]]+WORKER_RELEASE([=[:space:]]|$)' "$DOCKERFILE")
+          if [ "${#releases[@]}" -ne 1 ] || [[ ! ${releases[0]} =~ $release_form ]]; then
+            echo "::error file=$DOCKERFILE::$DOCKERFILE must name the release of its base in exactly one ARG WORKER_RELEASE=legion-v<version>; it holds ${#releases[@]} such lines"
+            exit 1
+          fi
+          release=${BASH_REMATCH[1]}
+          echo "Verifying $base, the worker image of $release, as built by worker-image.yaml on main from $commit"
+          gh attestation verify "oci://$base" --repo cybermonklabs/legion \
+            --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/worker-image.yaml@refs/heads/main \
+            --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
+          echo "$base passes the policy"
+
   # Builds the image and hands it over as an OCI archive instead of pushing it, with the image's
   # name and the archive's digest as outputs, since push and attest may run no script to derive
   # them.
   # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
   build:
+    needs: verify_base
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Checks out, builds and uploads; nothing here writes to the repository or a registry.
