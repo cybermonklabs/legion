@@ -16,8 +16,9 @@ two cache restores, the checkout, the Go install, Bun's setup and install, the m
 upload and the paths filter; and 1 each for `ref`, `schedule` and the statement of what decided
 each slow suite. The steps that can run on each event sum to:
 
-- a pull request and an approval's call, which run every step: 44;
-- a merge group, which skips the merge base: 41;
+- a pull request, an approval's call and a merge group, which run every step: 44 (a merge group
+  runs the merge base too, since it measures its change from main's commit under it,
+  .github/ci-notes/ci.md#the-commit-a-change-is-measured-against);
 - the release comparison, which skips the paths filter and the statement: 40;
 - a scheduled run and a dispatch of `main`, which skip the merge base, the second cache restore
   and the paths filter: 35;
