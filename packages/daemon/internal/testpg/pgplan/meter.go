@@ -35,10 +35,10 @@
 // relation before the last sample. Where another backend is connected it takes no lock and counts
 // from its own transaction's counters, which are exact for a plan that launches no worker; an
 // execution there that launched workers fails, naming the statement and those backends. An
-// autovacuum worker is not one of them: the autovacuum launcher starts one in each database that
-// has seen activity once each autovacuum_naptime, whatever its tables' options, and its vacuum and
-// analyze move none of the counters the Meter reads, and none works on the relation under the lock
-// (otherBackends).
+// autovacuum worker is not one of them: it can connect even when table options disable
+// autovacuum, but VACUUM and ANALYZE move none of the counters the Meter reads
+// (TestVacuumAndAnalyzeMoveNoCounterTheMeterReads). The lock also keeps maintenance off the
+// relation during the samples (otherBackends).
 //
 // A statement that writes the relation is measured on a database of its own (WritesOn), a copy of
 // the seeded template, in a transaction that first replays the statements the store's transaction
@@ -446,9 +446,7 @@ func updateCounts(ctx context.Context, q queryer, relation string) (updated, hot
 // the relation's shared counters. A client's backend or a background worker is named. An
 // autovacuum worker is left out: its vacuum and analyze of the relation move none of the counters
 // the Meter reads (TestVacuumAndAnalyzeMoveNoCounterTheMeterReads), and while the Meter holds its
-// access exclusive lock on the relation no autovacuum works on it. A worker skips a relation it
-// cannot lock at once, and one that holds a lock the Meter's request waits for is cancelled after
-// deadlock_timeout, unless it is a vacuum against wraparound, which the request waits out.
+// access exclusive lock on the relation no autovacuum works on it.
 func otherBackends(ctx context.Context, q queryer) ([]string, error) {
 	if _, err := q.Exec(ctx, "select pg_stat_clear_snapshot()", pgx.QueryExecModeSimpleProtocol); err != nil {
 		return nil, err

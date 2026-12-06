@@ -335,9 +335,8 @@ func parameters(sql string) int {
 // (withoutAutovacuum), so no autovacuum worker vacuums or analyzes one during the run: a vacuum
 // would set visibility map bits, and an analyze replace statistics, on one copy and not the
 // other. The copies pgplan.Copy makes with this database as their template keep the options, and
-// so does the migration's rewrite of claims. An autovacuum worker still connects to each database
-// once each autovacuum_naptime, and pgplan's meter leaves it out of the backends that fail a
-// parallel measurement.
+// so does the migration's rewrite of claims. An autovacuum worker can still connect to the
+// database; pgplan's meter leaves it out of the backends that fail a parallel measurement.
 func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int) {
 	t.Helper()
 	ctx := context.Background()
