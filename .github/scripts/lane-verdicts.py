@@ -5,8 +5,10 @@ The paths filter's own log prints `Filter <name> = true` for every filter whose 
 which for a slow suite on a pull-request push says the opposite of what the run does:
 the suite's output is false and the suite does not run on this head. This step prints one line for
 each output of `.github/workflows/ci.yaml#changes` that a pull request holds back
-(ci_router_outputs.held_back). Whether the line says the suite runs is the output's own expression,
-evaluated by ci_router_outputs.Evaluator over what this step is handed; the reason beside it is a
+(ci_router_outputs.held_back), the job read as ci.yaml reads it (workflow_paths.router), in the file
+ci.yaml's changes job calls for its steps. Whether the line says the suite runs is the output's own
+expression, evaluated by ci_router_outputs.Evaluator over what this step is handed; the reason
+beside it is a
 fact the step is handed too: that the run selects every job, that the scope step selected the
 suite, that the filter dorny read was widened to every path, or that the suite's paths matched. A
 line that would contradict the output (paths matched on a merge group and the output false, or the
@@ -30,14 +32,15 @@ a run the engine may not import at all, while this script must still read the fa
 computed header is written only by an engine that ran, so its import is then safe; if it still
 fails, that is the `::error::` above, never a header taken on trust.
 
-ci-router-outputs.test.sh hands the script the env ci.yaml's step evaluates to, checks that its
-FILTERS_FILE is the file the paths-filter step reads, feeds it files ci-filters-generate.sh itself
-wrote, and holds each line to the output it is about.
+ci-router-outputs.test.sh hands the script the env the changes job's step evaluates to, checks that
+its FILTERS_FILE is the file the paths-filter step reads, feeds it files ci-filters-generate.sh
+itself wrote, and holds each line to the output it is about.
 
 Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; SCOPE,
 `toJSON(steps.scope.outputs)`; FILTERS_FILE, the filters file the paths-filter step read; FILTER,
 `toJSON(steps.filter.outputs)`. The job each output selects is read off ci.yaml's own jobs
-(ci_ok_classes.py, the reading ci-ok makes).
+(ci_ok_classes.py, the reading ci-ok makes); a changes job router refuses is an `::error::` and
+exit 1.
 
 Run from anywhere: .github/scripts/lane-verdicts.py"""
 import json
@@ -54,6 +57,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_ok_classes import Unreadable, classes  # noqa: E402
 from ci_router_outputs import Evaluator, Refused, expression_of, held_back, text_of  # noqa: E402
+from workflow_paths import RouterUnreadable, router  # noqa: E402
 
 WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "ci.yaml"
 
@@ -151,6 +155,12 @@ def main():
     if unknown:
         print(f"::error::lane-verdicts.py: {unknown}")
     document = yaml.safe_load(WORKFLOW.read_text())
+    try:
+        outputs = router(WORKFLOW).outputs
+    except RouterUnreadable as refusal:
+        print(f"::error::lane-verdicts.py cannot read the changes job's outputs as {WORKFLOW} reads them, so it "
+              f"cannot say what decided any slow suite: {refusal}")
+        return 1
     # One reading of ci-ok's classes, for both the suites held back (a pull-request-only job's
     # output holds nothing back) and the job each line names. Without it neither is known.
     try:
@@ -162,14 +172,13 @@ def main():
     jobs_of = {}
     for job, output in read["selected_by"].items():
         jobs_of.setdefault(output, []).append(job)
-    outputs = document["jobs"]["changes"]["outputs"]
     context = {
         "github": {"event_name": event},
         "steps": {"scope": {"outputs": scope_outputs},
                   "filter": {"outputs": filter_outputs}},
     }
     decided = {}
-    for name in held_back(document, read):
+    for name in held_back(outputs, read):
         try:
             decided[name] = text_of(Evaluator(context).evaluate(expression_of(outputs[name]))) == "true"
         except Refused as refusal:

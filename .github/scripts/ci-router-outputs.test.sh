@@ -949,7 +949,8 @@ model_copy() {
   local dir=$1
   shift
   mkdir -p "$dir/.github/scripts/testdata"
-  cp "$script_dir/ci_router_outputs.py" "$script_dir/ci_ok_classes.py" "$script_dir/ci-ok-classes.jq" "$dir/.github/scripts/"
+  cp "$script_dir/ci_router_outputs.py" "$script_dir/ci_ok_classes.py" "$script_dir/ci-ok-classes.jq" \
+    "$script_dir/workflow_paths.py" "$dir/.github/scripts/"
   cp -r "$script_dir/testdata/ci-scope" "$dir/.github/scripts/testdata/"
   replace_once model_copy "$dir/.github/scripts/ci_router_outputs.py" "$@"
   echo "$dir/.github/scripts/ci_router_outputs.py"

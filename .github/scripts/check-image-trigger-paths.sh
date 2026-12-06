@@ -58,11 +58,14 @@
 #   * GATES are an ALLOWLIST: unknown means refused, never ungated. A gate resolves to
 #     `dorny/paths-filter` outputs tested `== 'true'` and joined by `||`, to event terms, or to
 #     terms that cannot narrow by path, or it is refused. The `changes` output such a test names
-#     is read WHOLE, never searched for a `steps.<id>.outputs.<name>` inside it: a reference a
+#     is read where the job that writes it is, the file ci.yaml's changes job calls, through that
+#     file's `workflow_call` output of the same name (workflow_paths.router; a refusal of that
+#     reading is refused here, naming the workflow), and is read
+#     WHOLE, never searched for a `steps.<id>.outputs.<name>` inside it: a reference a
 #     term this check has not read decides reaches the job narrower than its filter, and
 #     crediting the job with the filter's whole coverage would assert a build the gate does not
 #     start. Two shapes are read (output_filter): the PLAIN one, where the reference is a `||`
-#     disjunct of its own — `${{ steps.filter.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
+#     disjunct of its own — `${{ steps.filter.outputs.x }}`, and the shape of the changes job's outputs, `${{
 #     steps.scope.outputs.x && 'true' || steps.filter.outputs.x }}`, whose earlier disjunct can
 #     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
 #     `&&` conjunct of its disjunct, `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape
@@ -188,8 +191,10 @@
 #      test — and the
 #      job's gates admit a pull request event. There the event's paths AND the filters must
 #      match only files the builds read, the workflows involved (the building one and the
-#      caller), or a file of .github/ci-gates, which a filter is computed from, which decides
-#      whether the job runs and reaches no build input. A `push` or `merge_group` trigger, a filter
+#      caller), the file that holds the trigger's router, the steps of the changes job the trigger's
+#      workflow calls (workflow_paths.router), or a file of .github/ci-gates, which a filter is
+#      computed from: each decides whether the job runs and reaches no build input. A `push` or
+#      `merge_group` trigger, a filter
 #      that also decides a job doing more, and a workflow with other jobs are left alone: what
 #      they start reads more than an image.
 #      One test for a job wherever its steps are: ci.yaml's jobs each hold theirs in a called
@@ -221,6 +226,7 @@ from workflow_paths import (
     DockerfileUnreadable,
     Filter,
     PathsFilter,
+    RouterUnreadable,
     UniqueKeyLoader,
     bind_mounts,
     copy_operands,
@@ -229,6 +235,7 @@ from workflow_paths import (
     events,
     glob_regex,
     read_docker_file,
+    router,
     unread_filter_patterns,
     unread_patterns,
     walk,
@@ -1073,7 +1080,6 @@ def gating_filters(
     what a PINNED_IMAGE_GATES entry is keyed to beside the workflow and the term. It and `modes`
     carry no default, because every caller has both to hand and a gate read without the job it
     is in could excuse no term at all."""
-    document = documents[workflow]
     condition = str(holder.get("if", ""))
     try:
         outputs, admitted, skips_draft, taken = gate_outputs(
@@ -1095,11 +1101,10 @@ def gating_filters(
                 f"draft marked ready with no new push builds no image at its head; add "
                 f"ready_for_review to the {event} types of {trigger}, or drop the draft term"
             )
-    jobs = document.get("jobs") or {}
     found = []
     for needed, output in outputs:
-        upstream = jobs.get(needed) or {}
-        reference = output_filter(document, needed, output)
+        upstream, _ = needed_job(workflow, needed)
+        reference = output_filter(workflow, needed, output)
         step = None
         if reference:
             step = next(
@@ -1175,10 +1180,12 @@ def filter_label(needed: str, name: str) -> str:
     return f"jobs.{needed} filter {name}"
 
 
-def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, str] | None:
+def output_filter(workflow: Path, needed: str, output: str) -> tuple[str, str, str] | None:
     """(step id, filter name, narrowing term) for the paths-filter output
     `needs.<needed>.outputs.<output>` hands the job, or None when the whole expression is in
-    neither shape this check reads.
+    neither shape this check reads. The output and the step are read in the job needed_job finds:
+    for `changes`, the job of the file ci.yaml's changes job calls, its output the one that file's
+    `workflow_call` output of that name hands on (workflow_paths.router).
 
     The expression is read WHOLE, never searched: a `steps.<id>.outputs.<name>` of one of the
     job's paths-filter steps inside a term this check has not read can reach the job narrower than
@@ -1188,11 +1195,11 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
 
       * PLAIN, the reference being the whole disjunct: `${{ steps.filter.outputs.x }}`, and
         `${{ <term> && 'true' || steps.filter.outputs.x }}`, the shape each filter-backed output
-        of ci.yaml writes. An earlier disjunct may only widen, which `widening`
+        of the changes job writes. An earlier disjunct may only widen, which `widening`
         holds it to: `||` yields the first truthy operand, so one whose own last conjunct is
         the literal `'true'` either falls through to the reference or hands the job 'true',
         and the filter's match reaches the job's `if:` unnarrowed either way, whatever the
-        <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.x`).
+        <term> reads (the changes job's reads another step's output, `steps.scope.outputs.x`).
         The term is "".
       * NARROWED, the reference being the LAST conjunct of its disjunct:
         `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape of a held-back
@@ -1206,8 +1213,8 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     Anything else is refused by returning None, which gating_filters reports as an output it
     cannot read: the reference in two disjuncts, a conjunct beside it that is not last, a
     widening disjunct this check cannot prove yields 'true', any other fallback."""
-    upstream = (document.get("jobs") or {}).get(needed) or {}
-    expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
+    upstream, handed = needed_job(workflow, needed)
+    expression = str(handed.get(output, "")).strip()
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return None
     filter_ids = {str(s.get("id")) for s in paths_filter_steps(upstream)}
@@ -1236,6 +1243,37 @@ def widening(disjunct: str) -> bool:
     when truthy, is the string 'true', which the job's `if:` tests for. `<term> && 'true'`
     (each output's own scope flag in ci.yaml) and a bare `'true'` are the two."""
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
+
+
+# The router of each workflow a gate reads `needs.changes` in, as workflow_paths.router reads it,
+# or None where router found no changes job: read once per workflow, its refusal recorded once.
+ROUTERS: dict = {}
+
+
+def read_router(workflow: Path):
+    """`workflow`'s changes job as the workflow reads it (workflow_paths.router): the job of the
+    file its `uses:` calls, through that file's `workflow_call` outputs, or the job itself where its
+    steps are its own. A refusal is recorded, naming the workflow, and the job as far as router read
+    it stands in its place, so the gates it decides are still read."""
+    if workflow not in ROUTERS:
+        try:
+            ROUTERS[workflow] = router(workflow, load=lambda path: documents[path] if path in documents else load(path))
+        except RouterUnreadable as refusal:
+            problems.append(f"::error file={workflow}::{workflow}: {refusal}, so its changes job's outputs cannot be read "
+                            f"as {workflow} reads them")
+            ROUTERS[workflow] = refusal.reading
+    return ROUTERS[workflow]
+
+
+def needed_job(workflow: Path, needed: str) -> tuple[dict, dict]:
+    """The job `needs.<needed>` of `workflow` reads, and its outputs by the names the workflow reads
+    them under: for `changes`, the router, the job read_router finds, whose outputs the call hands
+    on; any other job where it stands, with its own outputs."""
+    if needed == "changes":
+        reading = read_router(workflow)
+        return (reading.job, reading.outputs) if reading else ({}, {})
+    job = (documents[workflow].get("jobs") or {}).get(needed) or {}
+    return job, job.get("outputs") or {}
 
 
 def paths_filter_steps(job: dict) -> list[dict]:
@@ -2030,7 +2068,7 @@ def jobs_selected_by(workflow: Path, label: str) -> list[str]:
         return {
             filter_label(needed, reference[1])
             for needed, output in NEEDS_OUTPUT.findall(str(condition or ""))
-            for reference in [output_filter(document, needed, output)]
+            for reference in [output_filter(workflow, needed, output)]
             if reference
         }
 
@@ -2072,13 +2110,18 @@ for label, (filters, origin, selectors, read) in started.items():
         continue
     if not selectors and not only_builds(origin):
         continue
-    # Two kinds of file a gating filter names that no build reads are passed over: the workflow
-    # whose trigger it is, and the one file of .github/ci-gates that declares that filter (its
-    # `excluded("<name>", ...)` or `gate("<name>", ...)`), which the filter is computed from and
-    # which decides whether the job runs, as a workflow's own `if:` does, reaching no build input.
-    # Any other file no build reads, another gate file among them, is still refused.
+    # Three kinds of file a gating filter names that no build reads are passed over: the workflow
+    # whose trigger it is; the file that holds that workflow's router, the steps of its changes job,
+    # which the workflow's changes job calls (read_router), and which decides, as the workflow
+    # does, whether the job runs and reaches no build input; and the one file of .github/ci-gates
+    # that declares that filter (its `excluded("<name>", ...)` or `gate("<name>", ...)`), which the
+    # filter is computed from and which decides whether the job runs, as a workflow's own `if:`
+    # does, reaching no build input. Any other file no build reads, another workflow file or
+    # another gate file among them, is still refused.
     # A selector names its filter as a label, `jobs.<job> filter <name>`: the name is its last word.
     own = {declaring_gate_file(name.rsplit(" ", 1)[-1]) for _where, name in selectors} - {None}
+    routed = read_router(origin)
+    own.add(str(routed.path if routed else origin))
     extra = [
         path
         for path in FILES

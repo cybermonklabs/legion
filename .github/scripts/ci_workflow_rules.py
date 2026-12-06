@@ -26,8 +26,9 @@ table, since what this module imports is the engine's names, never the data's, a
 merge-group rule over the workflow directory, which it reads itself, as the ci-results rule reads
 ci-results.yaml and ci-results-push.yaml there and the spec files of .dispatch/spec itself; the
 producers rule over ci.yaml, the workflows its jobs call and the producers file, which it reads
-itself, and the request rule over ci.yaml and the producers file, through the job graph it runs
-jq on, read from the tree checked as the classes program rule 7 runs is. Rule 26,
+itself, and the request rule over ci.yaml, the producers file and the changes job's outputs as
+ci.yaml reads them, in the file its changes job calls (ci_filter_coverage.read_router), through the
+job graph it runs jq on, read from the tree checked as the classes program rule 7 runs is. Rule 26,
 the report rule, is ci_report_rule.py's.
 
 It sits beside that engine (and workflow_paths.py, the path model) in the repository it checks,
@@ -75,6 +76,7 @@ from ci_filter_coverage import (
     load_repository_yaml,
     pin_difference,
     read_repository_text,
+    read_router,
     script_lines,
     squash,
     step_label,
@@ -1762,9 +1764,14 @@ def check_request_conditions(document: dict, problems: list) -> None:
     # checked, as the scope step reads it: each job's reason or null, the jobs refused by name,
     # each job's closure and its closure over `needs:` alone, each job's top-level conjuncts
     # (`{or, parts}`), the flags of the changes job and {each step gate: the jobs that read it}.
+    # The changes job's outputs are handed to it beside ci.yaml (`changes_outputs`), read as ci.yaml
+    # reads them (read_router), in the file ci.yaml's changes job calls for its steps; a refusal
+    # of that reading is rule 19's to report.
+    changes, _ = read_router()
     try:
         graph = ci_ok_classes.run_jq(["-L", str(REPO / Path(JOB_GRAPH).parent), GRAPH_PROGRAM],
-                                     {"workflow": document, "producers": producers or {}})
+                                     {"workflow": document, "changes_outputs": changes.outputs if changes else {},
+                                      "producers": producers or {}})
     except ci_ok_classes.Unreadable as refusal:
         problems.append(error(JOB_GRAPH, f"rule 29 runs {JOB_GRAPH} over {WORKFLOW}, and jq cannot: "
                                          f"{' '.join(str(refusal).split())}"))

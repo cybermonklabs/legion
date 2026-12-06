@@ -24,11 +24,22 @@ runs with that step's own, and their sum
 (.github/ci-notes/ci-job-changes.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
 
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
-is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
+is what the harness tests. It reads the `changes` job as ci.yaml reads it (workflow_paths.router):
+the job of the workflow file ci.yaml's `changes` calls for its steps, as GitHub runs a called job.
+That job's own `if:` must hold under the call before a step runs, and is refused otherwise; its
+`inputs` are the caller's `with:`, evaluated in ci.yaml's context; and `needs.changes.outputs` are
+its outputs under the names the file's `workflow_call` outputs hand them on, which router holds to
+exactly `${{ jobs.changes.outputs.<name> }}`. A call hands on every output it declares, one no step
+wrote as empty, and keeps the outputs written before a step that failed or ran out of time, with
+the plain job's result, as a probe that ran a call beside a plain job measured, so a fault of a step
+reaches ci.yaml's jobs as it did when the steps stood in ci.yaml.
+--jobs reads the caller's own `if:` in ci.yaml; a ci.yaml that holds the job's steps itself is read
+as it stands. It runs the job's steps in order the way the runner would:
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
 step that carries an `id` runs in bash inside a run root built once per invocation (this script's
-own `.github/scripts`, the workflow under test as `.github/workflows/ci.yaml`, a producers file
+own `.github/scripts`, the workflow under test as `.github/workflows/ci.yaml` and the file its
+changes job calls beside it, copied from beside the workflow under test, a producers file
 at `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git` at `--checkout-sha`, and a
 stand-in `gh` first on `PATH`) with its `env:` and GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REF_NAME,
 GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, RUNNER_TEMP and GITHUB_OUTPUT set, and its
@@ -46,8 +57,9 @@ string, boolean, number and null literals; the contexts `github.event_name`, `gi
 `github.event.merge_group.base_sha`, `runner.temp` (the
 runner's temporary directory, /home/runner/work/_temp, which the generation step's env names the
 directory of its base's cached filters in), `inputs.<name>` (a
-workflow_dispatch input this workflow declares, and under --steps an input of the called
-workflow), `steps.<id>.outputs.<name>`, `steps.<id>.outputs` and `steps.<id>.outcome`, and under
+workflow_dispatch input this workflow declares, in the changes job's steps an input of the file it
+calls, and under --steps an input of the called workflow), `steps.<id>.outputs.<name>`,
+`steps.<id>.outputs` and `steps.<id>.outcome`, and under
 --jobs and --steps
 `needs.<job>.result`, `needs.<job>.outputs.<name>` and `needs.<job>`; `!`, `==`, `!=`, `&&`,
 `||` and parentheses; the functions `contains`, `toJSON` and `format`; and in job and step `if:`
@@ -74,7 +86,8 @@ Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <r
   [--filter-step | --generate-step | --concurrency | --run-name | --step-env <step name>
    | --steps <job> | --all-steps <job> | --jobs | --step-limits] [--job <id>]
        ci_router_outputs.py <workflow> --held-back
-Prints `<output>=<value>` for each output of the `changes` job, in the file's order. --filters is
+Prints `<output>=<value>` for each output of the `changes` job ci.yaml reads, in the order of the
+job's own outputs. --filters is
 the changes job's filters, which it computes when it runs (.github/scripts/ci-filters-generate.sh)
 and no file of the repository holds; the filter names are its keys. --verdicts sets every filter's
 verdict (default true); --verdict overrides one. --ref defaults to a pull request's merge ref (on
@@ -161,6 +174,7 @@ def load_yaml(path):
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from ci_ok_classes import classes  # noqa: E402
+from workflow_paths import RouterUnreadable, router  # noqa: E402
 
 TOKEN = re.compile(r"""\s*(?:
     (?P<string>'(?:[^']|'')*')
@@ -509,12 +523,14 @@ def parse_github_output(text, where, allow_incomplete=False):
 
 class RunRoot:
     """Lazy per-invocation fixture root for `run:` steps of the changes job:
-    `.github/scripts`, the workflow at `.github/workflows/ci.yaml`, the producers file at
+    `.github/scripts`, the workflow at `.github/workflows/ci.yaml`, beside it the file its changes
+    job calls (`called`, under its own name, which the call names it by), the producers file at
     `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git`, `_temp` for RUNNER_TEMP, and
     `_bin/gh` stand-in on PATH. Built at most once per invocation."""
 
-    def __init__(self, workflow, producers, checkout_sha, gh_env):
+    def __init__(self, workflow, producers, checkout_sha, gh_env, called=None):
         self.workflow = Path(workflow).resolve()
+        self.called = Path(called).resolve() if called else None
         self.producers = Path(producers).resolve() if producers else None
         self.checkout_sha = checkout_sha
         self.gh_env = gh_env
@@ -531,6 +547,8 @@ class RunRoot:
         workflows_dir = github_dir / "workflows"
         workflows_dir.mkdir(parents=True)
         shutil.copyfile(self.workflow, workflows_dir / "ci.yaml")
+        if self.called is not None:
+            shutil.copyfile(self.called, workflows_dir / self.called.name)
         os.symlink(SCRIPT_DIR, github_dir / "scripts")
         producers_dst = github_dir / "wait-in-place-producers.yaml"
         if self.producers is not None:
@@ -761,13 +779,10 @@ def dispatch_inputs(document, event, given):
     return inputs
 
 
-def called_workflow_and_inputs(workflow, document, job_id, outputs, context, result):
-    caller = (document.get("jobs") or {}).get(job_id)
-    if not isinstance(caller, dict) or not str(caller.get("uses", "")).startswith("./"):
-        raise Refused(f"job {job_id} of {workflow} calls no workflow of this repository")
-    called_path = Path(workflow).resolve().parent.parent.parent / str(caller["uses"])[2:]
-    called = load_yaml(called_path)
-    evaluator = Evaluator(dict(context, needs={"changes": {"result": result, "outputs": outputs}}))
+def passed_inputs(caller, called, evaluator):
+    """The inputs a call hands the workflow it calls: each input the called file's `workflow_call`
+    declares, at its default, then each value of the caller's `with:`, evaluated by `evaluator`, in
+    the caller's own context; and the names of those whose value names the changes job."""
     called_triggers = called.get("on", called.get(True)) or {}
     called_declared = ((called_triggers.get("workflow_call") if isinstance(called_triggers, dict) else None) or {}).get("inputs") or {}
     passed, from_changes = {}, set()
@@ -781,6 +796,17 @@ def called_workflow_and_inputs(workflow, document, job_id, outputs, context, res
         passed[str(name)] = text_of(evaluator.evaluate(expression)) if expression is not None else text_of(value)
         if NAMES_CHANGES.search(str(value)):
             from_changes.add(str(name))
+    return passed, from_changes
+
+
+def called_workflow_and_inputs(workflow, document, job_id, outputs, context, result):
+    caller = (document.get("jobs") or {}).get(job_id)
+    if not isinstance(caller, dict) or not str(caller.get("uses", "")).startswith("./"):
+        raise Refused(f"job {job_id} of {workflow} calls no workflow of this repository")
+    called_path = Path(workflow).resolve().parent.parent.parent / str(caller["uses"])[2:]
+    called = load_yaml(called_path)
+    passed, from_changes = passed_inputs(
+        caller, called, Evaluator(dict(context, needs={"changes": {"result": result, "outputs": outputs}})))
     return called_path, called, passed, from_changes
 
 
@@ -1118,14 +1144,14 @@ def jobs_started(document, context, changes_ran, changes_result, changes_outputs
     return started
 
 
-def held_back(document, read):
-    """The outputs of the changes job that a pull request holds back: the slow suites'. Each carries
-    the bare `github.event_name != 'pull_request'` hold term, found in its text rather than by
-    evaluating it, so a broken term elsewhere in the expression cannot drop it from the list. The
-    output of a job ci-ok reads as pull request only (`read`, the caller's reading of ci-ok's
-    classes through ci_ok_classes.py, off each job's own `if:`) is left out. --held-back prints
-    them, and lane-verdicts.py reads them."""
-    outputs = document["jobs"]["changes"]["outputs"]
+def held_back(outputs, read):
+    """The outputs of the changes job that a pull request holds back: the slow suites'. `outputs`
+    are the job's outputs as ci.yaml reads them (workflow_paths.router's), in the file its changes
+    job calls. Each carries the bare `github.event_name != 'pull_request'` hold term, found in its
+    text rather than by evaluating it, so a broken term elsewhere in the expression cannot drop it
+    from the list. The output of a job ci-ok reads as pull request only (`read`, the caller's
+    reading of ci-ok's classes through ci_ok_classes.py, off each job's own `if:` in ci.yaml) is
+    left out. --held-back prints them, and lane-verdicts.py reads them."""
     pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
     return [name for name, expression in outputs.items()
             if name not in pr_only and "github.event_name != 'pull_request'" in str(expression)]
@@ -1172,9 +1198,18 @@ def main():
     parser.add_argument("--no-outputs", action="store_true")
     args = parser.parse_args()
     document = load_yaml(args.workflow)
-    outputs = document["jobs"]["changes"]["outputs"]
+    # The changes job as ci.yaml reads it: the job of the file its caller calls, with that file's
+    # path, or the job itself where ci.yaml holds its steps.
+    try:
+        changes = router(args.workflow, load=load_yaml)
+    except RouterUnreadable as refusal:
+        print(f"ci_router_outputs: {refusal}", file=sys.stderr)
+        return 2
+    caller = (document.get("jobs") or {}).get("changes") or {}
+    called = changes.path != Path(args.workflow)
+    outputs = changes.outputs
     if args.held_back:
-        for name in held_back(document, classes(document)):
+        for name in held_back(outputs, classes(document)):
             print(name)
         return 0
     if args.job and not args.concurrency:
@@ -1223,9 +1258,9 @@ def main():
         if "changes" not in filters:
             filter_outputs["changes"] = json.dumps([name for name, value in verdicts.items() if value == "true"],
                                                    separators=(",", ":"))
-    changes = document["jobs"]["changes"]
+    job = changes.job
     # Every step of the changes job that has an id, its outputs empty until a step writes one.
-    ids = {str(step["id"]) for step in changes.get("steps") or [] if isinstance(step, dict) and step.get("id")}
+    ids = {str(step["id"]) for step in job.get("steps") or [] if isinstance(step, dict) and step.get("id")}
     given = {}
     for pair in args.step_outputs:
         step_id, _, path = pair.partition("=")
@@ -1252,7 +1287,8 @@ def main():
         gh_env["CI_SCOPE_GH_PULL_FAIL"] = "1"
     if args.gh_log:
         gh_env["CI_SCOPE_GH_LOG"] = str(Path(args.gh_log).resolve())
-    run_root = RunRoot(args.workflow, args.producers, args.checkout_sha or args.sha, gh_env)
+    run_root = RunRoot(args.workflow, args.producers, args.checkout_sha or args.sha, gh_env,
+                       called=changes.path if called else None)
     # A review's event carries the pull request it reviews, and its run checks out that pull
     # request's merge ref, as a pull request's own run does.
     pull_request = args.event in ("pull_request", "pull_request_review")
@@ -1281,11 +1317,23 @@ def main():
             run_name = document.get("run-name")
             print(text_of(interpolate(run_name, evaluator)) if run_name is not None else "")
             return 0
-        changes_ran = runs(changes, Evaluator(context, PASSING), "job changes") if args.jobs else True
+        # The context the changes job's steps run in: under a call, the inputs of the file it calls,
+        # the caller's `with:` evaluated in ci.yaml's own context (where no step has run), and
+        # ci.yaml's context otherwise. A called job runs only where its own `if:` holds.
+        job_context = context
+        if called:
+            passed, _ = passed_inputs(caller, load_yaml(changes.path), Evaluator(dict(context, steps={})))
+            job_context = dict(context, inputs=passed)
+        changes_ran = runs(caller, Evaluator(context, PASSING), "job changes") if args.jobs else True
+        if called and changes_ran and not runs(job, Evaluator(job_context, PASSING),
+                                               f"job changes of {changes.path.name}"):
+            raise Refused(f"job changes of {changes.path.name} is skipped under ci.yaml's call of it, its if: "
+                          f"false with the inputs the call hands it, so no step of it runs, which this reader "
+                          f"does not model")
         if args.no_outputs or not changes_ran:
             started = []
         else:
-            started = run_steps(changes, context, filter_outputs, args.base, given, run_root,
+            started = run_steps(job, job_context, filter_outputs, args.base, given, run_root,
                                 fail_step=args.fail_step, kept_outputs=kept_outputs)
         if args.filter_step:
             step, at_start, ran = started_step(started, lambda s: s.get("id") == "filter", "step of id filter")
@@ -1303,7 +1351,7 @@ def main():
             print(json.dumps(step_env(started, lambda s: s.get("name") == args.step_env, f"step named {args.step_env!r}")))
             return 0
         if args.step_limits:
-            for line in step_limits(changes, context, started):
+            for line in step_limits(job, job_context, started):
                 print(line)
             return 0
     except Refused as refusal:
@@ -1311,6 +1359,8 @@ def main():
         return 2
     finally:
         run_root.close()
+    # needs.changes.outputs: each output ci.yaml reads, evaluated where the job's steps ran, over
+    # what they wrote. A call hands on each output its file declares, one no step wrote as empty.
     values = {}
     if not args.no_outputs and changes_ran:
         for name, expression in (outputs or {}).items():
@@ -1319,7 +1369,7 @@ def main():
                 print(f"ci_router_outputs: output {name} is no expression: {str(expression).strip()}", file=sys.stderr)
                 return 2
             try:
-                values[name] = text_of(evaluator.evaluate(text))
+                values[name] = text_of(Evaluator(job_context).evaluate(text))
             except Refused as refusal:
                 print(f"ci_router_outputs: output {name}: {refusal}", file=sys.stderr)
                 return 2
