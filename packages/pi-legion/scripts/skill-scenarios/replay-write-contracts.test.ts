@@ -753,7 +753,7 @@ test("a blank role-name upload is refused before its missing-document token", as
   expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
 });
 
-/** The tests' parser handed `declares` in place of what this repository's api package declares: a
+/** The tests' parser handed `declares` in place of this repository's api and model declarations: a
  *  fixture of a declaration, through which a row tests the choice the stand-in makes by it, and no
  *  served commit's build. */
 function declaring(declares: Partial<ParserDeclarations>): DispatchBlocks {
@@ -874,20 +874,24 @@ for (const role of ["plan", "verification"] as const) {
         slug: file.slug,
       });
       expect(answer.body.version).toMatchObject({ number: 2, named: false });
-      expect(isJson(answer.body.artifact) && answer.body.artifact.versions).toHaveLength(2);
+      expect(isJson(answer.body.artifact) && answer.body.artifact.versions).toEqual(file.versions);
       const text = writes.memory.read(`/api/v1/artifacts/${file.id}/text`, new URLSearchParams());
       expect(JSON.parse(String(text?.body)).markdown).toContain("The uploaded rule.");
+      const read = writes.memory.read(`/api/v1/artifacts/${file.id}`, new URLSearchParams());
+      const versions = JSON.parse(String(read?.body)).versions;
+      expect(versions).toHaveLength(2);
+      expect(versions[0]).toMatchObject({ number: 1, mime: "application/octet-stream" });
+      expect(versions.map((version: Json) => version.token)).toEqual([undefined, undefined]);
       expect(writes.memory.known(key, "test")[`${role}_artifact_id`]).toBe(file.id);
     }
   });
 }
 
-// Catches: a conversion made of a change of kind Dispatch refuses 400 ARTIFACT_KIND_MISMATCH
-// where it declares the conversion: a Markdown upload over a file at a slug no role plays, one
-// with no content over a role file, a file over a role document, and an image over a role file.
-// The control is the conversion row above, whose nonblank Markdown upload over a role file the
-// same declaration converts.
-test("every other change of kind stays refused where the parser declares the conversion", async () => {
+// The fixture {fileUnderRoleNameRefusal: false, roleFileConversion: true}, which no served commit
+// declares, isolates the conversion choice from the earlier role-name refusal. Under that
+// fixture, every other change of kind stays ARTIFACT_KIND_MISMATCH. The control is the nonblank
+// Markdown conversion above; this row does not claim these are the served commits' answers.
+test("the conversion fixture refuses every other change of kind", async () => {
   const notes = { ...roleFile("plan"), id: "notes-file", name: "notes.bin", slug: "notes-bin" };
   const blank = { name: "plan.md", actor };
   for (const [held, input] of [
@@ -1017,6 +1021,139 @@ test("an upload over a held document that carries no role repairs the role its s
     expect(JSON.parse(String(read?.body)).role).toBe(role);
   }
 });
+
+// Each declaration's other value is its control. The fixture varies only the kind-precondition
+// refusal; it is not a served commit's build. The refusal must precede the token's shape, the
+// artifact lookup, the role-name refusal, and the writer mark, and must store nothing.
+for (const kind of ["file", "image"] as const) {
+  for (const state of ["new", "matching", "stale", "malformed", "role"] as const) {
+    test(`the file-precondition fixture orders a ${kind} upload's ${state} refusal`, async () => {
+      for (const refuses of [true, false]) {
+        const name = state === "role" ? "verification.md" : "proof.bin";
+        const held = { ...roleFile("plan"), name, slug: "proof-bin", kind };
+        const writes = new ReplayWrites(
+          reads({
+            artifacts: state === "matching" || state === "stale" ? [artifact, held] : [artifact],
+          }),
+          { at },
+          declaring({ filePreconditionRefusal: refuses })
+        );
+        const input = upload(true, name, undefined, kind);
+        if (!(input instanceof FormData)) throw new Error("the fixture is not multipart");
+        input.set(
+          "precondition",
+          JSON.stringify(
+            state === "malformed"
+              ? { blocks: [{ id: "fixture", token: "fixture" }] }
+              : { document: state === "matching" ? held.versions[0]?.token : "stale" }
+          )
+        );
+        const answer = await send(writes, "POST", `${issuePath}/artifacts`, input);
+        if (refuses) {
+          const refused = writes.memory.parser().filePrecondition();
+          expect([answer.status, answer.body, answer.dispatchRefusal]).toEqual([
+            refused.status,
+            refused.body,
+            { status: refused.status, ...refused.body },
+          ]);
+          expect("approvalPaths" in answer.outcome).toBeFalse();
+          expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+        } else {
+          expect([answer.status, answer.body.code]).toEqual(
+            state === "matching"
+              ? [201, undefined]
+              : state === "role"
+                ? [400, "ARTIFACT_ROLE_NAME"]
+                : state === "malformed"
+                  ? [400, "INVALID_PRECONDITION"]
+                  : [409, "PRECONDITION_FAILED"]
+          );
+        }
+      }
+    });
+  }
+
+  test(`the file-precondition fixture accepts a ${kind} upload naming no precondition`, async () => {
+    const writes = new ReplayWrites(reads(), { at }, declaring({ filePreconditionRefusal: true }));
+    expect(
+      (
+        await send(
+          writes,
+          "POST",
+          `${issuePath}/artifacts`,
+          upload(true, "proof.bin", undefined, kind)
+        )
+      ).status
+    ).toBe(201);
+  });
+}
+
+// A create lists its first version; a replacement answers with the versions it read, and the
+// version it wrote separately. Later reads list both. The create is the replacement's control.
+for (const kind of ["doc", "file", "image"] as const) {
+  test(`a ${kind} upload answers with the versions it read, and later reads include the write`, async () => {
+    const writes = replay();
+    const route = `${issuePath}/artifacts`;
+    const first = await send(writes, "POST", route, upload(true, "proof.bin", undefined, kind));
+    expect(first.status).toBe(201);
+    if (!isJson(first.body.artifact)) throw new Error("the fixture made no artifact");
+    expect(first.body.artifact.versions).toEqual([first.body.version]);
+    const second = await send(writes, "POST", route, upload(true, "proof.bin", undefined, kind));
+    expect(second.status).toBe(201);
+    expect(isJson(second.body.artifact) && second.body.artifact.versions).toEqual([
+      first.body.version,
+    ]);
+    expect(second.body.version).toMatchObject({ number: 2 });
+    const read = writes.memory.read(
+      `/api/v1/artifacts/${first.body.artifact.id}`,
+      new URLSearchParams()
+    );
+    expect(JSON.parse(String(read?.body)).versions).toEqual([
+      first.body.version,
+      second.body.version,
+    ]);
+  });
+}
+
+// documentRole has no primary test. The primary spec has no role because its slug is `spec`, not
+// because it is primary. These direct fixtures keep that distinction observable.
+test("newDocument asks the parser for its role without testing primary", () => {
+  const memory = replay().memory;
+  for (const primary of [false, true]) {
+    for (const kind of ["doc", "file", "image"]) {
+      for (const slug of ["spec", "plan-md", "verification-md", "decisions-md", "notes-md"]) {
+        const doc = memory.newDocument(key, "DEMO", "fixture", slug, kind, actor, primary);
+        expect(doc.artifact.role).toBe(memory.parser().documentRole(key, kind, slug));
+      }
+    }
+  }
+});
+
+// The two field declarations are fixtures and each is the other's control. Only a file or image
+// version may carry a token, and only a model.Version that declares it can answer that member.
+for (const kind of ["doc", "file", "image"] as const) {
+  test(`the file-version field fixture controls a ${kind} upload's token`, async () => {
+    for (const tokens of [false, true]) {
+      const writes = new ReplayWrites(reads(), { at }, declaring({ fileVersionTokens: tokens }));
+      const answer = await send(
+        writes,
+        "POST",
+        `${issuePath}/artifacts`,
+        upload(true, "proof.bin", undefined, kind)
+      );
+      expect(answer.status).toBe(201);
+      if (!isJson(answer.body.version) || !isJson(answer.body.artifact))
+        throw new Error("the fixture made no version");
+      expect("token" in answer.body.version).toBe(tokens && kind !== "doc");
+      expect(answer.body.artifact.versions).toEqual([answer.body.version]);
+      const read = writes.memory.read(
+        `/api/v1/artifacts/${answer.body.artifact.id}`,
+        new URLSearchParams()
+      );
+      expect(JSON.parse(String(read?.body)).versions).toEqual([answer.body.version]);
+    }
+  });
+}
 
 test("routes count each accepted write once across every storing operation", async () => {
   const writes = replay();

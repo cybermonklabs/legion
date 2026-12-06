@@ -98,6 +98,7 @@ const specArtifact = {
   ref_key: "DEMO-21/spec-md",
   session_id: null,
   slug: "spec-md",
+  // A document token belongs to the live text read, not to a model.Version row.
   versions: [
     {
       authors: [actor],
@@ -105,7 +106,6 @@ const specArtifact = {
       named: false,
       number: 1,
       summary: null,
-      token: specToken,
     },
   ],
 };
@@ -2292,16 +2292,11 @@ test("a closed issue refuses an edit, an upload and a suggestion as Dispatch's h
   expect(answered[3]?.body).toEqual({ code: "INVALID_COMMENT", error: "comment body is required" });
 });
 
-/** DEMO-21's spec as a capture lists it with no token on its version and no read of its text. */
-const textlessSpec = {
-  ...specArtifact,
-  versions: specArtifact.versions.map(({ token: _token, ...version }) => version),
-};
-/** A capture of DEMO-21 that lists its spec, `textlessSpec`, and holds no read of the spec's text. */
+/** A capture of DEMO-21 that lists its spec and holds no read of the spec's text. */
 const textless: CapturedRead[] = [
-  capturedAnswer("/api/v1/issues/DEMO-21", { ...capturedIssue(), artifacts: [textlessSpec] }),
+  capturedAnswer("/api/v1/issues/DEMO-21", { ...capturedIssue(), artifacts: [specArtifact] }),
   capturedAnswer("/api/v1/issues/DEMO-21/comments", []),
-  capturedAnswer("/api/v1/issues/DEMO-21/artifacts", [textlessSpec]),
+  capturedAnswer("/api/v1/issues/DEMO-21/artifacts", [specArtifact]),
   embeddedSchema,
 ];
 /** An upload over DEMO-21's spec that names the token of the version it replaces. */

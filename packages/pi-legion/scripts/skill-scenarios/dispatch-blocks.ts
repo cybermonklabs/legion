@@ -374,11 +374,18 @@ function entriesOf(directory: string): string[] {
   }
 }
 
-/** The text of each Go file of `directory` that is no test's: none where it is absent. */
+/** The code of each non-test Go file of `directory`, with comments blanked but string and rune
+ *  literals kept: SQL statements inside strings are code the declaration choices read. */
 function goSources(directory: string): string[] {
   return entriesOf(directory)
     .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
-    .map((file) => readFileSync(path.join(directory, file), "utf8"));
+    .map((file) =>
+      readFileSync(path.join(directory, file), "utf8").replace(
+        /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`[^`]*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+        (part) =>
+          part.startsWith("//") || part.startsWith("/*") ? part.replace(/[^\n]/g, " ") : part
+      )
+    );
 }
 
 /** Whether one of `sources`, Go files of one package, declares the function `name`. */
@@ -415,23 +422,36 @@ export function docsGlueForm(module: string, commit: string): ParserDocsGlue {
  *  conversion, so its statement is what a read of the api package finds it by. */
 const ROLE_FILE_CONVERSION = /update artifacts set kind = 'doc', role = /;
 
+/** uploadArtifactFor's refusal of a precondition on an upload stored as a file, before it checks
+ *  the token's shape. The branch has no function of its own, so read its code, not a commit list. */
+const FILE_PRECONDITION_REFUSAL =
+  /if\s+kind\s*!=\s*"doc"\s*\{\s*\w+\.writeHandlerError\([^;{}]*&docs\.ErrInvalidPrecondition\s*\{/;
+
 /** What the api package of `module`, a checkout's envoy module, declares, read from its Go files
  *  and never from a test's: Dispatch's refusal of a file under a role document's name
  *  (`fileUnderRoleNameRefusal`), which chooses the role-name glue's form (ROLE_NAME_GLUE_SOURCES),
- *  its check of who writes an issue's spec (`refuseSpecWriter`), and its conversion of a file or
- *  an image at a role's slug into that role's document (ROLE_FILE_CONVERSION). */
+ *  its check of who writes an issue's spec (`refuseSpecWriter`), its conversion of a file or
+ *  an image at a role's slug into that role's document (ROLE_FILE_CONVERSION), and its refusal of a
+ *  file or image upload naming a precondition (FILE_PRECONDITION_REFUSAL). The model package's
+ *  Version fields decide whether file versions carry tokens. */
 export function parserDeclarations(module: string): ParserDeclarations {
   const sources = goSources(path.join(module, "internal", "dispatch", "api"));
+  const version =
+    goSources(path.join(module, "internal", "dispatch", "model"))
+      .join("\n")
+      .match(/^type Version struct \{([\s\S]*?)^\}/m)?.[1] ?? "";
   return {
     fileUnderRoleNameRefusal: declaresFunction(sources, "fileUnderRoleNameRefusal"),
     specWriter: declaresFunction(sources, "refuseSpecWriter"),
     roleFileConversion: sources.some((source) => ROLE_FILE_CONVERSION.test(source)),
+    filePreconditionRefusal: sources.some((source) => FILE_PRECONDITION_REFUSAL.test(source)),
+    fileVersionTokens: /^\s*Token\s+\*string\s+`json:"token,omitempty"`/m.test(version),
   };
 }
 
 /**
  * Builds dispatch-blocks.go in `module`, a checkout's envoy module at `commit`, into `binary`,
- * stamped with that commit and with what the module's api package declares (parserDeclarations),
+ * stamped with that commit and what its api and model packages declare (parserDeclarations),
  * with the form of its glue that calls `writeHandlerError` as the module declares it (glueForm),
  * the form of its docs glue that matches what the module's docs package declares (docsGlueForm)
  * and the form of its role-name glue those declarations choose (ROLE_NAME_GLUE_SOURCES); the
@@ -498,7 +518,7 @@ export function buildDispatchBlocks(
 }
 
 /** What `dispatch-blocks built` prints: the commit the program was built from, the form of its
- *  glue, the form of its docs glue and what the module's api package declares. */
+ *  glue, the form of its docs glue and what the module's api and model packages declare. */
 const Built = z.strictObject({
   commit: commitId,
   glue: parserGlue,
@@ -705,7 +725,7 @@ function refuseForeign(entry: string, what: string): void {
 
 /**
  * One build of dispatch-blocks.go: its program, the commit it was built from, the form of its
- * glue, the form of its docs glue and what its module's api package declares. It answers no
+ * glue, the form of its docs glue and what its api and model packages declare. It answers no
  * read or write of blocks itself: Dispatch's parser is the build under a block schema (`under`,
  * DispatchParser), the one a case's bundle holds, so no call of the program runs under a schema
  * nobody chose.
@@ -718,7 +738,7 @@ export class DispatchBlocks {
     readonly glue: ParserGlue,
     /** The form of the docs glue the program was built with (DOCS_GLUE_SOURCES). */
     readonly docsGlue: ParserDocsGlue,
-    /** What the module's api package declares (parserDeclarations). */
+    /** What the module's api and model packages declare (parserDeclarations). */
     readonly declares: ParserDeclarations
   ) {}
 
@@ -815,6 +835,12 @@ export class DispatchParser {
         kind,
       })
     ).refusal;
+  }
+
+  /** uploadArtifactFor's INVALID_PRECONDITION for a file or image naming a precondition, through
+   *  Dispatch's ErrInvalidPrecondition and writeHandlerError in the parser program. */
+  filePrecondition(): ParserRefusal {
+    return Refused.parse(this.#call("file-precondition", {})).refusal;
   }
 
   /** The upload's refusal of a create with no content under `name`, whose minted `slug` is the

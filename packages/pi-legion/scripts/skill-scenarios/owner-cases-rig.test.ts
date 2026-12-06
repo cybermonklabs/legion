@@ -33,6 +33,8 @@ import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
 import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
+// Parser builds and waits for their lock happen at module load, outside any row's guard.
+const parser = repositoryParser();
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
 /** rig.sh's and owner-cases.sh's functions, which rig.sh sources. */
@@ -830,9 +832,9 @@ describe("owner-cases-run.ts", () => {
       at: AT,
       commit: origin.commit,
       parser: origin.commit,
-      glue: repositoryParser().glue,
-      docsGlue: repositoryParser().docsGlue,
-      declares: repositoryParser().declares,
+      glue: parser.glue,
+      docsGlue: parser.docsGlue,
+      declares: parser.declares,
       fact: null,
     });
     expect(JSON.parse(readFileSync(path.join(R, "captured-reads.json"), "utf8"))).toEqual(QUOTED);
@@ -867,10 +869,10 @@ describe("owner-cases-run.ts", () => {
 
     // A parser built from another commit, this repository's, is refused before the session
     // starts, naming both commits.
-    const other = launch({}, repositoryParser().binary);
+    const other = launch({}, parser.binary);
     expect(other.result.code).toBe(1);
     expect(other.result.stderr.trim().split("\n").at(-1)).toBe(
-      `skill-scenarios: owner-cases-run.ts: the replay's Dispatch parser ${repositoryParser().binary} was built from ${repositoryParser().commit}, not from ${origin.commit}, the commit the run asked for (the one production Dispatch served at the case's time, world.served): a run takes no other commit's parser`
+      `skill-scenarios: owner-cases-run.ts: the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${origin.commit}, the commit the run asked for (the one production Dispatch served at the case's time, world.served): a run takes no other commit's parser`
     );
     expect({
       session: existsSync(other.observed),

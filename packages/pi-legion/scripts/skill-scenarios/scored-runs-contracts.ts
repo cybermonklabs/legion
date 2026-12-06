@@ -264,19 +264,21 @@ const PARSER_DOCS_GLUE_FORMS = [
 ] as const;
 export const parserDocsGlue = z.enum(PARSER_DOCS_GLUE_FORMS);
 export type ParserDocsGlue = z.infer<typeof parserDocsGlue>;
-/** What the served checkout's api package declares, read when its parser is built
- * (dispatch-blocks.ts parserDeclarations): its refusal of a file under a role document's name,
- * its spec-writer check, and its conversion of a file at a role's slug into that role's document. */
+/** What the served checkout's api and model packages declare (dispatch-blocks.ts parserDeclarations):
+ * the role-name refusal, spec-writer check, role-file conversion, file-precondition refusal and
+ * file-version tokens. */
 export const ParserDeclarations = z.strictObject({
   fileUnderRoleNameRefusal: z.boolean(),
   specWriter: z.boolean(),
   roleFileConversion: z.boolean(),
+  filePreconditionRefusal: z.boolean(),
+  fileVersionTokens: z.boolean(),
 });
 export type ParserDeclarations = z.infer<typeof ParserDeclarations>;
 /** What a run's record names of its case's Dispatch parser: the commit it was built from
  * (dispatch-blocks.ts), the one production Dispatch served at the case's time where the case's
  * world names it (`world.served`), else the case's own, the form of its glue (parserGlue), the
- * form of its docs glue (parserDocsGlue) and what that commit's api package declares
+ * form of its docs glue (parserDocsGlue) and what its api and model packages declare
  * (ParserDeclarations). */
 export const ParserBuilt = z.strictObject({
   parser: commitId,
@@ -306,7 +308,7 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * and `parser`, the commit the case's parser was built from (dispatch-blocks.ts), the one
  * production Dispatch served at the turn's start, with `glue`, the form of the glue it was built
  * with (parserGlue), `docsGlue`, the form of its docs glue (parserDocsGlue), and `declares`, what
- * that commit's api package declares (ParserDeclarations), as the run's case.json names each;
+ * its api and model packages declare (ParserDeclarations), as the run's case.json names each;
  * `ownerTextReads`, each
  * read of the arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of
  * the run made, each once in the order first made: a path of one of them that it named, or the

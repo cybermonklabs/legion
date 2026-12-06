@@ -32,7 +32,6 @@ import {
   modelString,
   progressWith,
   ROLE_MEMBERS,
-  ROLE_SLUGS,
   rolePlayed,
 } from "./dispatch-model";
 import { goPathSegments } from "./go-request-path";
@@ -343,7 +342,11 @@ export class RunMemory {
     const latest = doc.versions.at(-1);
     return {
       ...doc.artifact,
-      versions: doc.versions.map((version) => version.listed),
+      versions: doc.versions.map(({ listed }) => {
+        if (doc.artifact.kind !== "doc" || !("token" in listed)) return listed;
+        const { token: _token, ...version } = listed;
+        return version;
+      }),
       ...(doc.approval === undefined
         ? doc.artifact.kind === "doc" && latest !== undefined
           ? { approval: { state: "draft", latest_version: latest.number } }
@@ -565,7 +568,7 @@ export class RunMemory {
     actor: Json,
     primary = false
   ): HeldDocument {
-    const role = !primary && kind === "doc" ? ROLE_SLUGS[slug] : undefined;
+    const role = this.#parser.documentRole(key, kind, slug);
     const created = this.now();
     return {
       artifact: {
@@ -635,7 +638,7 @@ export class RunMemory {
               mime: content.mime,
               sha256: hex(content.bytes),
               size: content.bytes.byteLength,
-              token,
+              ...(this.#parser.build.declares.fileVersionTokens ? { token } : {}),
             },
             bytes: content.bytes,
             mime: content.mime,

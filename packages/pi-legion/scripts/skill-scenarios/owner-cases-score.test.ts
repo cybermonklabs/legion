@@ -59,7 +59,13 @@ const PARSER_COMMIT = "4fdfda006c95d028c13c2801a42d8f1cef3e5e31";
  * its commit declares. */
 const GLUE = "writeHandlerError(w, r, err)";
 const DOCS_GLUE = "SeedRendering and ReplacementRendering";
-const DECLARES = { fileUnderRoleNameRefusal: true, specWriter: true, roleFileConversion: true };
+const DECLARES = {
+  fileUnderRoleNameRefusal: true,
+  specWriter: true,
+  roleFileConversion: true,
+  filePreconditionRefusal: false,
+  fileVersionTokens: true,
+};
 
 /** One event of the replay's logs, in time order: a Dispatch read, or a plan written through
  * `dispatch artifact --content` (as the CLI's client sends it), or any other write. A write is
@@ -425,6 +431,38 @@ describe("ownerCases' program items", () => {
       `no reviewer after the implementer in #a steps="reviewer implementer"`
     );
   });
+
+  // Joined roles share one step word. Review must be in a later word, and a joined implementer
+  // still selects the task for families, whose missing-family control must fail.
+  for (const [steps, review] of [
+    ["implementer tester+reviewer acceptance:owner", true],
+    ["implementer reviewer+tester acceptance:owner", true],
+    ["implementer:builder tester:checks+reviewer:review acceptance:owner", true],
+    ["planner+implementer tester+reviewer acceptance:owner", true],
+    ["implementer+reviewer", false],
+  ] as const) {
+    test(`joined step roles in ${steps} keep review order and family scoring`, () => {
+      const runs = mapRuns();
+      const named = scored(
+        plant(runs, {
+          n: 1,
+          events: readThenPlan(planOf(steps, "Build and review on Claude.")),
+        })
+      );
+      expect(clauseOf(named.clauses, "review-step").pass).toBe(review);
+      expect(clauseOf(named.clauses, "families").pass).toBeTrue();
+      const missing = scored(
+        plant(runs, {
+          n: 2,
+          events: readThenPlan(planOf(steps, "Build and review on GPT.")),
+        })
+      );
+      expect(clauseOf(missing.clauses, "families")).toMatchObject({
+        pass: false,
+        counts: { plans: 1, planned: 1, passing: 0 },
+      });
+    });
+  }
 
   // Catches: families that pass a block naming only a family the guidance does not give, or that
   // look for a family the guidance does not give the reviewer and the implementer; and evidence
@@ -1248,7 +1286,13 @@ describe("the parser's record and the writes stored without a check of Dispatch'
         parser: PARSER_COMMIT,
         glue: "writeHandlerError(w, err)",
         docsGlue: "SeedText's and ReplaceText's steps",
-        declares: { fileUnderRoleNameRefusal: false, specWriter: false, roleFileConversion: false },
+        declares: {
+          fileUnderRoleNameRefusal: false,
+          specWriter: false,
+          roleFileConversion: false,
+          filePreconditionRefusal: true,
+          fileVersionTokens: false,
+        },
       },
     });
     const result = spawnWithin(
@@ -1267,7 +1311,13 @@ describe("the parser's record and the writes stored without a check of Dispatch'
       parser: PARSER_COMMIT,
       glue: "writeHandlerError(w, err)",
       docsGlue: "SeedText's and ReplaceText's steps",
-      declares: { fileUnderRoleNameRefusal: false, specWriter: false, roleFileConversion: false },
+      declares: {
+        fileUnderRoleNameRefusal: false,
+        specWriter: false,
+        roleFileConversion: false,
+        filePreconditionRefusal: true,
+        fileVersionTokens: false,
+      },
       uncheckedFilings: 2,
       uncheckedCheckBlockWrites: 2,
       capturedBlockReads: 2,

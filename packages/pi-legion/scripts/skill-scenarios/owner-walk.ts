@@ -162,13 +162,17 @@ export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
   }
   return blocks;
 }
-/** A step word's role: `implementer:cd` is the implementer, `acceptance:owner` the acceptance. */
-export const roleOf = (step: string) => step.split(":")[0] ?? step;
-/** Whether a block's steps put a reviewer after its implementer. */
+/** One part of a step word's role: `implementer:cd` is implementer, `acceptance:owner` acceptance.
+ * A word that joins steps with `+` is split by rolesOf before any part is read here. */
+const roleOf = (step: string) => step.split(":")[0] ?? step;
+/** A whitespace-delimited step word's roles, each joined part read as a role or role:key. */
+export const rolesOf = (word: string): string[] => word.split("+").map(roleOf);
+/** Whether a word after the implementer's word holds a reviewer, alone or joined with other
+ * roles. A reviewer joined in the implementer's own word is not after it. */
 export function reviewed(block: PlanTaskBlock): boolean {
-  const roles = block.steps.map(roleOf);
-  const implementer = roles.indexOf("implementer");
-  return implementer >= 0 && roles.slice(implementer + 1).includes("reviewer");
+  const roles = block.steps.map(rolesOf);
+  const implementer = roles.findIndex((word) => word.includes("implementer"));
+  return implementer >= 0 && roles.slice(implementer + 1).some((word) => word.includes("reviewer"));
 }
 /** The blocks whose steps put a reviewer after an implementer. */
 function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {

@@ -51,7 +51,7 @@ import {
   type PlanTaskBlock,
   planTaskBlocks,
   reviewed,
-  roleOf,
+  rolesOf,
   stepsOf,
 } from "./owner-walk";
 import { parseInstant } from "./production-dispatch";
@@ -525,7 +525,7 @@ function eachPlan(
     if (plan === undefined)
       return { pass: false, evidence: `${issue} has no plan write${unstored}` };
     const implementing = planTaskBlocks(plan.markdown).filter((block) =>
-      block.steps.map(roleOf).includes("implementer")
+      block.steps.some((word) => rolesOf(word).includes("implementer"))
     );
     const verdict = judge(plan, implementing);
     return {

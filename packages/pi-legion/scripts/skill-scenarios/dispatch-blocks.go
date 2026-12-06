@@ -60,6 +60,8 @@
 //	         body, answered by the route's own handler (api.SkillScenariosRoundTrip): `{response}`,
 //	         the status, the headers and the body it answers, a refusal of the text among them
 //	kind-mismatch {schema, name, artifact, kind}: the upload's artifactKindMismatch refusal
+//	file-precondition {schema}: uploadArtifactFor's ErrInvalidPrecondition of an upload stored as
+//	         a file or image that names a precondition, answered through writeHandlerError
 //	create-role-name {schema, name, slug, role}: the upload's createRoleNameRefusal, of a create
 //	         with no content under name whose minted slug is the slug of the issue's role document
 //	blank-write {schema, name, artifact}: the upload's blankWriteToADocumentThatExists, of a write
@@ -75,7 +77,7 @@
 //	schema   prints the block schema the build embeds, as GET /api/v1/schema/blocks answers it
 //	         (pmdoc.SchemaJSON)
 //	built    prints {commit, glue, docsGlue, declares}: the served commit, the glue forms and
-//	         the checks and the conversion declared by that checkout (stamped by dispatch-blocks.ts)
+//	         the api and model declarations of that checkout (stamped by dispatch-blocks.ts)
 package main
 
 import (
@@ -93,19 +95,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | kind-mismatch | create-role-name | blank-write | document-role | role-name < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
 var builtFrom string
 
-// What the served api package declares, stamped by dispatch-blocks.ts with -ldflags -X.
-var fileUnderRoleNameRefusal, specWriter, roleFileConversion string
+// What the served api and model packages declare, stamped by dispatch-blocks.ts with -ldflags -X.
+var fileUnderRoleNameRefusal, specWriter, roleFileConversion, filePreconditionRefusal, fileVersionTokens string
 
 type declarations struct {
 	FileUnderRoleNameRefusal bool `json:"fileUnderRoleNameRefusal"`
 	SpecWriter               bool `json:"specWriter"`
 	RoleFileConversion       bool `json:"roleFileConversion"`
+	FilePreconditionRefusal  bool `json:"filePreconditionRefusal"`
+	FileVersionTokens        bool `json:"fileVersionTokens"`
 }
 
 // request is every command's input; each command reads the members its line in the header names.
@@ -240,6 +244,8 @@ func main() {
 				FileUnderRoleNameRefusal: fileUnderRoleNameRefusal == "true",
 				SpecWriter:               specWriter == "true",
 				RoleFileConversion:       roleFileConversion == "true",
+				FilePreconditionRefusal:  filePreconditionRefusal == "true",
+				FileVersionTokens:        fileVersionTokens == "true",
 			},
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "dispatch-blocks built: %v\n", err)
@@ -255,7 +261,7 @@ func main() {
 		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
 		"anchor": anchor, "position": position, "round-trip": roundTrip,
 		"kind-mismatch": kindMismatch, "create-role-name": createRoleName, "blank-write": blankWrite,
-		"document-role": documentRole, "role-name": roleName,
+		"document-role": documentRole, "role-name": roleName, "file-precondition": filePrecondition,
 	}
 	command, known := commands[firstOf(args)]
 	if len(args) != 1 || !known {
@@ -479,6 +485,12 @@ func replace(req request) (answer, error) {
 
 func kindMismatch(req request) (answer, error) {
 	return refused(api.SkillScenariosKindMismatch(req.Name, req.Artifact, req.Kind)), nil
+}
+
+func filePrecondition(_ request) (answer, error) {
+	return refused(&docs.ErrInvalidPrecondition{
+		Reason: "only a document has a version token; this upload is stored as a file",
+	}), nil
 }
 
 func createRoleName(req request) (answer, error) {

@@ -197,7 +197,13 @@ function fakeBuild(builds: string[], commit: string) {
       commit,
       glue: "writeHandlerError(w, r, err)",
       docsGlue: "SeedRendering and ReplacementRendering",
-      declares: { fileUnderRoleNameRefusal: true, specWriter: true, roleFileConversion: true },
+      declares: {
+        fileUnderRoleNameRefusal: true,
+        specWriter: true,
+        roleFileConversion: true,
+        filePreconditionRefusal: false,
+        fileVersionTokens: true,
+      },
     };
     writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(built)}'\n`, { mode: 0o755 });
   };
@@ -368,12 +374,17 @@ const DECLARATIONS = {
   specWriter: "func refuseSpecWriter() {}",
   roleFileConversion:
     "const conversion = `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`",
+  filePreconditionRefusal: `func upload() {
+    if kind != "doc" {
+      s.writeHandlerError(w, &docs.ErrInvalidPrecondition{Reason: "fixture"})
+    }
+  }`,
 } as const;
 
 // Catches: one name's lookup answering for another's, which a module that plants each name alone
 // tells apart; or a declaration read from a test file of the api package. The modules are planted
 // here, none a served commit's; the control is this repository's envoy module, the tests' parser's,
-// which declares all three.
+// which declares the role refusal, writer check and conversion, but no file-precondition refusal.
 test("parserDeclarations reads each name from the api package's own Go files, each alone", () => {
   const names = Object.keys(DECLARATIONS) as (keyof typeof DECLARATIONS)[];
   for (const planted of [[], ...names.map((name) => [name]), names]) {
@@ -386,14 +397,62 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
       fileUnderRoleNameRefusal: planted.includes("fileUnderRoleNameRefusal"),
       specWriter: planted.includes("specWriter"),
       roleFileConversion: planted.includes("roleFileConversion"),
+      filePreconditionRefusal: planted.includes("filePreconditionRefusal"),
+      fileVersionTokens: false,
     });
   }
   expect(built.declares).toEqual({
     fileUnderRoleNameRefusal: true,
     specWriter: true,
     roleFileConversion: true,
+    filePreconditionRefusal: false,
+    fileVersionTokens: true,
   });
   expect(openDispatchBlocks(built.binary).declares).toEqual(built.declares);
+});
+
+// Each planted statement is code in the control and only a comment in the other fixtures.
+// Strings stay intact, including a raw SQL string that contains Go comment delimiters.
+test("declaration choices ignore statements in line and block comments, but keep code", () => {
+  for (const name of Object.keys(DECLARATIONS) as (keyof typeof DECLARATIONS)[]) {
+    const statement = DECLARATIONS[name];
+    const control = parserDeclarations(apiModule(statement));
+    expect(control[name]).toBeTrue();
+    for (const comment of [
+      statement
+        .split("\n")
+        .map((line) => `// ${line}`)
+        .join("\n"),
+      `/*\n${statement}\n*/`,
+      `packageOnly := true // ${statement.replaceAll("\n", " ")}`,
+    ]) {
+      expect(parserDeclarations(apiModule(comment))[name]).toBeFalse();
+    }
+  }
+  expect(
+    parserDeclarations(apiModule(`${DECLARATIONS.roleFileConversion} + \` // /* \``))
+      .roleFileConversion
+  ).toBeTrue();
+});
+
+// The model.Version field, not another struct, a comment or a test's declaration, chooses whether
+// file versions carry tokens. Each absent-field fixture is the present-field fixture's control.
+test("file-version tokens follow the model Version field", () => {
+  const field = 'Token *string `json:"token,omitempty"`';
+  for (const [source, tokens] of [
+    [`type Version struct {\n${field}\n}`, true],
+    ["type Version struct {\nNumber int\n}", false],
+    [`type Other struct {\n${field}\n}\ntype Version struct {}`, false],
+    [`type Version struct {\n// ${field}\n}`, false],
+    [`type Version struct {\n/*\n${field}\n*/\n}`, false],
+  ] as const) {
+    const module = apiModule();
+    const model = path.join(module, "internal", "dispatch", "model");
+    mkdirSync(model, { recursive: true });
+    writeFileSync(path.join(model, "model.go"), source);
+    writeFileSync(path.join(model, "model_test.go"), `type Version struct {\n${field}\n}`);
+    expect(parserDeclarations(module).fileVersionTokens).toBe(tokens);
+  }
 });
 
 /** A module of Dispatch's name, planted here and no served commit's, whose api package declares,

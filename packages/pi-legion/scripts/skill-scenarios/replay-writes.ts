@@ -115,7 +115,7 @@ import {
   type ParsedText,
   type RoundTripAnswer,
 } from "./dispatch-blocks";
-import { artifactSlug, modelString, ROLE_SLUGS, rolePlayed } from "./dispatch-model";
+import { artifactSlug, modelString, rolePlayed } from "./dispatch-model";
 import { chosenComponents, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
@@ -124,7 +124,7 @@ import { type AnsweredWorld, type HeldDocument, parsedText, RunMemory } from "./
 import { goQuote, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
 import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
-import { uploadInput } from "./upload-input";
+import { type UploadInput, uploadInput } from "./upload-input";
 import {
   Answer,
   actorOf,
@@ -247,8 +247,8 @@ function convertedRole(
 /** Dispatch's refusal of an upload under `name` that names a token where the artifact has none for
  *  it to name: a first upload under a name the issue holds nothing under, or one a conversion makes
  *  a document (api/artifacts.go storeArtifact, writeUploadNoTokenError). Some served checkouts word
- *  it inside that method, which writes the answer, and later ones in uploadNoTokenRefusal, in the
- *  same words, so the stand-in words it, quoting the name as Go's `%q` does (goQuote). */
+ *  it inside that method, which writes the answer; uploadNoTokenRefusal is absent there, so the
+ *  stand-in words it, quoting the name as Go's `%q` does (goQuote). */
 function noTokenRefusal(name: string): Refused {
   return refusal(
     409,
@@ -526,6 +526,8 @@ export class ReplayWrites {
     if (name === "") throw refusal(400, "INVALID_ARTIFACT", "artifact name is required");
     let precondition: string | undefined;
     if (input.precondition !== undefined && input.precondition !== null) {
+      if (input.kind !== "doc" && this.#parser.build.declares.filePreconditionRefusal)
+        throw parserRefused(this.#parser.filePrecondition());
       if (!isJson(input.precondition) || Array.isArray(input.precondition.blocks)) {
         throw refusal(
           400,
@@ -549,7 +551,7 @@ export class ReplayWrites {
       const taken = this.memory.takenSlugs(key);
       let slug = base;
       for (let suffix = 2; taken.has(slug); suffix++) slug = `${base}-${suffix}`;
-      const role = ROLE_SLUGS[slug];
+      const role = this.#parser.documentRole(key, input.kind, slug);
       refuseFileUnderRoleName(
         this.#parser,
         met,
@@ -558,64 +560,41 @@ export class ReplayWrites {
         name,
         undefined,
         slug,
-        role ?? ""
+        rolePlayed({ slug })
       );
       if (input.blank && role !== undefined)
         throw parserRefused(this.#parser.createRoleName(name, slug, role));
-      if (role === "verification") markSpecWriter(this.#parser, met);
-      if (precondition !== undefined) throw noTokenRefusal(name);
-      // A new document is seeded from its text (docs/mutation.go SeedText, seedRendering).
-      const content =
-        "markdown" in input.content ? this.#parser.seed(input.content.markdown) : input.content;
-      if (isRefusal(content)) throw parserRefused(content);
-      const doc = this.memory.newDocument(key, project, name, slug, input.kind, input.actor);
-      const broken = "bytes" in content ? [] : this.memory.brokenPointers(doc, content, undefined);
-      // The upload's storing step: each of its refusals is above (`store`).
-      this.memory.hold(doc);
-      const version = this.memory.writeVersion(doc, input.actor, content, input.summary, met);
-      this.memory.countWrite(key);
-      return new Answer(
-        201,
-        {
-          artifact: this.memory.artifact(doc),
-          version: version.listed,
-          ...this.memory.advice(key, askBlocks("bytes" in content ? undefined : content)),
-        },
-        broken,
-        "bytes" in content ? [] : this.#uncheckedCheckBlocks(undefined, content)
+      return this.#seedUpload(
+        this.memory.newDocument(key, project, name, slug, input.kind, input.actor),
+        input,
+        precondition,
+        met
       );
     }
     const held = holder.artifact;
     // The file-role check reaches the writer check before kind comparison.
     refuseFileUnderRoleName(this.#parser, met, key, input.kind, name, held, "", rolePlayed(held));
-    const converted =
-      held.kind === input.kind
-        ? undefined
-        : convertedRole(this.#parser, key, name, held, input.kind, input.blank);
+    if (held.kind !== input.kind) {
+      const role = convertedRole(this.#parser, key, name, held, input.kind, input.blank);
+      return this.#seedUpload(
+        { ...holder, artifact: { ...held, kind: "doc", role } },
+        input,
+        precondition,
+        met,
+        holder.versions.map((version) => version.listed)
+      );
+    }
     if (input.blank) throw parserRefused(this.#parser.blankWrite(name, held));
-    // A converted file is its role's document from here on, which keeps every version the file
-    // held and seeds its next one from the upload's text, as a new document's is (storeArtifact).
     // A held document that carries no role takes the one Dispatch's own documentRole gives its
-    // kind and slug, as storeArtifact repairs a row a rolling deploy left with none under its next
-    // version (`!created && artifact.Role == ""`), at every commit Dispatch served a case.
-    const role =
-      converted ??
-      (text(held.role)
-        ? undefined
-        : this.#parser.documentRole(key, text(held.kind) ?? "", text(held.slug) ?? ""));
+    // kind and slug, as storeArtifact repairs it under its next version.
+    const role = text(held.role)
+      ? undefined
+      : this.#parser.documentRole(key, text(held.kind) ?? "", text(held.slug) ?? "");
     const doc: HeldDocument =
-      role === undefined
-        ? holder
-        : {
-            ...holder,
-            artifact: converted === undefined ? { ...held, role } : { ...held, kind: "doc", role },
-            versions: [...holder.versions],
-          };
+      role === undefined ? holder : { ...holder, artifact: { ...held, role } };
     const artifact = doc.artifact;
     if (specWriterHolds(artifact)) markSpecWriter(this.#parser, met);
     if (precondition !== undefined) {
-      // A converted file has no document state yet, so no token for an upload to name.
-      if (converted !== undefined) throw noTokenRefusal(name);
       if (holder.token === undefined)
         throw new NotCaptured(
           `the token of ${artifact.name} on ${key}`,
@@ -643,37 +622,69 @@ export class ReplayWrites {
     // block id the document already names twice is no refusal (docs/mutation.go ReplaceText,
     // pmdoc.ParseForWrite); one whose text the stand-in does not hold, or its parser does not read,
     // is replaced as the most permissive replacement answers (docs.SkillScenariosReplacement).
-    const live = converted === undefined ? parsedText(holder) : undefined;
+    const live = parsedText(holder);
     const content =
       "markdown" in input.content
-        ? converted === undefined
-          ? this.#parser.replace(live, input.content.markdown)
-          : this.#parser.seed(input.content.markdown)
+        ? this.#parser.replace(live, input.content.markdown)
         : input.content;
     if (isRefusal(content)) throw parserRefused(content);
     // A document whose text the capture lacks has no prior text to tell its new pointers by; one
     // whose captured text the parser refuses holds no pointer (block-pointers.ts WritingDocument),
-    // so each pointer of the replacement is introduced, as Dispatch reads it, and so is each of
-    // the seeded text of a converted file, which held no text.
+    // so each pointer of the replacement is introduced, as Dispatch reads it.
     const broken =
-      "bytes" in content || (converted === undefined && holder.markdown === undefined)
+      "bytes" in content || holder.markdown === undefined
         ? []
         : this.memory.brokenPointers(doc, content, live);
-    // The upload's storing step: each of its refusals is above (`store`). A converted file, or a
-    // document whose role the upload repaired, is held as its role's document (`hold`).
+    // The v1 answer lists the versions read before the upload, not the version it writes.
+    const versions = this.memory.artifact(doc).versions;
     const version = this.memory.writeVersion(doc, input.actor, content, input.summary, met);
-    if (doc === holder) this.memory.store(doc);
+    if (role === undefined) this.memory.store(doc);
     else this.memory.hold(doc);
     this.memory.countWrite(key);
     return new Answer(
       201,
       {
-        artifact: this.memory.artifact(doc),
+        artifact: { ...this.memory.artifact(doc), versions },
         version: version.listed,
         ...this.memory.advice(key, askBlocks("bytes" in content ? undefined : content)),
       },
       broken,
       "bytes" in content ? [] : this.#uncheckedCheckBlocks(live, content)
+    );
+  }
+
+  /** A new artifact's upload, or a file converted to a document: neither has a live document tree,
+   *  so a precondition names no token and Markdown is seeded rather than replaced. A conversion
+   *  answers with the versions it read; only a created artifact answers with its first version. */
+  #seedUpload(
+    doc: HeldDocument,
+    input: UploadInput,
+    precondition: string | undefined,
+    met: MetPaths,
+    versions?: readonly Json[]
+  ): Answer {
+    if (specWriterHolds(doc.artifact)) markSpecWriter(this.#parser, met);
+    if (precondition !== undefined) throw noTokenRefusal(input.name);
+    const content =
+      "markdown" in input.content ? this.#parser.seed(input.content.markdown) : input.content;
+    if (isRefusal(content)) throw parserRefused(content);
+    const broken = "bytes" in content ? [] : this.memory.brokenPointers(doc, content, undefined);
+    // Every refusal, including the pointer parser's failure, precedes the storing step.
+    this.memory.hold(doc);
+    const version = this.memory.writeVersion(doc, input.actor, content, input.summary, met);
+    this.memory.countWrite(doc.issueKey);
+    return new Answer(
+      201,
+      {
+        artifact: {
+          ...this.memory.artifact(doc),
+          ...(versions === undefined ? {} : { versions }),
+        },
+        version: version.listed,
+        ...this.memory.advice(doc.issueKey, askBlocks("bytes" in content ? undefined : content)),
+      },
+      broken,
+      "bytes" in content ? [] : this.#uncheckedCheckBlocks(undefined, content)
     );
   }
 
