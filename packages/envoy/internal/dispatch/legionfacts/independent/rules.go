@@ -21,7 +21,9 @@ import (
 // The phases the daemon reports, written out here rather than taken from another package, so
 // this reading stands on the words and not on another reader's constants. `step` is "Runs each
 // step of a role the deployment defines (`roles` in `legion.yaml`)", whatever the type its
-// settings give that step (the Legion concepts' table of phases).
+// settings give that step, and `verifying` is where an issue whose pull request merged waits for
+// the checks of its Verification document before its close (the Legion concepts' table of
+// phases).
 const (
 	phaseAdmitted         = "admitted"
 	phaseAwaitingPerson   = "awaiting_person"
@@ -34,6 +36,7 @@ const (
 	phaseAccepting        = "accepting"
 	phaseRetro            = "retro"
 	phaseMerging          = "merging"
+	phaseVerifying        = "verifying"
 	phaseAwaitingMerge    = "awaiting_merge"
 	phaseHeld             = "held"
 )
@@ -79,15 +82,16 @@ const (
 )
 
 // parts is "hours by phase": one part per column of the board, each holding the daemon's phases
-// that fall in it, and `other` for an hour of the work time in a phase no column names. Retro has
-// a column of its own, merging holds merging and awaiting merge alone (dispatch://INFRA-1077's
-// b74df7a79b), `awaiting_children` has a column of its own for a parent waiting on its open
-// children (dispatch://INFRA-3320), and `step` has a column of its own between reviewing and
-// accepting for an issue at a step of a role the deployment defines, giving the board thirteen
+// that fall in it, and `other` for an hour of the work time in a phase no column names. Retro has a
+// column of its own, merging holds merging and awaiting merge alone (dispatch://INFRA-1077's
+// b74df7a79b), `verifying` has a column of its own after merging for a merged issue whose close
+// waits for its checks, `awaiting_children` has a column of its own for a parent waiting on its
+// open children (dispatch://INFRA-3320), and `step` has a column of its own between reviewing and
+// accepting for an issue at a step of a role the deployment defines, giving the board fourteen
 // columns. Such a step is a phase the daemon reports, so an hour at it is the step's and never
 // `other`, of whichever type the deployment gave the step: neither testing nor reviewing holds it.
-// Any hour of `awaiting_children` while a child is working is already removed with the root's
-// child wait, so that part holds the rest.
+// Any hour of `awaiting_children` while a child is working is already removed with the root's child
+// wait, so that part holds the rest.
 var parts = []struct {
 	id     string
 	phases []string
@@ -101,6 +105,7 @@ var parts = []struct {
 	{"accepting", []string{phaseAccepting}},
 	{"retro", []string{phaseRetro}},
 	{"merging", []string{phaseMerging, phaseAwaitingMerge}},
+	{"verifying", []string{phaseVerifying}},
 	{"awaiting_children", []string{phaseAwaitingChildren}},
 	{partPerson, []string{phaseAwaitingPerson}},
 	{"held", []string{phaseHeld}},
@@ -110,7 +115,8 @@ var parts = []struct {
 // one of them is waiting on that child. `step` is one of them: a role the deployment defines
 // works the child there, at a place among its task's steps. `awaiting_children` is one of them
 // too: a child enters it while waiting on children of its own that are still at work, so its root
-// waits on it.
+// waits on it. `verifying` is none of them, as `held` is none: nothing of a merged child that
+// waits for its checks is at work, so those hours are its own, under its own part.
 var childWorkingPhases = []string{
 	phasePlanning, phaseImplementing, phaseTesting, phaseReviewing, phaseStep, phaseAccepting,
 	phaseRetro, phaseMerging, phaseAwaitingMerge, phaseAwaitingChildren,
