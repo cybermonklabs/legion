@@ -1,8 +1,16 @@
 // Package testbuild builds a command of this checkout's envoy module once per test process,
 // however many of a package's tests run it. A `go build` of cmd/dispatch is seconds on a warm
 // build cache and most of a minute on a cold one, and the tests that run a real Dispatch or a real
-// listener paid it once each. A package whose tests run such a command can start its builds as the
-// process starts (Prebuild), so the first test that needs one does not make it on its own clock.
+// listener paid it once each. It also keeps one database brought to Dispatch's schema once per
+// test process, which each Dispatch database a test takes is a file copy of (DispatchDatabase), so
+// a Dispatch server's first start finds its schema in place rather than migrating an empty one.
+//
+// A package whose tests run such a command can have its builds, and the Dispatch template's
+// migration, start as the process starts, so the first test that needs one does not make it on its
+// own clock: its test binary is named in one table, startPlans, which Main reads. The table lives
+// here rather than in the package's TestMain so that TestMain stays the plain composition of Mains
+// every package has (internal/daemon's is main's text): whatever a TestMain calls, every test of
+// its package reaches, and a package's tests are compared by what they reach.
 //
 // It is an ordinary package rather than a _test.go file so every test package can import it; Go
 // cannot share test-only code across packages. The binaries go into one directory of the process,
@@ -17,6 +25,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"testing"
@@ -30,7 +39,7 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 
 // shared is this test process's build directory and the build of each command. Main sets main
 // before the package's tests run; EnvoyBinary refuses to run without it, since only Main removes
-// the directory. prebuilding is Prebuild's builds while they run, under the context prebuilds,
+// the directory. prebuilding is prebuild's builds while they run, under the context prebuilds,
 // which Main ends (stopPrebuilds) and then waits for before it removes the directory.
 var shared struct {
 	main bool
@@ -48,13 +57,13 @@ type build struct {
 	once sync.Once
 	path string
 	err  error
-	// planned is the build Prebuild readied for the command before any test ran, nil for a
+	// planned is the build prebuild readied for the command before any test ran, nil for a
 	// command it was not handed. Whichever caller reaches once first runs it, so the build reads
-	// what Prebuild read of the process, whoever starts it.
+	// what prebuild read of the process, whoever starts it.
 	planned func() (string, error)
 }
 
-// make builds command once: its planned build where Prebuild readied one, else as the process
+// make builds command once: its planned build where prebuild readied one, else as the process
 // stands now (buildEnvoy).
 func (b *build) make(command string) {
 	b.once.Do(func() {
@@ -76,30 +85,53 @@ func EnvoyBinary(t testing.TB, command string) string {
 	if !shared.main {
 		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
 	}
-	binary, err := Built(command)
+	binary, err := builtBinary(command)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return binary
 }
 
-// Built is EnvoyBinary for a caller that has no test of its own to fail, such as the migration of
-// a template database that runs before any test does: command's binary, waited for where its build
-// is under way and built where none is, or the build's error.
-func Built(command string) (string, error) {
+// builtBinary is EnvoyBinary for a caller that has no test of its own to fail, such as the
+// migration of the Dispatch template that starts before any test does (migrateDispatchTemplate):
+// command's binary, waited for where its build is under way and built where none is, or the
+// build's error.
+func builtBinary(command string) (string, error) {
 	if !shared.main {
-		return "", errors.New("testbuild.Built needs the package's TestMain to run the package's tests inside testbuild.Main")
+		return "", errors.New("testbuild needs the package's TestMain to run the package's tests inside testbuild.Main")
 	}
 	built := memo(command)
 	built.make(command)
 	return built.path, built.err
 }
 
-// Prebuild starts building each command in the background, one after another in the order given,
+// builtBinaryWithin is builtBinary for a caller whose wait ends with ctx: it answers ctx's error
+// once ctx ends, and the build goes on for the next caller. A build prebuild started is Main's to
+// stop and wait for, so the goroutine that waits on it ends with it.
+func builtBinaryWithin(ctx context.Context, command string) (string, error) {
+	type result struct {
+		path string
+		err  error
+	}
+	answer := make(chan result, 1)
+	go func() {
+		path, err := builtBinary(command)
+		answer <- result{path, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case built := <-answer:
+		return built.path, built.err
+	}
+}
+
+// prebuild starts building each command in the background, one after another in the order given,
 // each on the one build of the process that EnvoyBinary waits on: a test that needs one finds it
 // built, or waits for the build already under way, rather than starting it in its parallel slot
-// while every other test that needs it waits behind. A package's TestMain calls it inside Main's
-// run, before m.Run, so the builds overlap the tests that run first and need none.
+// while every other test that needs it waits behind. Main calls it, for a test binary its
+// startPlans entry names commands for, before the package's tests run, so the builds overlap the
+// tests that run first and need none.
 //
 // It reads now, before any test runs, what a build reads of the process: the checkout it builds
 // (RootEnv, else the working directory), the build directory, the go command and the environment it
@@ -109,10 +141,7 @@ func Built(command string) (string, error) {
 // The builds run at a low CPU priority (nice) where the machine has nice: the serial tests that run
 // beside them, some of which hold a wall-clock bound, keep the CPU they need, and the builds take
 // what is left. A build still running when the run ends is stopped by Main.
-func Prebuild(commands ...string) {
-	if !shared.main {
-		panic("testbuild.Prebuild runs inside testbuild.Main's run, which removes what it builds")
-	}
+func prebuild(commands ...string) {
 	module, err := envoyModule()
 	if err != nil {
 		return
@@ -150,12 +179,69 @@ func Prebuild(commands ...string) {
 	})
 }
 
+// startPlan is what a package's test binary starts as the process starts, before its tests run:
+// commands, the envoy commands it starts building (prebuild), and dispatchTemplate, whether it
+// starts the Dispatch template's migration too (warmDispatchTemplate).
+type startPlan struct {
+	commands         []string
+	dispatchTemplate bool
+}
+
+// startPlans is each package whose tests start something as the process starts, keyed by its test
+// binary's import path, the package's own with ".test" after it (runtime/debug's BuildInfo.Path of
+// a test binary, testBinary). It is the one place a package asks for that, and it is here, not in
+// the package's TestMain, so that TestMain stays one call of Main as every package that builds
+// envoy's commands makes it: internal/daemon's TestMain is main's text, and whatever it calls,
+// every test of the package reaches. A package it does not name starts nothing: internal/intake's
+// and internal/testenvoy's runs build a command, or clone the Dispatch template, only when a test
+// of theirs asks.
+//
+// internal/daemon's tests start a Dispatch server (startScratchDispatchOn) and an Envoy listener
+// (startIdleRigListener) from tens of parallel tests, after a phase of serial tests that need
+// neither, so the builds and the template's migration run beside that phase.
+var startPlans = map[string]startPlan{
+	"github.com/sjawhar/legion/daemon/internal/daemon.test": {
+		commands:         []string{"./cmd/dispatch", "./cmd/listener"},
+		dispatchTemplate: true,
+	},
+}
+
+// testBinary is this process's import path as runtime/debug reads it, "" where the binary carries
+// no build information.
+func testBinary() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	return info.Path
+}
+
+// startPlanned starts what plan names, and answers what Main runs once the tests have, before it
+// stops the builds: the end of the template's warm-up (warmDispatchTemplate).
+func startPlanned(plan startPlan) func() {
+	if len(plan.commands) > 0 {
+		prebuild(plan.commands...)
+	}
+	if !plan.dispatchTemplate {
+		return func() {}
+	}
+	return warmDispatchTemplate()
+}
+
+// parentProcessEnv marks a test process that has already entered Main. Re-executed test children
+// inherit it, including children given a private TMPDIR: none may start its package's background
+// builds or template warm-up. fixtureenv.Guard keeps LEGION_TEST_* inputs.
+const parentProcessEnv = "LEGION_TEST_BUILD_PARENT"
+
 // Main runs a package's tests and removes the directory their binaries were built into, answering
 // run's code — 1 instead of 0 when the removal failed, so a directory left behind is a red run.
-// A build Prebuild started that is still running when run returns is interrupted, as a terminal's
-// interrupt stops go build (it ends the step it is in and removes its work directory), and waited
-// for before the directory is removed: a run whose tests needed none of its commands does not wait
-// out their builds.
+// It encloses the run in the Dispatch template's Main (DispatchDatabase), which does nothing where
+// no test takes a Dispatch database, and otherwise waits for every clone's drop and then drops the
+// template, a failed drop failing a passing run as well. Before run it starts what the test
+// binary's startPlans entry names. A build it started that is still running when run returns is
+// interrupted, as a terminal's interrupt stops go build (it ends the step it is in and removes its
+// work directory), and waited for before the directory is removed: a run whose tests needed none
+// of its commands does not wait out their builds.
 //
 // It takes run rather than *testing.M so a package that has a TestMain of its own composes the
 // two:
@@ -163,7 +249,18 @@ func Prebuild(commands ...string) {
 //	func TestMain(m *testing.M) { os.Exit(testbuild.Main(func() int { return testnats.Main(m) })) }
 func Main(run func() int) int {
 	shared.main = true
-	code := run()
+	var plan startPlan
+	if os.Getenv(parentProcessEnv) == "" {
+		if err := os.Setenv(parentProcessEnv, fmt.Sprint(os.Getpid())); err != nil {
+			fmt.Fprintf(os.Stderr, "testbuild: mark the top-level test process: %v\n", err)
+			return 1
+		}
+		plan = startPlans[testBinary()]
+	}
+	code := dispatchTemplate.Main("dispatch_scratch", migrateDispatchTemplate, func() int {
+		defer startPlanned(plan)()
+		return run()
+	})
 	shared.mu.Lock()
 	stop := shared.stopPrebuilds
 	shared.mu.Unlock()
@@ -228,7 +325,12 @@ func goBuild(ctx context.Context, argv []string, module, dir string, environ []s
 	started := time.Now()
 	args := append(slices.Clip(argv[1:]), "build", "-C", module, "-o", binary, command)
 	build := exec.CommandContext(ctx, argv[0], args...)
-	build.Env = environ
+	if environ == nil {
+		environ = os.Environ()
+	}
+	// Main owns this directory and waits for every build before removing it, including work a
+	// stopped go build leaves behind. Never leave build work in a test child's private TMPDIR.
+	build.Env = append(slices.Clip(environ), "GOTMPDIR="+dir)
 	build.Cancel = func() error { return build.Process.Signal(os.Interrupt) }
 	if output, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build %s in %s: %v\n%s", command, module, err, output)

@@ -34,6 +34,7 @@ func rowsPool(t *testing.T) *pgxpool.Pool {
 // control: `x::text` without `.*`, under which the change in place and the reordered keys are not
 // seen), and a comparison that names no table (its control: ChangedTables answering nil).
 func TestTableRowsSeesARowWrittenDeletedOrChangedInPlace(t *testing.T) {
+	t.Parallel()
 	pool := rowsPool(t)
 	exec := func(statement string) {
 		t.Helper()
@@ -67,6 +68,7 @@ func TestTableRowsSeesARowWrittenDeletedOrChangedInPlace(t *testing.T) {
 // The fault it catches is a read that answers an empty map (its control: TableRows without its
 // check of the listing, under which the read answers and this test fails).
 func TestTableRowsFailsOnASchemaWithNoTable(t *testing.T) {
+	t.Parallel()
 	pool := rowsPool(t)
 	recorder := &fatalRecorder{TB: t}
 	var read map[string]string
@@ -88,6 +90,7 @@ func TestTableRowsFailsOnASchemaWithNoTable(t *testing.T) {
 // ChangedTables ranging over after's tables alone, as api's and workflow's copies did, under which
 // the dropped table goes unnamed).
 func TestChangedTablesNamesATableOnlyOneReadHolds(t *testing.T) {
+	t.Parallel()
 	before := map[string]string{"kept": "{}", "dropped": "{}", "written": "{}"}
 	after := map[string]string{"kept": "{}", "made": "{}", "written": `{"(1)"}`}
 	if changed, want := ChangedTables(before, after), []string{"dropped", "made", "written"}; !slices.Equal(changed, want) {

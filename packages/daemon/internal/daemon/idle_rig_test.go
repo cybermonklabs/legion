@@ -106,11 +106,8 @@ const idleRigOutboxSweep = time.Second
 //   - the real Envoy listener, built from packages/envoy/cmd/listener and run as its own process
 //     (idle_rig_listener_test.go).
 type idleWakeRig struct {
-	t   *testing.T
-	cfg config.Config
-	// wakes counts the passes of the daemon's wake tick (overrides.wakeTicked), which writes
-	// nothing when nothing is due.
-	wakes    *passCount
+	t        *testing.T
+	cfg      config.Config
 	pool     *store.Pool
 	natsURL  string
 	js       jetstream.JetStream
@@ -136,9 +133,6 @@ type idleWakeRig struct {
 	baseline map[string]int
 	// toolsPath holds the rig's `legion` and `omp` stand-ins, made once.
 	toolsPath string
-	// entrySweep is how often each boot's daemon runs its entry sweep (idleRigOptions.EntrySweep),
-	// zero for the shipped minute.
-	entrySweep time.Duration
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -195,12 +189,12 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // idleRigOptions is what a test changes of the rig's parts before it boots. ListenerEnv is each
 // NAME=VALUE the Envoy listener is started with beside the rig's own, such as the session windows
 // a test shortens so a session it stops hearing from is unresponsive, then gone, and its role
-// claim freed within the test. EntrySweep, above zero, is how often the daemon runs its entry
-// sweep (overrides.entrySweep) in place of the shipped minute (entrySweepInterval), for a test
-// whose work only that sweep sends with no fact arriving, such as an owed entry's task.
+// claim freed within the test. EntrySweep shortens the entry sweep for a test whose work only that
+// sweep sends; WakeTicked hears each wake tick for a test that waits for those passes.
 type idleRigOptions struct {
 	ListenerEnv []string
 	EntrySweep  time.Duration
+	WakeTicked  func(time.Time)
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -247,8 +241,8 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	board.lists = true
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
-		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv, entrySweep: opts.EntrySweep,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, wakes: &passCount{}}
+		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -280,7 +274,11 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 		issue := rig.issue(name)
 		rig.agents.setPlan(issue.key, string(issue.role), plan)
 	}
-	rig.boot()
+	if opts.EntrySweep != 0 || opts.WakeTicked != nil {
+		rig.bootWithTicks(opts)
+	} else {
+		rig.boot()
+	}
 	rig.awaitListenerReady()
 	for _, issue := range rig.issues {
 		rig.launch(issue)
@@ -527,9 +525,8 @@ func (r *idleWakeRig) boot() {
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	go func() {
 		done <- run(ctx, r.cfg, logger, overrides{
-			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep, entrySweep: r.entrySweep,
+			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
-			wakeTicked: func(time.Time) { r.wakes.pass() },
 		})
 	}()
 	r.stopMu.Lock()
@@ -542,6 +539,35 @@ func (r *idleWakeRig) boot() {
 	// Every request the rig makes of the daemon carries idleRigRequestContext and no timeout of the
 	// client's own, as every request it makes of the listener does: an answer a loaded machine makes
 	// slow is waited for, and a wait that asks the daemon as it gives up still has its answer.
+	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: idleRigRequestContext(r.t), transport: transport, client: &http.Client{Transport: transport},
+		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
+	r.api.stopped.Store(true)
+}
+
+// bootWithTicks is boot with the optional tick hooks installed before the daemon starts. Only the
+// two tests that pass those options use it. Keep its setup in step with boot; idleWakeRig itself
+// holds no optional hook state.
+func (r *idleWakeRig) bootWithTicks(opts idleRigOptions) {
+	r.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	// As in boot, take the writer before registering the daemon's stop so failure output includes
+	// shutdown and the log stays under the test's temporary directory.
+	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	go func() {
+		done <- run(ctx, r.cfg, logger, overrides{
+			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
+			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
+			entrySweep: opts.EntrySweep, wakeTicked: opts.WakeTicked,
+		})
+	}()
+	r.stopMu.Lock()
+	r.stop, r.done = cancel, done
+	r.stopMu.Unlock()
+	r.t.Cleanup(r.stopDaemon)
+	awaitHealthz(r.t, r.cfg, done)
+	transport := &http.Transport{}
+	r.t.Cleanup(transport.CloseIdleConnections)
 	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: idleRigRequestContext(r.t), transport: transport, client: &http.Client{Transport: transport},
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)

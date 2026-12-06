@@ -1047,15 +1047,108 @@ func keptPropertyEnv(t *testing.T, name string, fallback int) int {
 }
 
 // newKeptRun is a run of seed over a clone of the package's template of its own
-// (isolatedOutboxPool), which the test's cleanups close and drop.
+// (isolatedOutboxPool), which the test's cleanups close and drop. newKeptRunOn builds the same run
+// over a pool its caller holds: a change here belongs there too, which
+// TestKeptSeedPoolResetMatchesFreshClone holds by running a seed on each.
 func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	t.Helper()
-	return newKeptRunOn(t, isolatedOutboxPool(t), seed, steps)
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	base := record.NewStore()
+	records := &keptForgetStore{Store: base}
+	closeLog := &keptLog{}
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+		slog.New(slog.NewJSONHandler(closeLog, nil)))
+	trees := outboxTreeStore(t, pool, keptRoot)
+	run := &keptRun{
+		t: t, ctx: store.ForConcurrentWorker(ctx), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
+		pool: pool, records: records,
+		engine: engine,
+		// Admission runs over the project key the records carry, which is what its own reads of the
+		// project's live issues match (record.Store.LiveIssues); the claims it opens are keyed by
+		// the normalized token of it (claim.ProjectToken), the one the supervisor uses. Its cap
+		// holds every tree this run can come to drive at once: the root with its own slot, the
+		// child and the grandchild the linger hands over, and the second root, once nothing holds
+		// it out of the line.
+		admission:  admit.New(records, engine, 5, "LEGION", quietLogger()),
+		trees:      trees,
+		claims:     keptClaimStore{Store: trees},
+		rt:         &keptRuntime{Runtime: fake.NewRuntime()},
+		publisher:  &keptPublisher{genAt: map[string]uint64{}},
+		stateDir:   t.TempDir(),
+		at:         time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC),
+		told:       map[string][]keptTelling{},
+		owedTree:   map[string]string{},
+		departed:   map[string][]keptDeparture{},
+		treeBefore: map[string]string{},
+		owedBefore: map[string]bool{},
+		closeLog:   closeLog,
+		closed:     map[uint64]bool{},
+		rowGen:     map[int64]uint64{},
+		refIssue:   map[string]string{},
+		sent:       map[string]bool{},
+		keys:       map[string]bool{},
+		applied:    map[string]bool{},
+		resent:     map[string]int64{},
+	}
+	records.run = run
+	run.publisher.atPublish = run.rootGeneration
+	parent, childKey := keptRoot, keptChild
+	run.root = &keptTree{key: keptRoot, token: mustClaimToken(t, keptRoot, claim.RoleArchitect), conn: newKeptConn(),
+		topic: architectTopic(t, keptRoot),
+		issue: record.Issue{Key: keptRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: keptRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+			Rank: "A", LastDispatchSeq: 1},
+	}
+	// The child stands in the root's tree, in a phase of its own, which is what makes it work the
+	// hand-over carries into a tree of its own (record.Issue.CarriesRun) rather than work that
+	// starts again; the hand-over without its run puts it back to phase.Admitted first.
+	run.child = &keptTree{key: keptChild, token: mustClaimToken(t, keptChild, claim.RoleArchitect), conn: newKeptConn(),
+		topic: architectTopic(t, keptChild),
+		issue: record.Issue{Key: keptChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: keptRoot, Parent: &parent, Title: "Child", Phase: phase.Planning, Generation: 1,
+			Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
+	}
+	// The grandchild stands below the child, in a phase of its own: the linger hands it over
+	// beside its parent, and what a person decided on it is owed to its own architect.
+	run.grandchild = &keptTree{key: keptGrandchild, token: mustClaimToken(t, keptGrandchild, claim.RoleArchitect), conn: newKeptConn(),
+		topic: architectTopic(t, keptGrandchild),
+		issue: record.Issue{Key: keptGrandchild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: keptRoot, Parent: &childKey, Title: "Grandchild", Phase: phase.Implementing,
+			Generation: 1, Status: "in_progress", Rank: "C", LastDispatchSeq: 1},
+	}
+	// The second root is handed to Legion and waits in `todo` behind an issue Dispatch has not
+	// finished (keptBlocker), which is what keeps it in the line rather than promoted: a person's
+	// decision on it is kept for the start its admission will queue (record.WaitsForSlot). It has
+	// no parent until a person gives it one, so nothing adopts it before that step.
+	run.queued = &keptTree{key: keptQueued, token: mustClaimToken(t, keptQueued, claim.RoleArchitect), conn: newKeptConn(),
+		topic: architectTopic(t, keptQueued),
+		issue: record.Issue{Key: keptQueued, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: keptQueued, Title: "Queued", Phase: phase.Admitted, Generation: 1,
+			Status: "todo", DispatchStatus: "todo", Rank: "D", HandedOver: true, LastDispatchSeq: 1},
+	}
+	run.roots = []*keptTree{run.root, run.queued}
+	run.putIssue(run.root.issue)
+	run.putIssue(run.child.issue)
+	run.putIssue(run.grandchild.issue)
+	run.putIssue(run.queued.issue)
+	// The root runs, so it holds the slot its promotion gave it (takeSlot).
+	if err := run.takeSlot(keptRoot); err != nil {
+		run.fatalf("give %s the slot its run holds: %v", keptRoot, err)
+	}
+	run.mirror(keptBlocker, "in_progress", 1)
+	run.mirror(keptQueued, "todo", 1, keptBlocker)
+	run.restart()
+	// The run opens as a fresh admission does: the architect's start, naming what the root keeps,
+	// which is nothing yet.
+	run.enqueueStart()
+	return run
 }
 
-// newKeptRunOn is a run of seed over pool, on a database that holds the template's schema and
-// rows and nothing else: a clone of its own (newKeptRun) or a slot of a seed test's pool, which
-// the seed gives back with the run (keptPoolSlot.giveBack).
+// newKeptRunOn is newKeptRun over pool, on a database that holds the template's schema and rows
+// and nothing else: a slot of a seed test's pool, which the seed gives back with the run
+// (keptPoolSlot.giveBack). It builds the run newKeptRun builds, written out again here since
+// newKeptRun clones its database as it starts: a change of either belongs in both.
 func newKeptRunOn(t *testing.T, pool *store.Pool, seed int64, steps int) *keptRun {
 	t.Helper()
 	ctx := context.Background()

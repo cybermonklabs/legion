@@ -43,15 +43,23 @@ import (
 
 // kubernetesConfig is testConfig under runtime: kubernetes, its client a kubeconfig whose current
 // context points at server, and every role's reservation at the loader's defaults, as a loaded
-// configuration holds them.
+// configuration holds them. kubernetesConfigWithDSN builds the same on a database its caller
+// names: a change here belongs there too.
 func kubernetesConfig(t *testing.T, server string) config.Config {
 	t.Helper()
-	return kubernetesConfigWithDSN(t, server, testDSN(t))
+	cfg := testConfig(t)
+	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+		Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
+		StorageClass: "gp2", IssueVolume: "20Gi", Kubeconfig: writeKubeconfig(t, server, "test"),
+		Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
+	}}
+	return cfg
 }
 
 // kubernetesConfigWithDSN is kubernetesConfig on dsn, a database the caller holds itself
 // (testConfigWithDSN): a test that runs on another database, or takes the runtime alone, clones
-// none it would not use.
+// none it would not use. It sets what kubernetesConfig sets, on testConfigWithDSN in place of
+// testConfig.
 func kubernetesConfigWithDSN(t *testing.T, server, dsn string) config.Config {
 	t.Helper()
 	cfg := testConfigWithDSN(t, dsn)

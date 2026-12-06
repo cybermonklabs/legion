@@ -270,7 +270,8 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 // sweeps of the wait for no false wake read the completion that stands and send nothing.
 func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{EntrySweep: time.Second}, nil, idleRigOwesNothing)
+	wakes := &passCount{}
+	rig := newIdleWakeRigWith(t, idleRigOptions{EntrySweep: time.Second, WakeTicked: func(time.Time) { wakes.pass() }}, nil, idleRigOwesNothing)
 	issue := rig.issue(idleRigOwesNothing)
 	token := rig.token(issue)
 	rig.awaitStartTask(issue)
@@ -285,11 +286,11 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	}
 	rig.markPrompts()
 
-	// No false wake: two passes of the daemon's wake tick (rig.wakes), the pass that fires a
+	// No false wake: two passes of the daemon's wake tick (wakes), the pass that fires a
 	// released claim's backstop and so the one that would wake it (the idle tick's passes release
 	// pods and wake none), and the claim stays released with no start of it queued for the outbox
 	// to run.
-	testwait.Receive(t, "two wake ticks of the daemon", rig.wakes.reached(rig.wakes.count()+2))
+	testwait.Receive(t, "two wake ticks of the daemon", wakes.reached(wakes.count()+2))
 	if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) {
 		t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
 	}

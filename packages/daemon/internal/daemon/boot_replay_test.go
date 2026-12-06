@@ -370,7 +370,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		said.Wait()
 		close(hello)
 	}()
-	addressed, ended := record.addressed(), testwait.Context(t).Done()
+	addressed, ended := addressedOnBuild(&o), testwait.Context(t).Done()
 	go func() {
 		select {
 		case <-addressed:

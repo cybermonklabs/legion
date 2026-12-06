@@ -183,12 +183,11 @@ func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 // batchRig is a readRuntime whose GraphQL stand-in answers each query as answer says, given its
 // count among the queries, the numbers it asks for and the answer's headers to set, and counts both the queries and the
 // REST reads of a pull request, which a batch makes none of; and the log the runtime writes. Its
-// waits are cut to readRigWait and its reader runs until the test ends; ends records each of its
-// ladders' returns (watchLadders).
+// waits are cut to readRigWait and its reader runs until the test ends. newWatchedBatchRig builds
+// the same with its ladders watched: a change here belongs there too.
 type batchRig struct {
 	w       *workflowRuntime
 	logs    *syncBuffer
-	ends    *ladderEnds
 	queries atomic.Int32
 	rest    atomic.Int32
 	mu      sync.Mutex
@@ -214,11 +213,46 @@ func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked 
 	}})
 	rig.w = readRuntime(pool, api, slog.New(slog.NewJSONHandler(rig.logs, nil)))
 	rig.w.mergeStateRetry = readRigWait
-	rig.ends = watchLadders(rig.w)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go rig.w.readMergeStates(ctx)
 	return rig
+}
+
+// watchedBatchRig is a batchRig whose ladders report each return to ends (watchLadders), for a
+// test that waits for a ladder to have stopped reading rather than for a span of its waits.
+type watchedBatchRig struct {
+	*batchRig
+	ends *ladderEnds
+}
+
+// newWatchedBatchRig is newBatchRig with ends installed before the reader runs, which is what
+// orders the hook's write before every ladder's read of it: the rig is built as newBatchRig builds
+// it, a change there belongs here too.
+func newWatchedBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked []int, header http.Header) (int, string)) *watchedBatchRig {
+	t.Helper()
+	rig := &batchRig{logs: &syncBuffer{}}
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			rig.rest.Add(1)
+			http.NotFound(w, r)
+			return
+		}
+		asked := readBatchRequest(t, r)
+		rig.mu.Lock()
+		rig.asked = append(rig.asked, asked)
+		rig.mu.Unlock()
+		status, body := answer(rig.queries.Add(1), asked, w.Header())
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}})
+	rig.w = readRuntime(pool, api, slog.New(slog.NewJSONHandler(rig.logs, nil)))
+	rig.w.mergeStateRetry = readRigWait
+	ends := watchLadders(rig.w)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go rig.w.readMergeStates(ctx)
+	return &watchedBatchRig{batchRig: rig, ends: ends}
 }
 
 // askedOf is every query's numbers, in the order the queries came.
@@ -350,7 +384,7 @@ func TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
 	seedOnMain(t, pool, "CAPTURE-2", 87, phase.Testing, "testing", "V")
-	rig := newBatchRig(t, pool, func(query int32, asked []int, _ http.Header) (int, string) {
+	rig := newWatchedBatchRig(t, pool, func(query int32, asked []int, _ http.Header) (int, string) {
 		first := batchNode(86, "head-86", "UNKNOWN", "UNKNOWN")
 		if query > mergeStateLadderReads {
 			first = batchNode(86, "head-86", "MERGEABLE", "BLOCKED")
@@ -656,7 +690,7 @@ func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			seedOnMain(t, pool, "CAPTURE-1", 86, phase.Merging, "retro", "U")
-			rig := newBatchRig(t, pool, func(query int32, asked []int, header http.Header) (int, string) {
+			rig := newWatchedBatchRig(t, pool, func(query int32, asked []int, header http.Header) (int, string) {
 				if query == 1 {
 					return tc.first(header)
 				}

@@ -994,14 +994,14 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 }
 
 // idleRigSettle runs check once two passes of the daemon's wake tick have ended after the call
-// (rig.wakes, overrides.wakeTicked), so a test that must see nothing happen reads it once the
+// (wakes, overrides.wakeTicked), so a test that must see nothing happen reads it once the
 // tick has read the state it set and passed over it, where a wake would already be recorded. It
 // has one caller, the backstop of an issue that waits on another issue, whose claim is that
 // nothing was woken. Every other wait of the row is for something that does happen, and gives up
 // only at the test binary's deadline less testwait's margin (idleRigWaiting).
-func idleRigSettle(t *testing.T, rig *idleWakeRig, check func()) {
+func idleRigSettle(t *testing.T, wakes *passCount, check func()) {
 	t.Helper()
-	testwait.Receive(t, "two wake ticks of the daemon", rig.wakes.reached(rig.wakes.count()+2))
+	testwait.Receive(t, "two wake ticks of the daemon", wakes.reached(wakes.count()+2))
 	check()
 }
 
@@ -1385,7 +1385,8 @@ const idleRigWaitsOnAnother = "waits-on-another"
 // it waited on LINUX-1478.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderADay(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, nil, idleRigWaitsOnAnother)
+	wakes := &passCount{}
+	rig := newIdleWakeRigWith(t, idleRigOptions{WakeTicked: func(time.Time) { wakes.pass() }}, nil, idleRigWaitsOnAnother)
 	issue := rig.issue(idleRigWaitsOnAnother)
 	token := rig.token(issue)
 	rig.quiet()
@@ -1408,7 +1409,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	rig.dueBackstop(issue)
 
 	// The wake ticks after the backstop came due read the row due and pass over it.
-	idleRigSettle(t, rig, func() {
+	idleRigSettle(t, wakes, func() {
 		state := rig.api.claim(token)
 		if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
 			t.Fatalf("%s is %s (suspended by %q) with its backstop due, want it still released: its issue waits on another issue and the backstop was armed under a day ago",

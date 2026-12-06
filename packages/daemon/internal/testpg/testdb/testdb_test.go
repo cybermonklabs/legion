@@ -34,6 +34,7 @@ import (
 // which string a parser refused, and it holds no value. Each case asserts that whole line, and
 // each case whose DSN carries a password asserts the line holds no part of that password.
 func TestDatabaseURLRefusesARewriteThatMovesTheConnection(t *testing.T) {
+	// Not parallel: it changes the process-wide PGPORT and PGUSER inputs with t.Setenv.
 	// pgx reads PGPORT where a DSN names no port and PGUSER where a DSN names no user, so a
 	// refusal below would turn on this machine's environment rather than on the DSN. An empty
 	// value is one pgx skips, which leaves pgx's own default of 5432 for the port. A user has no
@@ -249,6 +250,7 @@ func TestDatabaseURLRefusesARewriteThatMovesTheConnection(t *testing.T) {
 // reads the query with its own libpq-style parser, which decodes only %XX and keeps a `+`, so a
 // query rebuilt by Go's encoder (`%20` written as `+`) would send the server another value.
 func TestPoolBoundedHoldsThePoolUnlessTheDSNSizesItItself(t *testing.T) {
+	// Not parallel: it changes the process-wide PGPORT and PGUSER inputs with t.Setenv.
 	t.Setenv("PGPORT", "")
 	t.Setenv("PGUSER", "legion_test")
 	for _, tc := range []struct {
@@ -298,6 +300,7 @@ func TestPoolBoundedHoldsThePoolUnlessTheDSNSizesItItself(t *testing.T) {
 // setting the server refuses, where psql refuses the URL itself and Dispatch refuses one that sets
 // pool_max_conns.
 func TestDatabaseURLCarriesNoPoolKey(t *testing.T) {
+	// Not parallel: it changes the process-wide PGPORT and PGUSER inputs with t.Setenv.
 	t.Setenv("PGPORT", "")
 	t.Setenv("PGUSER", "legion_test")
 	const dsn = "postgres://legion_test@127.0.0.1:5433/legion?pool_max_conns=2&options=-c%20search_path%3Dx&pool_min_conns=1&sslmode=disable"
@@ -325,6 +328,7 @@ func TestDatabaseURLCarriesNoPoolKey(t *testing.T) {
 // where Go's url.Values would write it back as `+`, which pgx keeps as a literal plus with no
 // error.
 func TestAPlainRewriteKeepsTheQueryAndTurnsTLSOff(t *testing.T) {
+	// Not parallel: it changes the process-wide PGPORT and PGUSER inputs with t.Setenv.
 	t.Setenv("PGPORT", "")
 	t.Setenv("PGUSER", "legion_test")
 	const dsn = "postgres://legion_test@127.0.0.1:5433/run?options=-c%20search_path%3Dx&sslmode=require"
@@ -350,6 +354,7 @@ func TestAPlainRewriteKeepsTheQueryAndTurnsTLSOff(t *testing.T) {
 // reaches every reader on the server it names: a plain URL carries no pool key, so pgx.Connect
 // connects with it, and a pool URL keeps the size the DSN set.
 func TestADSNThatSetsAPoolSizeReachesEveryReader(t *testing.T) {
+	// Not parallel: it changes the process-wide LEGION_TEST_PG_DSN input with t.Setenv.
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
 		t.Skip(SkipMessage)
@@ -396,6 +401,7 @@ func TestADSNThatSetsAPoolSizeReachesEveryReader(t *testing.T) {
 // only another host, port, user or database: a run-time parameter, such as options, and a password
 // (named the credential) are read from the URL too, and each is named in the refusal with no value.
 func TestARewriteThatChangesAnyValuePgxReadsIsRefused(t *testing.T) {
+	// Not parallel: it changes the process-wide PGPORT and PGUSER inputs with t.Setenv.
 	t.Setenv("PGPORT", "")
 	t.Setenv("PGUSER", "legion_test")
 	// The password case's URLs are built, as internal/daemon's secretDSN builds its own: a test's

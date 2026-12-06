@@ -106,15 +106,57 @@ func shortTempDir(t *testing.T) string {
 // records are its own, its port is one nothing else holds, and its state directory is its alone.
 // Every limit and timeout is the shipped default, `review_round_cap` among them: a pane's `legion`
 // tool reads GET /legion/v1/state through the daemon API contract, which takes a positive cap alone.
-// Its database is the test's clone (testDSN).
+// Its database is the test's clone (testDSN). testConfigWithDSN builds the same on a database its
+// caller names: a change here belongs there too, which
+// TestTestConfigWithDSNAvoidsDuplicateCloneAndPreservesOverrides holds.
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
-	return testConfigWithDSN(t, testDSN(t))
+	stateDir := shortTempDir(t)
+	tokenFile := filepath.Join(t.TempDir(), "operator-token")
+	if err := os.WriteFile(tokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
+		t.Fatalf("write the operator token: %v", err)
+	}
+	// The API port is held from here until the daemon binds it (heldListen): a port found free
+	// and closed again is any process's to take first. The worker stream port is always 0: the
+	// listener resolves it at bind time and reports the kernel's choice, so nothing needs holding
+	// for it. zero is a value config.Load refuses (config.go:871-874, "worker_stream_port must be a
+	// positive integer"): it is a fixture, never a configuration. The derivation from a real port
+	// is pinned by TestPrepareDerivesTheWorkerStreamAddressFromWorkerStreamPort.
+	port := holdPortOn(t, "127.0.0.1")
+	return config.Config{
+		// A key Dispatch can hold (projects.key, `^[A-Z][A-Z0-9]{1,9}$`), which a workflow daemon
+		// refuses to boot without (claim.IsProjectKey, its boot event): nine of randomSuffix's hex
+		// digits, 36 random bits, keep each test's project its own.
+		Project:                                 "T" + randomSuffix(t)[:9],
+		Port:                                    port,
+		Bind:                                    "127.0.0.1",
+		PostgresDSN:                             testDSN(t),
+		StateDir:                                stateDir,
+		Runtime:                                 config.Runtime{Name: "tmux"},
+		AdmissionCap:                            4,
+		ReviewRoundCap:                          config.DefaultReviewRoundCap,
+		DaemonURL:                               "http://127.0.0.1:" + strconv.Itoa(port),
+		WorkerStreamPort:                        0,
+		WorkerBootTimeout:                       120 * time.Second,
+		WorkerBootRegistrationDeadlineIntervals: 3,
+		WorkerRPCTimeout:                        5 * time.Second,
+		WorkerStopTimeout:                       10 * time.Second,
+		TreeStopTimeout:                         60 * time.Second,
+		SlowCommandTimeout:                      300 * time.Second,
+		ProbeInterval:                           30 * time.Second,
+		LaunchFailureLimit:                      3,
+		PromptFailureLimit:                      3,
+		PromptRetireLimit:                       2,
+		OperatorTokenFile:                       tokenFile,
+		EnvoyURL:                                "http://127.0.0.1:9020",
+		ControllerLaunch:                        config.ControllerLaunchOperator,
+	}
 }
 
 // testConfigWithDSN is testConfig on dsn, a database the caller holds itself (a clone of its own,
 // a store of an earlier release, an address nothing serves), in place of testDSN's: the test then
-// clones no database it would not use. testConfig is this on testDSN.
+// clones no database it would not use. Every other field is the one testConfig sets, written out
+// again here, since testConfig takes its database from testDSN as it starts.
 func testConfigWithDSN(t *testing.T, dsn string) config.Config {
 	t.Helper()
 	stateDir := shortTempDir(t)
@@ -453,8 +495,7 @@ func (stopped) Stop() bool { return true }
 
 // built is what the daemon handed the runtime it built: the connection directory, the address
 // every pane's shim dials, the workflow's App tokens and repository rule, the store it reads, and
-// the cache set, the repositories the Sandbox runtime keeps a repository cache of. set is closed
-// once the runtime override has recorded them (addressed).
+// the cache set, the repositories the Sandbox runtime keeps a repository cache of.
 type built struct {
 	mu         sync.Mutex
 	conns      runtime.Conns
@@ -463,7 +504,6 @@ type built struct {
 	repository func(context.Context, string) (ghrepo.Repository, string, error)
 	store      *store.Store
 	cached     func() []ghrepo.Repository
-	set        chan struct{}
 }
 
 // connected is whether the daemon's connection directory holds a connection of token's claim.
@@ -475,21 +515,6 @@ func (b *built) connected(token claim.Token) bool {
 	return ok
 }
 
-// addressed is a channel closed once the daemon has built its runtime, and so address is set.
-func (b *built) addressed() <-chan struct{} {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.setLocked()
-}
-
-// setLocked is addressed's channel, made at its first use. Under mu.
-func (b *built) setLocked() chan struct{} {
-	if b.set == nil {
-		b.set = make(chan struct{})
-	}
-	return b.set
-}
-
 // fakeRuntime is a daemon whose runtime is rt — the fake, or a test's runtime built over it: the
 // real stream listener, store, and machines, with nothing launched for real.
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
@@ -499,9 +524,6 @@ func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 			record.mu.Lock()
 			defer record.mu.Unlock()
 			record.conns, record.address, record.apps, record.repository, record.store, record.cached = listener, address, apps, repository, st, cached
-			if set := record.setLocked(); !closedYet(set) {
-				close(set)
-			}
 			return rt, nil
 		},
 		clock:  stillClock{},
@@ -509,14 +531,20 @@ func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	}
 }
 
-// closedYet is whether ch is closed, for a channel nothing sends on.
-func closedYet(ch chan struct{}) bool {
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
+// addressedOnBuild has o's runtime override, fakeRuntime's, answer a channel closed once the daemon
+// has built its runtime: the override has recorded what the daemon handed it, the address every
+// pane's shim dials among it, by then.
+func addressedOnBuild(o *overrides) <-chan struct{} {
+	addressed := make(chan struct{})
+	var once sync.Once
+	build := o.runtime
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		rt, err := build(ctx, listener, address, apps, repository, st, cached)
+		once.Do(func() { close(addressed) })
+		return rt, err
 	}
+	return addressed
 }
 
 // boots is what the store records of cfg's project. The schema is brought forward first, so a test
@@ -2502,14 +2530,27 @@ func workflowConfigWithDSN(t *testing.T, natsURL, dsn string) config.Config {
 
 // workflowConfigOn is workflowConfig over the Dispatch board that board starts for the
 // configuration's project, in place of workflowConfig's own: a test that passes its own board here
-// starts no second one.
+// starts no second one. workflowConfigOnWithDSN builds the same on a database its caller names: a
+// change here belongs there too.
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
-	return workflowConfigOnWithDSN(t, natsURL, testDSN(t), board)
+	cfg := testConfig(t)
+	// Boot reads this process's environment for the real gh, which TestMain names once for every
+	// test (LEGION_GH_PATH): the first gh on a machine's PATH may be a script, which boot refuses
+	// (RefuseScriptGH).
+	cfg.DispatchURL = board(t, cfg.Project)
+	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
+		t.Fatalf("write Dispatch token: %v", err)
+	}
+	cfg.Projects = map[string]config.Project{cfg.Project: {}}
+	cfg.NatsURLs = []string{natsURL}
+	return cfg
 }
 
 // workflowConfigOnWithDSN is workflowConfigOn on dsn, a database the caller holds itself
-// (testConfigWithDSN). workflowConfigOn is this on testDSN.
+// (testConfigWithDSN): it builds what workflowConfigOn builds, on testConfigWithDSN in place of
+// testConfig, so a change of either belongs in both.
 func workflowConfigOnWithDSN(t *testing.T, natsURL, dsn string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfigWithDSN(t, dsn)

@@ -14,6 +14,7 @@ import (
 // The fixture's order is held here directly: a recordingPool stands under CancelAfterScan, so
 // each event below is the fixture's own, and no row pgx has already buffered decides it.
 func TestCancelAfterScanCancelsOnlyOnceTheScanHasEnded(t *testing.T) {
+	t.Parallel()
 	scanFailed := errors.New("the row could not be scanned")
 	for _, tc := range []struct {
 		name    string
@@ -139,6 +140,7 @@ func (row recordingRow) Scan(dest ...any) error {
 // hold a row before Scan runs (pgx v5.13.0 rows.go:117-140), so a scan after a cancel can still
 // succeed; the recording test above holds that order.
 func TestCancelAfterScanCancelsOnceTheMatchingRowIsRead(t *testing.T) {
+	t.Parallel()
 	pool, err := pgxpool.New(context.Background(), Database(t, "legion_testdb_scan"))
 	if err != nil {
 		t.Fatalf("open a pool: %v", err)

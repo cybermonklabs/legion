@@ -816,8 +816,9 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
-  `internal/ghroute`, `internal/api`, `internal/leakguard`, `internal/launcher` and
-  `internal/ompsessions` (#5660; "A test in a daemon package that states the rule" below).
+  `internal/ghroute`, `internal/api`, `internal/leakguard`, `internal/launcher`,
+  `internal/ompsessions`, `internal/testbuild`, `internal/testpg/testdb` and `internal/testtypes`
+  (#5660; "A test in a daemon package that states the rule" below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
 `t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
@@ -886,17 +887,18 @@ such a test would take the binary toward the step's limit.
 
 ## A test in a daemon package that states the rule runs beside the others
 
-Eleven packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
+Fourteen packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
 `//go:build e2e` of `internal/daemon` included: `internal/daemon`, `internal/workflow`,
 `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
-`internal/ghroute`, `internal/api`, `internal/leakguard`, `internal/launcher` and
-`internal/ompsessions`. The `TestMain` of the first seven sets how many run at once
+`internal/ghroute`, `internal/api`, `internal/leakguard`, `internal/launcher`,
+`internal/ompsessions`, `internal/testbuild`, `internal/testpg/testdb` and `internal/testtypes`.
+The `TestMain` of the first seven sets how many run at once
 (`daemonTestParallelism`, `workflowTestParallelism` and
 `storeTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism`,
 `cmdTestParallelism` and `ghrouteTestParallelism` 8); `internal/api`, `internal/leakguard`,
-`internal/launcher` and `internal/ompsessions`, which has no `TestMain`, run as many as go test's
-default `-parallel`, `GOMAXPROCS`: 4 on CI's runner. Each test of `internal/daemon` already has a
-database of
+`internal/launcher`, `internal/ompsessions` (which has no `TestMain`), `internal/testbuild`,
+`internal/testpg/testdb` and `internal/testtypes` keep go test's default `-parallel`, `GOMAXPROCS`:
+4 on CI's runner. Each test of `internal/daemon` already has a database of
 its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its own ports and
 state directory, and a NATS server of the package's pool (`internal/testnats`); each test of
 `internal/workflow` drives its engine over a clone of its own (`migratedPool`) or renders text from
@@ -1379,8 +1381,9 @@ tests run beside each other on databases of their own. So do `internal/workflow`
 each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command
 line names a `-parallel` (`workflowTestParallelism`).
 Each scratch Dispatch an `internal/daemon` test starts (`startScratchDispatchOn`) runs on a clone of
-a second template, `scratchDispatchTemplate`, which `cmd/dispatch backfill-block-ids` migrates once
-per test binary at its first clone, rather than on an empty database its first start migrates;
+a second template, the Dispatch template `packages/daemon/internal/testbuild` keeps
+(`testbuild.DispatchDatabase`), which `cmd/dispatch backfill-block-ids` migrates once per test
+binary at its first clone, rather than on an empty database its first start migrates;
 `TestScratchDispatchTemplateMatchesFreshMigration` holds a clone to a database migrated fresh.
 
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each
@@ -1436,9 +1439,26 @@ and the standard library: Envoy's `internal/testpg` imports testcontainers.
 A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
 process and removes the directory when `testbuild.Main` ends the run.
-`internal/daemon` starts its Dispatch and listener builds with `testbuild.Prebuild` before `m.Run`, on those same per-command builds, so the serial tests overlap them instead of the first parallel tests waiting behind them.
-The build inputs are captured before any test changes the environment or working directory.
-Its scratch Dispatch template starts through a background `Clone`; `TestMain` waits until that clone has captured its database server before running tests and waits for the warm-up before dropping the template.
+`testbuild.Main` encloses the run in that Dispatch template's Main, which takes no database unless
+a test clones it, and starts what its one table, `startPlans`, names for the test binary it runs
+in: `internal/daemon`'s starts its Dispatch and listener builds before its tests run, on those same
+per-command builds, so the serial tests overlap them instead of the first parallel tests waiting
+behind them, and its Dispatch template's preparation (`testdb.Template.Prepare`) on a goroutine
+of its own. The build inputs and the database server (`LEGION_TEST_PG_DSN`) are read before any
+test changes the environment or working directory, but `testbuild.Main` waits for no database
+before the tests run: a server that never answers holds no test back and leaves go test's alarm
+to bound the run. The preparation runs on a context that ends at the binary's deadline, and at the
+run's end `testbuild.Main` cancels a preparation still under way and waits for it before dropping
+the template. If a cancelled `CREATE DATABASE` lost its answer, teardown waits for its exact
+creating session (PID and start time) to exit before dropping the recorded random database name.
+A database that was never created counts as already cleaned up on that cancellation path.
+Only the top-level test process starts that work.
+`LEGION_TEST_BUILD_PARENT` marks it before tests run; re-executed children inherit the marker and
+start no background build or template migration, including when a test gives its child a private
+`TMPDIR`. Every build uses the build directory as `GOTMPDIR`; Main waits for the builds and removes
+their work with that directory. A package the table does not name, such as `internal/intake` or
+`internal/testenvoy`, starts nothing. The table lives in `testbuild` so that `internal/daemon`'s
+`TestMain` stays the plain composition of Mains every package has.
 
 A test that needs the Envoy listener production runs, rather than the checkout's, takes
 `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:

@@ -69,12 +69,19 @@ func settledChecksOnCode() intake.PullRequestChecks {
 }
 
 // start runs the runtime's reader until the test ends, and applies the CI settlement of head code,
-// which asks for a read of GitHub's merge state when an approval waits on it (approvedCapture). It
-// answers the record of the reader's ladder ends (reading).
-func (rig *readRig) start(t *testing.T) *ladderEnds {
+// which asks for a read of GitHub's merge state when an approval waits on it (approvedCapture).
+func (rig *readRig) start(t *testing.T) {
 	t.Helper()
-	ends := rig.reading(t)
+	rig.reading(t)
 	applyFact(t, rig.pool, "github", "checks-on-code", settledChecksOnCode(), rig.w.handlers...)
+}
+
+// startWatched is start with the reader's ladders watched (readingWatched): it answers the record
+// of their returns.
+func (rig *readRig) startWatched(t *testing.T) *ladderEnds {
+	t.Helper()
+	ends := watchLadders(rig.w)
+	rig.start(t)
 	return ends
 }
 
@@ -266,7 +273,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 
 	t.Run("the waits double up to twenty of the ladder's, and the reads end when the pull request closes", func(t *testing.T) {
 		rig := newReadRig(t, approvedCapture, forever)
-		ends := rig.start(t)
+		ends := rig.startWatched(t)
 		want := []time.Duration{2 * retry, 4 * retry, 8 * retry, 16 * retry, 20 * retry, 20 * retry}
 		testwait.Eventually(t, "six reads after the ladder", func() bool { return len(rig.follows(t)) >= len(want) })
 		for i, line := range rig.follows(t)[:len(want)] {
@@ -285,7 +292,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 
 	t.Run("the reads end when the record's head moves", func(t *testing.T) {
 		rig := newReadRig(t, approvedCapture, forever)
-		ends := rig.start(t)
+		ends := rig.startWatched(t)
 		testwait.Eventually(t, "three reads after the ladder", func() bool { return len(rig.follows(t)) >= 3 })
 		// The record takes another head with no fact that asks for a read: the reads after the
 		// ladder follow the head they read, and read nothing of another.
@@ -642,14 +649,20 @@ func captureOnMain(at phase.Phase, status string) func(*testing.T, *store.Pool) 
 // forever answers unknown on every read.
 func forever(int32) pullAnswer { return unknownPull }
 
-// reading runs the runtime's reader until the test ends, and answers the record of its ladders'
-// returns (watchLadders), installed before the reader runs.
-func (rig *readRig) reading(t *testing.T) *ladderEnds {
+// reading runs the runtime's reader until the test ends.
+func (rig *readRig) reading(t *testing.T) {
 	t.Helper()
-	ends := watchLadders(rig.w)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go rig.w.readMergeStates(ctx)
+}
+
+// readingWatched is reading with each of the reader's ladders reporting its return to the record it
+// answers (watchLadders), installed before the reader runs.
+func (rig *readRig) readingWatched(t *testing.T) *ladderEnds {
+	t.Helper()
+	ends := watchLadders(rig.w)
+	rig.reading(t)
 	return ends
 }
 
@@ -744,7 +757,7 @@ func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	} {
 		t.Run(tc.name+": merging reads once and moves nothing", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), forever)
-			ends := rig.reading(t)
+			ends := rig.readingWatched(t)
 			tc.trigger(t, rig)
 			rig.readOnceMovingNothing(t, ends, tc.ladder, tc.why)
 		})
@@ -806,7 +819,7 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 	} {
 		t.Run(tc.name+": merging reads once and moves nothing", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
-			ends := rig.reading(t)
+			ends := rig.readingWatched(t)
 			tc.trigger(t, rig)
 			rig.readsMovingNothing(t, ends, tc.ladder, tc.reads, tc.mergeability, record.MergeStateBlocked, tc.why)
 		})
@@ -847,7 +860,7 @@ func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 		t.Run(tc.name+": merging reads once on its base and moves nothing", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
 			tc.prepare(rig)
-			ends := rig.reading(t)
+			ends := rig.readingWatched(t)
 			rig.w.readIssuesAtStart(context.Background())
 			rig.readsMovingNothing(t, ends, mainOfWidgets, 2, record.MergeabilityUnknown, record.MergeStateUnknown,
 				"the start read failed, and its base's batch made the one read of a merging head")
@@ -971,7 +984,7 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 		})
 		rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), answer)
 		t.Cleanup(release)
-		ends := rig.reading(t)
+		ends := rig.readingWatched(t)
 		climb(rig)
 		testwait.Eventually(t, "the climb's first read to reach GitHub", func() bool { return rig.reads.Load() == 1 })
 		before := askedNow(rig)
