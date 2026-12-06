@@ -1574,11 +1574,11 @@ func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 }
 
 // refusedRolePublishLine is the Error line a client with no identity writes for each publish for a
-// role's first holder it refuses (PublishToRole).
-const refusedRolePublishLine = "dispatch: a publish for a role's first holder is refused: this Dispatch presents no identity to the Envoy listener"
+// role it refuses (PublishToRole).
+const refusedRolePublishLine = "dispatch: a publish for a role is refused: this Dispatch presents no identity to the Envoy listener"
 
 // The listener keeps a role publish that names no session only for the Dispatch post it names,
-// which it takes from Dispatch's own identity alone, so a publish for a role's first holder is made
+// which it takes from Dispatch's own identity alone, so a role publish is made
 // on that identity and on nothing else. A client that presents none - one holding only the shared
 // token, and one holding no credential - refuses it with ErrNoListenerIdentity, which names the
 // setting and the README section and is not ErrUnavailable, makes no listener call and writes one
@@ -1624,7 +1624,7 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 		t.Fatalf("the client wrote %d Error lines %q, want one:\n%s", n, refusedLine, logs.String())
 	}
 	if n := logLines(&logs, "WARN", sharedLine, nil); n != 0 {
-		t.Fatalf("the client wrote %d WARN lines %q for a publish for a role's first holder, want none", n, sharedLine)
+		t.Fatalf("the client wrote %d WARN lines %q for a role publish, want none", n, sharedLine)
 	}
 
 	stand.mu.Lock()
