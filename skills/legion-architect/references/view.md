@@ -47,6 +47,8 @@ These steps take the place of steps 4 to 6 of "The armed gate". File every child
 
 4. Where a step then reads `pending_on_basis`, end your turn.
 
+After relaunch, do not register a step again in the same generation if it opened on a basis.
+
 A condition the deployment's instructions put on an approval request, such as an owner's approval link, also holds for a basis registration.
 After a new version of the root's own spec, run both reviews again and register again with the basis, or request a person's approval.
 
