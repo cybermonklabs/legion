@@ -449,6 +449,70 @@ func TestARoundOverAPodAPauseStoppedARoleInOpensAgainOnlyOnceItsKeepNoLongerStan
 	}
 }
 
+// A launch's own act over P, in which an ended pause stopped the implementer, asks the daemon at
+// its reading of the stops (pauseStopCovers), which has a launcher read every head of P's disk
+// first. A keep the launch hands the daemon of another pod, Q, is no decline of P: P is read again.
+// That read finds the commit no bookmark names, so the launch keeps P and hands the daemon the keep
+// (recordPauseStopKept): the daemon writes the issue's decline of P, naming P, the work and the
+// read's moment, as the architect's and telling no role. The launch's claim waits for P's update
+// round and is tried again every minute, and with nothing changed the daemon keeps P now, with no
+// read, and says the decline stands. Once a live claim of the issue starts a turn, which can push
+// the work, the decline no longer stands, and the daemon has the launcher read every head again.
+//
+// Where the answer ignores the decline, every try reads every head of P's disk again.
+func TestALaunchsKeepOfAPodAPauseStoppedARoleInStandsUntilSomethingCanChangeItsRead(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	rig := newPodUpdateRig(t, suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+	ask := func(what string, want runtime.PauseStopOutcome) runtime.PauseStopAnswer {
+		t.Helper()
+		answer, err := rig.s.pauseStopCovers(rig.ctx, rig.tokens[tester], podUpdateIssue, podUpdatePod)
+		if err != nil {
+			t.Fatalf("the daemon's reading of the stops %s: %v", what, err)
+		}
+		if answer.Outcome != want {
+			t.Fatalf("the daemon answered the launch %+v %s, want the outcome %d", answer, what, want)
+		}
+		return answer
+	}
+	keep := func(pod string, work runtime.WorkspaceWork, err error) time.Time {
+		t.Helper()
+		at := rig.clock.Now()
+		rig.s.recordPauseStopKept(rig.ctx, runtime.KeptPod{Claim: rig.tokens[tester], Issue: podUpdateIssue, PodUID: pod, At: at, Work: work, Err: err})
+		return at
+	}
+
+	ask("before any keep", runtime.PauseStopReadEveryHead)
+	keep(podUpdateReplacementPod, runtime.WorkspaceWork{}, errNotAffirmed)
+	if _, pod := rig.keptReason(); pod != podUpdateReplacementPod {
+		t.Fatalf("the decline row names the pod %q after the keep of Q, want Q, %s", pod, podUpdateReplacementPod)
+	}
+	ask("after a keep of another pod", runtime.PauseStopReadEveryHead)
+
+	readAt := keep(podUpdatePod, runtime.WorkspaceWork{Head: "e3b0c442", Commits: []string{stoppedPodCommit}, Count: 1}, nil)
+	var declinedAt time.Time
+	var role string
+	if err := rig.pool.QueryRow(rig.ctx, "select declined_at, role from idle_release_declines where issue = $1", podUpdateIssue).Scan(&declinedAt, &role); err != nil {
+		t.Fatalf("read the decline row of %s: %v", podUpdateIssue, err)
+	}
+	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod || !declinedAt.Equal(readAt) || role != string(claim.RoleArchitect) {
+		t.Fatalf("the decline row reads %q of pod %q at %s as the %s, want %s of P, %s, at the read's moment %s, as the architect's",
+			reason, pod, declinedAt, role, pods.DeclineUnpushedWork, podUpdatePod, readAt)
+	}
+	if told := rig.architectNotices(record.WorkspaceKeptNotice); len(told) != 0 {
+		t.Errorf("the architect was told %+v of the launch's keep, want nothing: the keep is silent", told)
+	}
+	if answer := ask("with nothing changed since the keep", runtime.PauseStopKeepNow); !strings.Contains(answer.Why, "the issue's decline of the pod stands") ||
+		!strings.Contains(answer.Why, "found work that origin lacks") {
+		t.Errorf("the daemon keeps P now because %q, want because the issue's decline of P stands over the work its read found", answer.Why)
+	}
+
+	rig.turnOf(tester)
+	ask("after the tester's turn", runtime.PauseStopReadEveryHead)
+}
+
 // (e): the stop names P, and the API server's clock runs two minutes ahead of the daemon's, so P's
 // creation time is later than the stop's moment. P is covered all the same, and the round keeps it
 // over the commit no bookmark names. Once a turn of the tester pushes that commit, the next round

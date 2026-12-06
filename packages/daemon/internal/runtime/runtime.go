@@ -938,18 +938,73 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string) (bool, error)
 
 // PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a role of
-// issue (internal/daemon's pauseStopCovers, R7 of dispatch://INFRA-6576): whether one of them
-// covers podUID, a pod of issue's Sandbox that a launch would end for a reason of its own (a live
-// pod, or one that is not live and not already being deleted), because a stop names that pod,
-// or names no pod yet. The stops are the store's stopped rows, of any pause, ended or open, and the
-// stops the machines of the issue's claims owe the store, from the moment a machine makes one. The
-// runtime asks it under the pod's launch turn, and a yes has the launch read every head of the
-// pod's disk first and keep the pod where that read finds work or cannot be made, as it cannot for
-// a pod that is not live, which runs no launcher. A launch that makes a read of its own before its
-// act (a replacement's ordinary read of a live pod) asks a no again after that read, and a yes then
-// keeps the pod, since the stop came during a read that was not of every head (D4 of
-// dispatch://INFRA-6576). An error fails the launch as any of its steps does.
-type PauseStopCovers func(ctx context.Context, issue, podUID string) (bool, error)
+// issue (internal/daemon's pauseStopCovers) for podUID, a pod of issue's Sandbox that the launch of
+// token's claim would end for a reason of its own (a live pod, or one that is not live and not
+// already being deleted). A stop covers the pod where it names that pod, or names no pod yet. The
+// stops are the store's stopped rows, of any pause, ended or open, and the stops the machines of
+// the issue's claims owe the store, from the moment a machine makes one. The runtime asks it under
+// the pod's launch turn, and the answer is one of three (PauseStopAnswer): no stop covers the pod;
+// a stop covers it, so a launcher of the pod reads every head of its disk first and the launch keeps
+// the pod where that read finds work or cannot be made, as it cannot for a pod that is not live,
+// which runs no launcher; or the launch keeps the pod now, with no read, for the reason the answer
+// gives. A launch that makes a read of its own before its act (a replacement's ordinary read of a
+// live pod) asks again after that read where its first answer was that no stop covers the pod, and
+// a stop that covers it then keeps the pod, since the stop came during a read that was not of every
+// head. An error fails the launch as any of its steps does.
+type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
+
+// PauseStopAnswer is the daemon's answer to a launch's question of PauseStopCovers: its outcome,
+// and for PauseStopKeepNow why the launch keeps the pod. The zero answer is PauseStopNone.
+type PauseStopAnswer struct {
+	Outcome PauseStopOutcome
+	// Why is why the launch keeps the pod with no read, in words that follow "the daemon keeps the
+	// pod: " (PauseStopKeepNow), and "" for the other outcomes.
+	Why string
+}
+
+// PauseStopOutcome is which of three things the daemon's answer to PauseStopCovers says of a pod.
+type PauseStopOutcome int
+
+const (
+	// PauseStopNone is a pod no stop of a project's pause covers: the launch's act goes on as it
+	// would with no stop.
+	PauseStopNone PauseStopOutcome = iota
+	// PauseStopReadEveryHead is a pod a stop covers whose disk a launcher of the pod reads every
+	// head of before the act, which goes on only where that read finds nothing that origin lacks.
+	PauseStopReadEveryHead
+	// PauseStopKeepNow is a pod the launch keeps now, with no read, for PauseStopAnswer.Why: a
+	// stop covers it and the issue's decline of the pod stands, after a read that found work that
+	// origin lacks or could not be made, so a read now would find the same; or a pause of the
+	// project is in force and a sibling claim's machine is in a decision, which can be the
+	// pause's stop of that claim, not yet published as owed or recorded.
+	PauseStopKeepNow
+)
+
+// PauseStopKept is the daemon's record of a launch's keep of a pod a stop of a project's pause
+// covers, over the launcher's read of every head of its disk that found work that origin lacks or
+// could not be made (internal/daemon's recordPauseStopKept): the issue's decline of the pod, which
+// tells nobody, as an update round's keep over that read records it. While that decline stands, the
+// daemon answers the next launch that asks of the pod PauseStopKeepNow, so a launch that waits for
+// the pod's update round, and is tried again every minute, reads the disk again only once something
+// that can change what the read finds has happened: a live claim of the issue starts a turn, a
+// claim's process is started again, the issue has another pod, or, for a read that could not be
+// made, the retry time passes. The runtime calls it under the pod's launch turn, once for each such
+// read. It returns nothing: the launch keeps the pod whatever becomes of the record, and the daemon
+// logs a record the store does not take.
+type PauseStopKept func(ctx context.Context, kept KeptPod)
+
+// KeptPod is a launch's keep of a pod a stop of a project's pause covers (PauseStopKept): the claim
+// whose launch kept it, its issue, the pod's uid, the moment the launcher's read of every head of
+// the pod's disk began, and what that read found (Work) or the error it failed with (Err), a pod
+// that is not live among them.
+type KeptPod struct {
+	Claim  claim.Token
+	Issue  string
+	PodUID string
+	At     time.Time
+	Work   WorkspaceWork
+	Err    error
+}
 
 // RegistrationDeadline is the registration deadline's base Boot×RegistrationIntervals bound plus
 // grace: the supervisor's armRegistration calls it with ProvisionBound before a claim's hello and

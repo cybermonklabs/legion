@@ -586,10 +586,12 @@ func (s *Store) DeclineLeftPodClose(ctx context.Context, project, issue string, 
 
 // DeclinePodReplacement records an update round's keep of issue's pod, whose read of the workspace
 // before the round's replacement found work that origin does not hold or could not be made, in a
-// round that does not break the pod (R7 of #5285, internal/daemon's keepPodForRound). The round
-// records this as a release's decline is recorded (recordDecline), under the shared serializer:
-// the pod (PodUID), the work, the moment, and the role told. The idle rule reads the same row as
-// its own decline (pods.IdleDecline). It answers whether the decline's message was queued.
+// round that does not break the pod (internal/daemon's keepPodForRound), or over the
+// read of every head of a pod a stop of a project's pause covers; and a launch's keep of such a pod
+// over the same read (internal/daemon's recordPauseStopKept). It records this as a release's
+// decline is recorded (recordDecline), under the shared serializer: the pod (PodUID), the work, the
+// moment, and the role told. The idle rule reads the same row as its own decline
+// (pods.IdleDecline). It answers whether the decline's message was queued.
 func (s *Store) DeclinePodReplacement(ctx context.Context, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	return s.declinePodDelete(ctx, project, issue, decline, "record the update round's keep of")
 }

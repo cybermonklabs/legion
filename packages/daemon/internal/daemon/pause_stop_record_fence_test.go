@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -352,5 +353,69 @@ func TestALaunchWhilePausedKeepsThePodForASiblingInADecision(t *testing.T) {
 				t.Errorf("the launch kept the pod because %q, want once because the reviewer's machine is in a decision", reasons)
 			}
 		})
+	}
+}
+
+// A launch's own replacement or relabel of P asks the daemon at each of its readings of the stops
+// what a stop of a project's pause says of P (pauseStopCovers). While a pause of LEGION is in force,
+// the pause's stop of the reviewer holds the reviewer's machine in its decision (gatedBrokenStop:
+// its transaction is held, and then fails), so the stop is neither owed nor recorded, and no
+// stopped row names P. The daemon has the tester's launch keep P now, with no read, and says that
+// the reviewer's decision keeps it: that stop's write can fail and leave no row for the record of
+// the launch's replacement to read. The controls are answered that no stop covers P: the
+// reviewer's own launch, whose machine is the one deciding; and the tester's, once the pause has
+// ended with the stop still in its decision. When the stop's transaction then fails, the reviewer's
+// machine owes the stop, which names P, and the daemon has a launcher read every head of P first.
+//
+// Where the answer reads no sibling in a decision, the tester's launch is answered that no stop
+// covers P while the pause is in force, and would replace P over its ordinary read.
+func TestALaunchsReadingOfTheStopsKeepsThePodForASiblingInADecisionWhilePaused(t *testing.T) {
+	t.Parallel()
+	const launching, deciding = claim.RoleTester, claim.RoleReviewer
+	flag := &orderPause{}
+	held, entered, gate := gatedBrokenStop()
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused, pauseStopped: held}, readyWorker(launching), readyWorker(deciding))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	ask := func(role claim.Role) runtime.PauseStopAnswer {
+		t.Helper()
+		answer, err := rig.s.pauseStopCovers(rig.ctx, rig.tokens[role], podUpdateIssue, podUpdatePod)
+		if err != nil {
+			t.Fatalf("the daemon's reading of the stops for the %s's launch: %v", role, err)
+		}
+		return answer
+	}
+
+	pause := rig.mustPause(flag)
+	m := rig.machineOf(deciding)
+	stopped := make(chan error, 1)
+	go func() { stopped <- stopForPause(rig.worker(), m, rig.tokens[deciding], pause) }()
+	testwait.Receive(t, "the reviewer's pause stop to reach its transaction, inside its machine's decision", entered)
+	if m.Deciding() == nil || len(m.OwedPauseStops()) != 0 {
+		t.Fatalf("the reviewer's machine decides %v and owes %+v, want it deciding the stop and owing nothing yet", m.Deciding(), m.OwedPauseStops())
+	}
+
+	if answer := ask(launching); answer.Outcome != runtime.PauseStopKeepNow || !strings.Contains(answer.Why, "the machine of the reviewer is in a decision") {
+		t.Fatalf("the daemon answered the tester's launch %+v while the pause is in force, want P kept now because the reviewer's machine is in a decision", answer)
+	}
+	if answer := ask(deciding); answer.Outcome != runtime.PauseStopNone {
+		t.Errorf("the daemon answered the reviewer's own launch %+v, want no stop: the launching claim's own decision keeps nothing", answer)
+	}
+	rig.resumeLegion(flag, pause)
+	if answer := ask(launching); answer.Outcome != runtime.PauseStopNone {
+		t.Errorf("the daemon answered the tester's launch %+v once the pause ended, want no stop: no pause is in force, and the stop is neither owed nor recorded yet", answer)
+	}
+
+	release()
+	if err := testwait.Receive(t, "the reviewer's pause stop to answer once its transaction failed", stopped); err == nil {
+		t.Fatal("the pause's stop of the reviewer answered nil, want the failure of its transaction")
+	}
+	testwait.Eventually(t, "the reviewer's machine to decide nothing", func() bool { return m.Deciding() == nil })
+	if owed := m.OwedPauseStops(); len(owed) != 1 || owed[0].PodUID != podUpdatePod {
+		t.Fatalf("the reviewer's machine owes the stops %+v, want the one stop in P", owed)
+	}
+	if answer := ask(launching); answer.Outcome != runtime.PauseStopReadEveryHead {
+		t.Errorf("the daemon answered the tester's launch %+v once the reviewer owes the stop of P, want a read of every head of P", answer)
 	}
 }

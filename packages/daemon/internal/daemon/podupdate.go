@@ -3310,32 +3310,78 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	return true, nil
 }
 
-// pauseStopCovers is the daemon's runtime.PauseStopCovers: whether a stop of a project's pause that
-// stopped a role of issue covers podUID, a pod of the issue that a launch would end for a reason of
-// its own, live or not — replace it (internal/runtime/sandbox's relaunch) or suspend its Sandbox
-// to relabel it for the issue's new tree (ensureSandbox) — so that the launch reads every head of
-// the pod's disk first. It uses the same reader of every supervised machine of the issue as the
-// update round (claimStopViews, through issueOwedStops), including retired claims, then reads the
-// store's stopped rows of any pause, ended or open (pauseStopPods). The owed stops come first so a
-// stop whose repair lands between the two reads is found in one of them.
+// pauseStopCovers is the daemon's runtime.PauseStopCovers: what the stops of a project's pauses
+// that stopped a role of issue say of podUID, a pod of the issue that the launch of token's claim
+// would end for a reason of its own, live or not — replace it (internal/runtime/sandbox's
+// relaunch) or suspend its Sandbox to relabel it for the issue's new tree (ensureSandbox). The
+// relaunch asks it before its ordinary read of the pod's disk and again after that read; the
+// relabel asks once. It answers one of three (runtime.PauseStopAnswer):
 //
-// It runs under the pod's launch turn, and, for a claim's launch, inside the launching machine's
-// decision. So it reads each claim from its machine's published view (issueOwedStops,
-// supervise.Machine.OwedPauseStops), never from Machine.Claim, which waits out a decision that may
-// wait on this very launch turn, as roundPodEndsAtLaunch reads them. A read of the store's rows that
+//   - keep the pod now, with no read, where a pause of the project is in force and a sibling of
+//     the launching claim, any claim of the issue but token's, retired ones included, has its
+//     machine in a decision (decidingSiblingWhilePaused): that decision can be the pause's stop of
+//     the sibling, which is neither owed nor recorded until its write has answered, and a write
+//     that fails leaves no row for the record of the launch's replacement to read. A launch into
+//     the round's pod keeps the pod for the same reason (launchReadAgain);
+//   - no stop covers the pod, where no stop the machines owe and no stopped row of the store, of
+//     any pause, ended or open, names it or names no pod (pauseStopPods);
+//   - where a stop covers the pod, keep the pod now, with no read, while the issue's decline of the
+//     pod stands (stoppedPodKeptBy, over the claims as their machines publish them now,
+//     machinesGroup): a read of the pod's disk found work that origin lacks or could not be made,
+//     and nothing that can change what a read finds has happened since. A launch's keep over the
+//     read of every head writes that decline (recordPauseStopKept), as a round's keep does, so a
+//     launch that waits for the pod's update round, tried again every minute, reads the disk again
+//     only once such a change has come. Else a launcher of the pod reads every head of its disk
+//     first.
+//
+// The machines are read once (claimStopViews, through decidingSiblingWhilePaused), before the
+// store's rows, so a stop whose repair lands between the two reads is found in one of them. It runs
+// under the pod's launch turn, and, for a claim's launch, inside the launching machine's decision,
+// so it reads each claim from its machine's published view, never from Machine.Claim, which waits
+// out a decision that may wait on this very launch turn, as roundPodEndsAtLaunch reads them; the
+// launching claim's own machine is in this decision and keeps nothing. A read of the store that
 // fails is the launch's error, which fails the launch before anything of the pod is touched.
 //
 // A launch's own replacement over a read that found work or could not be made has the daemon record
 // it after this reading (recordLaunchTakes), and that record reads the store's stopped rows again
 // in its own transaction, so a stop that commits after this reading and before the record still
-// keeps the pod.
-func (s *supervision) pauseStopCovers(ctx context.Context, issue, podUID string) (bool, error) {
-	owed := map[string]stopViews{issue: s.issueStopViews(issue)}
-	stops, err := s.pauseStopPods(ctx, []string{issue}, owed)
-	if err != nil {
-		return false, fmt.Errorf("read the stops of a project's pause that stopped a role of %s: %w", issue, err)
+// keeps the pod. A stop whose decision begins after the launch's last reading and whose write fails
+// is read by neither: docs/kubernetes.md names that window.
+func (s *supervision) pauseStopCovers(ctx context.Context, token claim.Token, issue, podUID string) (runtime.PauseStopAnswer, error) {
+	views, deciding := s.decidingSiblingWhilePaused(token, issue)
+	if deciding {
+		return runtime.PauseStopAnswer{Outcome: runtime.PauseStopKeepNow, Why: decidingSiblingKeeps(views.decidingRole)}, nil
 	}
-	return stops[issue].Covers(podUID), nil
+	stops, err := s.pauseStopPods(ctx, []string{issue}, map[string]stopViews{issue: views})
+	if err != nil {
+		return runtime.PauseStopAnswer{}, fmt.Errorf("read the stops of a project's pause that stopped a role of %s: %w", issue, err)
+	}
+	if !stops[issue].Covers(podUID) {
+		return runtime.PauseStopAnswer{Outcome: runtime.PauseStopNone}, nil
+	}
+	declined, stands, err := s.stoppedPodKeptBy(ctx, issue, podUID, s.machinesGroup(issue), s.plan.clock.Now())
+	if err != nil {
+		return runtime.PauseStopAnswer{}, fmt.Errorf("read the decline of %s's pod %s: %w", issue, podUID, err)
+	}
+	if stands {
+		return runtime.PauseStopAnswer{Outcome: runtime.PauseStopKeepNow, Why: declineKeepsLaunch(declined)}, nil
+	}
+	return runtime.PauseStopAnswer{Outcome: runtime.PauseStopReadEveryHead}, nil
+}
+
+// declineKeepsLaunch is why a launch keeps a pod a stop of a project's pause covers, with no read,
+// while declined, the issue's decline of the pod, stands (pauseStopCovers): what the decline's last
+// read found and when it began (pods.IdleDecline.Checked), and what ends the decline
+// (pods.IdleDecline.Stands), the retry time among it for a read that could not be made.
+func declineKeepsLaunch(declined pods.IdleDecline) string {
+	checked := declined.Checked().UTC()
+	const ends = "a live claim of the issue starts a turn, a claim's process is started again or the issue has another pod"
+	if declined.Reason == pods.DeclineWorkspaceUnread {
+		return fmt.Sprintf("the issue's decline of the pod stands: the read of its disk at %s could not be made, and it is read again at %s, or once %s",
+			checked.Format(time.RFC3339), checked.Add(pods.DeclineUnreadRetry).Format(time.RFC3339), ends)
+	}
+	return fmt.Sprintf("the issue's decline of the pod stands: the read of its disk at %s found work that origin lacks, and it is read again once %s",
+		checked.Format(time.RFC3339), ends)
 }
 
 // launchSiblingKeeps is the launching claim of group, the claim of token, and why a sibling of it
@@ -3389,8 +3435,8 @@ func (s *supervision) launchReadAgain(ctx context.Context, issue, round string, 
 	if why != "" {
 		return group, roundClock{}, after + why, nil
 	}
-	if sibling, deciding := s.decidingSiblingWhilePaused(token, issue); deciding {
-		return group, roundClock{}, after + fmt.Sprintf("a project's pause is in force and the machine of the %s is in a decision, which can be the pause's stop of it, not yet published", sibling), nil
+	if views, deciding := s.decidingSiblingWhilePaused(token, issue); deciding {
+		return group, roundClock{}, after + decidingSiblingKeeps(views.decidingRole), nil
 	}
 	clock, err := s.clockWithHoldsNow(ctx, issue, group)
 	if err != nil {
@@ -3407,24 +3453,35 @@ func (s *supervision) launchReadAgain(ctx context.Context, issue, round string, 
 	return group, clock, "", nil
 }
 
-// decidingSiblingWhilePaused reads every supervised claim of issue, including retired claims,
-// for a machine in a decision other than the launching claim, token's (claimStopViews). It answers
-// that claim's role, or false when none is deciding or no pause of the project is in force.
-// A pause's stop of a claim is a decision of its machine that begins only while its pause is
-// in force, and its stop is published, owed or recorded, only once the stop's write has answered, so
-// a launch's last reading before the replacement's record (launchReadAgain) keeps the pod for it,
-// as a replacement by issue does for any machine in a decision (issuePodKept) and a replacement
-// through a process does while the project is paused (replacePodForRound). The launching claim's
-// own machine is in this launch's decision and is never read so, or no launch would replace the
-// pod; and while no pause is in force a sibling's decision keeps nothing here, since a sibling's
-// launch waits for this launch turn and reads this hook itself (launchSiblingKeeps says why it
-// must not keep the pod).
-func (s *supervision) decidingSiblingWhilePaused(token claim.Token, issue string) (claim.Role, bool) {
-	if !s.pauseInForce() || issue == "" {
-		return "", false
+// decidingSiblingWhilePaused is one reading of every supervised claim of issue, including retired
+// claims, for a launch by token (claimStopViews, with token's claim left out of its deciding
+// answer), and whether that reading keeps the pod for a sibling: a pause of the project is in force
+// and a claim other than token's has its machine in a decision (stopViews.decidingRole names its
+// role). A pause's stop of a claim is a decision of its machine that begins only while its pause is
+// in force, and its stop is published, owed or recorded, only once the stop's write has answered,
+// and a write that fails leaves no row for any record to read. So a launch's readings before its
+// act keep the pod for it: a launch into a round's pod at its last reading before the replacement's
+// record (launchReadAgain), and a launch's own replacement or relabel at each of its readings of the
+// stops (pauseStopCovers), as a replacement by issue does for any machine in a decision
+// (issuePodKept) and a replacement through a process does while the project is paused
+// (replacePodForRound). The launching claim's own machine is in this launch's decision and is never
+// read so, or no launch would replace the pod; and while no pause is in force a sibling's decision
+// keeps nothing here, since a sibling's launch waits for this launch turn and reads the pod itself
+// (launchSiblingKeeps says why it must not keep the pod). The pause is read before the machines, as
+// a pause's stop begins only once its pause is in force.
+func (s *supervision) decidingSiblingWhilePaused(token claim.Token, issue string) (stopViews, bool) {
+	if issue == "" {
+		return stopViews{}, false
 	}
+	paused := s.pauseInForce()
 	views := s.claimStopViews(issue, token).issues[issue]
-	return views.decidingRole, views.deciding != ""
+	return views, paused && views.deciding != ""
+}
+
+// decidingSiblingKeeps is why a launch keeps the pod for a sibling claim of role whose machine is in
+// a decision while a pause of the project is in force (decidingSiblingWhilePaused).
+func decidingSiblingKeeps(role claim.Role) string {
+	return fmt.Sprintf("a project's pause is in force and the machine of the %s is in a decision, which can be the pause's stop of it, not yet published", role)
 }
 
 // pauseInForce is whether a pause of the project is in force, as every machine reads it

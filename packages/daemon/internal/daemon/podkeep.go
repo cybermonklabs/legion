@@ -149,13 +149,40 @@ func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, grou
 // change what a read would find, so the round opens again then, and its own read keeps the pod
 // again or replaces it.
 // The decline is the issue's one row, whoever wrote it, as podKeepStands reads it; no row is no
-// keep. group is the issue's claims as the sweep read them (podUpdateGroups).
+// keep. A launch's own keep of such a pod over the read of every head writes that row too
+// (recordPauseStopKept), and the launch's next reading of the stops reads it here as well
+// (pauseStopCovers). group is the issue's claims as the caller read them: the sweep's
+// (podUpdateGroups), or, for a launch, as their machines publish them now (machinesGroup).
 func (s *supervision) stoppedPodKeptBy(ctx context.Context, issue, pod string, group []supervise.Claim, now time.Time) (pods.IdleDecline, bool, error) {
 	declined, err := s.supervisor.store.IdleDeclineOf(ctx, s.plan.project, issue)
 	if err != nil {
 		return pods.IdleDecline{}, false, err
 	}
 	return declined, declined.Stands(declineView(issue, pod, group), now), nil
+}
+
+// recordPauseStopKept is the daemon's runtime.PauseStopKept: the record of a launch's keep of
+// kept.PodUID, a pod of kept.Issue a stop of a project's pause covers, over the launcher's read of
+// every head of its disk that found work origin lacks or could not be made
+// (internal/runtime/sandbox's pauseStopRead). It is the issue's decline of the pod, silent as a
+// round's keep over the same read records it (silentKeptDecline, store.Store.DeclinePodReplacement):
+// the pod, the work the read found or that it failed, and the moment, which is the read's start
+// moved before the start of every turn that the claims, as their machines publish them at the
+// record (machinesGroup), show running with a start no later than it (keptMoment), since such a
+// turn can change the workspace after the read. No role is told: the work may be a stopped role's,
+// and the daemon starts no role to push it. The launch's next reading of the stops reads that
+// decline (stoppedPodKeptBy, pauseStopCovers) and keeps the pod with no read while it stands, so a
+// launch that waits for the pod's update round reads the disk again only once a live claim of the
+// issue starts a turn, a claim's process is started again, the issue has another pod, or, for a
+// read that could not be made, the retry time passes. The round's sweep and the idle release read
+// the same row. A record that fails is logged, and the launch keeps the pod all the same; its next
+// try reads the disk again.
+func (s *supervision) recordPauseStopKept(ctx context.Context, kept runtime.KeptPod) {
+	at := keptMoment(kept.At, s.machinesGroup(kept.Issue))
+	if _, err := s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, kept.Issue, silentKeptDecline(kept.PodUID, at, kept.Work, kept.Err)); err != nil && ctx.Err() == nil {
+		s.log.Error("supervise: record a launch's keep of a pod a project's pause stopped a role in; the launch keeps the pod, and its next try reads every head of the pod's disk again",
+			"issue", kept.Issue, "pod", kept.PodUID, "claim", kept.Claim, "error", err)
+	}
 }
 
 // declineView is the view of issue's pod the decline rule reads (pods.IdleDecline.Stands): the pod,
