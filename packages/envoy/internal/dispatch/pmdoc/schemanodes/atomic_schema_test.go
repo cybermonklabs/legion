@@ -29,13 +29,12 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// serverDir holds the server's source, none of whose files may register the schema channel as a
-// notification handler; serverWakeFile and serverInstallerFile keep this check on the two startup
-// stages that register the schema channel and install a changed schema.
+// serverDir holds the server's source: none of its files may register the schema channel as a
+// notification handler, and together they build one schemanodes.Installer, whose OnSwitch closes
+// the document sockets. serverWakeFile is the startup stage that registers the schema channel.
 const (
-	serverDir           = "../../../../cmd/dispatch"
-	serverWakeFile      = serverDir + "/startup_wakes.go"
-	serverInstallerFile = serverDir + "/startup_store_loops.go"
+	serverDir      = "../../../../cmd/dispatch"
+	serverWakeFile = serverDir + "/startup_wakes.go"
 )
 
 // TestTheInstalledSchemaIsOneAtomicValue proves the installed schema is one immutable value
@@ -132,53 +131,76 @@ func requireTheRegistrationIsAWake(t *testing.T) {
 	}
 }
 
-// requireTheServerClosesItsSocketsOnASwitch reads the installer the server runs and fails unless
-// its OnSwitch closes the document sockets (docs.Service.CloseDocumentSockets). The hook firing
-// is proved below, on the reads that move the schema; this is what makes that firing a close of
-// the sockets a browser admitted on the schema the process no longer serves.
+// requireTheServerClosesItsSocketsOnASwitch reads every schemanodes.Installer the server's source
+// builds and fails unless it builds one, whose OnSwitch closes the document sockets
+// (docs.Service.CloseDocumentSockets). The hook firing is proved below, on the reads that move the
+// schema; this is what makes that firing a close of the sockets a browser admitted on the schema
+// the process no longer serves.
 func requireTheServerClosesItsSocketsOnASwitch(t *testing.T) {
 	t.Helper()
-	fileSet := token.NewFileSet()
-	parsed, err := parser.ParseFile(fileSet, serverInstallerFile, nil, 0)
+	paths, err := filepath.Glob(filepath.Join(serverDir, "*.go"))
 	if err != nil {
-		t.Fatalf("read %s: %v", serverInstallerFile, err)
+		t.Fatal(err)
 	}
+	fileSet := token.NewFileSet()
 	installers, closing := 0, 0
-	ast.Inspect(parsed, func(node ast.Node) bool {
-		literal, isLiteral := node.(*ast.CompositeLit)
-		if !isLiteral {
-			return true
+	var found []string
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
 		}
-		named, isNamed := literal.Type.(*ast.SelectorExpr)
-		if !isNamed || named.Sel.Name != "Installer" {
-			return true
+		parsed, err := parser.ParseFile(fileSet, path, nil, 0)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
 		}
-		if from, isIdent := named.X.(*ast.Ident); !isIdent || from.Name != "schemanodes" {
-			return true
-		}
-		installers++
-		for _, element := range literal.Elts {
-			field, isField := element.(*ast.KeyValueExpr)
-			if !isField {
-				continue
-			}
-			if key, isIdent := field.Key.(*ast.Ident); !isIdent || key.Name != "OnSwitch" {
-				continue
-			}
-			ast.Inspect(field.Value, func(inner ast.Node) bool {
-				if call, isCall := inner.(*ast.CallExpr); isCall {
-					if selector, isSelector := call.Fun.(*ast.SelectorExpr); isSelector && selector.Sel.Name == "CloseDocumentSockets" {
-						closing++
-					}
-				}
+		ast.Inspect(parsed, func(node ast.Node) bool {
+			literal, isLiteral := node.(*ast.CompositeLit)
+			if !isLiteral {
 				return true
-			})
-		}
-		return true
-	})
+			}
+			named, isNamed := literal.Type.(*ast.SelectorExpr)
+			if !isNamed || named.Sel.Name != "Installer" {
+				return true
+			}
+			if from, isIdent := named.X.(*ast.Ident); !isIdent || from.Name != "schemanodes" {
+				return true
+			}
+			installers++
+			closes := false
+			for _, element := range literal.Elts {
+				field, isField := element.(*ast.KeyValueExpr)
+				if !isField {
+					continue
+				}
+				if key, isIdent := field.Key.(*ast.Ident); !isIdent || key.Name != "OnSwitch" {
+					continue
+				}
+				ast.Inspect(field.Value, func(inner ast.Node) bool {
+					if call, isCall := inner.(*ast.CallExpr); isCall {
+						if selector, isSelector := call.Fun.(*ast.SelectorExpr); isSelector && selector.Sel.Name == "CloseDocumentSockets" {
+							closing++
+							closes = true
+						}
+					}
+					return true
+				})
+			}
+			where := fmt.Sprintf("%s:%d", filepath.Base(path), fileSet.Position(literal.Pos()).Line)
+			if closes {
+				found = append(found, where+", which closes the document sockets on a switch")
+			} else {
+				found = append(found, where+", which does not close them")
+			}
+			return true
+		})
+	}
 	if installers != 1 || closing != 1 {
-		t.Errorf("%s builds %d schemanodes.Installer values, %d of them with an OnSwitch that calls CloseDocumentSockets; want one installer that closes the document sockets when the schema it serves moves",
-			serverInstallerFile, installers, closing)
+		listed := "none"
+		if len(found) > 0 {
+			listed = strings.Join(found, "; ")
+		}
+		t.Errorf("%s builds %d schemanodes.Installer values, %d of them with an OnSwitch that calls CloseDocumentSockets; want one installer that closes the document sockets when the schema it serves moves. Installers found: %s",
+			serverDir, installers, closing, listed)
 	}
 }
 
