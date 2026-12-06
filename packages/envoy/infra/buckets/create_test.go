@@ -1114,12 +1114,13 @@ func TestACreateWhoseStreamCreateIsRefusedSaysNothingMayHaveLanded(t *testing.T)
 }
 
 // A request refused through a whole wait is reported once: by the run's one line naming the
-// refusal on standard error, and by no line of the connection's, where the bus logs each refused
-// message at ERROR ("envoy nats async error", options' async error callback). The read of the
-// known-session bucket is refused for the whole of a 2 s wait, sent again every 100 ms, so about 20
-// times, and the run fails naming the refusal. The control is a client of the same user without
-// bus.WithPublishRefusalsUnlogged, whose one refused read the recorder holds at ERROR, so the count
-// below sees such a line where one is written.
+// refusal on standard error, and by no line of the connection's, where the bus logs the refusal of
+// a copied bucket's request at WARN, once for each bucket and request kind ("envoy nats async
+// error", options' async error callback). The read of the known-session bucket is refused for the
+// whole of a 2 s wait, sent again every 100 ms, so about 20 times, and the run fails naming the
+// refusal. The control is a client of the same user without bus.WithPublishRefusalsUnlogged, whose
+// one refused read the recorder holds at WARN, so the count below sees such a line where one is
+// written.
 func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	shortenRefusalWait(t, 2*time.Second, 100*time.Millisecond)
@@ -1134,7 +1135,7 @@ func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 		count := 0
 		for _, record := range logs.Records() {
 			record.Attrs(func(attr slog.Attr) bool {
-				if record.Level >= slog.LevelError && attr.Key == "error" && strings.Contains(attr.Value.String(), refusal) {
+				if record.Level >= slog.LevelWarn && attr.Key == "error" && strings.Contains(attr.Value.String(), refusal) {
 					count++
 				}
 				return true
@@ -1151,7 +1152,7 @@ func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 		t.Errorf("the run wrote %d lines saying its read is refused, want 1\n%s", lines, stderr)
 	}
 	if lines := logged(); lines != 0 {
-		t.Fatalf("the run's connection logged %d refusals of its read at ERROR over the wait, want none", lines)
+		t.Fatalf("the run's connection logged %d refusals of its read at WARN or above over the wait, want none", lines)
 	}
 
 	client, err := bus.Connect([]string{uri})
@@ -1164,8 +1165,8 @@ func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 	}
 	for deadline := time.Now().Add(5 * time.Second); logged() == 0; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("control: a client without bus.WithPublishRefusalsUnlogged logged no refusal of its read at ERROR in 5 s")
+			t.Fatalf("control: a client without bus.WithPublishRefusalsUnlogged logged no refusal of its read at WARN or above in 5 s")
 		}
 	}
-	t.Logf("control: a client without the option logged %d refusal of its one read at ERROR", logged())
+	t.Logf("control: a client without the option logged %d refusal of its one read at WARN or above", logged())
 }
