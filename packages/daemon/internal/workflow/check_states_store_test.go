@@ -67,7 +67,7 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	firstFact := intake.DispatchCheckState{Key: "LEGION-208", Mark: record.EventMark{Seq: 1003, At: at}, Repo: statesRepo, Head: headOne,
 		Checks: []string{"k1", "k2"}, Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer"}, CICase: "not_completed"}
 	apply(first, firstFact)
-	want := record.HeadStates{Checks: []string{"k1", "k2"}, States: map[string]record.CheckState{"k1": {Issue: "LEGION-208", Repo: statesRepo,
+	want := record.HeadStates{Checks: []string{"k1", "k2"}, States: map[string]record.HeldCheckState{"k1": {Issue: "LEGION-208", Repo: statesRepo,
 		Head: headOne, Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer"}, CICase: "not_completed", Seq: 1003}}}
 	if held, processed := heldStates(t, pool, "LEGION-208", headOne, first); !reflect.DeepEqual(held, want) || processed != 1 {
 		t.Fatalf("after the event the record holds %#v and %d processed records; want %#v and the record", held, processed, want)

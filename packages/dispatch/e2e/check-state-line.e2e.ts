@@ -1,6 +1,6 @@
-/** The row writes two `check.state_changed` events into the stack's event log through its
- *  database, and the page reads them back from the server's issue event log: a read of the row's
- *  own write that depends on the server's read of its log. */
+/** @stack real the row writes two `check.state_changed` events into the stack's event log through
+ *  its database and reads them back as the server serves the issue's event log, a read of the
+ *  row's own write */
 import type { CheckStateChangedEventPayload } from "@legion/contracts";
 
 import { createIssue, createProject } from "./api";

@@ -243,6 +243,8 @@ require (
 
 replace github.com/sjawhar/envoy => ../envoy
 
-// A replace reaches only the module that writes it, so the daemon module, built on its own
-// (GOWORK=off), takes envoy's fork of ygo here as packages/envoy/go.mod names it.
+// A replace acts only in a main module: the root go.work applies packages/envoy/go.mod's to the
+// daemon, but a build of the daemon module on its own (GOWORK=off) reads only this one. Keep it
+// equal to envoy's: the root go.work refuses conflicting replacements of ygo, and overriding in
+// go.work would leave this line stale under GOWORK=off.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7

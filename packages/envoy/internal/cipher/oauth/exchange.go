@@ -19,6 +19,7 @@ import (
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 // tokenTypeAccessToken is RFC 8693's own name for an access token: the only kind this provider's
@@ -381,6 +383,36 @@ func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 	}
 }
 
+// keySetUnreadable is the answer to err, NewAccessRequest's failure on ctx, when a subject or actor
+// token's check reached no verdict because its issuer's key set could not be read: keyFunc's
+// error wrapping oidc.ErrKeySet, which the library keeps as the Inner of a *jwt.ValidationError
+// inside its own invalid_request. A ValidationError unwraps to nothing, so the Inner is read from
+// it rather than through errors.Is on err. The answer is 503 temporarily_unavailable
+// ISSUER_UNAVAILABLE, never the invalid_request the library wrote, with Retry-After the key set's
+// FailureSpacing that the error carries, or oidc.DefaultKeysFailureSpacing for one that carries
+// none (oidc.RetryAfterOrDefault), rounded up to whole seconds (ratelimit.RetryAfterSeconds). It
+// writes the ERROR line writeError writes for a server error of the token endpoint, and as
+// writeError does, it writes none for a request whose caller went away (context.Canceled on ctx):
+// keyFunc's wait for the key set ends when the caller hangs up, so that ErrKeySet is the caller's
+// leaving and says nothing of the issuer, and the answer is counted cancelled
+// (answer.Recorder.NoteCallerEnded). Every other err is nil: the library's refusal stands.
+func keySetUnreadable(ctx context.Context, err error) *Refusal {
+	var validation *jwt.ValidationError
+	if !errors.As(err, &validation) || !errors.Is(validation.Inner, oidc.ErrKeySet) {
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		answer.FromContext(ctx).NoteCallerEnded()
+	} else {
+		slog.Error("broker: OAuth request failed", "error", validation.Inner)
+	}
+	return &Refusal{
+		Status: http.StatusServiceUnavailable, OAuthError: "temporarily_unavailable", Code: "ISSUER_UNAVAILABLE",
+		Message:    "the broker could not check the subject or actor token, because its issuer's key set could not be read: send it again after Retry-After",
+		RetryAfter: ratelimit.RetryAfterSeconds(oidc.RetryAfterOrDefault(validation.Inner)),
+	}
+}
+
 // exchangeKeysContext is ctx, an exchange's, carrying the keys deadline every key lookup of its
 // JWT types waits by (oidc.WithKeysDeadline): a context that ends exchangeReadLimit from now, or
 // exchangeReadReserve before ctx's own deadline, whichever comes first, as a read of Dispatch's
@@ -488,6 +520,11 @@ func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage
 // Both answers end the same way, with the claim, the commit and the warning for a name the claim
 // took (logSessionTaken), and then the answer is written.
 //
+// A subject or actor token whose check reached no verdict, because its issuer's key set could not
+// be read (keySetUnreadable), is no refusal of the token: 503 temporarily_unavailable
+// ISSUER_UNAVAILABLE with Retry-After. The library calls keyFunc before it reads exp or iat, so
+// an expired token sent while its key set cannot be read is answered so too.
+//
 // trade is TokenHooks.Trade: on the trade of one of the broker's own access tokens it runs once
 // the library has validated the request, before the exchange decides anything, and a *Refusal it
 // answers is written as that refusal. Nil runs nothing.
@@ -510,6 +547,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	request, err := p.oauth.NewAccessRequest(ctx, r, oauthstore.NewExchangeSession())
 	noteClient(ctx, request)
 	if err != nil {
+		if unreadable := keySetUnreadable(ctx, err); unreadable != nil {
+			WriteRefusal(w, unreadable)
+			return
+		}
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -1688,14 +1729,12 @@ const keyBindsReadTokenHint = "A live read token is bound to the key this proof 
 //
 // It runs in the transaction the token is written in, for the reason the machine's credential
 // does: a revoke that commits first refuses this trade, and one that commits after it ends the
-// token this trade minted, so no token outlives the sign-in it was minted under. The revoke
-// needs both of its halves for that. store.RevokePersonSignInTx ends every live access token
-// whose stored session names this person and this box key, but its one statement reads the
-// tokens as they stood when it began, so a token from a trade that commits while the revoke waits
-// on the sign-in row's lock is not among them; enroll.Service.RevokePersonSignIn's next
-// statement ends that one, through the credential the sign-in holds (endCredential, by
-// credential_id). That is why a person's trade may not decline the credential
-// (personDeclinesNothing): a token with none would escape the second half.
+// token this trade minted, so no token outlives the sign-in it was minted under.
+// store.RevokePersonSignInTx ends every live access token whose stored session names this person
+// and this box key, in a statement it runs once it holds the sign-in row's lock, so a token from
+// a trade that commits while the revoke waits on that lock is among them;
+// enroll.Service.RevokePersonSignIn then ends the credential the sign-in holds and every token
+// that names it (endCredential).
 //
 // Every refusal is invalid_grant rather than a server error: the subject token is sound and it is
 // the broker's own record that refuses. Four of them the person fixes by signing in again, with a

@@ -8,12 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// CheckState is the newest state of one check at one head of an issue that the daemon took from
-// Dispatch's check.state_changed (intake.DispatchCheckState): its state (`yes`, `no` or
+// HeldCheckState is the newest state of one check at one head of an issue that the daemon took
+// from Dispatch's check.state_changed (intake.DispatchCheckState): its state (`yes`, `no` or
 // `unknown`), why it is not yes, the roles whose pass counts there, the `ci.case` of a check CI
 // proves, and Seq, the sequence of the event in the issue's Dispatch event log, which is what makes
 // it the newest.
-type CheckState struct {
+type HeldCheckState struct {
 	Issue, Repo, Head, Check, State, Reason, CICase string
 	Roles                                           []string
 	Seq                                             int64 // the Dispatch event's sequence
@@ -23,11 +23,11 @@ type CheckState struct {
 // nil where no event has told it yet and empty where the head has no check, and the newest state of
 // each check it holds one of, by check id.
 type HeadStates struct {
-	Checks []string              // nil: no set held yet
-	States map[string]CheckState // by check id
+	Checks []string                  // nil: no set held yet
+	States map[string]HeldCheckState // by check id
 }
 
-func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state CheckState) (bool, error) {
+func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error) {
 	roles := state.Roles
 	if roles == nil {
 		roles = []string{}
@@ -59,7 +59,7 @@ func (s *Postgres) PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head
 }
 
 func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error) {
-	held := HeadStates{States: map[string]CheckState{}}
+	held := HeadStates{States: map[string]HeldCheckState{}}
 	err := tx.QueryRow(ctx, `select checks from check_state_sets where issue = $1 and repo = $2 and head = $3`,
 		issue, repo, head).Scan(&held.Checks)
 	switch {
@@ -75,7 +75,7 @@ func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head 
 	if err != nil {
 		return HeadStates{}, fmt.Errorf("read the check states of %s at %s of %s: %w", issue, head, repo, err)
 	}
-	state := CheckState{Issue: issue, Repo: repo, Head: head}
+	state := HeldCheckState{Issue: issue, Repo: repo, Head: head}
 	if _, err := pgx.ForEachRow(rows, []any{&state.Check, &state.State, &state.Reason, &state.Roles, &state.CICase, &state.Seq}, func() error {
 		if state.Roles == nil {
 			state.Roles = []string{}
