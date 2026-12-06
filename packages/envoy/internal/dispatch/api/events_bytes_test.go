@@ -125,6 +125,7 @@ var eventWriters = map[string]eventWriter{
 	"comment.resolved":                          {"api/comment_actions.go", `"comment.resolved"`},
 	"decision.kept":                             {"api/decisions.go", `"decision.kept"`},
 	"deploy.recorded":                           {"delivery/deploys.go", `"deploy.recorded"`},
+	"document.retired":                          {"docs/retire.go", "model.DocumentRetiredEventType"},
 	"handoff.recorded":                          {"api/handoffs.go", `"handoff.recorded"`},
 	"issue.claimed":                             {"api/issue_claim.go", `"issue.claimed"`},
 	"issue.closed":                              {"api/issue_patch.go", `"issue.closed"`},
@@ -227,6 +228,7 @@ var eventBytesBounds = map[string]int64{
 	"comment.resolved":                          15260,
 	"decision.kept":                             1116,
 	"deploy.recorded":                           1180,
+	"document.retired":                          1628,
 	"handoff.recorded":                          1372,
 	"issue.claimed":                             2364,
 	"issue.closed":                              2620,
@@ -874,6 +876,19 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 			"repo": "acme/widgets", "program": "dispatch", "commit": strings.Repeat("7c3a91e0", 5),
 			"deployed_at": eventsFixtureTime, "source": "delivery_run",
 		}}
+	},
+	"document.retired": func(t *testing.T, f *eventsFixture) eventsPayload {
+		source := "docs/retire.go, retireDocument"
+		return eventsPayload{source: source, owner: eventsOnIssue, actor: docs.DecisionStepActor,
+			payload: eventsPayloadOf(t, source, model.DocumentRetiredEventPayload{
+				ArtifactID: f.world.spare.ID, RefKey: f.world.spare.RefKey, Name: f.world.spare.Name,
+				Role: "decisions", VersionsThrough: 3,
+				Reason: "The decisions step converted every section of the issue's decisions document into the spec's decisions and readings, and moved every ask block it held into the spec.",
+				SupersededApproval: &model.SupersededApproval{
+					ReviewID: "01a20000-0000-7000-8000-000000000004", ApprovedVersion: 3,
+					ApprovedBy: eventsPerson, Kind: "person",
+				},
+			})}
 	},
 	"issue.deployed": func(t *testing.T, f *eventsFixture) eventsPayload {
 		source := "delivery/deployed.go, recordDeployedEvent"
