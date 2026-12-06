@@ -307,8 +307,10 @@ type testServerOptions struct {
 	// long a search of the present lets its meaning statement run before it starts its keyword
 	// statement beside it. Zero is no hedge, the deployment that has not set it.
 	searchHedgeAfter time.Duration
-	// afterHedgedKeywordRead sets the server's hook of the same name.
-	afterHedgedKeywordRead func()
+	// searchFallbackClock is the server's Deps.SearchFallbackClock, which the hedge's start and
+	// the keyword fallback's deadline run on: nil is clock.Real(), and a test that orders the
+	// fallback beside a held meaning statement passes a fake it moves once the statement waits.
+	searchFallbackClock clock.Clock
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs
 	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
 	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
@@ -615,12 +617,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.SearchFallbackClock = options.searchFallbackClock
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
-	served.afterHedgedKeywordRead = options.afterHedgedKeywordRead
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound

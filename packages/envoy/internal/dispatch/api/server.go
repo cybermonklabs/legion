@@ -258,6 +258,14 @@ type Deps struct {
 	// the test judges the deadline from. It is not Clock, so a test whose server's clock stands at
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
+	// SearchFallbackClock is what a meaning search's keyword fallback times on: the hedge's
+	// start after SearchHedgeAfter, its keyword context's deadline and the bound left for that
+	// statement, and the fallback allowance's deadline when no hedge runs. Nil is clock.Real(),
+	// as a deployment leaves it; only a test sets another, so waiting for a held meaning
+	// statement or a slow keyword read never uses up its fallback's allowance on the wall clock.
+	// The statement_timeout that bound sets still runs on the database server's own clock, and it
+	// counts only the time a statement runs there.
+	SearchFallbackClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
@@ -712,12 +720,6 @@ type server struct {
 	// in pg_stat_activity
 	// (TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead).
 	keepLosingKeywordRead bool
-	// afterHedgedKeywordRead runs on the keyword read's goroutine after runKeywordSearch returns
-	// and before it sends its answer (runHedgedMeaningSearch); nil, which every server the
-	// deployment builds leaves it, runs nothing. Only a test sets it to end the held meaning
-	// statement once the keyword read has returned
-	// (TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback).
-	afterHedgedKeywordRead func()
 	// duplicateBound overrides the bound the near-copy gate's read runs under; zero, which every
 	// server the deployment builds leaves it, means duplicateGateTimeout. Only a test sets it: a
 	// case that reads the gate's verdict gives it a bound of its own (testServerOptions'
