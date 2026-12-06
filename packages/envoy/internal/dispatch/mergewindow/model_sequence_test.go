@@ -981,10 +981,12 @@ func (d *windowDriver) comparePull(p mergewindow.PullRequest, m, g modelPull) er
 		return fmt.Errorf("approved at %v, and the model's records at %v", approvals, m.approvals)
 	}
 	// Ready reads the checks of a pull request approved at its head and not queued (plan-window:305). The code on the
-	// base records a check's failure alone, so the replay compares the checks the model holds failed.
+	// base records a check's failure alone, so the replay compares the checks the model holds failed. The loader joins
+	// the checks record on the head, so checks the model's records hold at another head are no checks fact there, as
+	// none is (the model's readiness, dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442).
 	if slices.Contains(m.approvals, m.head) && !m.queued {
 		none := p.ChecksHead == "" || slices.Contains(p.Unread, mergewindow.UnreadChecks)
-		modelNone := m.checksHead == 0 || slices.Contains(m.unread, "checks")
+		modelNone := m.checksHead != m.head || slices.Contains(m.unread, "checks")
 		failed := slices.Clone(p.FailedChecks)
 		slices.Sort(failed)
 		switch {

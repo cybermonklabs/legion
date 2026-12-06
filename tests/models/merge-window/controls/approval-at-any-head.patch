@@ -4,4 +4,4 @@
      else if (p.unread.contains("reviews")) { ready: false, unread: "reviews" }
 -    else if (not(p.approvals.exists(h => h == p.head or (p.carriedFrom.contains(h) and not(p.resolvedFrom.contains(h)))))) { ready: false, unread: "" }
 +    else if (p.approvals.size() == 0) { ready: false, unread: "" }
-     else if (p.checksHead == 0 or p.unread.contains("checks")) { ready: false, unread: "checks" }
+     else if (p.checksHead != p.head or p.unread.contains("checks")) { ready: false, unread: "checks" }

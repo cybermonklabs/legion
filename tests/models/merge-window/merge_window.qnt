@@ -143,10 +143,13 @@ module merge_window {
 
   // Root R2 at version 41: queued requests stay ready; an unqueued head conflicting with the base is not ready,
   // with nothing unread. An approval at the head or carried through conflict-free forward merges
-  // needs every required check passed at that head (checksPassed): one still running or not run, or checks read only
-  // at an older head, leave it not ready, with nothing unread. A resolving merge requires a new approval.
+  // needs every required check passed at that head (checksPassed): one still running or not run leaves it not ready,
+  // with nothing unread. A resolving merge requires a new approval.
   // The other rows follow TestReadyPullRequest (plan-window:311-325): no standing approval needs
-  // no checks fact, and a checks fact that was not read is unread.
+  // no checks fact, and a checks fact that was not read is unread. Checks read at a head other than the pull request's
+  // head are no checks fact at its head (INFRA-8208, R5: "A view of an older head says nothing of the current one";
+  // Dispatch's loader joins the checks record on the head), so they are unread too, as checksHead 0 is (the architect's
+  // decision, dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442).
   pure def readiness(p: PullRequest): Readiness =
     if (p.status != "open") { ready: false, unread: "" }
     else if (p.queued) { ready: true, unread: "" }
@@ -154,7 +157,7 @@ module merge_window {
     else if (p.factsHead != p.head) { ready: false, unread: "state" }
     else if (p.unread.contains("reviews")) { ready: false, unread: "reviews" }
     else if (not(p.approvals.exists(h => h == p.head or (p.carriedFrom.contains(h) and not(p.resolvedFrom.contains(h)))))) { ready: false, unread: "" }
-    else if (p.checksHead == 0 or p.unread.contains("checks")) { ready: false, unread: "checks" }
+    else if (p.checksHead != p.head or p.unread.contains("checks")) { ready: false, unread: "checks" }
     else { ready: checksPassed(p), unread: "" }
   pure def ready(p: PullRequest): bool = readiness(p).ready
   pure def unreadState(p: PullRequest): bool = readiness(p).unread != ""

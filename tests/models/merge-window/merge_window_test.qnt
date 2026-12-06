@@ -173,9 +173,10 @@ module merge_window_test {
     .then(inspect(state.recorded.prs.get(4).rank.known))
 
   // R2 (version 41): outside the queue every required check must have passed at the head. A required check still
-  // running, or not run (missing, or not named at all), leaves the pull request not ready, as do checks read only at
-  // an older head, none of which has passed at this head. Nothing is unread: the checks fact was read. A queued pull
-  // request stays ready.
+  // running, or not run (missing, or not named at all), leaves the pull request not ready, and nothing is unread: the
+  // checks fact was read at the head. Checks read only at an older head say nothing of this one (INFRA-8208, R5: "A
+  // view of an older head says nothing of the current one"), so the checks at the head are unread, as with no checks
+  // fact. A queued pull request stays ready.
   run requiredCheckRunningOrMissingTest = {
     val p = initialPR(2)
     all {
@@ -184,22 +185,48 @@ module merge_window_test {
       assert(readiness({ ...p, checkResults: Map("ci-ok" -> "missing") }) == { ready: false, unread: "" }),
       assert(readiness({ ...p, checkResults: Map() }) == { ready: false, unread: "" }),
       assert(readiness({ ...p, checkResults: Map("ci-ok" -> "running", "optional" -> "passed") }) == { ready: false, unread: "" }),
-      assert(readiness({ ...p, head: 6, factsHead: 6, approvals: Set(6) }) == { ready: false, unread: "" }),
+      assert(readiness({ ...p, head: 6, factsHead: 6, approvals: Set(6) }) == { ready: false, unread: "checks" }),
       assert(ready({ ...p, queued: true, checkResults: Map("ci-ok" -> "running") })),
     }
   }
-  // GitHub runs a pushed head's required check. Until it passes there, the pull request is not ready, in GitHub's facts
-  // and in Dispatch's records, which hold only the older head's checks until the reconcile reads the new head's.
+  // GitHub runs a pushed head's required check. Until it passes there, the pull request is not ready. GitHub's facts
+  // hold the check running at the pushed head, with nothing unread. Dispatch's records hold only the older head's
+  // checks until a checks event or the reconcile, so the checks at the pushed head are unread there (INFRA-8208, R5).
+  // The reconcile reads the running check at the pushed head, and a passing check makes the pull request ready.
   run pushedHeadWaitsForItsChecksTest = init
     .then(push(2, true, false, 6, true))
     .then(inspect(and {
-      state.facts.prs.get(2).carriedFrom == Set(2), not(ready(state.facts.prs.get(2))),
-      state.recorded.prs.get(2).checksHead == 2, not(ready(state.recorded.prs.get(2))),
+      state.facts.prs.get(2).carriedFrom == Set(2), readiness(state.facts.prs.get(2)) == { ready: false, unread: "" },
+      state.recorded.prs.get(2).checksHead == 2, readiness(state.recorded.prs.get(2)) == { ready: false, unread: "checks" },
     }))
     .then(reconcile)
-    .then(inspect(not(ready(state.recorded.prs.get(2)))))
+    .then(inspect(readiness(state.recorded.prs.get(2)) == { ready: false, unread: "" }))
     .then(checks(2, false, true))
     .then(inspect(and { ready(state.facts.prs.get(2)), ready(state.recorded.prs.get(2)) }))
+  // R8 (the window's spec, b-r-unknown): a fact the window did not read gives no new success. After 2's forward push to
+  // head 6, which carries its approval, and before any checks event or reconcile, 2's checks at head 6 are unread in
+  // Dispatch's records (pushedHeadWaitsForItsChecksTest). So 2 is Not judged on its own checks, and 4, which 2 ranks
+  // above and whose change conflicts with head 6, is Not judged on 2's state, not free. Once the reconcile and a passing
+  // check read 2's checks at head 6, 2 is ready and holds 4. 3, closed, is at head 6, so the push keeps head 6's
+  // answers (push: a head already present keeps its answers), among them that 4's change conflicts with head 6.
+  pure val pushedHeadFacts = { ...initialFacts, conflicts: initialFacts.conflicts.union(Set((4, 6))),
+    prs: initialFacts.prs.setBy(3, p => { ...p, status: "closed", head: 6, factsHead: 6, checksHead: 6 }) }
+  action pushedHeadInit = all { state' = startState(pushedHeadFacts, List()) }
+  run pushedHeadUnreadChecksNotJudgedTest = pushedHeadInit
+    .then(push(2, true, false, 6, true))
+    .then(evaluate)
+    .then(inspect(and {
+      state.posted.get(6).verdict.members.get(2) == verdict(2, "not-judged", Set(), Set("checks")),
+      state.posted.get(4).verdict.members.get(4) == verdict(4, "not-judged", Set(), Set("state")),
+      not(state.posted.get(4).verdict.passes),
+    }))
+    .then(reconcile)
+    .then(checks(2, false, true))
+    .then(evaluate)
+    .then(inspect(and {
+      current(state, 4), state.posted.get(4).verdict.members.get(4) == verdict(4, "held", Set(2), Set()),
+      state.posted.get(6).verdict.members.get(2) == verdict(2, "free", Set(), Set()),
+    }))
   // A checks event carries each required check's result at GitHub's head: passed, failed, still running or missing.
   run checkResultEventTest = init
     .then(reportChecks(2, "running", true))
@@ -241,7 +268,8 @@ module merge_window_test {
   }
 
   // The rows of plan-window's TestReadyPullRequest (plan-window:311-325) that the model's records carry, at the
-  // window's spec version 41 (R2). `ci-ok` stands for the required set; checksHead 0 is ChecksHead "".
+  // window's spec version 41 (R2). `ci-ok` stands for the required set; checksHead 0 is ChecksHead "", and checks read
+  // at another head than the head are no checks fact at the head, as Dispatch's loader joins them on the head.
   run readinessTest = {
     val p = initialPR(2)
     val moved = { ...p, head: 6, factsHead: 6, checksHead: 6 }
@@ -249,8 +277,12 @@ module merge_window_test {
       assert(readiness(p) == { ready: true, unread: "" }),
       assert(readiness(moved) == { ready: false, unread: "" }),
       assert(readiness({ ...p, checkResults: Map("ci-ok" -> "failed") }) == { ready: false, unread: "" }),
-      // A failure at an older head does not count, and no check has passed at this one: not ready (version 41).
-      assert(readiness({ ...moved, approvals: Set(6), checksHead: 2, checkResults: Map("ci-ok" -> "failed") }) == { ready: false, unread: "" }),
+      // Checks read only at an older head say nothing of this one, whether they passed or failed there, and checks
+      // read at a head other than the one Dispatch holds say nothing of it either: the checks are unread (INFRA-8208,
+      // R5: "A view of an older head says nothing of the current one").
+      assert(readiness({ ...moved, approvals: Set(6), checksHead: 2, checkResults: Map("ci-ok" -> "failed") }) == { ready: false, unread: "checks" }),
+      assert(readiness({ ...moved, approvals: Set(6), checksHead: 2 }) == { ready: false, unread: "checks" }),
+      assert(readiness({ ...p, checksHead: 6 }) == { ready: false, unread: "checks" }),
       assert(ready({ ...p, checkResults: Map("ci-ok" -> "passed", "merge-window" -> "failed", "optional" -> "failed") })),
       assert(ready({ ...p, queued: true, approvals: Set(), checkResults: Map("ci-ok" -> "failed") })),
       assert(ready({ ...moved, carriedFrom: Set(p.head) })),

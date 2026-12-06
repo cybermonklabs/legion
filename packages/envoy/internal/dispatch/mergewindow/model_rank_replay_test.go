@@ -265,7 +265,9 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 // and each state that needs INFRA-8208's readiness code is refused with its reason, only where readiness reads the
 // approvals: an approval behind a conflict-resolving merge is refused on an open pull request outside the queue, and
 // the same record queued decodes. A base conflict is no refusal: the directed scripted runs of
-// TestVerdictAgreesWithTheModel (baseConflict* in modelScenarios) compare it with the code.
+// TestVerdictAgreesWithTheModel (baseConflict* in modelScenarios) compare it with the code. Nor are checks read only
+// at an older head: they decode, and modelSnapshot maps them as the loader does, to no checks fact at the head, which
+// Ready leaves unread as the model's readiness does (pushedHeadChecksUnread in modelScenarios compares it).
 func TestModelDecoderBoundaries(t *testing.T) {
 	trace := rankGapTrace(t)
 	vars := modelVarsOf(t, trace)
@@ -312,7 +314,6 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"running-check-producer-still-required":       refusedCheck,
 		"missing-check-producer-still-required":       refusedCheck,
 		"unnamed-check-producer-still-required":       refusedCheck,
-		"older-checks-producer-still-required":        refusedCheck,
 	}
 	for name, change := range map[string]func(modelreplay.Record){
 		"unknown-field":                func(r modelreplay.Record) { r["newFact"] = true },
@@ -345,7 +346,6 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"running-check-producer-still-required":       withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "running"}}, 1)),
 		"missing-check-producer-still-required":       withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "missing"}}, 1)),
 		"unnamed-check-producer-still-required":       withPull(approvedWith(modelreplay.Map{}, 1)),
-		"older-checks-producer-still-required":        withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "passed"}}, 5)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := maps.Clone(facts)
@@ -403,6 +403,25 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"failed-check-at-the-head": {
 			withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "failed"}}, 1)),
 			func(f modelFacts) bool { return slices.Equal(f.prs[1].failedChecks(), []string{modelRequired}) },
+		},
+		// Checks read only at the older head 5, a failure among them, are no checks fact at #1's head 1: the loader
+		// joins the checks record on the head (delivery/window_facts.go), so the code gets no ChecksHead and no failed
+		// check, and Ready leaves the checks unread, as the model's readiness does.
+		"older-checks": {
+			withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "failed"}}, 5)),
+			func(f modelFacts) bool {
+				s, err := modelSnapshot(f)
+				if err != nil || f.prs[1].checksHead != 5 {
+					return false
+				}
+				for _, pr := range s.PullRequests {
+					if pr.Number == 1 {
+						return pr.ChecksHead == "" && len(pr.FailedChecks) == 0 &&
+							strings.HasPrefix(mergewindow.Ready(pr, s.RequiredChecks).Unread, "the checks of #1 at ")
+					}
+				}
+				return false
+			},
 		},
 		// A queued pull request is ready on its queue place, in the model's readiness and the code's Ready alike, so
 		// its approval behind a conflict-resolving merge decides nothing and is no refusal.
