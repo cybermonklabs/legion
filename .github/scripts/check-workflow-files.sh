@@ -126,6 +126,14 @@
 #      the file, for a description that named `if: ${{ !cancelled() }}`). actionlint 1.7.12 reads
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
+#  12. a GitHub token grant or default-token action absent from .github/api-callers.yaml, a
+#      census row naming no step, or an API caller without its recorder route: the action once
+#      after its own-commit checkout with literal job-workflow and matrix inputs; a Node caller
+#      without its step-local preload; a bare gh outside gh-read's bridge; a log-context job
+#      gaining a writer grant or settings; a credentialed release job without release-push.sh's
+#      open/close pair; or image-candidate's isolated listener without its inline observations.
+#      .github/scripts/api_caller_steps.py reuses rule 6's shell reachability. Each refusal names
+#      the workflow file, job, step and line; .github/ci-notes/api-record.md describes the routes.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
 # faults.
@@ -160,6 +168,7 @@ import sys
 from pathlib import Path
 
 import yaml
+from api_caller_steps import ApiCallerCheck
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
@@ -768,6 +777,7 @@ def check_action(path: Path) -> None:
 
 
 REACHERS = helper_reachers()
+api_callers = ApiCallerCheck(problem, runs_any, REACHERS)
 COMMAND = service_command(Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]), problem)
 # Rule 10 of the header (.github/scripts/bun_test_steps.py) reads ci.yaml and every workflow of
 # this repository it reaches through its calls, or nothing when the directory holds no ci.yaml.
@@ -816,6 +826,7 @@ for path in targets:
 
     check_folded_keys(path, node)
     check_timeout_variables(path, node, REACHERS)
+    api_callers.check(path, node, loaded(path))
     check_postgres_services(path, node, COMMAND, problem, runs_any)
     if path in SCOPE:
         check_bun_test_steps(path, node, problem, census)
@@ -845,6 +856,8 @@ for path in actions:
 # Rule 10's last refusal, once: the action every such job keeps its reports with.
 if census.jobs:
     check_upload_action(problem)
+
+api_callers.finish()
 
 if problems:
     for annotation in problems:
