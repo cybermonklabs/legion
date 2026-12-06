@@ -232,12 +232,12 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 // row, and its renames after the cut), its newest artifact_versions row, its node's visibility
 // and its issue's present row, and no post. Each issue of those windows is read once from the
 // issues shadow, about 10 blocks an issue (524 for the 52 issues each arm reads). Measured on this
-// corpus in 30 runs when the bound was set: 13.58 to 13.63 blocks a window for the comment arm and
-// 12.54 to 12.59 for the document arm; and in each of 30 runs under each plan of graph_nodes since,
-// 13.57 and 12.54 with graph_nodes read by sequential scans, and 10.57 and 9.54 with it read by
-// probes. Each bound is the arm's larger measure with at most 20% on it, as cutReadsPerWindow's
-// are. The test also holds each arm's windows checked (cutReadsWindowsChecked) and its walk
-// (cutReadsChangedIssueWalk), for the reason cutReadsPerWindow gives.
+// corpus in 30 runs: 13.58 to 13.63 blocks a window for the comment arm and 12.54 to 12.59 for the
+// document arm; and in each of 30 runs under each plan of graph_nodes, 13.57 and 12.54 with
+// graph_nodes read by sequential scans, and 10.57 and 9.54 with it read by probes. Each bound is
+// the arm's larger measure with at most 20% on it, as cutReadsPerWindow's are. The test also holds
+// each arm's windows checked (cutReadsWindowsChecked) and its walk (cutReadsChangedIssueWalk), for
+// the reason cutReadsPerWindow gives.
 var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 16.3, "document": 15.1}
 
 // cutReadsChangedIssueWalk is the blocks the comment and document arms' walks at the cut may read
@@ -474,8 +474,7 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 // level e), how many times it read an issue as it stood at the cut (the loops of its scans of the
 // issues table other than its present row's, present_issue), and, for the test's log, the buffers
 // each kind of node of the arm read itself (its own less its children's) with how often it ran,
-// the most first. The tests judge the windows checked, the walk and the blocks beyond the walk for
-// each window checked, each against a bound of its own (problems).
+// the most first.
 type cutReadsArm struct {
 	blocks, rows  float64
 	walk, checked float64
@@ -494,8 +493,7 @@ func (a cutReadsArm) perWindow() float64 {
 // problems is how the arm of kind broke its test's bounds at the cut, one phrase each that names
 // the arm and both numbers, or none: windows checked other than want, the count its corpus sets
 // (cutReadsWindowsChecked); a walk of more than walkBound blocks; and more than perWindowBound
-// blocks beyond its walk for each window checked (perWindow). Both tests judge every arm by it,
-// so the three comparisons are the same in each.
+// blocks beyond its walk for each window checked (perWindow).
 func (a cutReadsArm) problems(kind string, want int, walkBound, perWindowBound float64) []string {
 	var found []string
 	if a.checked != float64(want) {
