@@ -5,7 +5,11 @@ import { focusOnDocument } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
 import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
-import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
+import {
+  copyBoxClassName,
+  copyDesignIconBoxClassName,
+  copyIconBoxClassName,
+} from "./copy-button-classes";
 import { useTooltips } from "./tooltips";
 
 /** Copies `value` to the clipboard and confirms inline for 1.5 s ("Copied") or reports the
@@ -58,8 +62,11 @@ export function CopyButton({
    *  14 px in that menu's own ink on its own edge, underlined under the pointer, for a button
    *  whose words name the act and not the value ("Copy ID", "Copy title"), which read as 12 px
    *  blue monospace links in the card's menu (the design's Part 5, 21.2 rules 4, 7 and 9; the
-   *  triage's item 48). */
-  look?: "row" | "value";
+   *  triage's item 48). `design` is `value`'s, with an icon-only button drawn in the design
+   *  language's control box (`copyDesignIconBoxClassName`), for a host whose other controls
+   *  are that language's: `main`'s 44 px and 32 px box stood beside them at neither of its two
+   *  heights (an Inbox row's Copy reference; the design's Part 3, 15.1). */
+  look?: "design" | "row" | "value";
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
@@ -105,7 +112,9 @@ export function CopyButton({
   // keeps its size (`copyIconBoxClassName`).
   const box =
     children === undefined
-      ? copyIconBoxClassName
+      ? look === "design"
+        ? copyDesignIconBoxClassName
+        : copyIconBoxClassName
       : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 ${look === "row" ? "text-sm" : "px-1 font-mono text-xs"} font-medium select-text`;
   // `data-copy-status` names the state for the rows that read it (`e2e/ask-header-sweep.e2e.ts`).
   // A failure goes to the host's element where it gives one, on a line of its own, so it keeps no

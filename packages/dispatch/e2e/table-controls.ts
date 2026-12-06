@@ -25,7 +25,14 @@ import {
 } from "./filters";
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
+import {
+  hidePhoneOptions,
+  onPhonePage,
+  openFilterFields,
+  openViewFields,
+  phoneOptions,
+  showPhoneOptions,
+} from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { hasReadingPane } from "./reading-pane";
@@ -888,23 +895,48 @@ export async function closeControlPanel(within: Locator | Page): Promise<void> {
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
 
-/** Ticks one value of one of the Inbox's four fields, from the panel its one trigger opens, and
- *  leaves neither the popover nor the panel open. `within` is the surface whose row holds the
- *  trigger: the page, or the drawer. */
+/** Ticks one value of one of the Inbox's fields, from where the surface draws them
+ *  (`openFilterFields`): the panel its one trigger opens, or on the page's phone layout the Inbox
+ *  options sheet, which draws the fields itself and has no Filter trigger (the panels design, 9).
+ *  Leaves neither the popover nor that panel or sheet open. `within` is the surface whose row
+ *  holds the trigger: the page, or the drawer. */
 export async function pickInboxField(
   page: Page,
   field: string,
   option: RegExp,
   within: Locator | Page = page
 ): Promise<void> {
-  await openFilterPanel(page, within);
+  await openFilterFields(page, within);
   const trigger = page.getByRole("button", { name: `Filter by ${field}` });
   if ((await expandedState(`the ${field} filter`, trigger)) === "shut") await trigger.click();
   await page.getByRole("option", { name: option }).first().click();
   // The popover stays open on a pick, as a multi-select does; its own trigger shuts it.
   await trigger.click();
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
-  await closeControlPanel(within);
+  if (onPhonePage(page, within)) await hidePhoneOptions(page);
+  else await closeControlPanel(within);
+}
+
+/** Shuts the filter panel `surface.panel` opened, as a reader shuts it: the panel holds the focus
+ *  once it opens, and Escape from inside it closes it. On the Inbox page's phone layout the fields
+ *  stand in the Inbox options sheet itself, which draws no Filter trigger (the panels design, 9;
+ *  `openFilterFields`), so Escape shuts the sheet there, where it shut the panel the sheet's
+ *  Filter trigger opened before. `where` names the page and its width. */
+export async function escapeFilterPanel(
+  page: Page,
+  surface: Surface,
+  where: string
+): Promise<void> {
+  await page.keyboard.press("Escape");
+  if (surface.openOptions === undefined) {
+    await expect(
+      control(rowControls(surface.root), CONTROL.panelTrigger),
+      `${where}: Escape left the filter panel open`
+    ).toHaveAttribute("aria-expanded", "false");
+  } else {
+    await expect(phoneOptions(page), `${where}: Escape left the Inbox options open`).toHaveCount(0);
+  }
+  await surface.shutOptions?.();
 }
 
 /** Presses one of the chips the project List's and the Board's shared filter panel holds -
@@ -927,13 +959,13 @@ export async function resetScroll(page: Page, firstRow: Locator): Promise<void> 
   });
 }
 
-/** The Inbox, at `/`, with its first row drawn. On the phone layout its row's first line - the
- *  Filter trigger, Mark all read, Blocked on you and View - stands in the panel Inbox options
- *  opens over the page (`ControlRow`'s `phone`), which is no second control row: the surface is
- *  read through the body, which holds the page and that panel, its row is every element there
- *  that carries the row's mark, and each act that reaches the first line opens that panel first
- *  (`showPhoneOptions`), which does nothing on a wider page, and finds its controls there
- *  (`rowControls`). */
+/** The Inbox, at `/`, with its first row drawn. On the phone layout its row's first line - Done,
+ *  the switch, the filter fields and View's sections - stands in the sheet Inbox options opens
+ *  over the page (`ControlRow`'s `phone`), which is no second control row and has no Filter or
+ *  View trigger (the panels design, 9): the surface is read through the body, which holds the
+ *  page and that sheet, its row is every element there that carries the row's mark, and each act
+ *  that reaches the first line opens that sheet (`openFilterFields`, `openViewFields`), which
+ *  opens the Filter panel or the View menu on a wider page instead. */
 async function openInbox(page: Page): Promise<Surface> {
   const main = page.getByTestId("main-content");
   const phone = !hasReadingPane(page);
@@ -949,20 +981,14 @@ async function openInbox(page: Page): Promise<Surface> {
     head: main.getByRole("heading", { level: 1, name: "Inbox" }),
     // A narrowing every seeded row passes, the unread thread too, so Mark all read stays offered
     // in More under it.
-    narrow: async () => {
-      await showPhoneOptions(page);
-      await pickInboxField(page, "project", /^CORE,/);
-      await hidePhoneOptions(page);
-    },
+    narrow: () => pickInboxField(page, "project", /^CORE,/),
     openOptions: phone ? () => showPhoneOptions(page) : undefined,
     shutOptions: phone ? () => hidePhoneOptions(page) : undefined,
     panel: async () => {
-      await showPhoneOptions(page);
-      await openFilterPanel(page, root);
+      await (phone ? openFilterFields(page) : openFilterPanel(page, root));
     },
     display: async () => {
-      await showPhoneOptions(page);
-      await openDisplayMenu(page, "View", root);
+      await (phone ? openViewFields(page) : openDisplayMenu(page, "View", root));
     },
     select: async () => {
       await firstRow.getByRole("checkbox").first().click();
@@ -2269,10 +2295,11 @@ async function expectFlagAndColumn(
  *  the wide layout the chips that do not fit stand behind one `+N more`, each chip once; in the
  *  narrow one none stands in the line, the trigger's badge says their number and no Clear filters
  *  is drawn; at every width the trigger's panel lists them all at its top, each with the control
- *  that removes it. An Inbox's panel (`inbox`) is one field list instead: each narrowing is the
- *  ticked value of its own field, no chip stands in its line or its panel, the trigger counts
- *  them, and Clear filters stands at the foot of the fields (the panels design, F12 and F14).
- *  `at` names the page, its width and the narrowings on. */
+ *  that removes it. An Inbox's line is read the same way, its trigger's name counting them (the
+ *  panels design, F13), and its panel (`inbox`) is one field list instead: no chip stands in it,
+ *  each chip of the line names a ticked value of its own field, where the panel listed the chip
+ *  before, and Clear filters stands at the foot of the fields (F12 and F14). `at` names the page,
+ *  its width and the narrowings on. */
 async function expectNarrowingsListed(
   page: Page,
   bar: Locator,
@@ -2287,20 +2314,8 @@ async function expectNarrowingsListed(
       control(bar, CONTROL.panelTrigger),
       `${at}: ${saidOf(many)}, its trigger does not count the narrowings`
     ).toHaveAccessibleName(`Filter · ${count}`);
-    expect(
-      many.controls.filter((each) => each.control === CONTROL.chip),
-      `${at}: ${saidOf(many)}, chips in the Inbox's line`
-    ).toEqual([]);
-    const fields = await openFilterPanel(page, root);
-    await expect(control(fields, CONTROL.chip), `${at}: the panel draws a chip`).toHaveCount(0);
-    await expect(
-      fields.getByRole("button", { exact: true, name: "Clear filters" }),
-      `${at}: the panel's fields end in no Clear filters`
-    ).toHaveCount(1);
-    await closeControlPanel(root);
-    await expect(control(bar, CONTROL.panelTrigger)).toHaveAttribute("aria-expanded", "false");
-    return;
   }
+  let chips: readonly string[] = [];
   if (many.width < NARROW_BELOW) {
     expect(
       many.controls.find((each) => each.control === CONTROL.panelTrigger)?.words,
@@ -2312,13 +2327,37 @@ async function expectNarrowingsListed(
     ).toEqual([]);
   } else {
     const { line, listed } = await chipsOfBar(page, bar, count, at);
-    expect(new Set([...line, ...listed]).size, `${at}: ${count} chips, each once`).toBe(count);
+    chips = [...line, ...listed];
+    expect(new Set(chips).size, `${at}: ${count} chips, each once`).toBe(count);
   }
   const panel = await openFilterPanel(page, root);
-  await expect(
-    panel.getByRole("button", { name: REMOVE_CHIP }),
-    `${at}: the panel's top does not list every narrowing with its remove control`
-  ).toHaveCount(count);
+  if (inbox) {
+    await expect(control(panel, CONTROL.chip), `${at}: the panel draws a chip`).toHaveCount(0);
+    for (const chip of chips) {
+      // "Remove Type: Question filter": the field's label and the value its row holds ticked.
+      const [, field = "", value = ""] = /^Remove (.+?): (.+) filter$/.exec(chip) ?? [];
+      const held = panel
+        .getByRole("button", { exact: true, name: `Filter by ${field.toLowerCase()}` })
+        .locator("[data-field-value]");
+      await expect(
+        held,
+        `${at}: the panel's fields hold no ${field} that "${chip}" names`
+      ).toBeVisible();
+      expect(
+        (await held.getAttribute("title"))?.split(", "),
+        `${at}: the panel's ${field} field does not hold the value "${chip}" names`
+      ).toContain(value);
+    }
+    await expect(
+      panel.getByRole("button", { exact: true, name: "Clear filters" }),
+      `${at}: the panel's fields end in no Clear filters`
+    ).toHaveCount(1);
+  } else {
+    await expect(
+      panel.getByRole("button", { name: REMOVE_CHIP }),
+      `${at}: the panel's top does not list every narrowing with its remove control`
+    ).toHaveCount(count);
+  }
   await closeControlPanel(root);
   await expect(control(bar, CONTROL.panelTrigger)).toHaveAttribute("aria-expanded", "false");
 }
@@ -2722,14 +2761,7 @@ async function expectSurfaceNoGrowth(
       Math.abs(after - first),
       `${where}: ${act} moved the first row from ${Math.round(first)}px to ${Math.round(after)}px`
     ).toBeLessThanOrEqual(1);
-    if (run === surface.panel) {
-      await page.keyboard.press("Escape");
-      await expect(
-        control(rowControls(surface.root), CONTROL.panelTrigger),
-        `${where}: Escape left the filter panel open`
-      ).toHaveAttribute("aria-expanded", "false");
-      await surface.shutOptions?.();
-    }
+    if (run === surface.panel) await escapeFilterPanel(page, surface, where);
     if (run === surface.display) {
       await shutDisplayMenu(page, surface.root);
       await surface.shutOptions?.();

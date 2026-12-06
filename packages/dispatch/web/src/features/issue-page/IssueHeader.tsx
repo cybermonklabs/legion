@@ -214,9 +214,14 @@ export function IssueHeader({
           11.1, the paragraph under the table). Drawn whole the two rows stood 68 px tall at
           1440 px and 96 px at 1024 px, where the title wrapped
           (`sidebar-1196-new-1440x900-whole-2.png`), and a 1,000-character title would have
-          filled the screen, which the change exists to prevent. */}
+          filled the screen, which the change exists to prevent.
+
+          The band takes no padding under its last row: its 2 px there was no step of the
+          spacing scale (the design's Part 3, 15.1), and from 761 px the line under it
+          (`IssuePropertiesRow`) holds the 4 px between the two that its 2 px and the band's
+          stood for. */}
       <div
-        className={`z-20 flex min-w-0 flex-col px-4 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-8 min-[761px]:pt-2 min-[761px]:pb-0.5 ${pagePaperBg} ${pageInkText} ${
+        className={`z-20 flex min-w-0 flex-col px-4 pt-2 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-8 min-[761px]:pt-2 ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "min-[761px]:flex-row min-[761px]:items-baseline min-[761px]:gap-x-3 shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled

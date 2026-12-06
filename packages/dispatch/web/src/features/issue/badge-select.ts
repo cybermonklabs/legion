@@ -35,9 +35,11 @@ export const badgeSelectBadge =
  *  its row of the issue header's Details: a block of one line, as wide as its text up to its
  *  row's width, that ends what does not fit in an ellipsis. A flex box's own text takes no
  *  ellipsis (`TruncatedText`), so this badge is a block, and the caller passes its whole text as
- *  its `title`. */
+ *  its `title`. Its 20 px is one 20 px line with no padding above or below it, which draws the
+ *  box and the words where `badgeSelectBadge`'s 2 px above and below its 16 px line draw them:
+ *  2 px is no step of the spacing scale (the design's Part 3, 15.1). */
 export const badgeSelectTruncatedBadge =
-  "inline-block max-w-full truncate rounded-sm px-2 py-0.5 align-middle text-xs font-semibold";
+  "inline-block max-w-full truncate rounded-sm px-2 align-middle text-xs leading-5 font-semibold";
 /** Inside `NoTooltips` (the new issue page) every value a shared control draws wraps: it keeps
  *  `max-w-full` and breaks anywhere, and nothing around it keeps its width, so a long login with
  *  no space stays inside Details' row rather than running past it. These are

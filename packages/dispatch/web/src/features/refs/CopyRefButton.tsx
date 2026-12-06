@@ -15,11 +15,13 @@ const MODIFIER =
  *  Ctrl/Cmd-click copies the reference, and the button's name says so. `copiedMark`,
  *  `failureIn` and `statusIn` are `CopyButton`'s own: a copy confirmed in the button's box, where
  *  the host draws a failed copy's words, and where it draws the status while the button is out
- *  of sight. */
+ *  of sight. `look="design"` draws it in the design language's control box (`CopyButton`'s
+ *  `design`), for a host among that language's controls; without it the box is `main`'s. */
 export function CopyRefButton({
   className,
   copiedMark,
   failureIn,
+  look,
   primary,
   route,
   statusIn,
@@ -27,6 +29,7 @@ export function CopyRefButton({
   className?: string;
   copiedMark?: boolean;
   failureIn?: Element | null;
+  look?: "design";
   primary?: { label: string; value: string };
   route: DispatchReferenceRoute;
   statusIn?: Element | null;
@@ -38,6 +41,7 @@ export function CopyRefButton({
         className={className}
         copiedMark={copiedMark}
         failureIn={failureIn}
+        look={look}
         label={
           primary === undefined
             ? undefined

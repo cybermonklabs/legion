@@ -89,7 +89,12 @@ function Entry({
           />
         </div>
         <button
-          className={`self-start text-left hover:underline ${meta}`}
+          // A press that shows the reply in the card's thread is a control, so it stands at the
+          // design language's control height, 28 px and 36 px below 768 px, its words centred
+          // on that one line and its 44 px press square under a finger taking no room
+          // (`ds-control`; the design's Part 3, 15.1): at its words' own 16 px line it stood
+          // as no control of the card does.
+          className={`ds-control self-start text-left leading-7 hover:underline max-md:leading-9 ${meta}`}
           data-done-show-reply=""
           onClick={() => onShowReply(reply.id)}
           type="button"

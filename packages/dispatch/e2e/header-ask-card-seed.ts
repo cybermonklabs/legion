@@ -26,6 +26,7 @@ import {
   getInbox,
   getIssue,
   handAskOn,
+  listMyAnswers,
   listMyReplies,
   patchIssue,
   putIssueDesignGates,
@@ -95,9 +96,11 @@ export interface OpenAskSeed {
 
 /**
  * An open question on an issue, shaped as INFRA-672's ask (the design's 17.1): a backlog issue
- * at P1, a question with two options, asked of the reader, with `replies` replies.
+ * at P1, a question with two options (`options`, `OPTIONS` with no description unless a row
+ * names its own), asked of the reader, with `replies` replies.
  */
 export async function seedOpenAsk({
+  options = OPTIONS.map((label) => ({ label })),
   priority = 1,
   question = "Do we buy the flat commitment now, or hold until the vendor's offers settle?",
   replies = 0,
@@ -105,6 +108,7 @@ export async function seedOpenAsk({
   title = "Hold the ledger's cost under its monthly cap before the mirror moves",
   urgency = "high",
 }: {
+  options?: readonly { description?: string; label: string }[];
   priority?: 0 | 1 | 2 | 3;
   /** What the ask asks, where a row needs words of its own (row 9's three sentences). */
   question?: string;
@@ -119,11 +123,7 @@ export async function seedOpenAsk({
   const issue = await createIssue({ force: true, project: key, title });
   await patchIssue(issue.key, { priority });
   if (status !== "triage") await patchIssue(issue.key, { status });
-  const ask = await createAsk(
-    issue.key,
-    { options: OPTIONS.map((label) => ({ label })), question, urgency },
-    asker
-  );
+  const ask = await createAsk(issue.key, { options: [...options], question, urgency }, asker);
   for (let index = 0; index < replies; index += 1) {
     await createComment(
       issue.key,
@@ -807,32 +807,72 @@ export async function seedMarginCards(): Promise<OpenAskSeed & { decidedAskId: s
 /** R1's shapes at once, for the 1024 px row, the audits and the surface inventory: the root
  *  (INFRA-1196's shape), an open question with two replies (INFRA-672's), an approval with
  *  replies (INFRA-6366's), the approval of two documents (INFRA-481's sample), the decision block
- *  (LINUX-1622's sample), the anchored question (INFRA-1196's margin card) and an issue whose
+ *  (LINUX-1622's sample), the anchored question (INFRA-1196's margin card), an issue whose
  *  Dashboard holds more items than the list draws at once (INFRA-481's own), the one surface
- *  that draws "Show the next five". */
+ *  that draws "Show the next five", and the reader's Reply row and Agent row (`seedThreadRows`),
+ *  so the Inbox lists a row of every kind its short rows draw. */
 export interface R1Seeds {
   anchored: OpenAskSeed;
   approval: OpenAskSeed;
   approvalOfTwo: OpenAskSeed;
   decision: DecisionBlockSeed;
+  /** Every row Done lists once the seeds are in - each ask the reader replied to - by the id
+   *  the row is drawn under (`data-inbox-row`). */
+  done: readonly string[];
+  /** Every row the reader's Inbox lists once the seeds are in - each ask that waits on her, her
+   *  Reply row and her Agent row - by the id the row is drawn under (`data-inbox-row`). */
+  listed: readonly string[];
   longDashboard: OpenAskSeed;
   question: OpenAskSeed;
   root: string;
 }
 
+/** R1's question's options: `OPTIONS`, the first with a description under its label, so each
+ *  surface that draws the question's card draws an option's description too, and the audits
+ *  read the room between the two. */
+const R1_OPTIONS = [
+  {
+    description: "The flat commitment holds this quarter's price for a year.",
+    label: OPTIONS[0],
+  },
+  { label: OPTIONS[1] },
+] as const;
+
 export async function seedR1Shapes(): Promise<R1Seeds> {
   // The root makes the project the others write into; each of the others writes an issue of its
   // own, so they go out together.
   const root = await seedRootIssue();
-  const [question, approval, approvalOfTwo, decision, anchored, longDashboard] = await Promise.all([
-    seedOpenAsk({ replies: 2 }),
-    seedApprovalWithReplies(3),
-    seedApprovalOfTwo(),
-    seedDecisionBlock({ replies: 2 }),
-    seedAnchoredAsk(),
-    seedApprovalOnALongDashboard(),
-  ]);
-  return { anchored, approval, approvalOfTwo, decision, longDashboard, question, root };
+  const [question, approval, approvalOfTwo, decision, anchored, longDashboard, threads] =
+    await Promise.all([
+      seedOpenAsk({ options: R1_OPTIONS, replies: 2 }),
+      seedApprovalWithReplies(3),
+      seedApprovalOfTwo(),
+      seedDecisionBlock({ replies: 2 }),
+      seedAnchoredAsk(),
+      seedApprovalOnALongDashboard(),
+      seedThreadRows(),
+    ]);
+  // What the server lists for the reader once every seed is in: the Inbox's asks and her two
+  // thread rows, and Done's asks - one row for each ask, however many of her replies it holds
+  // (`doneList`, web/src/features/inbox/done.ts).
+  const listed = [
+    ...(await getInbox()).map((ask) => ask.id),
+    threads.reply.rowId,
+    threads.agent.rowId,
+  ];
+  const done = [...new Set(((await listMyAnswers()).rows ?? []).map((entry) => entry.ask_id))];
+  expect(done.length, "Done lists the asks the reader replied to").toBeGreaterThan(0);
+  return {
+    anchored,
+    approval,
+    approvalOfTwo,
+    decision,
+    done,
+    listed,
+    longDashboard,
+    question,
+    root,
+  };
 }
 
 // ---------------------------------------------------------------------------

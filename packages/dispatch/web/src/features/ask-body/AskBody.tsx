@@ -779,7 +779,13 @@ export function AskBody({
           the Dashboard's card at 390 px, `ask-body-today.e2e.ts`'s name row). */}
       <span className="inline-flex min-w-0 items-baseline">
         {displayedAsk.author.id === "" ? null : (
-          <span className="min-w-0 truncate leading-6 font-medium" data-one-line-name="">
+          // `data-byline-name`: the asker's name is the link to its live view, which takes the
+          // 44 px press square under a finger (`styles.css`).
+          <span
+            className="min-w-0 truncate leading-6 font-medium"
+            data-byline-name=""
+            data-one-line-name=""
+          >
             <AskAgent
               actor={displayedAsk.author}
               agentNames={agentNames}

@@ -183,16 +183,21 @@ test("the Inbox, an issue's spec and its Conversation render each palette token 
   // lookup that could reach it would read a border that says nothing about the scheme.
   const header = page.getByTestId("issue-header");
   const title = header.getByRole("heading", { level: 1, name: scene.title });
+  // The rule under the issue's tab bar (`components/Tabs.tsx`), the issue page's one
+  // `BORDER_DEFAULT` line under its header: the header drew that token as its card frame on
+  // `main`, and this part draws it with no frame (the design's Part 2, 11.1; Part 5, 21.2 rule 8,
+  // a border only where it separates), so the token is read on the rule that separates now.
+  const tabRule = page.getByTestId("issue-tabs").locator(":scope > div");
 
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto(`/issues/${scene.issue}/spec`);
   await expect(title).toBeVisible();
   await expectTextColor(title, C.TEXT_PRIMARY.light);
-  await expectBorderColor(header, C.BORDER_DEFAULT.light);
+  await expectBorderColor(tabRule, C.BORDER_DEFAULT.light);
 
   await page.emulateMedia({ colorScheme: "dark" });
   await expectTextColor(title, C.TEXT_PRIMARY.dark);
-  await expectBorderColor(header, C.BORDER_DEFAULT.dark);
+  await expectBorderColor(tabRule, C.BORDER_DEFAULT.dark);
 
   // Collapsed, the turn shows the comment as a two-line `MarkdownPreview` with live links,
   // whose `<a>` Typography colours through `--tw-prose-links`. Its `.dispatch-markdown` binds

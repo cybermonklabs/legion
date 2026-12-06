@@ -95,7 +95,7 @@ function OptionText({
         })}
       </span>
       {option.description === undefined ? null : (
-        <span className={`mt-0.5 block text-sm ${tones.description}`}>
+        <span className={`mt-1 block text-sm ${tones.description}`}>
           {renderText({
             markdown: option.description,
             source,

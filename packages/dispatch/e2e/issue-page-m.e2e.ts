@@ -13,6 +13,7 @@ import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { referencedByControlName } from "../web/src/features/issue-page/details-names";
+import { CONDENSED_AFTER } from "../web/src/features/issue-page/identity-block";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -4244,6 +4245,43 @@ function wholly(
   return box.y >= view.top && box.y + box.height <= view.bottom;
 }
 
+/**
+ * Details' view (`historyViewport`) once the band that stays at the top of the screen has the
+ * shape the page's scroll gives it, and the page has taken that shape's height as its own scroll
+ * padding, which is the view's top where the page itself scrolls Details. From 761 px up the
+ * band is slim once the page has scrolled more than `CONDENSED_AFTER` px - the key and the
+ * title on one line (the design's 11.1; `useIdentityBlock`, which says so as the header's
+ * `data-condensed`). A key that scrolls the page lands its focus a frame or more before the band
+ * turns slim and the page publishes its height: a view read then names a top 26 px lower than
+ * the one the boxes below stand in, and a wheel turned by it falls 26 px short. Read at 761 px
+ * and up, where the band is the header's identity block.
+ */
+async function settledView(page: Page): Promise<{ bottom: number; top: number }> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate((condensedAfter) => {
+          if (window.innerWidth <= 760) return "a window of 760 px or less";
+          const header = document.querySelector("[data-issue-page] header[data-issue-header]");
+          const band = header?.querySelector("[data-identity-block]");
+          if (header == null || band == null) return "no band at the top of the screen";
+          const slim = window.scrollY > condensedAfter;
+          if ((header.getAttribute("data-condensed") === "true") !== slim) {
+            return `the band ${slim ? "whole" : "slim"} with the page at ${window.scrollY} px`;
+          }
+          const padding =
+            Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+          const height = Math.round(band.getBoundingClientRect().height);
+          return padding === height
+            ? "settled"
+            : `the page's scroll padding at ${padding} px under a band ${height} px tall`;
+        }, CONDENSED_AFTER),
+      { message: "the band that stays never took the shape the page's scroll gives it" }
+    )
+    .toBe("settled");
+  return historyViewport(page);
+}
+
 /** The reader turning the wheel over the middle of the history by `by` px, until the box it
  *  scrolls in has moved and then stood still for two frames. The history stands in the sidebar
  *  now (the design's 11.2), and the box it scrolls in is the page's own where no drawer holds
@@ -4308,7 +4346,8 @@ test("t v, then a wheel that leaves Blocked by partly in view above the focused 
     const { context, page } = await afterKey(browser, key, size, { titles: titles.promise }, "t v");
     try {
       const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-      const view = await historyViewport(page);
+      // Read once the band that stays has settled after the key (`settledView`).
+      const view = await settledView(page);
       const blocked = await boxOf(blockedBy, "Blocked by");
       // What the wheel has to turn to leave Blocked by across the view's top with its last 80 px
       // in it. Under this part's group order `t v` can land the page there already, and a wheel
@@ -4458,12 +4497,13 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 // sits (11.2), so the history, the one place a key lands below both rows, is what their growth
 // can move (rule 2).
 //
-// Under this part's group order Blocked by stands two groups higher, so what lies between the
-// row's foot and the history's heading is 52 px short of Details' view and the wheel's own
-// 24 px, and no wheel meets both of the row's bounds at once. Nothing seeded moves that: probes
-// of 2026-12-05 read the foot at 94 px of a view from 42 with one, two, three and four children
-// alike, and at 70 px with three blockers and with five alike (`seedHeldRows`). The view's own
-// height is what the scenario is short of, and this row still fails on it.
+// Under this part's group order Blocked by stands two groups higher, so in `main`'s 768 px window
+// what lies between the row's foot and the history's heading is 52 px short of Details' view and
+// the wheel's own 24 px, and no wheel meets both of the row's bounds at once. Nothing seeded
+// moves that: probes of 2026-12-05 read the foot at 94 px of a view from 42 with one, two, three
+// and four children alike, and at 70 px with three blockers and with five alike
+// (`seedHeldRows`). The view's own height is what the scenario is short of, so the row reads it
+// in a shorter window (below).
 test("t v, then a wheel that takes the focused history out of Details' view: the hold yields as Blocked by grows, and keeps the history again once a wheel brings it back", async ({
   browser,
 }) => {
@@ -4485,14 +4525,15 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
   );
   try {
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const view = await historyViewport(page);
+    // Read once the band that stays has settled after the key (`settledView`): read while the
+    // band still stood whole, the view's top was 26 px lower than the one the boxes below stand
+    // in, and the wheel back, turned by it, left the heading 6 px under the view.
+    const view = await settledView(page);
     const landed = await boxOf(historyHeading(page), "the history's heading");
     await wheelOverDetails(page, -Math.ceil(view.bottom - landed.y + 24));
     const below = await boxOf(historyHeading(page), "the history's heading");
-    // The view as the wheel left it: the band that stays is slim once the page has scrolled -
-    // the key and the title go on one line (the design's 11.1) - and the page's own scroll
-    // padding, which is this view's top, is that band's height, so a view read before the wheel
-    // names a top 26 px lower than the one the boxes below stand in.
+    // The view as the wheel left it: the page's own scroll padding, which is this view's top, is
+    // the height of the band that stays, read again once the wheel has moved the page.
     const viewNow = await historyViewport(page);
     expect(
       below.y >= viewNow.bottom,

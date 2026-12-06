@@ -16,3 +16,9 @@ export const copyBoxClassName = "inline-flex min-h-11 items-center rounded-lg md
 /** The icon-only button's box: the base, no narrower than it is tall and never giving up that
  *  width, the icon centred in it. */
 export const copyIconBoxClassName = `${copyBoxClassName} min-w-11 shrink-0 justify-center md:min-w-8`;
+
+/** The icon-only button's box as a control of the design language (`look="design"`): 28 px
+ *  square from `md` and 36 px below it, with the 44 px press square `styles.css` draws for a
+ *  `ds-control` under a finger, which takes no room (the design's Part 3, 15.1). */
+export const copyDesignIconBoxClassName =
+  "ds-control inline-flex size-7 shrink-0 items-center justify-center rounded-md max-md:size-9";

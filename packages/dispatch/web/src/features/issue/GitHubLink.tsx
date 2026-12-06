@@ -260,8 +260,12 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
               repository and the number come from the address, so the link names it before the
               live read answers, and the title stands beside it once that read lands. Today's
               page drew the number alone, with the repository in the title's place while the
-              read was out. */}
-          <span className="shrink-0 font-medium">{`${repository}${number}`}</span>
+              read was out. The number keeps a text of its own, as the new page's does, so a
+              reader of the link finds the repository and the number each as it is. */}
+          <span className="shrink-0 font-medium">
+            {repository}
+            <span>{number}</span>
+          </span>
           {reference === undefined ? null : (
             <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
               {reference.title}

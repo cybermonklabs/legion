@@ -160,10 +160,17 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/answers",
     // The Answered by you page's address opens the Inbox's Done (the panels design, 6.2): the
     // Done control stands pressed from the split width, and on a phone the bar's title names Done.
+    // The title is the bar's heading, its words "Done" and then the Inbox's count
+    // (`PhoneInboxBar`), so it is read as a heading that starts with Done, not as an element whose
+    // whole text is the word.
     ready: (page) => [
       page
         .locator('[data-done-control][aria-pressed="true"]')
-        .or(page.locator("[data-inbox-phone-bar]").getByText("Done", { exact: true }))
+        .or(
+          page
+            .locator("[data-inbox-phone-bar]")
+            .getByRole("heading", { level: 1, name: /^Done(\s|$)/ })
+        )
         .first(),
     ],
   },

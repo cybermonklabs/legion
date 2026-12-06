@@ -261,6 +261,7 @@ export function SessionAgentName({
   inline,
   markAfterName = false,
   oneLine = false,
+  oneLineTitle = false,
   stateWords,
   subject,
   unnamedAs,
@@ -278,6 +279,9 @@ export function SessionAgentName({
    *  byline does (`ask-body/AskBody.tsx`'s `data-one-line-name`). The name then gives way in
    *  its role's words and keeps the issue key its title ends in whole (`splitKeyTail`). */
   oneLine?: boolean;
+  /** Whether the run the host cuts carries the whole name as its tooltip (`AgentName`'s
+   *  `oneLineTitle`). */
+  oneLineTitle?: boolean;
   stateWords?: AgentStateWords;
   subject: SessionRef;
   unnamedAs: string | undefined;
@@ -311,13 +315,16 @@ export function SessionAgentName({
   // - the state mark of a byline that draws it after the name - stays whole beside the cut: a
   // name the host cut as one nowrap run took the mark past the run's end, and the box clipped
   // it (`layout-rule.stub.e2e.ts`'s `clipped [aria-label="Running"]`, the Inbox's approval card
-  // and the Conversation at 360 and 1280 px; the layout rule's 2).
+  // and the Conversation at 360 and 1280 px; the layout rule's 2). Where the host asks for it
+  // (`oneLineTitle`), and where tooltips are drawn, the run it cuts carries the whole name as its
+  // tooltip: a cut line gives back what it cut (the design's Part 5, 21.2 rule 4).
+  const cutTitle = oneLineTitle && tooltips ? name : undefined;
   const shownName =
     fallbackMark !== undefined ? (
       <span {...fallbackMark}>{name}</span>
     ) : parts === undefined ? (
       oneLine ? (
-        <span className="min-w-0 truncate" data-name-cut="">
+        <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
           {name}
         </span>
       ) : (
@@ -332,7 +339,7 @@ export function SessionAgentName({
       </>
     ) : (
       <>
-        <span className="min-w-0 truncate" data-name-cut="">
+        <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
           {cut.lead}
         </span>
         <span className="shrink-0 whitespace-pre" data-name-key="">

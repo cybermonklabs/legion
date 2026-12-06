@@ -49,7 +49,8 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { isViewer } from "../refs/actor";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { stoppedWriteNote } from "../writes/keyed-write";
+import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
@@ -254,8 +255,11 @@ export interface AskAnswerForm {
  * text (`ApiError.refusal`), with its own next step: Dispatch's names Request changes, which the
  * card has already picked, so the card's names the press that is left (`CARD_FORM_NEXT_STEP`).
  * An answer the reader stopped may have been saved, and the card's Retry makes that very press
- * again (`retryLast`). Any other failure may pass on a retry. The Inbox's short row says the same
- * words of a refused answer (`AskShortRow`).
+ * again (`retryLast`). An approval the reader stopped is said in the request's words instead, as
+ * the request's own Approve said it before the card answered approvals: it may have been
+ * recorded, and another press of Approve sends a new approval, so the card offers no Retry of it
+ * (`stoppedWriteNote`'s `anew`). Any other failure may pass on a retry. The Inbox's short row says
+ * the same words of a refused answer (`AskShortRow`).
  */
 export function answerFailure(
   answer: {
@@ -265,6 +269,14 @@ export function answerFailure(
   /** Whether the ask is an approval request, whose refusals name its documents. */
   approval: boolean
 ): AskAnswerFailure {
+  if (approval && endedStopped(answer)) {
+    return {
+      message: stoppedWriteNote("your approval", "recorded", {
+        anew: "Pressing Approve again sends a new approval.",
+      }),
+      retryable: false,
+    };
+  }
   const stopped = stoppedNote(answer, "your answer", "saved");
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };

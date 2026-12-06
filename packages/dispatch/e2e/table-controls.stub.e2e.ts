@@ -17,12 +17,13 @@ import {
   type ControlSize,
   NARROW_BELOW,
 } from "../web/src/components/control-names";
-import { control, controlRow, openFilterPanel, rowControls, shutDisplayMenu } from "./filters";
+import { control, controlRow, openFilterPanel, shutDisplayMenu } from "./filters";
 import { nextFrames } from "./frames";
 import { stubbed } from "./stub/stub-test";
 import {
   closeControlPanel,
   drawnControlNames,
+  escapeFilterPanel,
   expectBarDesign,
   expectNoGrowth,
   expectOneBarOn,
@@ -292,14 +293,7 @@ async function expectUnmovedFirstRow(
         // Shut as a reader shuts it: the panel holds the focus once it opens, and Escape from
         // inside it closes it. Left open, it covers the display menu's trigger on a phone, and
         // the next act's press lands on the panel until one of its retries scrolls it away.
-        if (run === surface.panel) {
-          await page.keyboard.press("Escape");
-          await expect(
-            control(rowControls(surface.root), CONTROL.panelTrigger),
-            `${where}: Escape left the filter panel open`
-          ).toHaveAttribute("aria-expanded", "false");
-          await surface.shutOptions?.();
-        }
+        if (run === surface.panel) await escapeFilterPanel(page, surface, where);
         if (run === surface.display) {
           await shutDisplayMenu(page, surface.root);
           await surface.shutOptions?.();
@@ -665,7 +659,7 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
   });
 
   if (phone) return;
-  await test.step("the Inbox's header line is one line, its search box after the h1 and before Answered by you", async () => {
+  await test.step("the Inbox's header line is one line, its search box after the h1 and before Done", async () => {
     for (const size of widthsOf(page, testInfo)) {
       await page.setViewportSize(size);
       const surface = await openSurface(page, "Inbox", scene);

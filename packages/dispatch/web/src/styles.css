@@ -839,6 +839,33 @@ html:has([data-issue-page]) {
   }
 }
 
+/* The asker's name in the ask card's byline (`ask-body/AskBody.tsx`'s `data-byline-name`) is the
+   link to its live view: a link a reader presses on its own, not one inside running prose, as
+   `main`'s live link beside the name was (INFRA-6758's implementer, 2026-12-05). So under a
+   finger it takes the 44 px press square a design control draws (below), a box that takes no
+   room in the layout, and the name keeps its place and its line. The byline cuts the name across
+   its line and no longer down it, so the square reaches past the line's 24 px, where a press on
+   it lands on the name. */
+@media (any-pointer: coarse) {
+  [data-byline-name] {
+    overflow: clip visible;
+  }
+
+  [data-byline-name] a.dispatch-inline-link {
+    position: relative;
+  }
+
+  [data-byline-name] a.dispatch-inline-link::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
+
 /* The design language's controls (dispatch://INFRA-6758 R2): the issue header's and the ask
    card's, each marked `ds-control`. Each draws at its own classes' height at every width -
    28 px on a desktop, 36 px on a phone - so the 44 px floor above gives way to it, and a text

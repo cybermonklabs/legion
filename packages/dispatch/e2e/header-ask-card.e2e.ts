@@ -622,16 +622,22 @@ const AUDITED_CONTROLS = [
   ...ROOTS.flatMap((root) => [`${root} :is(${CONTROLS})`, `${root}:is(${CONTROLS})`]),
 ].join(", ");
 
-/** Every control the press-square audit reads: those above, and the phone reading view's strip
- *  - Back, the item's steps and More where it draws one. The strip is no part of the height
- *  audit's roots (it is dispatch://INFRA-6781's control bar), but its squares stand over the
- *  card's head below it, so a head control whose square reaches into one of theirs is named as
- *  an overlap here rather than only as a press that lands on the strip (INFRA-6758's
- *  architect's ruling of 2026-12-03). */
-const PRESSED_CONTROLS = `${AUDITED_CONTROLS}, [data-inbox-reading-bar] :is(${CONTROLS})`;
+/** Every control the press-square audit reads: those above, the phone reading view's strip
+ *  - Back, the item's steps and More where it draws one - and the asker's name in the card's
+ *  byline, the link to its live view that takes a press square of its own under a finger
+ *  (`styles.css`'s `data-byline-name`). The strip is no part of the height audit's roots (it is
+ *  dispatch://INFRA-6781's control bar), but its squares stand over the card's head below it, so
+ *  a head control whose square reaches into one of theirs is named as an overlap here rather
+ *  than only as a press that lands on the strip (INFRA-6758's architect's ruling of 2026-12-03).
+ *  The name is a link and no control of the height audit, which holds a control to the design's
+ *  heights; its square is read here like every other (INFRA-6758's implementer, 2026-12-05). */
+const PRESSED_CONTROLS = `${AUDITED_CONTROLS}, [data-inbox-reading-bar] :is(${CONTROLS}), [data-byline-name] a.dispatch-inline-link`;
 
 /** The design's one icon size (Part 5, 21.2 rule 3), which a checkbox or a radio is held to. */
 const MARK_SIZE = 16;
+
+/** What draws a mark rather than words: an icon, a picture, a checkbox and a radio. */
+const MARKS = "svg, img, [role='img'], input[type='checkbox'], input[type='radio']";
 
 /** Each drawn control that `selector` names, with the size of its box: a select laid invisibly
  *  over a design control's box (`ds-overlay`) is that box, and a field inside a design control's
@@ -3032,7 +3038,16 @@ test("no badge of the head overlaps the title @phone", async ({ page }) => {
   }
 });
 
-const SCALE = [0, 2, 4, 8, 12, 16, 24, 32];
+/** The spacing scale (the design's Part 3, 15.1): every gap, padding and margin of the audited
+ *  parts is one of these. 2 px is none of them: the design allows it only to set a 16 px mark
+ *  level with the first 20 px line of the words beside it (Part 5, 21.2 rule 2), which the
+ *  spacing check reads apart (`findings`). */
+const SCALE = [0, 4, 8, 12, 16, 24, 32];
+
+/** The steps the spacing check's sidebar reading rounds the room under a label to: the scale
+ *  that reading was written against, 2 px among them, so it rounds each room as it did. */
+const ROOM_STEPS = [0, 2, 4, 8, 12, 16, 24, 32];
+
 const SIZES = ["12px", "14px", "20px"];
 
 /** One landmark of a surface: the element the plan's surface inventory names there, drawn (the
@@ -3044,27 +3059,44 @@ interface Landmark {
   state?: "attached" | "in view";
 }
 
-/** One surface of R1: how it is opened, and its landmarks at a width. */
+/** One surface the audits read: how it is opened, its landmarks at a width, and the rows of the
+ *  Inbox it draws there. */
 interface Surface {
   /** Whether the glue check alone reads this surface: the Dashboard of real length is here for
    *  the words its own control glues (the triage's item 24), and the parts the other audits
-   *  read - a card's head, a control's height, a box's content - they read on the fourteen
-   *  surfaces of R1, where each is this part's to answer for. */
+   *  read - a card's head, a control's height, a box's content - they read on R1's fourteen
+   *  surfaces and the Inbox's two more lists, where each is this part's to answer for. */
   glueOnly?: boolean;
   landmarks: (width: number) => Landmark[];
   name: string;
   /** Opens the surface at the window's width, and waits for what today's page draws there. */
   open: () => Promise<void>;
+  /** The rows of the Inbox the surface draws at a width, by the id each is drawn under
+   *  (`data-inbox-row`): every row its list holds, which the audits read whole (`findings`).
+   *  None where it draws no list. */
+  rows?: (width: number) => readonly string[];
 }
 
-/** Every surface of R1 (the plan's surface inventory), as `seedR1Shapes` made them, which each
- *  audit reads and the inventory row holds to its landmarks. A card's landmark is its head inside
- *  it, which asserts both: below 768 px the Inbox's reading view draws the card's own actions
- *  line as its head, the strip above holding the kind and the title (R2's heights), and an ask
- *  block's card draws no head, since the block's own frame draws the kind and the question (the
- *  design's 9.1). */
+/** Every surface of R1 (the plan's surface inventory), as `seedR1Shapes` made them, and beside
+ *  them the Inbox's list grouped by nothing and Done, the two lists that draw what R1's list
+ *  does not - a row's priority tag, and a row of Done; each audit reads them all, and the
+ *  inventory row holds each to its landmarks. A card's landmark is its head inside it, which
+ *  asserts both: below 768 px the Inbox's reading view draws the card's own actions line as its
+ *  head, the strip above holding the kind and the title (R2's heights), and an ask block's card
+ *  draws no head, since the block's own frame draws the kind and the question (the design's
+ *  9.1). */
 function surfaces(page: Page, seeds: R1Seeds): Surface[] {
-  const { anchored, approval, approvalOfTwo, decision, longDashboard, question, root } = seeds;
+  const {
+    anchored,
+    approval,
+    approvalOfTwo,
+    decision,
+    done,
+    listed,
+    longDashboard,
+    question,
+    root,
+  } = seeds;
   const head = "[data-ask-card-head]";
   const paneHead = (card: string, width: number) =>
     `${card} :is(${width < 768 ? `${head}, [data-ask-card-actions]` : head})`;
@@ -3081,21 +3113,46 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
   };
   const pane = '[data-testid="inbox-pane"]';
   const block = `[data-dispatch-ask-block="${decision.blockId}"]`;
+  const questionRow = `[data-inbox-row="${question.askId}"]`;
+  /** Opens the Inbox's list at `address`, and waits until it draws `row`. */
+  const inboxList = (address: string, row: string) => async () => {
+    await page.goto(address);
+    await expect(page.locator(row).filter({ visible: true }).first()).toBeVisible();
+  };
+  // The list beside the reading pane: from the split width, where the page draws the two side by
+  // side; below it the item opens in place of the list, which then draws no row.
+  const besideThePane = (width: number) => (width < SPLIT_WIDTH ? [] : listed);
   return [
     {
       landmarks: () => [{ selector: "[data-inbox-row]" }],
       name: "the Inbox list",
-      open: async () => {
-        await page.goto("/?assignee=everyone");
-        await expect(
-          page.locator(`[data-inbox-row="${question.askId}"]`).filter({ visible: true }).first()
-        ).toBeVisible();
-      },
+      open: inboxList("/?assignee=everyone", questionRow),
+      rows: () => listed,
+    },
+    {
+      // The same list grouped by nothing. A list grouped by priority, as the Inbox opens, says
+      // the priority in its bands and draws no row's tag (`RowPriorityTag`), so this one alone
+      // draws the tag the audits read on a row; the phone's rows draw none.
+      landmarks: (width) => [
+        { selector: "[data-inbox-row]" },
+        ...(width < SPLIT_WIDTH ? [] : [{ selector: "[data-inbox-priority]" }]),
+      ],
+      name: "the Inbox list grouped by nothing",
+      open: inboxList("/?assignee=everyone&group=none", questionRow),
+      rows: () => listed,
+    },
+    {
+      // Done: a row for each ask the reader replied to, saying how it got there.
+      landmarks: () => [{ selector: "[data-inbox-row]" }],
+      name: "Done",
+      open: inboxList("/?show=done&assignee=everyone", "[data-inbox-row]"),
+      rows: () => done,
     },
     {
       landmarks: (width) => [{ selector: paneHead(`[data-ask-card="${question.askId}"]`, width) }],
       name: "the reading pane on a question",
       open: () => openInboxItem(page, question.askId),
+      rows: besideThePane,
     },
     // An approval request stands in the card's frame, with its head, once build (c) draws it so.
     ...[approval, approvalOfTwo].map(
@@ -3113,12 +3170,14 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
             ? "the reading pane on an approval"
             : "the reading pane on an approval of two documents",
         open: () => openInboxAt(page, seed.askId, page.getByTestId("pane-approval-question")),
+        rows: besideThePane,
       })
     ),
     {
       landmarks: () => [{ selector: `${pane} ${block}`, state: "in view" }],
       name: "the reading pane on a decision block",
       open: () => openInboxAt(page, decision.askId, page.locator(`${pane} ${block}`).first()),
+      rows: besideThePane,
     },
     {
       landmarks: () => [{ selector: `[data-testid="inbox-drawer"] [data-ask-card] ${head}` }],
@@ -3134,6 +3193,8 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
         // rest are short rows with their mark checkboxes (the design's 9.1; row 58).
         await openDrawerRow(page, question.askId);
       },
+      // The drawer lists what the Inbox lists, at every width.
+      rows: () => listed,
     },
     {
       landmarks: () => [
@@ -3233,7 +3294,7 @@ async function settle(page: Page, surface: Surface): Promise<void> {
 const LANDMARK_WAIT = 3_000;
 
 test("audit: the audits open every surface of R1 @phone", async ({ page }) => {
-  // Fifteen surfaces at each of three widths, each loaded and let go quiet, and each landmark a
+  // Seventeen surfaces at each of three widths, each loaded and let go quiet, and each landmark a
   // build has still to draw waits LANDMARK_WAIT: five times the work of a row of the budget.
   test.setTimeout(300_000);
   const seeds = await seedR1Shapes();
@@ -3267,10 +3328,28 @@ type ScriptCheck = "dots" | "glued" | "icons" | "overflow" | "spacing" | "type";
 /** What `check` finds off the design language in the parts the audits read (`AUDITED`, and
  *  `GLUED_PARTS` for the glue check): one line for each element, naming it, the part of the page
  *  it stands in and the value it breaks the rule with; the same line found more than once says
- *  how many times. */
-async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
+ *  how many times. Each of `rows`, the rows of the Inbox the surface's list holds
+ *  (`Surface.rows`), that the page does not draw is a line too: a row left out is one no check
+ *  reads. */
+async function findings(
+  page: Page,
+  check: ScriptCheck,
+  rows: readonly string[] = []
+): Promise<string[]> {
   return page.evaluate(
-    ({ check, controls, glued, roots, scale, sizes, typed }) => {
+    ({
+      check,
+      controls,
+      glued,
+      listed,
+      markSize,
+      marks,
+      roomSteps,
+      roots,
+      scale,
+      sizes,
+      typed,
+    }) => {
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
       // What a screen reader alone reads stands in a 1 px box that clips it (`sr-only`): it is in
@@ -3335,6 +3414,15 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
       }
       const range = document.createRange();
 
+      const read = new Set(
+        [...elements]
+          .filter((element) => element.matches("[data-inbox-row]") && drawn(element))
+          .map((row) => row.getAttribute("data-inbox-row"))
+      );
+      for (const id of listed) {
+        if (!read.has(id)) report(`[data-inbox-row="${id}"]: a row the list holds, not drawn`);
+      }
+
       if (check === "spacing") {
         const properties = [
           ["paddingTop", ""],
@@ -3348,6 +3436,29 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
           ["columnGap", ""],
           ["rowGap", ""],
         ] as const;
+        // The one 2 px the design allows (Part 5, 21.2 rule 2): a 16 px mark set 2 px down by
+        // its top margin or padding, in a row whose items stand at the start, so it stands level
+        // with the first 20 px line of the words beside it. A 2 px anywhere else aligns no mark,
+        // and is off the scale as every other value is.
+        const alignsAMark = (element: Element, property: string) => {
+          if (property !== "marginTop" && property !== "paddingTop") return false;
+          if (!element.matches(marks)) return false;
+          const box = element.getBoundingClientRect();
+          if (Math.round(box.width) !== markSize || Math.round(box.height) !== markSize) {
+            return false;
+          }
+          const row = element.parentElement;
+          if (row === null) return false;
+          const line = getComputedStyle(row);
+          const own = getComputedStyle(element).alignSelf;
+          const align = own === "auto" || own === "normal" ? line.alignItems : own;
+          if (!line.display.includes("flex") || line.flexDirection !== "row") return false;
+          if (align !== "flex-start" && align !== "start") return false;
+          return [...row.children].some(
+            (beside) =>
+              beside !== element && drawn(beside) && getComputedStyle(beside).lineHeight === "20px"
+          );
+        };
         for (const element of elements) {
           if (!drawn(element)) continue;
           const style = getComputedStyle(element);
@@ -3360,9 +3471,9 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
                 element.classList.contains(`m${side === "l" || side === "r" ? "x" : "y"}-auto`));
             const value = style[property];
             if (auto || value === "normal" || value === "auto") continue;
-            if (!scale.includes(Math.abs(Math.round(Number.parseFloat(value))))) {
-              report(`${nameOf(element)}: ${property} ${value}`);
-            }
+            const step = Math.abs(Math.round(Number.parseFloat(value)));
+            if (scale.includes(step) || (step === 2 && alignsAMark(element, property))) continue;
+            report(`${nameOf(element)}: ${property} ${value}`);
           }
         }
         // The room a reader sees between a sidebar row's label and its value where the value
@@ -3408,9 +3519,9 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
         // the scale at all. Under a value of plain words the room was a step of 4 and under one
         // holding a control a step of 16, which is the two kinds the verdict read.
         const stepOf = (room: number) =>
-          scale.reduce(
+          roomSteps.reduce(
             (best, each) => (Math.abs(each - room) < Math.abs(best - room) ? each : best),
-            scale[0] ?? 0
+            roomSteps[0] ?? 0
           );
         const steps = new Set(rooms.map(({ room }) => stepOf(room)));
         if (steps.size > 1 || rooms.some(({ room }) => Math.abs(stepOf(room) - room) > 4)) {
@@ -3692,6 +3803,10 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
       check,
       controls: CONTROLS,
       glued: GLUED_PARTS,
+      listed: rows,
+      markSize: MARK_SIZE,
+      marks: MARKS,
+      roomSteps: ROOM_STEPS,
       roots: AUDITED,
       scale: SCALE,
       sizes: SIZES,
@@ -3718,8 +3833,8 @@ for (const width of WIDTHS) {
   test(`audit: every control's height is the design language's control height for its width at ${width}${tags}`, async ({
     page,
   }) => {
-    // The fourteen surfaces of R1, each loaded and let go quiet before it is read; the glue
-    // check's own fifteenth is not one of them (`Surface.glueOnly`).
+    // R1's fourteen surfaces and the Inbox's two more lists, each loaded and let go quiet before
+    // it is read; the glue check's own seventeenth is not one of them (`Surface.glueOnly`).
     test.slow();
     const seeds = await seedR1Shapes();
     await at(page, width);
@@ -3758,21 +3873,27 @@ for (const width of WIDTHS) {
 
   for (const [title, check] of SCRIPT_CHECKS) {
     test(`${title} at ${width}${tags}`, async ({ page }) => {
-      // The fourteen surfaces of R1, and for the glue check the fifteenth beside them, each
-      // loaded and let go quiet before it is read.
+      // R1's fourteen surfaces and the Inbox's two more lists, and for the glue check the
+      // seventeenth beside them, each loaded and let go quiet before it is read.
       test.slow();
       const seeds = await seedR1Shapes();
       await at(page, width);
       for (const surface of surfaces(page, seeds)) {
         if (surface.glueOnly === true && check !== "glued") continue;
         await settle(page, surface);
-        expect.soft(await findings(page, check), `${surface.name} at ${width} px`).toEqual([]);
+        expect
+          .soft(
+            await findings(page, check, surface.rows?.(width)),
+            `${surface.name} at ${width} px`
+          )
+          .toEqual([]);
       }
     });
   }
 
   test(`audit: no surface scrolls sideways at ${width}${tags}`, async ({ page }) => {
-    // The fourteen surfaces of R1, each loaded and let go quiet before it is read.
+    // R1's fourteen surfaces and the Inbox's two more lists, each loaded and let go quiet before
+    // it is read.
     test.slow();
     const seeds = await seedR1Shapes();
     await at(page, width);
@@ -10879,6 +11000,8 @@ test("row 65: today's issue tab bar holds every tab inside itself and the window
     await page.waitForLoadState("networkidle");
     await nextFrames(page);
     const rail = page.getByTestId("margin-rail");
+    // The margin opens as the reader left it, a stored choice the page reads before its first
+    // drawing, and the network and two frames have settled above, so one read names it.
     const railed = (await rail.count()) > 0;
     await expectTabsInside(
       page,
@@ -11805,6 +11928,7 @@ test("row 78: an approval of two documents links both, on its open card and on i
   expect(documents.length, "the request covers two documents").toBe(2);
   /** Reads the card on the question's own Threads record at each width of this run. */
   const linksBoth = async (state: string) => {
+    // The widths of this run: the project's own name decides them, never the page.
     for (const width of widths().filter((read) => read !== 1024)) {
       const named = `the ${state} approval at ${width} px`;
       await at(page, width);

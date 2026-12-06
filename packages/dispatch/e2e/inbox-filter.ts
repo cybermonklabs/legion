@@ -63,7 +63,7 @@ export function phoneOptions(page: Page): Locator {
 /** Whether `within` is the Inbox page's phone layout, whose controls stand in the Inbox options
  *  sheet (`phoneOptions`): below the split width, where no reading column is drawn. The drawer
  *  keeps its own row. */
-function onPhonePage(page: Page, within: Locator | Page): boolean {
+export function onPhonePage(page: Page, within: Locator | Page): boolean {
   return within === page && !hasReadingPane(page);
 }
 

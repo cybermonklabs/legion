@@ -64,9 +64,15 @@ export const ROW_HAND_REVEAL =
  * has moved starts a run of its own and acts.
  */
 export function DismissControl({
+  look,
   shown = false,
   thread,
 }: {
+  /** `design` draws the control at the design language's control height, 28 px and 36 px below
+   *  768 px, its 44 px press square under a finger taking no room (`ds-control`): an Inbox
+   *  row's, among that language's controls (the design's Part 3, 15.1). Without it the box is
+   *  `main`'s, 44 px and 32 px from `md`. */
+  look?: "design";
   /** Whether the control is drawn whatever the reader's hand is doing: the head's and the card's
    *  always are, and so is the selected row's. */
   shown?: boolean;
@@ -93,7 +99,7 @@ export function DismissControl({
           // A control, not a link: its words are the muted grey and darken under the pointer.
           // Blue is for links, focus, the selected item and the unread dot alone (the design's
           // Part 5, 21.2 rule 7; the triage's item 35).
-          className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${textMutedHoverToSecondary} ${
+          className={`${look === "design" ? "ds-control inline-flex h-7 items-center max-md:h-9" : "min-h-11 md:min-h-8"} shrink-0 text-sm font-medium ${textMutedHoverToSecondary} ${
             shown ? "" : ROW_HAND_REVEAL
           }`}
           data-inbox-dismiss={named.id}
