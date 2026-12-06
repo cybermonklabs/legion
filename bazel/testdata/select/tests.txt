@@ -1,4 +1,5 @@
 # bazel query --output=label 'tests(//...)' at d14c128a, in the pod on 2026-12-02: the test targets the stand-in Bazel of bazel-select.test.sh answers from
+# (and //.github/ci/jobs:formal-models_steps, the formal-models job's step target, added beside them since)
 //:browser_image
 //.github/actions/architecture-check:check_test
 //.github/ci/jobs:airlock-lean_steps
@@ -33,6 +34,7 @@
 //.github/ci/jobs:envoy-refill_steps
 //.github/ci/jobs:envoy-session-stall_steps
 //.github/ci/jobs:envoy-smoke_steps
+//.github/ci/jobs:formal-models_steps
 //.github/ci/jobs:lint_go_notices_steps
 //.github/ci/jobs:lint_release_paths_steps
 //.github/ci/jobs:listener-server-change_steps

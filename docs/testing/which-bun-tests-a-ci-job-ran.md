@@ -11,7 +11,9 @@
   If the walk reaches the start of the trimmed 64 KiB buffer, it sets the count to null even after an earlier whole block.
   The count starts at null, so it can also stay null if bun prints no whole block or the step's log reader stalls past `DRAIN_SECONDS` before the wrapper reaches it.
   When bun starts, the wrapper exits with bun's status, except that it exits 1 if bun exits 0 and its record breaks clause 1, 2 or 4 (below).
-  The wrapper's verdict decides the step.
+  For a plain run, the wrapper's verdict decides the step.
+  For a run `.github/scripts/harness-pool.sh` starts, the step that queues it passes.
+  The pool's wait step reports the wrapper's verdict and names the suite.
   The console is bun's, but for the `::error::` lines the wrapper adds when it refuses a run or fails one.
 
 - `.github/scripts/bun_test_record.py` states the one rule that says when a run's record is whole, in five clauses:
@@ -29,13 +31,14 @@
   For a chained `test` script, CI runs each test command under its own wrapper invocation.
   The "Test dispatch dashboard", "Test Envoy client", "Test pi-legion" and "Test pi-shared" steps check that the package's chained script matches the commands CI runs.
 
-- The job uploads that directory, its hidden files included, as the artifact `bun-test-reports-<job id>` in its step "Keep the bun test reports" (`.github/actions/bun-test-reports-upload`), under `if: always()`, after its last bun test step.
+- The job uploads that directory, its hidden files included, as the artifact `bun-test-reports-<job id>` in its step "Keep the bun test reports" (`.github/actions/bun-test-reports-upload`), under `if: always()`, after its last bun test step (after the pool's wait, for a run `harness-pool.sh` starts).
   The job id is the check run id in the job's URL.
   A re-run attempt gives the jobs it re-runs new ids and artifacts of their own;
   a job it does not re-run is listed again under a new id with no artifact, and the artifact keeps the id of the attempt that ran the job.
   The artifact is kept for the repository's retention, 90 days, and is public, as the log is.
 
 - `.github/scripts/check-workflow-files.sh`'s rule 10 (`.github/scripts/bun_test_steps.py`) refuses a bare `bun test` or `bun run test…` in a form the rule reads.
+  If a step uses `harness-pool.sh start` to start the wrapper, a later step must run `harness-pool.sh wait`.
   The job must use the upload action after its last bun test ends.
   The rule checks the first such step for the name, condition and check run id above, even if a correct upload step follows.
   It also checks the upload action's artifact name, path and hidden-files setting.

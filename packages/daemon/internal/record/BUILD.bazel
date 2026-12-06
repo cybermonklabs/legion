@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "accepted_parent.go",
         "admission_block.go",
+        "admission_rank.go",
         "agents.go",
         "branch_refusals.go",
         "children_first.go",
@@ -84,6 +85,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "accepted_ancestor_chain_test.go",
+        "admission_rank_test.go",
         "agents_test.go",
         "all_phases_test.go",
         "architect_entry_test.go",

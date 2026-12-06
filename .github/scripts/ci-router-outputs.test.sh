@@ -660,7 +660,7 @@ step_runs() {
 # alone.
 printf 'mode=query\nquery=true\n' > "$work/plan-query.out"
 query_step="Ask bazel-diff which tests the change reaches"
-echo "case: no Bazel step runs on a run that selects every job or the two-build job alone, whatever the plan says"
+echo "case: no Bazel step runs on a run that selects every job, the two-build job or the formal-models job alone, whatever the plan says"
 check "$query_step: runs on a merge group the plan queries" \
   "$(is "$(step_runs "$ci" "$query_step" --event merge_group --step-outputs plan="$work/plan-query.out")" runs)"
 check "$query_step: skipped on a scheduled run" \
@@ -669,11 +669,13 @@ check "$query_step: skipped on a dispatch of main" \
   "$(is "$(step_runs "$ci" "$query_step" --event workflow_dispatch --ref refs/heads/main --step-outputs plan="$work/plan-query.out")" skipped)"
 check "$query_step: skipped on a two-build dispatch" \
   "$(is "$(step_runs "$ci" "$query_step" --event workflow_dispatch --ref refs/tags/v1 --input two-builds-previous="$old" --step-outputs plan="$work/plan-query.out")" skipped)"
+check "$query_step: skipped on a formal-models-deep dispatch" \
+  "$(is "$(step_runs "$ci" "$query_step" --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --step-outputs plan="$work/plan-query.out")" skipped)"
 check "and the query is skipped where the plan does not query" \
   "$(is "$(step_runs "$ci" "$query_step" --event merge_group)" skipped)"
 broken=$(copy_with "$work/bazel-step-no-scope" ci.yaml \
   "id: affected
-        if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}" \
+        if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && steps.plan.outputs.query == 'true' }}" \
   "id: affected
         if: \${{ steps.plan.outputs.query == 'true' }}")
 check "a query step without the scope terms runs on a scheduled run the plan said to query" \
@@ -720,9 +722,29 @@ broken=$(copy_with "$work/two-builds-no-go-term" ci.yaml \
   "steps.select.outputs.dispatch_two_builds_go")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "no term on the Go output: the Go step's output is off" "$(is "$(on_of "$got")" "dispatch_two_builds ")"
-broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
+broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
+
+# A dispatch that sets formal-models-deep runs the formal-models job alone
+# (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth), of a branch or of
+# main. The scope step refuses it on a tag and beside every-job or two-builds-previous. What the
+# select step answers there is bazel-select.test.sh's formal-models row (that job alone, whole),
+# so these cases hand it an answer that reached nothing.
+echo "case: a dispatch that sets formal-models-deep selects the formal-models job alone"
+for branch in feature main; do
+  got=$(outputs --event workflow_dispatch --ref "refs/heads/$branch" --input formal-models-deep=true --verdicts false)
+  check "$branch: only formal_models" "$(is "$(on_of "$got")" "formal_models ")"
+done
+for refused in "--ref refs/tags/v1" \
+  "--ref refs/heads/feature --input every-job=true" "--ref refs/heads/feature --input two-builds-previous=$old"; do
+  status=0
+  # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
+  said=$("$script_dir/ci_router_outputs.py" "$ci" --event workflow_dispatch $refused \
+    --input formal-models-deep=true 2>&1) || status=$?
+  check "$refused: refused" "$(is "$status" 2)"
+  check "$refused: naming why" "$(contains "$said" 'step scope exited 1: ::error::formal-models-deep runs alone')"
+done
 
 # plan_base_of <workflow> <argument>...: the BASE the plan step is handed, its env as the runner
 # evaluates it when that step starts.
@@ -754,6 +776,8 @@ check "an approval's run (pull_request_review, large-pr-lanes.yaml's call): the 
   "$(is "$(plan_base_of "$ci" --event pull_request_review --base "$merge_base" --pull-base "$event_base")" "base=$merge_base")"
 check "a dispatch of main: none, since it selects every job" \
   "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/main --base "$merge_base")" "base=")"
+check "a deep dispatch of main or of a branch: none, since it runs the formal-models job alone" \
+  "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/main --input formal-models-deep=true --base "$merge_base")$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --base "$merge_base")" "base=base=")"
 check "every-job: none" \
   "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input every-job=true --base "$merge_base")" "base=")"
 check "a dispatch of a tag: none" \
@@ -811,6 +835,9 @@ check "  while another branch is another group" \
   "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/other)" "group=ci-refs/heads/other cancel-in-progress=true ")"
 check "a branch spelled Main keys on its commit, since the expression ignores case, and is never cancelled" \
   "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/Main --sha "$old")" "group=ci-$old cancel-in-progress=false ")"
+check "a branch's deep dispatch does not cancel and has its own run-level group" \
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 7654321 --input formal-models-deep=true)" \
+    "group=ci-formal-models-deep-7654321 cancel-in-progress=false ")"
 
 echo "case: a scheduled run is a group of its own, keyed on its run id, and is never cancelled"
 check "a scheduled run keys on its run id" \
@@ -914,7 +941,7 @@ check "a pull request then hands the plan the event's older base" \
   "$(is "$(plan_base_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "base=$event_base")"
 
 # The base step's condition as the workflow holds it, which the copies below change.
-base_if="if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}"
+base_if="if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.formal_models_deep) }}"
 echo "case: a base step that runs on no pull request fails the pull-request case"
 broken=$(copy_with "$work/base-no-pull-request" ci.yaml "$base_if" "${base_if/"github.event_name == 'pull_request' || "/}")
 check "a pull request then hands the plan no base" \
@@ -1300,8 +1327,8 @@ unwritten=(--event pull_request --changes-result failure --step-outputs "event=$
 check "the pull request's three steps run as on a pull request whose changes job succeeded" \
   "$(is "$(steps_of "$ci" lint "${unwritten[@]}")" "$(steps_of "$ci" lint --event pull_request)")"
 broken=$(copy_with "$work/lint-no-event-term" ci-job-lint.yaml \
-  "if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || " \
-  "if: github.event_name == 'merge_group' || ")
+  "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON" \
+  "(github.event_name == 'merge_group' || fromJSON")
 check "  and a step whose event term is gone skips there" \
   "$(is "$(steps_of "$broken" lint "${unwritten[@]}" | grep -c '^Check the daemon API contract.*=false$' || true)" 1)"
 
@@ -1373,12 +1400,12 @@ print("paired:", " ".join(sorted(paired)))
 PY
 }
 reads=$(gate_reads "$repo")
-contract_step="Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
+contract_step="Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number; then every shell file the change adds or edits with ShellCheck at error severity"
 paired=(
   ".github/workflows/ci-job-daemon-go.yaml:jobs.daemon-go-legs.env.LEGION_RUN_FUZZ_ITERS"
   ".github/workflows/ci-job-daemon-go.yaml:jobs.daemon-go-race-legs.env.LEGION_KEPT_PROPERTY_RUNS"
   ".github/workflows/ci-job-daemon-go.yaml:jobs.daemon-go-race-rest.env.LEGION_KEPT_PROPERTY_RUNS"
-  ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[Check every shell file the change adds or edits with ShellCheck at error severity].if"
+  ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[Fetch the base commits the daemon API contract check, ShellCheck and the quality report read].if"
   ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[$contract_step].if"
   ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[quality-build].if"
 )
@@ -1387,8 +1414,8 @@ check "the one condition that reads the event alone is the base step's, which fi
 check "  and the six that read the event's pull_request read the changes job's pull_request output beside it" \
   "$(is "$(sed -n 's/^paired: //p' <<<"$reads")" "$(printf '%s\n' "${paired[@]}" | LC_ALL=C sort | paste -sd ' ')")"
 broken=$(copy_with "$work/event-term-alone" ci-job-lint.yaml \
-  "if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'" \
-  "if: github.event_name == 'merge_group' || github.event_name == 'pull_request'")
+  "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true')" \
+  "(github.event_name == 'merge_group' || github.event_name == 'pull_request')")
 check "a condition that reads the event's pull_request without that output fails the rule" \
   "$(is "$(sed -n 's/^bare: //p' <<<"$(gate_reads "${broken%/.github/workflows/ci.yaml}")")" \
     ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[$contract_step].if .github/workflows/ci.yaml:jobs.changes.steps[base].if")"

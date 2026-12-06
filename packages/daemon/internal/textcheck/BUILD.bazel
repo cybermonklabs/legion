@@ -24,6 +24,7 @@ go_test(
         "both_readings_test.go",
         "branch_refusals_way_back_doc_test.go",
         "cap_prompt_way_back_doc_test.go",
+        "claim_launch_failure_times_way_back_doc_test.go",
         "classify_imports_test.go",
         "credential_argument_test.go",
         "done_by_checks_way_back_doc_test.go",

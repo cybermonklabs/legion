@@ -1,7 +1,6 @@
 name: CI job claude-envoy
 
-# The steps of `.github/workflows/ci.yaml#claude-envoy` job, in a file of its own, and the private-name check of
-# the plugin it packs in a job after it (private-names, below).
+# The steps of `.github/workflows/ci.yaml#claude-envoy` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
@@ -12,7 +11,7 @@ name: CI job claude-envoy
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
+# The job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
 # `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
@@ -40,10 +39,6 @@ jobs:
         //packages/claude-envoy:bun_test
         //packages/claude-envoy:pack
         //.github/ci/jobs:claude-envoy_steps
-    # Whether the pack target ran and left the Claude Code plugin's tarball, which the
-    # private-names job below reads.
-    outputs:
-      packed: ${{ steps.packed.outputs.packed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,12 +82,26 @@ jobs:
           if compgen -G "$OUTPUTS/sjawhar-claude-envoy-*.tgz" > /dev/null; then
             echo "packed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "the pack target did not run in this run, so there is no claude-envoy-pr to upload"
+            echo "the pack target did not run in this run, so there is no tarball to check for private names or to upload as claude-envoy-pr"
             echo "packed=false" >> "$GITHUB_OUTPUT"
           fi
-      # `overwrite` lets a re-run of this job replace its first attempt's copy, which the
-      # private-names job below reads (the Claude Code plugin's tarball; the action says why the
-      # Codex one beside it is passed over).
+      # The packed plugin's dist/ and legion/ name nothing private: the private-name check that
+      # packages/claude-envoy/scripts/verify-build.sh leaves out, over the very bytes it tarred,
+      # which the pack target put into its copy of the package and packed, where that target ran:
+      # a run that did not reach it changed none of the bytes the check reads.
+      # .github/actions/private-names-packed-plugin lays the tarball out in a directory of its own
+      # and runs the check there, so it reads the tarball, not this checkout's build tree. This
+      # file is a pull request's own, so the check holds no secret and runs public-only;
+      # release.yaml's claude_envoy_names runs the same action, with the deployment's term list
+      # from the release Environment, over the tarball the release publishes.
+      - name: Check the packed plugin's dist/ and legion/ name nothing private
+        if: steps.packed.outputs.packed == 'true'
+        uses: ./.github/actions/private-names-packed-plugin
+        with:
+          directory: ${{ runner.temp }}/bazel-test/claude-envoy-claude-envoy-1/testlogs/packages/claude-envoy/pack/test.outputs
+          public-only: 'yes'
+      # Both plugins' tarballs, for a person to download; nothing in CI reads them. `overwrite`
+      # lets a re-run of this job replace its first attempt's copy.
       - if: steps.packed.outputs.packed == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -100,41 +109,6 @@ jobs:
           path: ${{ runner.temp }}/bazel-test/claude-envoy-claude-envoy-1/testlogs/packages/claude-envoy/pack/test.outputs/*.tgz
           overwrite: true
 
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: claude-envoy
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The packed plugin's dist/ and legion/ name nothing private: the private-name check that
-  # packages/claude-envoy/scripts/verify-build.sh leaves out, over the very bytes it tarred, which
-  # the pack target put into its copy of the package and packed. A job of its
-  # own, which checks out the .github cone and runs .github/actions/private-names-packed-plugin,
-  # which downloads the tarball, lays its two directories out and runs the check, and nothing
-  # else. This file is a pull request's own, so the check holds no secret and runs public-only;
-  # release.yaml's claude_envoy_names runs the same action, with the deployment's term list from
-  # the release Environment, over the tarball the release publishes.
-  private-names:
-    needs: claude-envoy
-    # The job runs wherever its caller does (check-workflow-files.sh holds the jobs a required
-    # check is named for to one condition), and its check reads the pack target's tarball, which
-    # only a run that reached the pack has: a run that did not changed none of the bytes it checks.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - if: needs.claude-envoy.outputs.packed == 'true'
-        uses: ./.github/actions/private-names-packed-plugin
-        with:
-          artifact: claude-envoy-pr
-          public-only: 'yes'
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

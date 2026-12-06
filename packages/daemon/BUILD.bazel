@@ -150,7 +150,8 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs, whose install-jj and tool-fallback steps read the Dockerfile's pins.
+# targets of //.github/ci/jobs, whose install-jj, tool-fallback and envoy-go-race-api PostgreSQL
+# client steps read the Dockerfile's pins.
 # keep
 exports_files(
     [
@@ -190,6 +191,18 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/cmd/legion:__pkg__",
+    ],
+)
+
+# The worker image's forbidden-text plugin, which scripts/e2e/codegraph-text.ts imports, for the
+# typecheck of that driver (//scripts/e2e/lib:typecheck).
+# keep
+exports_files(
+    [
+        "docker/omp-plugins/codegraph-text-forbidden.ts",
+    ],
+    visibility = [
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
@@ -336,6 +349,7 @@ filegroup(
         "//packages/daemon/internal/testpg:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
+        "//packages/daemon/internal/testrank:all_files",
         "//packages/daemon/internal/testtmp:all_files",
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",
@@ -464,6 +478,7 @@ filegroup(
         "//packages/daemon/internal/testpg:context_files",
         "//packages/daemon/internal/testpg/testdb:context_files",
         "//packages/daemon/internal/testport:context_files",
+        "//packages/daemon/internal/testrank:context_files",
         "//packages/daemon/internal/testtmp:context_files",
         "//packages/daemon/internal/testtypes:context_files",
         "//packages/daemon/internal/testwait:context_files",

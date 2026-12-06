@@ -432,8 +432,8 @@ filegroup(
     ],
 )
 
-# The paths the model manifest names (tools/models/internal/manifest), and airlock-lean's step
-# target (//.github/ci/jobs:airlock-lean_steps).
+# The paths the model manifest names (tools/models/internal/manifest), and formal-models' step
+# target (//.github/ci/jobs:formal-models_steps).
 exports_files(
     ["airlock-lean-axioms.sh"],
     visibility = [

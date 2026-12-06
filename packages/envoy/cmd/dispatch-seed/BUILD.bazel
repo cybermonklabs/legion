@@ -30,6 +30,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -38,6 +39,7 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/fold",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -54,6 +56,9 @@ go_binary(
 go_test(
     name = "dispatch-seed_test",
     srcs = [
+        "ask_nodes_test.go",
+        "decision_step_tick_test.go",
+        "keyword_fill_test.go",
         "refusal_test.go",
         "seed_shapes_test.go",
         "seed_test.go",
@@ -69,7 +74,10 @@ go_test(
     embed = [":dispatch-seed_lib"],
     deps = [
         "//packages/envoy/internal/dispatch/answerswindow",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",

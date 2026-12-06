@@ -111,6 +111,8 @@ chmod +x "$work/bazel"
 #                  job's is
 #   dispatch-two-builds  the job two-builds-previous runs alone, with the unit that answers the
 #                  step gate dispatch_two_builds_go
+#   formal-models  the job a formal-models-deep dispatch runs alone, whole, its one unit the job's
+#                  own _steps target
 #   lint           a job no output selects, with the unit that answers the step gate go_notices
 #   preview        a job whose if: tests an output for NOT 'true' as well: ci-ok-classes.jq puts it
 #                  in no class, so no output selects it, and its output answers for its unit as a
@@ -136,6 +138,7 @@ jobs:
       preview: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.preview }}
       dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
       dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go }}
+      formal_models: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.formal_models_deep && 'true' || steps.select.outputs.formal_models }}
       go_notices: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.go_notices }}
       bazel_units: ${{ steps.select.outputs.bazel_units }}
       selector_failed: ${{ steps.select.outputs.selector_failed }}
@@ -197,6 +200,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.dispatch_two_builds == 'true'
     uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
+  formal-models:
+    needs: changes
+    if: needs.changes.outputs.formal_models == 'true'
+    uses: ./.github/workflows/ci-job-formal-models.yaml
 YAML
   called "$root" ci-job-lint.yaml lint/go-notices "//.github/ci/jobs:lint_go_notices_steps //.github/ci/jobs:lint_release_paths_steps"
   cat > "$root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
@@ -238,6 +245,7 @@ YAML
   called "$root" ci-job-tool-fallback.yaml tool-fallback/tool-fallback "//.github/ci/jobs:tool-fallback_steps"
   called "$root" ci-job-tool-fallback-arm.yaml tool-fallback-arm/tool-fallback-arm "//.github/ci/jobs:tool-fallback-arm_steps"
   called "$root" worker-image.yaml worker-image/worker-image "//packages/daemon:worker_image"
+  called "$root" ci-job-formal-models.yaml formal-models/formal-models "//.github/ci/jobs:formal-models_steps"
   cat > "$root/.github/workflows/dispatch-browser.yaml" <<'YAML'
 on:
   workflow_call:
@@ -340,7 +348,7 @@ payload() {
 }
 
 # run_select <root> <event> <payload json> <change fixture or -> [env...]: the three verbs a
-# run of the first job makes, in order, in that repository. EVERY_JOB, TWO_BUILDS_ALONE,
+# run of the first job makes, in order, in that repository. EVERY_JOB, TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE,
 # OUTCOMES and STUB_FAIL may be given as env words, and BASE, the plan's base, which is the
 # repository's `base` tag otherwise. Sets `out` (both verbs' output), `outputs`
 # (the answer's name=value lines), `event_out` (the event-fields verb's), `status`, `queries` (how
@@ -386,7 +394,7 @@ plan_value() { sed -n "s/^$1=//p" <<<"$plan_out"; }
 units() { value bazel_units; }
 file_is() { [ -f "$1" ] && [ "$(cat "$1")" = "$2" ] && echo true || echo false; }
 
-ALL_TRUE="daemon_go_tests=true text_checks=true pi_shared=true envoy_go_build=true envoy_go_checks=true tool_fallback=true worker_image=true dispatch_browser=true preview=true dispatch_two_builds=true dispatch_two_builds_go=true go_notices=true"
+ALL_TRUE="daemon_go_tests=true text_checks=true pi_shared=true envoy_go_build=true envoy_go_checks=true tool_fallback=true worker_image=true dispatch_browser=true preview=true dispatch_two_builds=true dispatch_two_builds_go=true formal_models=true go_notices=true"
 every_output_true() {
   local word
   for word in $ALL_TRUE; do
@@ -394,7 +402,7 @@ every_output_true() {
   done
   echo true
 }
-WHOLE_UNITS='{"daemon-go":{"daemon":[1],"legs":[1,2,3]},"dispatch-browser":{"full":[1,2]},"dispatch-two-builds":{"dispatch-two-builds":[1],"dispatch-two-builds-go":[1]},"envoy-go-build":{"envoy-go-build":[1],"services":[1]},"envoy-go-checks":{"envoy-go-checks":[1]},"lint":{"go-notices":[1]},"pi-shared":{"pi-shared":[1]},"preview":{"preview":[1]},"text-checks":{"text-checks":[1]},"tool-fallback":{"tool-fallback":[1]},"tool-fallback-arm":{"tool-fallback-arm":[1]},"worker-image":{"worker-image":[1]}}'
+WHOLE_UNITS='{"daemon-go":{"daemon":[1],"legs":[1,2,3]},"dispatch-browser":{"full":[1,2]},"dispatch-two-builds":{"dispatch-two-builds":[1],"dispatch-two-builds-go":[1]},"envoy-go-build":{"envoy-go-build":[1],"services":[1]},"envoy-go-checks":{"envoy-go-checks":[1]},"formal-models":{"formal-models":[1]},"lint":{"go-notices":[1]},"pi-shared":{"pi-shared":[1]},"preview":{"preview":[1]},"text-checks":{"text-checks":[1]},"tool-fallback":{"tool-fallback":[1]},"tool-fallback-arm":{"tool-fallback-arm":[1]},"worker-image":{"worker-image":[1]}}'
 DAEMON_LEGS_WHOLE='whole
 //packages/daemon/...
 -//packages/daemon/internal/daemon:all
@@ -605,6 +613,7 @@ done
 echo "case: the event-fields verb refuses as-pull-request-labels where no pull request selects so, and a value no list of labels"
 for row in "refs/heads/x|{\"every-job\": \"true\", \"as-pull-request-labels\": \"[]\"}|and every-job are given together" \
   "refs/heads/x|{\"two-builds-previous\": \"v1\", \"as-pull-request-labels\": \"[]\"}|and two-builds-previous are given together" \
+  "refs/heads/x|{\"formal-models-deep\": \"true\", \"as-pull-request-labels\": \"[]\"}|and formal-models-deep are given together" \
   "refs/heads/main|{\"as-pull-request-labels\": \"[]\"}|is given on a dispatch of main" \
   "refs/tags/v1|{\"as-pull-request-labels\": \"[]\"}|is given on refs/tags/v1, which is no branch" \
   "refs/heads/x|{\"as-pull-request-labels\": \"lane:envoy_go\"}|is \"lane:envoy_go\", which is no JSON array of label names" \
@@ -655,6 +664,27 @@ check "every other output is false" \
 check "bazel_units lists the two-build job's units alone, whole" \
   "$(is "$(units)" '{"dispatch-two-builds":{"dispatch-two-builds":[1],"dispatch-two-builds-go":[1]}}')"
 check "no query ran" "$(is "$queries" 0)"
+check "formal_models is false" "$(is "$(value formal_models)" false)"
+
+echo "case: workflow_dispatch with formal-models-deep: the formal-models job alone, whole"
+# A deep dispatch, with or without formal-models-models, runs formal-models alone at the depth
+# deep: the scope step writes formal_models_deep, the plan answers with no Bazel step, and the
+# answer lists the job's units whole, as it lists the two-build job's for two-builds-previous.
+root=$(repo formal-models-deep)
+change "$root" README.md
+run_select "$root" workflow_dispatch '{"inputs": {"formal-models-deep": "true", "formal-models-models": "airlock"}}' - FORMAL_MODELS_ALONE=true OUTCOMES=plan=success
+check "exits 0" "$(is "$status" 0)"
+check "plans no Bazel step" "$(is "$(plan_value mode)/$(plan_value query)" formal-models/)"
+check "formal_models is true" "$(is "$(value formal_models)" true)"
+check "every other output is false" \
+  "$(is "$(value daemon_go_tests)$(value text_checks)$(value pi_shared)$(value tool_fallback)$(value go_notices)$(value dispatch_two_builds)" falsefalsefalsefalsefalsefalse)"
+check "bazel_units lists the formal-models job's unit alone, whole" \
+  "$(is "$(units)" '{"formal-models":{"formal-models":[1]}}')"
+check "its leg's file is the unit's patterns, whole" \
+  "$(file_is "$reached/formal-models/formal-models.1.txt" 'whole
+//.github/ci/jobs:formal-models_steps')"
+check "no query ran" "$(is "$queries" 0)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
 
 echo "case: a base with no MODULE.bazel: every job, whole, no query, no selector_failed"
 root=$(repo no-module no-module)
