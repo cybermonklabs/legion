@@ -344,6 +344,7 @@ test("B13: while frozen every item is disabled with its reason, and a thaw enabl
       for (const item of items(view)) {
         expect(item.getAttribute("aria-disabled"), `${item.textContent}`).toBe("true");
         expect(description(item), `${item.textContent}`).toBe(FROZEN_REASON);
+        expect(item.getAttribute("title"), `${item.textContent}`).toBe(FROZEN_REASON);
       }
       press("Add row below");
       expect(labels(view), "a click on a disabled item leaves the menu open").toEqual(BODY_ACTIONS);
@@ -363,12 +364,14 @@ test("B13: while frozen every item is disabled with its reason, and a thaw enabl
       for (const item of items(view)) {
         expect(item.hasAttribute("aria-disabled"), `${item.textContent}`).toBe(false);
         expect(item.hasAttribute("aria-describedby"), `${item.textContent}`).toBe(false);
+        expect(item.hasAttribute("title"), `${item.textContent}`).toBe(false);
       }
       // Re-freezing without a transaction also refreshes these same choices and buttons.
       frame.setActive(true);
       for (const item of items(view)) {
         expect(item.getAttribute("aria-disabled"), `${item.textContent}`).toBe("true");
         expect(description(item), `${item.textContent}`).toBe(FROZEN_REASON);
+        expect(item.getAttribute("title"), `${item.textContent}`).toBe(FROZEN_REASON);
       }
       frame.setActive(false);
       press("Add row below");
@@ -377,6 +380,187 @@ test("B13: while frozen every item is disabled with its reason, and a thaw enabl
       expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(view.state.doc)).toBe(
         true
       );
+    },
+    {
+      tableFrame: { onTablesChange: (tables) => (frames = tables) },
+      undo: "shared",
+    }
+  );
+});
+
+test("B14: a frozen menu uses the shown header, and a sideways table keeps its control at its visible edge", async () => {
+  let frames: readonly EditorTableFrame[] = [];
+  await withMarksEditor(
+    TABLE_DOCUMENT,
+    ({ handle, view }) => {
+      expect(frames).toHaveLength(1);
+      const frame = frames[0];
+      placeInCell(view, 2, 1);
+      handle.setInsertHost(HOST);
+      const box = view.dom.parentElement;
+      const row = frame.table.rows[2];
+      const header = frame.table.rows[0];
+      const firstCell = row.cells[0];
+      const button = tableButton(view);
+      if (!box || !button) throw new Error("missing the framed table menu");
+      let frozen = false;
+      let tableLeft = 50;
+      let visibleLeft = 50;
+      const headerRect = new window.DOMRect(50, 35, 200, 40);
+      const rowRect = () => new window.DOMRect(tableLeft, 87, 200, 30);
+      box.getBoundingClientRect = () => new window.DOMRect(visibleLeft, 20, 200, 150);
+      frame.scrollBox.getBoundingClientRect = () => new window.DOMRect(visibleLeft, 35, 200, 120);
+      frame.table.getBoundingClientRect = () => new window.DOMRect(tableLeft, 35, 700, 120);
+      header.getBoundingClientRect = () => headerRect;
+      header.getClientRects = () => [headerRect] as unknown as DOMRectList;
+      row.getBoundingClientRect = () => (frozen ? new window.DOMRect() : rowRect());
+      row.getClientRects = () => (frozen ? [] : [rowRect()]) as unknown as DOMRectList;
+      firstCell.getBoundingClientRect = () => new window.DOMRect(tableLeft + 0.5, 87, 100, 30);
+      firstCell.style.paddingLeft = "12px";
+      Object.defineProperty(firstCell, "clientLeft", { value: 1 });
+      Object.defineProperty(button, "offsetWidth", { configurable: true, value: 28 });
+      expect(key(view, "/", true)).toBe(true);
+      expect(button.style.top).toBe("82px");
+      expect(menu(view)?.style.top).toBe("101px");
+
+      frozen = true;
+      frame.setActive(true);
+      expect(row.getClientRects()).toHaveLength(0);
+      expect(header.getClientRects()).toHaveLength(1);
+      expect(button.style.top, "the frozen control uses the header's middle").toBe("35px");
+      expect(menu(view)?.style.top, "the frozen menu uses the header's bottom").toBe("59px");
+
+      frozen = false;
+      frame.setActive(false);
+      expect(button.style.top).toBe("82px");
+      expect(menu(view)?.style.top).toBe("101px");
+      tableLeft = -450;
+      view.dispatch(view.state.tr);
+      expect(button.style.left, "sideways: the control uses the scroll box's visible left").toBe(
+        "-32px"
+      );
+
+      visibleLeft = 24;
+      Object.defineProperty(button, "offsetWidth", { configurable: true, value: 44 });
+      view.dispatch(view.state.tr);
+      expect(button.style.left, "without room on the left, the whole control stays on screen").toBe(
+        "-24px"
+      );
+    },
+    {
+      tableFrame: { onTablesChange: (tables) => (frames = tables) },
+      undo: "shared",
+    }
+  );
+});
+
+test("B15: a framed table keeps the control's room where the page's gutter is too narrow, and its box's width where the page leaves room at its right, wherever the caret is and while frozen, and writes no text", async () => {
+  let frames: readonly EditorTableFrame[] = [];
+  await withMarksEditor(
+    TABLE_DOCUMENT,
+    async ({ handle, view, ydoc }) => {
+      expect(frames).toHaveLength(1);
+      const frame = frames[0];
+      const control = view.dom.parentElement?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Edit table"]'
+      );
+      if (!control) throw new Error("missing the Edit table control");
+      // A phone's sheet: the 28 px control held to the 44 px floor, its border inside its width.
+      control.style.boxSizing = "border-box";
+      control.style.width = "28px";
+      control.style.minWidth = "44px";
+      // The page lays the frame's box out from `pageLeft` to `pageRight` in a 390 px window, and
+      // the frame's own margins move its edges on.
+      let pageLeft = 24;
+      let pageRight = 366;
+      Object.defineProperty(view.dom.ownerDocument.documentElement, "clientWidth", {
+        configurable: true,
+        value: 390,
+      });
+      frame.scrollBox.getBoundingClientRect = () => {
+        const left = pageLeft + (Number.parseFloat(frame.frame.style.marginLeft) || 0);
+        const right = pageRight - (Number.parseFloat(frame.frame.style.marginRight) || 0);
+        return new window.DOMRect(left, 35, right - left, 120);
+      };
+      const margins = () => [frame.frame.style.marginLeft, frame.frame.style.marginRight];
+      let writes = 0;
+      const writer = new window.MutationObserver((records) => {
+        writes += records.length;
+      });
+      writer.observe(frame.frame, { attributeFilter: ["style"] });
+      const nextFrame = async () => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        window.requestAnimationFrame(() => resolve());
+        await promise;
+      };
+      const resize = async () => {
+        // Records of earlier writes reach the observer first.
+        await nextFrame();
+        writes = 0;
+        window.dispatchEvent(new window.Event("resize"));
+        await nextFrame();
+      };
+      const before = view.state.doc;
+
+      expect(margins(), "with no host the editor draws no control, and keeps no room").toEqual([
+        "",
+        "",
+      ]);
+      handle.setInsertHost(HOST);
+      expect(
+        margins(),
+        "the 44 px control and its 4 px gap need 24 px past the page's 24, and the box takes 24 px of the window's right"
+      ).toEqual(["24px", "-24px"]);
+      placeInCell(view, 2, 1);
+      expect(tableButton(view)).not.toBeNull();
+      expect(margins(), "the caret in the table").toEqual(["24px", "-24px"]);
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)));
+      expect(tableButton(view)).toBeNull();
+      expect(margins(), "the caret out of the table").toEqual(["24px", "-24px"]);
+      frame.setActive(true);
+      placeInCell(view, 2, 1);
+      expect(margins(), "frozen, the caret in the table").toEqual(["24px", "-24px"]);
+      frame.setActive(false);
+      expect(margins(), "thawed").toEqual(["24px", "-24px"]);
+
+      pageLeft = 30;
+      await resize();
+      expect(margins(), "a resize reads the room again").toEqual(["18px", "-18px"]);
+      await resize();
+      expect(margins()).toEqual(["18px", "-18px"]);
+      expect(writes, "a resize that changes nothing writes nothing").toBe(0);
+      pageRight = 380;
+      // A clipping ancestor can extend past the viewport; the viewport still limits the room.
+      const box = control.parentElement;
+      if (!box) throw new Error("missing the editor box");
+      const clip = view.dom.ownerDocument.createElement("div");
+      clip.style.overflowX = "hidden";
+      clip.getBoundingClientRect = () => new window.DOMRect(0, 0, 500, 800);
+      Object.defineProperty(clip, "clientWidth", { value: 500 });
+      box.parentNode?.insertBefore(clip, box);
+      clip.append(box);
+      await resize();
+      expect(margins(), "the box takes no more than the window leaves at its right").toEqual([
+        "18px",
+        "-10px",
+      ]);
+
+      control.style.minWidth = "0px";
+      pageLeft = 344;
+      await resize();
+      expect(margins(), "a 28 px control beside a 344 px gutter needs no room").toEqual(["", ""]);
+
+      control.style.minWidth = "44px";
+      pageLeft = 24;
+      pageRight = 366;
+      await resize();
+      expect(margins()).toEqual(["24px", "-24px"]);
+      handle.setInsertHost(null);
+      expect(margins(), "the room goes with the control").toEqual(["", ""]);
+
+      writer.disconnect();
+      expect(view.state.doc.eq(before)).toBe(true);
+      expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(before)).toBe(true);
     },
     {
       tableFrame: { onTablesChange: (tables) => (frames = tables) },

@@ -62,6 +62,28 @@ function keepEditorFocus(button: HTMLButtonElement): void {
   button.addEventListener("mousedown", keep);
 }
 
+/** The room `positionMenuControl` leaves between a control and the line it stands beside. */
+export const MENU_CONTROL_GAP = 4;
+
+/** Where what stands beside `box` stops being seen sideways: the nearest clipping ancestor's
+ *  inner edges, with the right edge capped at the viewport, or the viewport without one. */
+export function sidewaysClip(box: HTMLElement): { left: number; right: number } {
+  const editorWindow = box.ownerDocument.defaultView;
+  const viewportRight = box.ownerDocument.documentElement.clientWidth;
+  for (
+    let ancestor = box.parentElement;
+    editorWindow && ancestor;
+    ancestor = ancestor.parentElement
+  ) {
+    const { overflowX } = editorWindow.getComputedStyle(ancestor);
+    if (overflowX && overflowX !== "visible") {
+      const left = ancestor.getBoundingClientRect().left + ancestor.clientLeft;
+      return { left, right: Math.min(left + ancestor.clientWidth, viewportRight) };
+    }
+  }
+  return { left: 0, right: viewportRight };
+}
+
 export function positionMenuControl(
   button: HTMLButtonElement,
   box: HTMLElement,
@@ -70,22 +92,12 @@ export function positionMenuControl(
   fallbackLeft: (width: number) => number
 ): void {
   const bounds = box.getBoundingClientRect();
-  const editorWindow = box.ownerDocument.defaultView;
-  let clipLeft = 0;
-  for (
-    let ancestor = box.parentElement;
-    editorWindow && ancestor;
-    ancestor = ancestor.parentElement
-  ) {
-    const { overflowX } = editorWindow.getComputedStyle(ancestor);
-    if (overflowX && overflowX !== "visible") {
-      clipLeft = ancestor.getBoundingClientRect().left + ancestor.clientLeft;
-      break;
-    }
-  }
+  const clipLeft = sidewaysClip(box).left;
   const width = button.offsetWidth;
-  const gap = 4;
-  const controlLeft = left - clipLeft >= width + gap ? left - width - gap : fallbackLeft(width);
+  const controlLeft =
+    left - clipLeft >= width + MENU_CONTROL_GAP
+      ? left - width - MENU_CONTROL_GAP
+      : fallbackLeft(width);
   button.style.left = `${controlLeft - bounds.left - box.clientLeft + box.scrollLeft}px`;
   button.style.top = `${lineMiddle - bounds.top - box.clientTop + box.scrollTop}px`;
 }
@@ -156,17 +168,19 @@ export class EditorMenu {
     this.buttons[index]?.setAttribute("data-active", "");
   }
 
-  /** Marks each item whose choice takes no pick now `aria-disabled`, described by its reason's
-   *  note, and takes both off the others. A note no item names any more goes. */
+  /** Marks each item whose choice takes no pick now `aria-disabled`, with its reason on `title`
+   *  and described by its note, and takes all three off the others. Unused notes go. */
   private markDisabled(): void {
     this.buttons.forEach((button, index) => {
       const reason = this.choices[index]?.disabled?.();
       if (reason === undefined) {
         button.removeAttribute("aria-disabled");
         button.removeAttribute("aria-describedby");
+        button.removeAttribute("title");
       } else {
         button.setAttribute("aria-disabled", "true");
         button.setAttribute("aria-describedby", this.note(reason).id);
+        button.setAttribute("title", reason);
       }
     });
     for (const [reason, note] of this.notes) {

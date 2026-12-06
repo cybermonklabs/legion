@@ -2036,17 +2036,132 @@ test("takes no edits: a sorted table's menu opens at its table and draws its add
     .not.toBe(takes);
 });
 
-// SLOW(>=2s): a wide spec table's box scrolled to its last column, the caret put in a cell there,
-// and the table menu's control and the menu opened by its keys read on the screen.
-test("a wide table scrolled sideways keeps its table menu and the menu's control on the screen", async ({
+/** How far the page itself scrolls sideways past the window: the scrolling element's scroll width
+ *  less the window's width, 0 or less where the page does not scroll sideways. */
+function pageOverflow(page: Page): Promise<number> {
+  return page.evaluate(() => (document.scrollingElement?.scrollWidth ?? 0) - window.innerWidth);
+}
+
+/**
+ * The table menu's control beside the row of `cell`, the caret's row, as a person meets it:
+ * whether the control shows wholly inside the window, and level with the row; the words of the
+ * row it covers; whether the row's first word the table's box shows stands at the control's
+ * height, the place where the control can cover it; and where a press at that word's start and at
+ * its middle lands, if not in the word's own cell. A word shows where one of its line boxes meets
+ * the box's rect, cut to it.
+ */
+function controlBesideRow(cell: Locator) {
+  return cell.evaluate((cell) => {
+    const control = document.querySelector<HTMLElement>('button[aria-label="Edit table"]');
+    const row = cell.closest("tr");
+    const box = cell.closest(".dispatch-table-scroll");
+    if (!control || !row || !box) {
+      return {
+        beside: false,
+        covered: ["missing the control, the caret's row or its box"],
+        level: false,
+        onScreen: false,
+        pressed: [],
+      };
+    }
+    const button = control.getBoundingClientRect();
+    const shown = box.getBoundingClientRect();
+    const covered: string[] = [];
+    let first: { cell: Element; left: number; right: number; y: number; word: string } | undefined;
+    let level = false;
+    for (const each of row.cells) {
+      const walker = document.createTreeWalker(each, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        for (const word of (node.textContent ?? "").matchAll(/\S+/gu)) {
+          const range = document.createRange();
+          range.setStart(node, word.index);
+          range.setEnd(node, word.index + word[0].length);
+          let under = false;
+          for (const line of range.getClientRects()) {
+            const left = Math.max(line.left, shown.left);
+            const right = Math.min(line.right, shown.right);
+            const top = Math.max(line.top, shown.top);
+            const bottom = Math.min(line.bottom, shown.bottom);
+            if (left >= right || top >= bottom) continue;
+            const atControl = button.top < bottom && button.bottom > top;
+            if (first === undefined || left < first.left) {
+              first = { cell: each, left, right, word: word[0], y: (top + bottom) / 2 };
+              level = atControl;
+            }
+            under ||= atControl && button.left < right && button.right > left;
+          }
+          if (under) covered.push(word[0]);
+        }
+      }
+    }
+    const pressed: string[] = [];
+    if (first === undefined) pressed.push("the box shows no word of the row");
+    else {
+      for (const x of [first.left + 1, (first.left + first.right) / 2]) {
+        const hit = document.elementFromPoint(x, first.y);
+        if (hit?.closest("td, th") === first.cell) continue;
+        const what =
+          hit === null
+            ? "nothing"
+            : control.contains(hit)
+              ? "the Edit table control"
+              : hit.localName;
+        pressed.push(`${first.word} at x ${Math.round(x)}: ${what}`);
+      }
+    }
+    const middle = (button.top + button.bottom) / 2;
+    const { top, bottom } = row.getBoundingClientRect();
+    return {
+      beside: middle >= top && middle <= bottom,
+      covered,
+      level,
+      onScreen:
+        !control.hidden &&
+        button.left >= 0 &&
+        button.top >= 0 &&
+        button.right <= window.innerWidth &&
+        button.bottom <= window.innerHeight,
+      pressed,
+    };
+  });
+}
+
+// SLOW(>=2s): a wide spec table's control read at rest in its header, then its box scrolled to its
+// last column, the caret put in a cell there, and the control and the menu its keys open read.
+test("a wide table scrolled sideways keeps its table menu and the menu's control on the screen @phone", async ({
   page,
 }) => {
   test.setTimeout(90_000);
-  await page.setViewportSize(DESKTOP);
+  if (!isPhone(page)) await page.setViewportSize(DESKTOP);
   const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
   const table = (await openSpecTables(page, issue.key)).first();
   await expect(connectedDot(page)).toHaveText("connected");
   const sum = bodyCell(table, 3, SEEDED_HEADERS.indexOf("Sum"));
+  /** The words of `cell`'s row that the menu's control covers: each word's line boxes, cut to the
+   *  part the table's scroll box shows, against the control's box (`controlBesideRow`). */
+  const wordsUnderControl = async (cell: Locator) => (await controlBesideRow(cell)).covered;
+  // At rest, before any sideways scroll, the caret goes into the header row: a short row, whose
+  // words stand at the control's height, where the body's tall rows leave the control's line empty.
+  await placeCaret(page, "before", SEEDED_HEADERS[0], headerText(table, 0));
+  await expect
+    .poll(
+      () =>
+        frameOf(table)
+          .locator(".dispatch-table-scroll")
+          .evaluate((box) => box.scrollLeft),
+      { message: "at rest: the table's box is not scrolled sideways" }
+    )
+    .toBe(0);
+  await expect.soft
+    .poll(() => wordsUnderControl(table.locator("th").first()), {
+      message: "at rest: the menu's control overlaps no cell text of the caret's row",
+    })
+    .toEqual([]);
+  await expect.soft
+    .poll(() => pageOverflow(page), {
+      message: "at rest: how far the page itself scrolls sideways past the window",
+    })
+    .toBeLessThanOrEqual(0);
   // The box scrolls sideways to the cell, as a person's scroll to it does, and the caret goes in.
   await sum.scrollIntoViewIfNeeded();
   await placeCaret(page, "after", "total", sum);
@@ -2073,13 +2188,208 @@ test("a wide table scrolled sideways keeps its table menu and the menu's control
       message: "the menu's control, which a pointer presses",
     })
     .toBe("on the screen");
-  await page.keyboard.press(`${await modKey(page)}+/`);
+  await expect.soft
+    .poll(() => wordsUnderControl(sum), {
+      message: "the menu's control overlaps no cell text of the caret's row",
+    })
+    .toEqual([]);
+  await expect.soft
+    .poll(() => pageOverflow(page), {
+      message: "scrolled sideways: how far the page itself scrolls sideways past the window",
+    })
+    .toBeLessThanOrEqual(0);
+  await page.keyboard.press("ControlOrMeta+/");
   await expect(page.getByRole("menu", { exact: true, name: "Edit table" })).toHaveCount(1);
   await expect.soft
     .poll(() => onScreen('[role="menu"][aria-label="Edit table"]'), {
       message: "the menu its keys open",
     })
     .toBe("on the screen");
+});
+
+/** What `controlBesideRow` reads where the control stands clear of its row's words. */
+const CONTROL_CLEAR = { beside: true, covered: [], level: true, onScreen: true, pressed: [] };
+
+/** Scrolls the window until `cell` stands in its middle, and `cell`'s box sideways: back to its
+ *  start (`"rest"`), or on until the cell's first word starts at the box's left edge (`"edge"`),
+ *  where a control over that edge covers it. Answers how far the box is scrolled. */
+function bringToView(cell: Locator, sideways: "edge" | "rest"): Promise<number> {
+  return cell.evaluate((cell, sideways) => {
+    cell.scrollIntoView({ block: "center", inline: "nearest" });
+    const box = cell.closest(".dispatch-table-scroll");
+    if (box === null) throw new Error("the cell stands in no table's box");
+    if (sideways === "rest") {
+      box.scrollLeft = 0;
+    } else {
+      const words = document.createRange();
+      words.selectNodeContents(cell.querySelector("[data-markdown-table-header-text]") ?? cell);
+      box.scrollLeft += words.getBoundingClientRect().left - box.getBoundingClientRect().left;
+    }
+    return box.scrollLeft;
+  }, sideways);
+}
+
+/** Where the spec's tables stand, read once the page's fonts have loaded: each frame's edges and
+ *  margins with its box's left edge and width, and each table's column widths. */
+function tablesPlace(page: Page) {
+  return documentEditor(page).evaluate(async (editor) => {
+    await document.fonts.ready;
+    const frames = [...editor.querySelectorAll<HTMLElement>("[data-markdown-table-frame]")];
+    return {
+      columns: frames.map((frame) =>
+        [...frame.querySelectorAll("th")].map((cell) => cell.getBoundingClientRect().width)
+      ),
+      frames: frames.map((frame) => {
+        const box = frame.querySelector("[data-markdown-table-scroll]")?.getBoundingClientRect();
+        const { left, right } = frame.getBoundingClientRect();
+        const { marginLeft, marginRight } = getComputedStyle(frame);
+        return {
+          boxLeft: box?.left,
+          boxWidth: box?.width,
+          left,
+          margins: `${marginLeft} ${marginRight}`,
+          right,
+        };
+      }),
+    };
+  });
+}
+
+// SLOW(>=2s): the control read beside a short row and a header of the spec's tables at rest, at a
+// sorted table's shown header, and beside a short row and a header with the wide table's box
+// scrolled sideways; the tables' places read as the caret leaves and as a sort, a search and a
+// filter go on and off; and Bob's comment read as a post.
+test("the table menu's control covers no words of a short row or a header, at rest or scrolled sideways, and the room it keeps moves no table @phone", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  if (!isPhone(page)) await page.setViewportSize(DESKTOP);
+  const { comment, issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const tables = await openSpecTables(page, issue.key);
+  const wide = tables.first();
+  const short = tables.nth(1);
+  const frame = frameOf(wide);
+  await expect(connectedDot(page)).toHaveText("connected");
+
+  // At rest: the short table's one body row, one line of one word, and then its header. Each
+  // caret goes in before its row is scrolled into view: the editor's first focus scrolls the page.
+  const a = bodyCell(short, 0, 0);
+  await placeCaret(page, "after", "a", a);
+  await bringToView(a, "rest");
+  await expect
+    .soft(page.locator('button[aria-label="Edit table"]'), "the control beside the short row")
+    .toBeVisible();
+  await expect.soft
+    .poll(() => controlBesideRow(a), { message: "at rest: the short row" })
+    .toEqual(CONTROL_CLEAR);
+  const rest = await settledValue("at rest: the tables' places", () => tablesPlace(page));
+  await expect.soft
+    .poll(() => pageOverflow(page), {
+      message: "at rest: how far the page itself scrolls sideways past the window",
+    })
+    .toBeLessThanOrEqual(0);
+  expect(
+    Math.max(...rest.frames.map(({ right }) => right)),
+    "at rest: the tables' frames end inside the window"
+  ).toBeLessThanOrEqual(page.viewportSize()?.width ?? 0);
+  if (!isPhone(page)) {
+    expect(
+      rest.frames.map(({ margins }) => margins),
+      "a desktop editor's tables keep no room for the control"
+    ).toEqual(["0px 0px", "0px 0px"]);
+  }
+  const one = short.locator("th").first();
+  await placeCaret(page, "before", "One", headerText(short, 0));
+  await bringToView(one, "rest");
+  await expect.soft
+    .poll(() => controlBesideRow(one), { message: "at rest: the header" })
+    .toEqual(CONTROL_CLEAR);
+  expect(await tablesPlace(page), "the caret in the short table's header").toEqual(rest);
+
+  // The caret leaves the tables, and the control goes: no table moves.
+  await placeCaret(page, "after", BEFORE_TABLE);
+  await expect(page.locator('button[aria-label="Edit table"]')).toBeHidden();
+  await expect(page.locator('button[aria-label="Edit table"]')).toHaveCount(1);
+  expect(await tablesPlace(page), "the caret out of the tables").toEqual(rest);
+
+  // A sort, a search and a filter each freeze the wide table: no table moves, and while it is
+  // sorted the control stands at its shown header, clear of the header's words.
+  const ready = bodyCell(wide, 3, 0);
+  await placeCaret(page, "after", "Ready", ready);
+  await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  expect(await tablesPlace(page), "sorted").toEqual(rest);
+  // The press took the focus to the sort control; the editor takes it back.
+  await documentEditor(page).focus();
+  const recommendation = wide.locator("th").first();
+  await placeCaret(page, "after", "Ready", ready);
+  await bringToView(recommendation, "rest");
+  await expect.soft
+    .poll(() => controlBesideRow(recommendation), { message: "sorted: the shown header" })
+    .toEqual(CONTROL_CLEAR);
+  expect(await tablesPlace(page), "sorted, the caret in the table").toEqual(rest);
+  // An open search and filter adds a filter control to each header, which widens its column.
+  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  await frame.getByRole("button", { exact: true, name: "Clear" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "false");
+  await frame.getByRole("searchbox", { name: "Search this table" }).fill("middle");
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  expect((await tablesPlace(page)).frames, "searched").toEqual(rest.frames);
+  await frame.getByRole("button", { exact: true, name: "Clear" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "false");
+  await filterTeam(page, frame, "Alpha", ALPHA_ROWS.length);
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  expect((await tablesPlace(page)).frames, "filtered").toEqual(rest.frames);
+  await frame.getByRole("button", { exact: true, name: "Clear" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "false");
+  expect((await tablesPlace(page)).frames, "cleared").toEqual(rest.frames);
+
+  // Scrolled sideways: a short row the menu adds to the wide table, and the wide table's header,
+  // each with its first shown word at the box's left edge.
+  const sampleColumn = SEEDED_HEADERS.indexOf("Sample");
+  await documentEditor(page).focus();
+  await placeCaret(page, "after", "seen", bodyCell(wide, 3, sampleColumn));
+  await page.keyboard.press("ControlOrMeta+/");
+  await page
+    .getByRole("menu", { exact: true, name: "Edit table" })
+    .getByRole("menuitem", { exact: true, name: "Add row below" })
+    .click();
+  await page.keyboard.type("a");
+  const added = bodyCell(wide, 4, sampleColumn);
+  await expect(added, "the added row's Sample cell").toHaveText("a");
+  await placeCaret(page, "after", "a", added);
+  expect(
+    await bringToView(added, "edge"),
+    "the added row: its box scrolled sideways"
+  ).toBeGreaterThan(0);
+  await expect.soft
+    .poll(() => controlBesideRow(added), { message: "scrolled sideways: the short row" })
+    .toEqual(CONTROL_CLEAR);
+  const sample = wide.locator("th").nth(sampleColumn);
+  await placeCaret(page, "before", "Sample", headerText(wide, sampleColumn));
+  expect(
+    await bringToView(sample, "edge"),
+    "the header: its box scrolled sideways"
+  ).toBeGreaterThan(0);
+  await expect.soft
+    .poll(() => controlBesideRow(sample), { message: "scrolled sideways: the header" })
+    .toEqual(CONTROL_CLEAR);
+  await expect.soft
+    .poll(() => pageOverflow(page), {
+      message: "scrolled sideways: how far the page itself scrolls sideways past the window",
+    })
+    .toBeLessThanOrEqual(0);
+
+  // Bob's comment holds the same wide table as a post, which keeps no room for a control.
+  const post = await openCommentTable(page, issue.key, comment.id);
+  await expect(post).toBeVisible();
+  expect(
+    await frameOf(post).evaluate((element) => {
+      const { marginLeft, marginRight } = getComputedStyle(element);
+      return `${marginLeft} ${marginRight}`;
+    }),
+    "a post's table keeps no room for the control"
+  ).toBe("0px 0px");
 });
 
 /** Search "middle" keeps the rows whose Center reads "Middle of row", and Team Gamma keeps rows 7,

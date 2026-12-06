@@ -203,7 +203,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The direct `handleKeyDown` asks `menuKeyDown` before shared Undo and the ask guard.
     The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
     `src/lib.ts` re-exports `EditorInsertHost`, `FileInsertion`, `PendingPicture` and `RetryPlace`.
-    `src/lib.css` positions and styles the editor menu and its gutter buttons.
+    `src/lib.css` positions and styles the editor menu and its gutter buttons, with muted refused items and no refused hover highlight.
 
 66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
     `CreateProofEditorOptions.undo` defaults to `'local'`; `'shared'` installs `sharedUndoBatchPlugin` and composes the direct `handleKeyDown` and `handleDOMEvents.beforeinput` props to give shared Undo priority over the ask guards.

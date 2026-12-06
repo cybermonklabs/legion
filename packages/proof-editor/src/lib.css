@@ -107,8 +107,13 @@
   cursor: pointer;
 }
 
+.proof-editor-menu [role="menuitem"][aria-disabled="true"] {
+  color: color-mix(in srgb, var(--text-color) 55%, transparent);
+  cursor: not-allowed;
+}
+
 .proof-editor-menu-trigger:hover,
-.proof-editor-menu [role="menuitem"]:hover,
+.proof-editor-menu [role="menuitem"]:not([aria-disabled="true"]):hover,
 .proof-editor-menu [role="menuitem"][data-active] {
   background: color-mix(in srgb, var(--text-color) 12%, var(--code-bg));
 }

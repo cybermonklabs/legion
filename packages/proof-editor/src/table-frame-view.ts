@@ -855,6 +855,16 @@ export function tableIsFrozen(view: EditorView, table: HTMLTableElement): boolea
 }
 
 /**
+ * Each table `view`'s table views draw now, as its host holds it (`EditorTableFrame`), in the
+ * order the views mounted; none for an editor made without `tableFrame`. `./table-menu.ts` sets
+ * each frame's left margin, which the table view reads none of (`ignoreMutation`).
+ */
+export function editorTableFrames(view: EditorView): EditorTableFrame[] {
+  const frames = registries.get(view);
+  return frames === undefined ? [] : Array.from(frames.mounted, (table) => table.frame);
+}
+
+/**
  * Has `hear` called at each freeze and thaw of one of `view`'s tables (`setActive`), which
  * dispatches no transaction and so updates no plugin view: `./table-menu.ts`'s open menu draws
  * what its table takes now. An editor has one hearer; the answer takes it off.

@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.css
 +++ b/src/lib.css
-@@ -50,6 +50,80 @@
+@@ -50,6 +50,85 @@
    position: relative;
  }
  
@@ -64,8 +64,13 @@
 +  cursor: pointer;
 +}
 +
++.proof-editor-menu [role="menuitem"][aria-disabled="true"] {
++  color: color-mix(in srgb, var(--text-color) 55%, transparent);
++  cursor: not-allowed;
++}
++
 +.proof-editor-menu-trigger:hover,
-+.proof-editor-menu [role="menuitem"]:hover,
++.proof-editor-menu [role="menuitem"]:not([aria-disabled="true"]):hover,
 +.proof-editor-menu [role="menuitem"][data-active] {
 +  background: color-mix(in srgb, var(--text-color) 12%, var(--code-bg));
 +}
@@ -84,7 +89,7 @@
  .milkdown .editor {
    outline: none;
    min-height: 400px;
-@@ -64,6 +138,7 @@
+@@ -64,6 +143,7 @@
    position: relative;
    word-wrap: break-word;
    white-space: pre-wrap;
@@ -92,7 +97,7 @@
    white-space: break-spaces;
    -webkit-font-variant-ligatures: none;
    font-variant-ligatures: none;
-@@ -671,12 +746,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -671,12 +751,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    overflow-x: auto;
    padding: 24px;
  }
@@ -105,7 +110,7 @@
  .proof-mermaid-status {
    padding: 14px 16px 0;
    color: #b91c1c;
-@@ -718,9 +787,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -718,9 +792,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    .proof-mermaid-preview {
      padding: 16px;
    }
@@ -115,7 +120,7 @@
  }
  .milkdown blockquote {
    border-left: 4px solid var(--blockquote-border);
-@@ -948,3 +1014,48 @@ span[data-dispatch="ask"] {
+@@ -948,3 +1019,48 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }
