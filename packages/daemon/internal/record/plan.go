@@ -290,7 +290,7 @@ type PlanTask struct {
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
 // composed, the task the return out of awaiting_children hands its start. Readmission is the
 // person's re-admission the start names (SuperviseRequest.Readmission, plan_tasks.start_readmission),
-// kept so the start after the wait names it too (dispatch://INFRA-8048 R3); it is also what the
+// kept so the start after the wait names it too; it is also what the
 // first start of a task a person's todo on its held root left waiting at no act names, which the
 // task's row keeps until that start (SetStartReadmission, workflow's waitAtNoAct and startReady).
 // Each is empty, or false, or nil, where the start held none of it, and the zero WaitedStart is the

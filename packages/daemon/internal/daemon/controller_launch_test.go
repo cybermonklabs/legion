@@ -229,8 +229,8 @@ func controllerSpawns(rt *fake.Runtime, token claim.Token) int {
 // A daemon-launched controller can fail forever when its stored session is lost with a reaped
 // volume. An operator can clear that stopped claim's recorded session; the keeper's next retry then
 // starts a fresh controller instead of resuming the abandoned session. The refused resumes fill
-// the controller's hour of failed launches, which the keeper's retry does not clear
-// (dispatch://INFRA-8048 R3), so the machines' clock moves an hour on when the keeper first finds
+// the controller's hour of failed launches, which the keeper's retry does not clear,
+// so the machines' clock moves an hour on when the keeper first finds
 // the claim failed, before its retry (keeperSawFailure.failed).
 func TestForgetSessionLetsTheControllerKeeperSpawnFresh(t *testing.T) {
 	t.Parallel()
@@ -332,8 +332,8 @@ func (h keeperSawFailure) WithGroup(name string) slog.Handler {
 // A controller whose launches run out of their budget fails, as any claim does, and nothing in the
 // machine relaunches a failed claim. The keeper does: after its wait it retries the claim with fresh
 // budgets, so the project is never left without a controller for good. The refused launches fill
-// the controller's hour of failed launches, which the keeper's retry does not clear
-// (dispatch://INFRA-8048 R3), so the machines' clock moves an hour on when the keeper first finds
+// the controller's hour of failed launches, which the keeper's retry does not clear,
+// so the machines' clock moves an hour on when the keeper first finds
 // the claim failed, before its retry.
 func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 	t.Parallel()

@@ -1171,7 +1171,7 @@ func (r *keptRun) mirror(key, status string, seq int64, waits ...string) {
 // stored claims as they were. The first call is the run's first boot, which restores nothing.
 // The boot relaunches each launch the daemon before it left unfinished, as the daemon's boot does
 // (supervision.launchUnfinished): an architect whose launch waits out the hour of its failed
-// launches is one, launching with no process (dispatch://INFRA-8048 R3), and its relaunch holds it
+// launches is one, launching with no process, and its relaunch holds it
 // again for what is left of that hour, which the store kept.
 func (r *keptRun) restart() {
 	r.t.Helper()
@@ -3417,8 +3417,8 @@ func (r *keptRun) restartDaemon() {
 // refusal in real life is the architect's next launch, so once nothing else is left to drive,
 // each such architect is relaunched once (relaunchAfterRefusal) and that launch's ready names
 // every unclaimed decision. And an architect whose refused launches filled its hour of failed
-// launches waits out that hour before the start rows' retries launch it (dispatch://INFRA-8048
-// R3), which in real life the hour ends; here each step lets the hour of every such hold pass
+// launches waits out that hour before the start rows' retries launch it, which in real life
+// the hour ends; here each step lets the hour of every such hold pass
 // first (passHeldHours). Nothing else is relaxed: each is an operation of the machinery, driven as
 // every other step's is.
 func (r *keptRun) quiesce() {

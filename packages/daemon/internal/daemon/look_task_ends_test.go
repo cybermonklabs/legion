@@ -451,7 +451,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 
 		// Advance to look 2's wake and drain the outbox so look 2 retries the failed claim. The death
 		// and the refused relaunch filled the claim's hour of failed launches, and look 2's start is
-		// the workflow's, which does not clear it (dispatch://INFRA-8048 R3), so it comes after the hour.
+		// the workflow's, which does not clear it, so it comes after the hour.
 		afterFail := readProductionCheck(t, r.pool, r.records, lookEndsChild)
 		if afterFail.LookOpen || afterFail.WakeAt == nil {
 			t.Fatalf("check after failed claim = %+v, want look 1 ended with WakeAt named for look 2", afterFail)

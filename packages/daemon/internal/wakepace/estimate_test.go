@@ -21,7 +21,7 @@ func seededJitter() func(time.Duration) time.Duration {
 // estimate. It runs the clock until every place is let out, and answers how far the sampled
 // place's let-out fell after the estimate its join was given, in intervals. No place passes
 // another and none leaves, so the two things that move a waiting place's estimate are out of the
-// measure and what is left is the pace and its jitter (dispatch://INFRA-8048 R1).
+// measure and what is left is the pace and its jitter.
 //
 // The first place is what keeps the count honest: the clock has run past the last let-out of the
 // sample before, so the bucket has refilled and the first join after it waits for nothing. A
@@ -63,8 +63,7 @@ func median(xs []float64) float64 {
 	return (sorted[n/2-1] + sorted[n/2]) / 2
 }
 
-// TestEstimateCountsTheLimiterMeanSpacing is check c-estimate of
-// dispatch://INFRA-8048/artifact/verification-md, for R1: the due time a waiting launch reads
+// TestEstimateCountsTheLimiterMeanSpacing checks that the due time a waiting launch reads
 // counts each turn ahead of it at the limiter's mean spacing — the interval plus the mean of the
 // jitter the limiter draws — and not at the interval alone.
 //
@@ -74,7 +73,7 @@ func median(xs []float64) float64 {
 // wake around its estimate is the jitter and is not bounded: at 200 turns its standard deviation
 // is about 4 intervals, so a test that asserted on one wake would be a flake.
 //
-// The negative control is the code at 10b9e593, which counted one Interval per turn: at 50 turns
+// The negative control is an estimate that counts one Interval per turn: at 50 turns
 // ahead the median is then about 25 intervals late and every group below fails.
 func TestEstimateCountsTheLimiterMeanSpacing(t *testing.T) {
 	draw := rand.New(rand.NewPCG(0x1464, 0x7985))
@@ -100,7 +99,7 @@ func TestEstimateCountsTheLimiterMeanSpacing(t *testing.T) {
 	}
 }
 
-// TestAColdWaveIsEstimatedAsItRuns is R1 of dispatch://INFRA-8048 for the first wave a daemon
+// TestAColdWaveIsEstimatedAsItRuns checks the estimate of the first wave a daemon
 // paces, the one a restart starts: a fresh limiter with the daemon's own jitter, seeded, and 200
 // launches that join it at once with no pass and no leave, each due time read at its join and all
 // of them before the clock moves, as an operator reads the due times of a restart's wave. The
@@ -114,8 +113,7 @@ func TestEstimateCountsTheLimiterMeanSpacing(t *testing.T) {
 //
 // The negative control is a Pace measured from the jitter the limiter has drawn so far: at the
 // joins of a cold wave it has drawn one, so every estimate of the wave counts that one draw as
-// the mean of all of them, and the median is tens of intervals off (the review of 80c3f5cb
-// measured 44.67).
+// the mean of all of them, and the median is tens of intervals off.
 func TestAColdWaveIsEstimatedAsItRuns(t *testing.T) {
 	const wave = 200
 	clock := newPaceClock()

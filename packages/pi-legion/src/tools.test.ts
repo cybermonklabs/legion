@@ -4480,8 +4480,8 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
     lines.filter((line) => line.startsWith("wakes waiting"));
 
   // A state without the key says nothing of what waits, and the summary says that rather than
-  // leaving the line out: a summary with no such line was read as a moment no wave held the
-  // starts while 166 wakes waited (dispatch://INFRA-8048/comment/5eb97988-2d63-48ba-97a5-e8e21ad3d134).
+  // leaving the line out: a summary with no such line reads as a moment no wave holds the
+  // starts.
   // The daemon leaves the key off the state it serves a caller it reads as below contract 53,
   // the contract that added it (`LegionStateResponse`), so the line names the key and that
   // contract, and carries no count a reader could take for the pacing's.

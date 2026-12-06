@@ -236,8 +236,7 @@ func messageMarked(m *Machine, _ context.Context, ev Event) error {
 // names. It writes nothing to the store, as MessageMarked states.
 //
 // The line names the due time the wake held before the move and the one it holds after it, since
-// a move to the back of a long first queue can put a wake later than it stood (dispatch://INFRA-8048
-// R2).
+// a move to the back of a long first queue can put a wake later than it stood.
 func (m *Machine) markMessage(at time.Time) {
 	c := &m.claim
 	if !c.MessageMarked() || at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart) {

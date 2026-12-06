@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// dispatch://INFRA-8048 R3, check c-failure-limit, spec v7: a person's re-admission of an issue, a
+// A person's re-admission of an issue, a
 // move of it back to todo, is a person's retry: it resets the count of the hour of its claims'
 // failed launches, and the start runs without waiting out the hour. Each test here walks the real
 // path from Dispatch's todo to the claim — the facts admission and the workflow apply, the start
@@ -300,7 +300,7 @@ func heldRoot() record.Issue {
 		Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 }
 
-// The reviewer's case: the re-admission's start of the root's architect is attempted three times
+// The re-admission's start of the root's architect is attempted three times
 // within the hour, as the outbox attempts a row whose launch the runtime refused. The first attempt
 // starts the hour over and launches the architect, whose two launches are refused again; the next
 // two name the same re-admission and start nothing over, so the architect waits out the hour of
@@ -544,7 +544,7 @@ func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *tes
 	wantLaunchedAfresh(t, machine)
 }
 
-// A claim takes each re-admission once, however many come between (dispatch://INFRA-8048 R3): the
+// A claim takes each re-admission once, however many come between: the
 // child's architect takes the child's re-admission C from the child's first phase, and then its
 // root's re-admission R from the return of the tree's members, the launches of each refused within
 // the hour. The outbox then attempts C's start again, as it attempts a row whose launch was refused,

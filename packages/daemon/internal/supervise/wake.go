@@ -84,7 +84,7 @@ const (
 	WakeCatchUp WakeKind = "catch-up"
 	// WakeLaunchHeld is no lane of the pacing: it is a launch the daemon holds out of the pacing
 	// because its claim's launches failed launch_failure_limit times within the hour
-	// (waitOutLaunchFailures, dispatch://INFRA-8048 R3). No machine parks a wake of it; the view
+	// (waitOutLaunchFailures). No machine parks a wake of it; the view
 	// names it for the claim the hold waits over (publish), with the moment the hold ends, which
 	// is the moment its launch is raised again and no estimate of the pacing's, so a reader of the
 	// state is told on the claim's own view that the claim waits and until when, where it would
@@ -194,7 +194,7 @@ type wake struct {
 	// line at its let-out names it beside the moment the wake really ran, so one line says how
 	// much later the wait grew than the queues said it would when it began, which is the reading
 	// the estimate alone cannot give: nothing stores a due time, every read recomputes it, and a
-	// wake that is passed is passed with nothing written (wakeRan, dispatch://INFRA-8048).
+	// wake that is passed is passed with nothing written (wakeRan).
 	// A wake moved to a place the boot took earlier takes the due time that place's join was given
 	// (takeEarlierPlace), so the line pairs a due time and the moves of one place.
 	dueAtJoin time.Time
@@ -352,8 +352,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		// line. One whose turn came before the bind — its timer ran inside the Join, or between
 		// the Join and the bind — waited a turn, and writes the join line it would have written
 		// parked (wakeQueued), from the pacer's own record of the join, so its run line names the
-		// due time that join was given and how much later the launch ran (dispatch://INFRA-8048
-		// R2).
+		// due time that join was given and how much later the launch ran.
 		if !place.Joined().Waited {
 			m.wakeRan(kind, true, 0, let, nil)
 			return run(ctx)
@@ -374,10 +373,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 }
 
 // wakeQueued writes the line of a launch that begins to wait in the pacing, and records on the
-// wake the due time the pacing gave it there (wake.dueAtJoin). Before this line the daemon wrote
-// nothing at all between the park and the turn, so a role that waited two hours left no trace of
-// having waited, and an operator reading its claim saw only a due time that moved later at every
-// read with no cause (dispatch://INFRA-8048 R2, dispatch://INFRA-8048/comment/82da0c8e-4e94-4016-96e8-9bdc12cb2102).
+// wake the due time the pacing gave it there (wake.dueAtJoin).
 //
 // The line names the queue the wake waits in, how many turns the share rule lets out before it,
 // both queues' lengths and the due time those three make, so a reader of two lines of one wake —
@@ -429,7 +425,7 @@ type parkedWake struct {
 // dropLoggedWake writes the drop line of w, a launch that wrote its join line and is dropped
 // instead of run, where the machine still records that join (Machine.parkedWake), and forgets the
 // record, so the line is written once: the due time an operator or a state read was given for it
-// will never come (dispatch://INFRA-8048 R2). cause is what dropped it (wakeDropCause).
+// will never come. cause is what dropped it (wakeDropCause).
 func (m *Machine) dropLoggedWake(w *wake, cause wakeDropCause) {
 	logged := m.parkedWake
 	if w == nil || logged.wake != w {
@@ -872,7 +868,7 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 }
 
 // WakeWait is what a wake's line says of the gap between the due time its join was given and the
-// moment it ran (dispatch://INFRA-8048 R2): nothing stores a due time, every read recomputes it,
+// moment it ran: nothing stores a due time, every read recomputes it,
 // and a wake that is passed is passed with nothing written, so the line is the one place a reader
 // finds how much later the wait grew than the queues said it would when it began, and why.
 //

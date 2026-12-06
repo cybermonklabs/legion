@@ -11,8 +11,8 @@ import (
 // hourClock is stillClock with a shift the test moves: the machines read the wall clock moved on
 // by the shift, and no timer of theirs fires on its own, as none of stillClock's does. A claim's
 // launches that failed launch_failure_limit times within the hour hold it out of every launch a
-// workflow's retry raises until the oldest of them is an hour old (supervise.Claim.LaunchFailureTimes,
-// dispatch://INFRA-8048 R3), so a test whose retry comes after that hour moves the clock on first
+// workflow's retry raises until the oldest of them is an hour old (supervise.Claim.LaunchFailureTimes),
+// so a test whose retry comes after that hour moves the clock on first
 // (pass), and a test that must see a held launch run lets its hold end (passTheHold), which runs
 // that hold's relaunch and no other timer. At no shift it is stillClock.
 type hourClock struct {

@@ -44,7 +44,7 @@ import (
 //
 // The phase's start reaches the claim as the workflow's own retry (supervise.RequestRetry), which
 // leaves the hour of the claim's failed launches as it stands (supervise.Claim.LaunchFailureTimes),
-// while this retry is the reset a person or the controller asks (dispatch://INFRA-8048 R3). So a
+// while this retry is the reset a person or the controller asks. So a
 // phase worker's window is emptied first (supervise's Machine.ForgetLaunchFailures), before the
 // restart writes the start that could reach the claim at once: a phase worker whose launches
 // failed launch_failure_limit times within the hour, retried here, launches at that start rather

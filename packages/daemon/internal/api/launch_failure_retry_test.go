@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// dispatch://INFRA-8048 R3: a claim whose launches failed launch_failure_limit times within the
+// A claim whose launches failed launch_failure_limit times within the
 // hour is launched no more in that hour until a retry by a person or the controller resets its
 // count. The operator's retry of a failed phase worker starts the issue's phase again, and that
 // start reaches the claim as the workflow's own retry (supervise.RequestRetry, the outbox's

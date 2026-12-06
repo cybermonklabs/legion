@@ -399,7 +399,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	case heldForItsFailedLaunches(c, view):
 		// A launch held for its claim's failed launches waits launching with no process, and
 		// nothing but a retry a person or the controller asks launches it before its hour ends
-		// (supervise's waitOutLaunchFailures, dispatch://INFRA-8048 R3). Its fresh session is that
+		// (supervise's waitOutLaunchFailures). Its fresh session is that
 		// retry in a new session: there is no agent to stop, and the machine refuses a forget of
 		// a launching claim, so the retry's own ask leaves the session behind, as the retry of a
 		// failed claim in a new session does (RequestAskedRetry.FreshSession, supervise's revive),
@@ -524,7 +524,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 }
 
 // heldForItsFailedLaunches is whether c, as view publishes it, is a launch its machine holds for
-// its failed launches over no process (supervise.WakeLaunchHeld, dispatch://INFRA-8048 R3): the one
+// its failed launches over no process (supervise.WakeLaunchHeld): the one
 // launching claim a fresh session reaches (freshSession).
 func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool {
 	return c.State == supervise.StateLaunching && c.Locator == nil &&

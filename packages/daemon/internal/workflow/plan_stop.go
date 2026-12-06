@@ -480,8 +480,7 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // waitForFirstStep, and startAtFirstStep for a task a need of which is not done. Where a held
 // root's release ends the stop (withReadmission), the task's row keeps that person's re-admission
 // for the start of its first step (record.Store.SetStartReadmission), which admission or the
-// completion of a need makes on a later fact (startReady), so that start names it
-// (dispatch://INFRA-8048 R3).
+// completion of a need makes on a later fact (startReady), so that start names it.
 func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
 	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return record.Issue{}, err

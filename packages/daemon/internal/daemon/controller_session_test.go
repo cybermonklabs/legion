@@ -530,7 +530,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Fatalf("the keeper relaunched the failed controller %d times inside its first wait, want none", got-resumes)
 		}
 		// The two ends filled the controller's hour of failed launches, and the keeper's retry does
-		// not clear it (dispatch://INFRA-8048 R3), so the retry after the wait comes after that hour.
+		// not clear it, so the retry after the wait comes after that hour.
 		sup.deps.Clock.(*hourClock).pass(time.Hour)
 		k.now = func() time.Time { return start.Add(61 * time.Second) }
 		keepOnce(t, k)

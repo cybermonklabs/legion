@@ -2357,7 +2357,7 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // own reading of it.
 //
 // A catch-up that waited in the queue names what a machine's paced launch names of its wait
-// (supervise.WakeWait, dispatch://INFRA-8048 R2): the due time its join was given, the wakes that
+// (supervise.WakeWait): the due time its join was given, the wakes that
 // passed it and that left ahead of it, and its turn's lateness, which its let-out recorded on the
 // notice (record.Notice.PacedDue, PacedPassedBy, PacedLeftAhead, PacedLate), against the moment
 // its work starts, which for a catch-up is this publish, read from the runner's clock now.
@@ -3444,8 +3444,8 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 // startRetry is the retry a start row asks of a failed or retired claim (supervise.RequestRetry):
 // a new session where the row asks for one. A start a person's re-admission produced
 // (record.SuperviseRequest.Readmission) hands that re-admission on (readmissionOf), which starts
-// the hour of the claim's failed launches over once for each claim (supervise's takeReadmission,
-// dispatch://INFRA-8048 R3): the next attempt of the same row hands the same re-admission and
+// the hour of the claim's failed launches over once for each claim (supervise's takeReadmission):
+// the next attempt of the same row hands the same re-admission and
 // resets nothing. The retry carries the phase and run the row was queued for (work,
 // supervise.StartWork), which the machine judges again under its lock.
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {

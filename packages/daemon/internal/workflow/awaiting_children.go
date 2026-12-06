@@ -87,7 +87,7 @@ type childrenHold struct {
 	Back phase.Phase
 	// Readmission is the person's re-admission the held start would have named, which the wait
 	// keeps (record.ChildrenWait.Readmission, record.HeldStart.Readmission) and the return's start
-	// names (ReturnFromChildren, start), nil for none (dispatch://INFRA-8048 R3): a held root's
+	// names (ReturnFromChildren, start), nil for none: a held root's
 	// release names its todo (retryPhase, startAtFirstStep, and a move of a review round the release
 	// settled, holdForChildren, each reading withReadmission), a re-admitted tree's member brought
 	// back names the tree's (holdPromotedStart), a task's first step names what its start would
@@ -544,7 +544,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 // keeps none (record.PhaseKeepsSlot). Where a start of the stopped role's phase is still queued,
 // the person's re-admission it names (queuedReadmission) is the held start's, which the return's
 // start names in its place, so a held root's release whose child opened before the outbox ran its
-// start launches its worker at the return without waiting out the hour (dispatch://INFRA-8048 R3).
+// start launches its worker at the return without waiting out the hour.
 //
 // A parent standing anywhere else is left as it stands, by the phase check that opens this
 // function (record.OpenChildHolds): held, whose release is a start the guard in retryPhase reads,

@@ -352,8 +352,7 @@ func claimsLeftToRefresh(t *testing.T, d *daemon, what string) int {
 // (advanceUntil), and requires the launch no earlier than the pace allows from the turn of head,
 // the wake at the head of the same read of the queue (turnSpread). before is how many launches of
 // that claim the runtime had already been asked for, since a claim of a fleet's wave can be
-// launched more than once. Before the place-based pacing the state named the very moment the
-// limiter handed the wake, and this read the launch run at it exactly.
+// launched more than once.
 func awaitLaunchAtItsTurn(t *testing.T, clock *waveClock, rt *waveRuntime, wake, head api.WakeWaiting, before int) {
 	t.Helper()
 	clock.advanceUntil(func() bool { return rt.launchesOf(wake.Claim) > before })
@@ -677,7 +676,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 
 		// The turns of the round: every wake the pacing holds now, of whatever lane, each at its
 		// own turn, no earlier than the pace allows from the head's turn (turnSpread). The whole
-		// queue rather than this lane's own share of it, because what check c-bound reads of the
+		// queue rather than this lane's own share of it, because what this test reads of the
 		// roots is when their launches ran, and a clock advanced straight from one refresh's turn
 		// to the next would run every launch between them at the moment of the jump rather than at
 		// its own.

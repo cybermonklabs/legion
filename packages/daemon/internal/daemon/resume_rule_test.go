@@ -488,8 +488,7 @@ func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T)
 	}
 	// The refused resumes filled the architect's hour of failed launches. The re-admission is a
 	// person's todo on the root, a person's retry, so the start it writes names that re-admission
-	// (record.SuperviseRequest.Readmission) and launches the architect at once, with no hour passed
-	// (dispatch://INFRA-8048 R3).
+	// (record.SuperviseRequest.Readmission) and launches the architect at once, with no hour passed.
 	before := len(rt.CallsOf("Spawn"))
 	resumed := len(resumesOf(rt, architect))
 

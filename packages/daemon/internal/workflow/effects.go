@@ -557,7 +557,7 @@ const testerVerdictLabel = "Tester's verdict"
 // agent's check.
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
-// resets each claim it reaches once (dispatch://INFRA-8048 R3): the one begun keeps
+// resets each claim it reaches once: the one begun keeps
 // (record.WaitedStart.Readmission) — a start that waited for its agent, the return out of
 // awaiting_children of a start a re-admission's held (ReturnFromChildren), the first step of a
 // task a held root's release left waiting at no act (startReady) — else the one a held root's
@@ -1030,7 +1030,7 @@ func entryWork(issue record.Issue, row record.PhaseRow, at Standing) string {
 // promotion hands the role the phase it already stands in, and moves the issue nowhere. It names
 // readmission, the re-admission of the tree that brings the member back (startMarks.readmission):
 // a person's or the controller's todo, which starts the hour of the worker's failed launches over
-// once (dispatch://INFRA-8048 R3); nil for a caller that brings back no re-admission's member.
+// once; nil for a caller that brings back no re-admission's member.
 //
 // R9 holds this start as it holds other starts of planning through accepting. It returns held
 // when the issue moved to awaiting_children without launching a worker or raising an entry.
@@ -1102,7 +1102,7 @@ type startMarks struct {
 	freshSession bool
 	// readmission names the person's re-admission that produced the start
 	// (record.SuperviseRequest.Readmission), which starts the hour of its claim's failed launches
-	// over once for each claim (dispatch://INFRA-8048 R3): the promotion's start of a mid-phase
+	// over once for each claim: the promotion's start of a mid-phase
 	// worker names the tree's (StartPromotedWorker), and a step's start names what start reads for
 	// it, the re-admission its wait kept or the first step's of a generation a re-admission opened
 	// (start). Every start of a held root that a person's todo on it writes names that todo,
@@ -1187,7 +1187,7 @@ type readmissionKey struct{}
 // of r's issue written on the answered ctx names r (started): the held phase's retry (restart), the
 // start of a review round the retry settles and the restart of a stopped task at its first step
 // (startAtFirstStep), each a start of that one move, so each claim it reaches starts the hour of its
-// failed launches over once for it (dispatch://INFRA-8048 R3). A start the move leaves to a later
+// failed launches over once for it. A start the move leaves to a later
 // fact keeps r on the wait that holds it, which the start the wait later writes names: the held
 // start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
 // start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first

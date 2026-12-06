@@ -230,7 +230,7 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 // off, a project pause holding it (the pause's gate takes no place), the project controller's —
 // is handed none and launches as its gate decides, and a place a sweep before took for it is
 // given up. So is a launch its claim's machine holds for its failed launches
-// (supervise.LaunchHeldForFailures, dispatch://INFRA-8048 R3), an unfinished launch or the replay
+// (supervise.LaunchHeldForFailures), an unfinished launch or the replay
 // of a recorded death alike, the replay counted with the charge it makes first where no raise
 // made it: a place joined for it would spend a turn of the pacing that leaving the place does not
 // give back, and its machine holds the launch with no place, arming the hold's end itself.

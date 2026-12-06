@@ -23,7 +23,7 @@ const claimLaunchFailureTimesRelease = "the release that holds a claim to its fa
 var claimLaunchFailureTimesNoticeFields = []string{"PacedDue", "PacedPassedBy", "PacedLeftAhead", "PacedLate"}
 
 // 20261205212853 adds claims.launch_failure_times, the moments of a claim's failed launches within
-// the hour (supervise.Claim.LaunchFailureTimes, dispatch://INFRA-8048 R3), claims.readmissions, the
+// the hour (supervise.Claim.LaunchFailureTimes), claims.readmissions, the
 // newest re-admission of each issue whose reset a claim took (supervise.Claim.Readmissions),
 // issues.readmitted_generation and issues.readmitted_seq, the generation of an issue its newest
 // re-admission opened and the sequence of that move in its Dispatch event log

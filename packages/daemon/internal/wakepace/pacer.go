@@ -96,7 +96,7 @@ type Place struct {
 	// ahead of it gave their place up. They are the two things that move a waiting place's
 	// estimate while the place itself does nothing, so the daemon names them in the line the wake
 	// writes when it runs: a reader of one line then knows whether the wait was the queue it
-	// joined or the queue that formed over it (dispatch://INFRA-8048 R2).
+	// joined or the queue that formed over it.
 	passed int
 	left   int
 	// joinPassed is how many waiting places this one went ahead of as it took its place (Passes).
@@ -134,7 +134,7 @@ type Let struct {
 	// of it that held the turn's goroutine. It is zero for a turn that came on time and for a
 	// place let out at its Join, which reserves no turn to be late for. The daemon names it in
 	// the line the wake writes when a turn is more than one interval late, which is a delay no
-	// queue and no estimate accounts for (dispatch://INFRA-8048 R2).
+	// queue and no estimate accounts for.
 	Late time.Duration
 }
 
@@ -333,7 +333,7 @@ func (pl *Place) Bind(release func(Let)) (Let, bool) {
 //
 // Every place still waiting that the share rule would have let out after it counts the leave, in
 // either queue, since each of them had it ahead (Place.left): a wake that runs earlier than its
-// join was told reads that count for the reason (dispatch://INFRA-8048 R2).
+// join was told reads that count for the reason.
 func (pl *Place) Leave() {
 	p := pl.pacer
 	p.mu.Lock()
@@ -493,9 +493,7 @@ func (pl *Place) Joined() Joined {
 // the pending turn plus what one turn of the limiter costs for each turn the share rule, played
 // over the queues as they stand, gives ahead of it. A turn costs the limiter's pace, the interval
 // and the mean of its jitter (Limiter.Pace), because the estimate is read by an operator as the
-// moment a role starts: counting the interval alone made every due time of a wave about a third
-// early, so each read of a waiting wake moved its due time later again with nothing in the daemon
-// having changed (dispatch://INFRA-8048).
+// moment a role starts.
 //
 // It holds while the queues stand; a Join, a Mark or a Leave moves it, and so does a turn whose
 // timer comes late. The daemon logs each where it can see it: a join's own line (supervise's

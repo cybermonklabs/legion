@@ -1,9 +1,9 @@
 package supervise
 
-// R2 of dispatch://INFRA-8048: the daemon logs each cause of a gap between the due time a paced
+// The daemon logs each cause of a gap between the due time a paced
 // launch was given and the moment it ran. The test reads the lines by the fields they carry, never
-// by their words: the words are for a person and may change, and the fields are what the
-// requirement asks of each line.
+// by their words: the words are for a person and may change, and the fields are what each line
+// must carry.
 
 import (
 	"context"
@@ -146,7 +146,7 @@ func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, mes
 	return join
 }
 
-// Check c-logged of dispatch://INFRA-8048's verification, with a captured logger and the harness's
+// TestAPacedWakeLogsEachCauseOfItsWait runs with a captured logger and the harness's
 // fake clock over one pacer at a burst of 1 and a fixed jitter of half an interval:
 //
 //   - A launch of the other queue joins behind the first claim's, which took the burst's one turn
@@ -286,16 +286,17 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	t.Run("a pause's let-out let out before its bind", func(t *testing.T) { aLaunchLetOutBeforeItsBindLogsItsJoin(t, true) })
 }
 
-// aLaunchLetOutBeforeItsBindLogsItsJoin is the case of c-logged where the turn a launch's place
-// reserved runs before the machine binds its release: here the timer the Join arms runs on the
+// aLaunchLetOutBeforeItsBindLogsItsJoin is the case of TestAPacedWakeLogsEachCauseOfItsWait where
+// the turn a launch's place reserved runs before the machine binds its release: here the timer
+// the Join arms runs on the
 // joining goroutine, at its moment, as a timer that fires before the joiner is scheduled again
 // does. The place waited a turn, so the launch writes its join line, naming the due time its join
 // was given (wakepace.Place.Joined), and its wake ran line names that due time and how much later
 // than it the launch ran. held is whether the launch is the pause's let-out (letOutHeldLaunch)
 // rather than the wake gate's (reserveWake).
 //
-// The negative control is a place already let out at its bind read as a burst release, as at
-// a237c232: the launch then writes no join line and its run line no dueAtJoin.
+// The negative control is a place already let out at its bind read as a burst release: the launch
+// then writes no join line and its run line no dueAtJoin.
 func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 	const (
 		token claim.Token = "legion-LEGION-209-let-out-before-bind"
@@ -354,7 +355,7 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 	}
 }
 
-// TestAWakeRanLineReadsWhenItsWorkStarted is R2 of dispatch://INFRA-8048 for the moment a wake
+// TestAWakeRanLineReadsWhenItsWorkStarted checks when a wake's line says it
 // ran: laterThanDue is read from the moment its work starts, on the machine's clock, and not from
 // the pacer's let-out, which a machine busy with another decision can leave well behind, so a
 // delay of the decision itself is a cause the line names.
@@ -366,7 +367,7 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 //     names those two intervals as laterThanDue and as turnLate.
 //
 // The negative control is laterThanDue read from the let-out (Let.At) and turnLate from Let.Late
-// alone, as at 80c3f5cb: the operator's launch then names no laterThanDue, and the late decision
+// alone: the operator's launch then names no laterThanDue, and the late decision
 // names 0 and no turnLate.
 func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 	const (
@@ -426,10 +427,9 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 	}
 }
 
-// TestEveryLoggedJoinThatNeverRunsWritesOneDropLine is R2 of dispatch://INFRA-8048 for the drop
+// TestEveryLoggedJoinThatNeverRunsWritesOneDropLine checks the drop
 // line: a launch that wrote its join line and is abandoned before it runs writes one line naming
-// the due time it was given and the cause, whichever way it is abandoned. The first two ways below
-// are the ones the review of 80c3f5cb found writing none.
+// the due time it was given and the cause, whichever way it is abandoned.
 //
 //   - A waiting launch whose turn meets the project's pause: the pause's gate holds it, and the
 //     gate's own stop then stops the claim, which abandons the launch. The cause is that timer's
@@ -445,7 +445,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 //     no wake. The section decides no event, and the cause is its name, EntryGiven.
 //
 // The negative control is the drop line written only where the daemon was told the launch waits
-// (Machine.queueTold), as at 80c3f5cb: the turn tells the daemon the wait ended before the pause's
+// (Machine.queueTold): the turn tells the daemon the wait ended before the pause's
 // gate holds the launch, and a refused park ends its decision before the daemon is told of the
 // wait, so neither writes a drop line. A record of the join that the second join overwrites
 // writes none for the first. A cause named by the Go type of the event in flight (fmt's %T) names

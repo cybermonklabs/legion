@@ -706,7 +706,7 @@ type RequestRuleResume struct {
 	// Readmission is the person's re-admission whose start resumes the claim
 	// (record.SuperviseRequest.Readmission): the claim takes it once it is admitted, which starts
 	// the hour of its failed launches over where it has not taken that re-admission
-	// (takeReadmission, dispatch://INFRA-8048 R3), so the resume launches the claim without waiting
+	// (takeReadmission), so the resume launches the claim without waiting
 	// out that hour. Every other resume by rule, and a resume of a re-admission the claim took,
 	// leaves the hour.
 	Readmission Readmission
@@ -784,7 +784,7 @@ type RequestOperatorClose struct{ Claim claim.Token }
 // re-admitted issue's first phase and the starts a person's todo on a held root writes, the held
 // phase's retry among them, carry. The claim takes it once it is admitted, which starts the
 // hour of the claim's failed launches over where the claim has not taken that re-admission
-// (takeReadmission, dispatch://INFRA-8048 R3), and it reaches a claim already held for its failed
+// (takeReadmission), and it reaches a claim already held for its failed
 // launches too (retryHeldLaunch). The outbox's next attempt of the same row carries it again and
 // resets nothing, and every other retry of the workflow's, and the controller keeper's, leaves the
 // hour.
@@ -3610,7 +3610,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		// claim (RequestRetry.Readmission, takeReadmission); the workflow's own, which a start row
 		// makes of every failed claim it meets however often that claim fails, leaves it, and so
 		// does a start of a re-admission the claim took already, so the claim waits out that hour
-		// all the same (Claim.LaunchFailureTimes, launchFailuresFull, dispatch://INFRA-8048 R3).
+		// all the same (Claim.LaunchFailureTimes, launchFailuresFull).
 		switch ev := ev.(type) {
 		case RequestAskedRetry:
 			m.clearLaunchFailures()
@@ -3630,7 +3630,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 // The daemon's controller has a retry of its own, its keeper, so it alone is refused, unless its
 // launches failed launch_failure_limit times within the hour (launchFailuresFull): the keeper's
 // retry leaves that hour, so the operator's retry is the one that starts it over and launches the
-// controller before it ends (dispatch://INFRA-8048 R3). A claim's role never changes, and whether
+// controller before it ends. A claim's role never changes, and whether
 // its launches are held is the machine's own state, read inside this decision, so the refusal
 // cannot race the decision it guards. The retry names who asks (RequestAskedRetry.By, askedBy),
 // which is what the wake pacing reads (exemptWake).

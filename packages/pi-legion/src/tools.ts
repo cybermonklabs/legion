@@ -295,8 +295,8 @@ function p0Summary({ admission }: LegionState): string | undefined {
  * a 0 would say that nothing does: the daemon leaves the key off the state it serves a caller it
  * reads as below contract 53, the contract that added the key (`api.stateFor`,
  * `withoutWakesWaiting`; `LegionStateResponse` says which callers those are). Its line says so
- * and carries no count, because a summary with no such line was read to say that no wave held the
- * starts while 166 wakes waited (dispatch://INFRA-8048/comment/5eb97988-2d63-48ba-97a5-e8e21ad3d134).
+ * and carries no count, because a summary with no such line reads as one in which no wave holds
+ * the starts.
  * The loop runs over the state's own list, so each `dueAt` is read under `wakesWaiting`, the name
  * `LEGION_ANSWER_READS` declares.
  */
@@ -429,7 +429,7 @@ function stateSummary(state: LegionState): string {
     }
   }
   // Printed for every body, one without `wakesWaiting` or `intakeGiveUps` too, unlike the lines
-  // above: a summary with no wakes line was read to say that no wave held the starts
+  // above: a summary with no wakes line reads as one in which no wave holds the starts
   // (wakesWaitingSummary), and one with no give-ups line reads as none open.
   lines.push(wakesWaitingSummary(state));
   lines.push(...intakeGiveUpsSummary(state));

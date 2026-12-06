@@ -133,7 +133,7 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 // The generation a person's re-admission opened and the sequence of that move in the issue's
 // Dispatch event log (Issue.ReadmittedGeneration, ReadmittedSeq) are the issue's own columns,
 // written whole by PutIssue and read back, so the first phase's starts of that generation, which a
-// later fact writes, name the re-admission (Issue.Readmitted, dispatch://INFRA-8048 R3). A next
+// later fact writes, name the re-admission (Issue.Readmitted). A next
 // change raises the generation and leaves the columns, which read as no re-admission of the run it
 // opens, and an issue no re-admission reopened reads none.
 func TestAnIssueKeepsTheGenerationItsReadmissionOpened(t *testing.T) {

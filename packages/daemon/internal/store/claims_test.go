@@ -638,7 +638,7 @@ func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 // their own, and so are the re-admissions whose resets the claim took (Readmissions): a daemon
 // restarted while a claim waits out the hour of its failed launches reads them back, and with them
 // when the claim may launch again and whether a replayed start of a re-admission starts that hour
-// over (dispatch://INFRA-8048 R3). Two moments read back as the same instants in their order, the
+// over. Two moments read back as the same instants in their order, the
 // re-admissions as the newest sequence taken of each issue, the child's and its root's, and a claim
 // that counts none and took none, which holds no slice and no map, is written as the empty array
 // and the empty object and reads back holding neither again.

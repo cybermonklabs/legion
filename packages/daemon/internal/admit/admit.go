@@ -2010,8 +2010,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// The generation this opens, and the sequence of the move in the issue's Dispatch event log,
 	// are the re-admission's own (record.Issue.Readmitted): every start it produces names it — the
 	// promotion's starts, the return of the tree's members and the first phase of the root — and
-	// each claim those starts reach starts the hour of its failed launches over once for it
-	// (dispatch://INFRA-8048 R3).
+	// each claim those starts reach starts the hour of its failed launches over once for it.
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.Seq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
@@ -3227,7 +3226,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// phase worker. It names the root's re-admission where one opened this generation
 				// (workflow.Engine.StartPromotedArchitect): a root stands in the line only by a
 				// person's or the controller's todo, and that re-admission starts the hour of the
-				// architect's failed launches over once (dispatch://INFRA-8048 R3).
+				// architect's failed launches over once.
 				if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {
 					return admitted, released, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
 				}
@@ -4194,7 +4193,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			// task this start could carry, and the one it would make could only ever be woken by
 			// a message. Each start is the re-admission's, which a person's or the controller's todo
 			// made, so it names the root's re-admission and starts the hour of the claim's failed
-			// launches over once (record.SuperviseRequest.Readmission, dispatch://INFRA-8048 R3).
+			// launches over once (record.SuperviseRequest.Readmission).
 			if slices.Contains(standing.owners, other.role) || runs[other.token].Claim == nil {
 				continue
 			}

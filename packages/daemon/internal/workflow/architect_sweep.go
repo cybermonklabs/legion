@@ -331,8 +331,8 @@ func (e *Engine) StartArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 // person's or the controller's todo on it, which hands it to Legion or opens its tree again — the
 // controller's restart of a tree, a backlog and then a todo on its root, among them — so the start
 // of its architect is theirs, as the held phase's retry is (restart), and the re-admission starts
-// the hour of the architect's failed launches over, once, as a person's retry does
-// (dispatch://INFRA-8048 R3). A root admitted for the first time has no claim and names no
+// the hour of the architect's failed launches over, once, as a person's retry does. A root
+// admitted for the first time has no claim and names no
 // re-admission.
 func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	return e.startArchitect(ctx, tx, root, true)

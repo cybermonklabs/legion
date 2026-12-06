@@ -81,7 +81,7 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 	}
 
 	// The death and the refused relaunch filled the architect's hour of failed launches, and the
-	// workflow's start of the next phase does not clear it (dispatch://INFRA-8048 R3), so that
+	// workflow's start of the next phase does not clear it, so that
 	// phase starts after the hour.
 	rig.sup.deps.Clock.(*hourClock).pass(time.Hour)
 	called := len(rig.rt.Calls())

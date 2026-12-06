@@ -73,7 +73,7 @@ func (c *paceClock) move(d time.Duration, late bool) {
 			c.now = until
 			// The timers that have fired are dropped here, so the scan above stays the length of
 			// what still waits. A test that runs tens of thousands of turns over one clock — the
-			// estimate measure of dispatch://INFRA-8048's c-estimate — otherwise scans every
+			// estimate measure of TestEstimateCountsTheLimiterMeanSpacing — otherwise scans every
 			// timer it has ever armed at every step.
 			c.timers = slices.DeleteFunc(c.timers, func(t *paceTimer) bool { return t.fired })
 			c.mu.Unlock()
@@ -381,7 +381,7 @@ func TestLeaveGivesItsTurnToTheNextHead(t *testing.T) {
 
 // A place that leaves counts the leave for every waiting place the share rule would have let out
 // after it, in either queue, and for none it would have let out before it: the turn it gives up
-// moves the places behind it whatever queue they wait in (dispatch://INFRA-8048 R2). Here the order
+// moves the places behind it whatever queue they wait in. Here the order
 // is a, b, c, s1, leaving, f5, s2. A pacer that counted a leave only for the places of the leaving
 // place's own queue counts nothing for s2 at the first leave and nothing for f5 at the second.
 func TestALeaveCountsForEveryPlaceTheShareLetsOutAfterIt(t *testing.T) {
@@ -410,7 +410,7 @@ func TestALeaveCountsForEveryPlaceTheShareLetsOutAfterIt(t *testing.T) {
 }
 
 // A join counts a pass for every waiting place the share rule now lets out after it, and for none
-// it still lets out before it (dispatch://INFRA-8048 R2). s1 and s2 wait in the second queue, and
+// it still lets out before it. s1 and s2 wait in the second queue, and
 // f1, f2 and f3 join the first queue after them: each goes ahead of both, so each counts a pass
 // for both. The order is then f1, f2, f3, s1, s2, and a fourth message place f4 goes in after s1,
 // which the share rule's turn in four still lets out first, and before s2: f4 passes s2 alone. A
@@ -800,8 +800,8 @@ func TestConcurrentPlacesShareOneSchedule(t *testing.T) {
 // place whose turn runs before Join returns — here the timer the Join arms runs on the joining
 // goroutine, late by half an interval, as a timer whose goroutine was held up runs — still
 // names the due time its join was given, where its estimate, read once it is let out, is the
-// let-out moment (dispatch://INFRA-8048 R2). A caller that read the estimate, or took a place let
-// out before it could bind it for one the burst let out at once, logged no due time for a wake
+// let-out moment. A caller that read the estimate, or took a place let
+// out before it could bind it for one the burst let out at once, would log no due time for a wake
 // that waited a turn.
 func TestJoinedIsHowAPlaceStoodAtItsJoin(t *testing.T) {
 	const late = interval / 2

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// dispatch://INFRA-8048 R3: a claim whose launches failed launch_failure_limit times within the
+// A claim whose launches failed launch_failure_limit times within the
 // hour takes no turn of either queue of the wake pacing. The boot hands its relaunches their places
 // before any machine reaches its hold (placeRelaunches, supervise's launchAfter), and a place
 // joined in a fresh pacer takes the turn it lets out at once, which leaving the place does not give

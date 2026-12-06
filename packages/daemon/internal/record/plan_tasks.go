@@ -228,8 +228,8 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 // issue at generation names (PlanTask.WaitedStart.Readmission), where the task waits at no act for
 // that start: a person's todo on a held root that leaves a stopped task waiting for its first step,
 // or for the tasks it needs, writes it (workflow's waitAtNoAct), so the start of that step, which
-// admission or a need's completion makes on a later fact (workflow's startReady), names it too
-// (dispatch://INFRA-8048 R3). The task's arrival at that step clears it (MoveTask), and a nil r
+// admission or a need's completion makes on a later fact (workflow's startReady), names it too.
+// The task's arrival at that step clears it (MoveTask), and a nil r
 // writes none. A task that is not waiting at no act, or that the plan does not hold, is refused,
 // naming it.
 func (s *Postgres) SetStartReadmission(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, r *Readmission) error {

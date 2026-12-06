@@ -496,12 +496,12 @@ func assertDueAtOnce(t *testing.T, pool *store.Pool, now time.Time, what string)
 // pacing held. The shape is internal/supervise's own (its wakeRan), so one grep over the daemon's
 // log finds every wake of a wave, whichever lane caused it, and the pace it names is the one the
 // daemon holds its machines to, read through the supervisor the runner already has. A catch-up
-// that waited names what a machine's paced launch names of its wait (dispatch://INFRA-8048 R2):
+// that waited names what a machine's paced launch names of its wait:
 // the due time its join was given (`dueAtJoin`), the wakes that passed it and that left ahead of
 // it, and how much later than that due time it ran, from the moment the outbox publishes it.
 //
-// The negative control is the catch-up's line built with no account of its wait, as at
-// 80c3f5cb: the line then names no dueAtJoin, passedBy, leftAhead or laterThanDue.
+// The negative control is the catch-up's line built with no account of its wait: the line then
+// names no dueAtJoin, passedBy, leftAhead or laterThanDue.
 func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -568,7 +568,7 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 //
 // The negative controls are the wait read from row.CreatedAt or as PacedAt less PacedFrom for a
 // row let out at its join (the line then reads waited=true), and the hold's start written as the
-// PacedAt of a row let out at its join, as at 53bfb44 (the two-interval gap then reads
+// PacedAt of a row let out at its join (the two-interval gap then reads
 // turnLate=15s).
 func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
 	t.Parallel()
@@ -625,11 +625,10 @@ func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
 // on the joining goroutine, as a timer that fires before the joiner is scheduled again does —
 // waited a turn, and its row and its line name the due time its join was given. The pacer takes
 // that due time inside the Join (wakepace.Place.Joined), so a place already let out when the
-// catch-up binds its release is not read as one the burst let out at once (dispatch://INFRA-8048
-// R2).
+// catch-up binds its release is not read as one the burst let out at once.
 //
-// The negative control is the place already let out at its bind read as a burst release, as at
-// 53bfb44: the row then carries one turn and no paced_due, and the line no dueAtJoin.
+// The negative control is the place already let out at its bind read as a burst release: the row
+// then carries one turn and no paced_due, and the line no dueAtJoin.
 func TestACatchUpLetOutBeforeItsJoinReturnsNamesTheDueTimeItsJoinWasGiven(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

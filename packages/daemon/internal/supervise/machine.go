@@ -355,23 +355,22 @@ type Claim struct {
 	Budgets    Budgets
 	// LaunchFailureTimes is when each launch failure the launch budget counted (chargeLaunch)
 	// within the last launchFailureWindow was charged, oldest first, and at most
-	// launch_failure_limit of them: the window a claim's launches are held to
-	// (dispatch://INFRA-8048 R3). A claim whose window holds the limit is launched no more until
+	// launch_failure_limit of them: the window a claim's launches are held to. A claim whose
+	// window holds the limit is launched no more until
 	// the oldest of them is an hour old (launchFailuresFull, waitOutLaunchFailures). It goes where
 	// Budgets.LaunchFailures goes at the agent's ready (ready, dropOutlivedRelaunch), at a retry
 	// a person or the controller asks (RequestAskedRetry, ForgetLaunchFailures) and at the first
 	// start of a person's re-admission that reaches the claim (takeReadmission), and nowhere else:
-	// the workflow's every other retry of a failed claim, which starts the budget over, leaves it,
-	// which is what kept infra-898-reviewer launching 39 times in one hour on 2026-12-05 with a
-	// limit of 20. It is persisted (claims.launch_failure_times), so a daemon restart reads the
+	// the workflow's every other retry of a failed claim, which starts the budget over, leaves it.
+	// It is persisted (claims.launch_failure_times), so a daemon restart reads the
 	// window the daemon before it left.
 	LaunchFailureTimes []time.Time
 	// Readmissions is the newest person's re-admission of each issue whose reset of
 	// LaunchFailureTimes the claim took (takeReadmission), nil where it took none: a start that
 	// carries one of them again, or an older one of the same issue — the outbox's next attempt of
 	// the same row, another start of the same re-admission, a start of the child's re-admission after
-	// the root's came between — resets nothing, so failures counted after the reset stand
-	// (dispatch://INFRA-8048 R3). It is written with the window it cleared and persisted
+	// the root's came between — resets nothing, so failures counted after the reset stand. It is
+	// written with the window it cleared and persisted
 	// (claims.readmissions), so a restart's replay of the start resets nothing either.
 	Readmissions Readmissions
 	// Failure is the reason a terminally failed claim could not continue. It is cleared before a
@@ -3587,7 +3586,7 @@ func StoredClaim(c Claim) Claim {
 // launch the project pause's gate holds is no such wake: it has no moment to run and waits in no
 // pacing (wake.pause), so it is published as none. Nor is a launch waiting for its issue pod's
 // start (wake.park): it has no moment either, and the daemon's state does not show that wait
-// (dispatch://INFRA-5297's decision; the start and load-end lines are its record). A launch held
+// (the start and load-end lines are its record). A launch held
 // for its claim's failed launches (waitOutLaunchFailures) is published as a wake of its own kind,
 // WakeLaunchHeld, with the moment the hold ends (publishedView.until), which nothing moves: it is
 // the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
@@ -4170,7 +4169,7 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // A claim whose launches failed launch_failure_limit times within the hour is held here, past the
 // two checks above and before the wake gate, so the launch takes no turn of the pacing and is
 // raised again once the oldest of those failures is an hour old (launchFailuresFull,
-// waitOutLaunchFailures, dispatch://INFRA-8048 R3). Every launch reaches it — a death's relaunch,
+// waitOutLaunchFailures). Every launch reaches it — a death's relaunch,
 // a retry the workflow made of a failed claim, a rule's resume, the boot's spawn — so no road
 // around the budget's own failure launches such a claim inside that hour.
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {

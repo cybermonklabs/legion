@@ -3,7 +3,7 @@
 --
 -- claims.launch_failure_times is supervise.Claim.LaunchFailureTimes: when each launch failure the
 -- launch budget counted (supervise's chargeLaunch) within the last hour was charged, oldest first,
--- and at most launch_failure_limit of them (dispatch://INFRA-8048 R3). A claim whose column holds
+-- and at most launch_failure_limit of them. A claim whose column holds
 -- the limit within the hour is launched no more, and takes no turn of the wake pacing, until the
 -- oldest of them is an hour old. The agent's ready, a retry a person or the controller asks and
 -- the first start of a person's re-admission that reaches the claim empty it; the workflow's every

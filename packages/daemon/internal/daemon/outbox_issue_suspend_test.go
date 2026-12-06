@@ -993,8 +993,8 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		// plain start of the child's own architect, which every child's first phase start queues
 		// ahead of its planner's (workflow's Engine.StartFirstPhase) and which resumes an architect
 		// claim the park suspended (none is seeded here), naming the person's move back to todo as
-		// the re-admission that opened the generation (record.SuperviseRequest.Readmission,
-		// dispatch://INFRA-8048 R3), and the planner's, of the new generation and the new run's first
+		// the re-admission that opened the generation (record.SuperviseRequest.Readmission), and
+		// the planner's, of the new generation and the new run's first
 		// phase, carrying that phase's own task at the entry the transition raised on the planner's
 		// phases row, which is no resume of anything (workflow.StartOrOwe).
 		queued := startRequestsOf(t, rig.pool, child.Key)

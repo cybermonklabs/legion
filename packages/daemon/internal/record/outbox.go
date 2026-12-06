@@ -549,8 +549,8 @@ type Notice struct {
 	// at the publish, kept on a re-held copy.
 	PacedTurns int `json:"paced_turns,omitempty"`
 	// PacedDue, PacedPassedBy, PacedLeftAhead and PacedLate are the account of a held catch-up's
-	// wait that a machine's paced launch keeps of its own (supervise.WakeWait,
-	// dispatch://INFRA-8048 R2): the moment the pacer estimated for the row's place as it joined
+	// wait that a machine's paced launch keeps of its own (supervise.WakeWait): the moment the
+	// pacer estimated for the row's place as it joined
 	// the queue, how many wakes went ahead of it after that join and how many waiting ahead of it
 	// gave their place up, and how long after the moment the limiter reserved for its turn that
 	// turn came (wakepace.Let.Late). The line its wake writes names them beside the moment the
@@ -1648,7 +1648,7 @@ type SuperviseRequest struct {
 	// them). A start such a move leaves to a later fact names it as well, from the wait that kept it
 	// (ChildrenWait.Readmission, HeldStart.Readmission, WaitedStart.Readmission). Such a start is a
 	// person's retry of its claim, and it starts the hour of the claim's failed launches over
-	// (supervise.Claim.LaunchFailureTimes, dispatch://INFRA-8048 R3): the outbox hands the
+	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
 	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
 	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
 	// and the claim records it as taken with the reset, so it resets each claim once, however often

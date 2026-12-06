@@ -224,7 +224,7 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	// pacing over the process the claim still records (reserveWake, waitOnMachine), neither of
 	// which writes the claim. Left in memory, a restart's replay of the death would charge it again
 	// at the restart's moment, which moves its place in the hour and can hold the claim past the
-	// hour of its real failures (dispatch://INFRA-8048 R3). A decision that let its process go
+	// hour of its real failures. A decision that let its process go
 	// already (registrationDeadline) awaits the record of that let-go, which acts outside the
 	// machine only once it lands (awaitRecord): this write would be that record, early, so it is
 	// left to the write the launch makes of the claim launching with no process, which carries the
@@ -292,8 +292,8 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 }
 
 // launchFailureWindow is how long a failed launch counts against the claim's launches
-// (Claim.LaunchFailureTimes): the hour over which dispatch://INFRA-8048 R3 holds a claim to
-// launch_failure_limit failed launches.
+// (Claim.LaunchFailureTimes): the hour over which a claim is held to launch_failure_limit failed
+// launches.
 const launchFailureWindow = time.Hour
 
 // recordLaunchFailure keeps the moment of the launch failure chargeLaunch has just counted in the
@@ -324,7 +324,7 @@ func launchFailuresWithin(times []time.Time, now time.Time) []time.Time {
 
 // launchFailuresFull is whether launch_failure_limit of the claim's launches failed within the
 // hour that ends now (Claim.LaunchFailureTimes), and if so the moment the oldest of those is an
-// hour old, when the claim may launch again (dispatch://INFRA-8048 R3). A limit of 0 holds
+// hour old, when the claim may launch again. A limit of 0 holds
 // nothing, as it spends no budget elsewhere (spentAt).
 //
 // Every claim is held to it, the project controller's too. Its keeper's retry is the daemon's own
@@ -387,11 +387,10 @@ func (c *Claim) lastLaunchFailureCause() string {
 }
 
 // waitOutLaunchFailures holds a launch of a claim whose launches failed launch_failure_limit times
-// within the hour (launchFailuresFull) until until, the moment the oldest of those is an hour old
-// (dispatch://INFRA-8048 R3). It is where that launch's turn would have come, so the launch takes
+// within the hour (launchFailuresFull) until until, the moment the oldest of those is an hour old.
+// It is where that launch's turn would have come, so the launch takes
 // no place in either queue of the pacing in the meantime: a place would take a turn for a launch
-// that is not to run, and a relaunch of a role that cannot start is what took 30 % of INFRA's
-// turns on 2026-12-05.
+// that is not to run.
 //
 // The claim keeps its state of the launch the hold replaces: the process it still records, the
 // one the launch was to replace (a death's, whose relaunch this is), is let go for cause as the
@@ -442,7 +441,7 @@ func (m *Machine) waitsOutLaunchFailures() bool {
 // (RequestRetry.Readmission), which reaches a held claim where the re-admission fenced off the old
 // generation's suspends of its park (internal/daemon's outbox). The table answers a launching
 // claim's retry "the claim has not failed", but this claim launches nothing only because its
-// launches failed, and such a retry is the reset dispatch://INFRA-8048 R3 names: so it is made here
+// launches failed, and such a retry is the reset of that count: so it is made here
 // as it is made of a failed claim (askedRetry, retry), which starts the budget and the window over
 // and launches the claim at once — unpaced for the operator, at the controller's own turn for the
 // controller, at the workflow's turn for a re-admission's start (exemptWake) — in a new session
@@ -501,7 +500,7 @@ func (m *Machine) clearLaunchFailures() { m.claim.LaunchFailureTimes = nil }
 // root's promotion and the return of its tree's members, the first phase of the re-admitted issue,
 // and each start a person's todo on a held root makes, on its fact or on the later fact a wait of
 // its start ends on (record.SuperviseRequest.Readmission) — and the claim the start reaches starts
-// the hour of its failed launches over once for it (takeReadmission, dispatch://INFRA-8048 R3).
+// the hour of its failed launches over once for it (takeReadmission).
 // The zero value is none.
 type Readmission struct {
 	Issue string
@@ -517,7 +516,7 @@ type Readmissions map[string]int64
 
 // Took says whether the claim took r already, or a newer re-admission of r's issue, which r is
 // older than: each re-admission resets a claim once, and one older than a reset the claim took is
-// past already, whatever other issue's re-admission came between (dispatch://INFRA-8048 R3).
+// past already, whatever other issue's re-admission came between.
 func (t Readmissions) Took(r Readmission) bool {
 	taken, ok := t[r.Issue]
 	return ok && r.Seq <= taken
@@ -615,7 +614,7 @@ func (m *Machine) endLaunchFailureHold() {
 // API's retry of a failed or retired phase worker starts the issue's phase again (internal/api's
 // retryStart), and the start that restart writes reaches the claim as a RequestRetry, which leaves
 // the window, so without this the retry a person asked would wait out the hour of the claim's
-// failed launches (dispatch://INFRA-8048 R3). The caller runs it before the restart, so the
+// failed launches. The caller runs it before the restart, so the
 // start finds the window empty whenever it comes. by is who asked, which the line names.
 //
 // A claim that counts no failed launch is left as it stands and written nowhere. Where the

@@ -194,7 +194,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // (suspended, endPodPark), where the launch writes that it was cut short.
 //
 // Nor does a claim whose launch waits out the hour of its failed launches with no process
-// (waitOutLaunchFailures, dispatch://INFRA-8048 R3): it has no turn and no process for a hold to
+// (waitOutLaunchFailures): it has no turn and no process for a hold to
 // protect, and its retry is up to an hour out, so the suspension is decided where it arrives, and
 // its let-go takes that retry with it (letGo).
 //

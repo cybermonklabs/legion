@@ -364,7 +364,7 @@ type Issue struct {
 	// and 0 for an issue no re-admission reopened. ReadmittedSeq is the sequence of that move in the
 	// issue's Dispatch event log, which names the re-admission (Readmission): the starts of that
 	// generation's first phase carry it (Readmitted, SuperviseRequest.Readmission), and they reset
-	// the hour of each claim's failed launches once (dispatch://INFRA-8048 R3). Both are the issue's
+	// the hour of each claim's failed launches once. Both are the issue's
 	// own record, written whole by PutIssue from the copy as most fields are; a generation a next
 	// change or an adoption raises later leaves them behind, which Readmitted reads as no
 	// re-admission. A person's move back to todo that opens no generation, the release of a held
@@ -481,8 +481,8 @@ func (i Issue) TreeRun() uint64 {
 // releaseHeldRoot) — and an event the daemon applies again names the same one. The starts the
 // re-admission produces carry it (SuperviseRequest.Readmission), and each claim they reach takes it
 // once, where it is newer than every re-admission of its issue the claim took, which starts the hour
-// of the claim's failed launches over once for each re-admission (supervise.Claim.Readmissions,
-// dispatch://INFRA-8048 R3). A start the re-admission leaves to a later fact keeps it on the wait
+// of the claim's failed launches over once for each re-admission (supervise.Claim.Readmissions).
+// A start the re-admission leaves to a later fact keeps it on the wait
 // that holds it (ChildrenWait.Readmission, HeldStart.Readmission, WaitedStart.Readmission).
 type Readmission struct {
 	Issue string `json:"issue"`
@@ -1068,7 +1068,7 @@ type ChildrenWait struct {
 	// released (workflow's releaseHeldRoot, retryPhase), and the start of a member a re-admitted
 	// tree's first run brought back (StartPromotedWorker), each held for the open children. So the
 	// return launches the claim without waiting out the hour of its failed launches, as the held
-	// start would have (dispatch://INFRA-8048 R3).
+	// start would have.
 	Readmission *Readmission
 }
 

@@ -77,13 +77,12 @@ func (l *Limiter) Interval() time.Duration { return l.interval }
 //
 // The pace is that contract, not a mean of the draws made so far: the first wave a fresh limiter
 // paces reads every estimate before the limiter has drawn more than one turn, and a mean of one
-// draw counted that draw for every turn of the wave, which put the median due time of a cold
-// wave of 200 tens of intervals off (dispatch://INFRA-8048, TestAColdWaveIsEstimatedAsItRuns).
+// draw would count that draw for every turn of the wave (TestAColdWaveIsEstimatedAsItRuns).
 //
 // It is here, beside the arithmetic that spends it, because the pace is one fact: a caller that
 // estimates when a wake of a queue of n will run multiplies by this (Pacer.Estimate). A long wave
-// at a burst of 1 so runs at about two thirds of the operator's rate — the figure the operator's
-// docs give, and the one an estimate that counted the interval alone was a third short of.
+// at a burst of 1 so runs at about two thirds of the operator's rate, the figure the operator's
+// docs give.
 func (l *Limiter) Pace() time.Duration {
 	if l.jitter == nil {
 		return l.interval

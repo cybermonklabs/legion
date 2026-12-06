@@ -1,17 +1,15 @@
 package supervise
 
-// dispatch://INFRA-8048 R3, check c-failure-limit: a claim whose launches end before ready
+// A claim whose launches end before ready
 // launch_failure_limit times within the hour is launched no more in that hour, and takes no turn of
 // either queue of the wake pacing, until the hour has passed or a retry a person or the controller
 // asks starts its count over, or a person's re-admission of its issue does, once. A launch that
 // reaches ready clears the count. A launch a suspension or the daemon's stop cancels, and an end
 // the charge policy exempts (Charges), adds nothing.
 //
-// On 2026-12-05 infra-898-reviewer, whose role-init failed at every launch, launched 28, 39 and 25
-// times in the 16Z, 17Z and 18Z hours against a limit of 20. Its launch budget ran out and failed
-// the claim three times, and each time the next attempt of its start row, which the outbox retried
-// every minute because its delivery was refused, retried the failed claim (the outbox's
-// RequestRetry), and that retry started the budget over. The first row below is that walk.
+// The first row below walks a claim whose every launch fails: its launch budget runs out and fails
+// the claim, and the workflow's retry of the failed claim (the outbox's RequestRetry), which the
+// outbox makes again at each attempt of the claim's start row, starts the budget over.
 //
 // The negative control is a launch that never reached ready counted nowhere but the budget the
 // workflow's retry starts over (chargeLaunch recording no time): the first row then fails at the
@@ -28,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// failureLimit is INFRA's launch_failure_limit on 2026-12-05.
+// failureLimit is the launch_failure_limit these tests hold a claim to.
 const failureLimit = 20
 
 // windowLimits sets a machine's launch failure limit to failureLimit.
@@ -106,9 +104,8 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantState(StateFailed)
 		h.wantStarts(h.token, failureLimit)
 
-		// The workflow's retry of the failed claim — the start row infra-898-reviewer's outbox
-		// retried every minute — starts the budget over and launches nothing: the hour of the
-		// first failure has not passed.
+		// The workflow's retry of the failed claim starts the budget over and launches nothing: the
+		// hour of the first failure has not passed.
 		h.advance(time.Minute)
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
@@ -238,7 +235,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	})
 
 	// A person's re-admission of the claim's issue, a move of it or of its tree's root back to todo,
-	// is a person's retry (dispatch://INFRA-8048 R3, spec v7): each start the re-admission produces
+	// is a person's retry: each start the re-admission produces
 	// names it (record.SuperviseRequest.Readmission), and the claim takes it once, which starts the
 	// hour of its failed launches over and launches it at once. The outbox attempts a start row
 	// again after a refused launch, and that attempt names the same re-admission, which resets

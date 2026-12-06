@@ -681,7 +681,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // the root was held and moved back to todo in its generation: every start of the root it produces
 // names it, by the todo's sequence in the root's Dispatch event log (withReadmission,
 // record.Readmission), so each claim those starts reach starts the hour of its failed launches over
-// once for it and launches without waiting that hour out (dispatch://INFRA-8048 R3). That is each
+// once for it and launches without waiting that hour out. That is each
 // start this writes, and each start it leaves to a later fact, whose wait keeps the re-admission:
 // the return out of awaiting_children of a root whose open children hold the retried phase
 // (record.ChildrenWait.Readmission), a step that waits for its agent (record.WaitedStart), and the
@@ -1153,8 +1153,8 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// The new run is the child's re-admission where a person or the controller moved it back to
 	// todo, or admission promotes a child such a move stranded: its first phase's starts name it, so
 	// each claim of the child starts the hour of its failed launches over once
-	// (record.Issue.Readmitted, dispatch://INFRA-8048 R3). An architect's rerun_child is no such
-	// move (intake.DispatchIssue.Requester): R3 resets the count for a retry by a person or the
+	// (record.Issue.Readmitted). An architect's rerun_child is no such
+	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
 	// controller alone, as the architect's retry of a held phase resets nothing.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
