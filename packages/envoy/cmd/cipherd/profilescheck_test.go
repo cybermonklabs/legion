@@ -1295,8 +1295,9 @@ func TestProfilesCheckRefusesAUsageError(t *testing.T) {
 // configuration and no database, and its exit status reaches the process, here 3 for a file one of
 // whose profiles' kinds only the store's tags give; `profiles` with no second word, or another, is
 // a usage error; the removed `airlock-check` exits 2 naming the command that replaces it, and reads
-// no file; and `end-sessions` and `revoke-dispatch-signins` still reach their own rather than
-// being swallowed by the new one.
+// no file; `end-sessions` and `revoke-dispatch-signins` still reach their own rather than being
+// swallowed by the new one; and `audit-generation` reaches its own, refusing any use but
+// `rotate <fresh-uuid>` as a usage error before it reads any setting.
 func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	t.Parallel()
 	binPath := buildBroker(t)
@@ -1336,6 +1337,9 @@ func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	exitsTwo(t, []string{"usage: broker " + endSessionsCommand + " <login>"}, endSessionsCommand)
 	exitsTwo(t, []string{"usage: broker " + revokeDispatchSignInsCommand + ", with no argument"}, revokeDispatchSignInsCommand, "extra")
 	exitsTwo(t, []string{"usage: broker " + migrateCommand + ", with no argument"}, migrateCommand, "extra")
+	exitsTwo(t, []string{"usage: broker " + auditGenerationRotateForm}, auditGenerationCommand)
+	exitsTwo(t, []string{"usage: broker " + auditGenerationRotateForm}, auditGenerationCommand, auditGenerationRotateCommand)
+	exitsTwo(t, []string{"is not a fresh UUID"}, auditGenerationCommand, auditGenerationRotateCommand, "not-a-uuid")
 }
 
 // userinfoURL is scheme://user:password@rest, built here so no test line spells a URL that

@@ -493,15 +493,28 @@ func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	return n
 }
 
-// countMigrations is how many migrations the binary embeds, counted from the directory it embeds
-// (internal/cipher/store's `//go:embed all:migrations`) rather than written down here, so a
-// migration added without touching this file still has to show up in the table a row reads.
+// countMigrations is how many migrations a serving boot applies to an empty database, counted from
+// the directory the binary embeds (internal/cipher/store's `//go:embed all:migrations`) rather than
+// written down here, so a migration added without touching this file still has to show up in the
+// table a row reads: every file in version order up to the first one marked
+// `-- pgmigrate:non-transactional`, which the boot leaves, with every file after it, to
+// `envoy-broker migrate` (store.Store.Migrate). Numbered names sort before timestamped ones.
 func countMigrations(t *testing.T) int {
 	t.Helper()
 	const dir = "../../internal/cipher/store/migrations"
 	files, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("count the migrations under %s: %d files, %v", dir, len(files), err)
+	}
+	slices.Sort(files)
+	for i, file := range files {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first, _, _ := strings.Cut(string(text), "\n"); strings.TrimSuffix(first, "\r") == "-- pgmigrate:non-transactional" {
+			return i
+		}
 	}
 	return len(files)
 }

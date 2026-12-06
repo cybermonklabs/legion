@@ -147,44 +147,29 @@ var ErrGrantLogLimit = errors.New("store: the grant log is read a page at a time
 // this one reads its rows through append, which is the cheaper of the two mistakes.
 const MaxGrantLogPage = 1000
 
-// readGrantLog is the one SQL read behind the grant log. It is ordered by id and filtered on at
-// because the audit table's only index besides its primary key is audit_request (request_id):
-// there is no index on at. Ordered by id with `id > after` paging, Postgres reads the primary-key
-// index forward from the cursor and stops at the page's limit, so reading a closed period costs
-// one forward pass over the table in total rather than one per page: only the first page walks
-// the rows older than Since, and only the last page walks past Until to the end. Ordering by at
-// instead would sort the whole period for every page, and paging on at would still have to find
-// the period's start each time. Audit ids are handed out by a bigserial, so id order is write
-// order and the review reads the events in the order they happened.
+// readGrantLog is the one SQL read behind the grant log. It is ordered by id and filtered on at,
+// and it keeps that numeric cursor although the expansion indexes (at, id): this reader's page
+// and cursor are the route's contract until the contract issue switches the read. Ordered by id
+// with `id > after` paging, Postgres reads the primary-key index forward from the cursor and stops
+// at the page's limit, so reading a closed period costs one forward pass over the table in total
+// rather than one per page: only the first page walks the rows older than Since, and only the
+// last page walks past Until to the end. Audit ids come from a bigserial when a row is inserted,
+// so id order is the order the rows took their ids, which is neither the order their transactions
+// committed in nor, between transactions, the order of their at.
 //
-// Every join is a left join of the row's own keys: the row's enrollment for the person and the
-// session, that enrollment's launcher credential for the claimed service, the row's request for
-// its state and decision, that request's secrets, and that request's own request.created audit
-// row for the service the broker verified when it decided. A row that names no enrollment (every
+// What it joins beside each row is the grant log's join (grantLogFactsColumns), the same SQL
+// AppendAudit freezes a new row's facts from. A row that names no enrollment (every
 // launcher_credential.* kind) keeps its own detail in raw and nothing else.
 const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 		coalesce(a.enrollment_id::text, ''), coalesce(a.request_id::text, ''), coalesce(a.grant_id::text, ''),
-		coalesce(e.kind, ''), coalesce(e.session_id, ''), coalesce(e.runtime_id, ''),
-		coalesce(e.operator, ''), coalesce(c.service, ''), coalesce(created.detail->>'service', ''),
-		coalesce(r.state, ''), coalesce(r.allowed_approver, ''), coalesce(r.decided_by, ''),
-		coalesce(r.lifetime_seconds, 0), coalesce(r.reason, ''), coalesce(r.decision_detail, ''),
-		s.secrets, a.detail
+		` + grantLogFactsColumns + `, a.detail
 	from audit a
-	left join enrollments e on e.id = a.enrollment_id
-	left join launcher_credentials c on c.id = e.launcher_credential_id
-	left join requests r on r.id = a.request_id
-	left join lateral (
-		select jsonb_agg(jsonb_build_object('name', rs.name, 'decision', rs.decision) order by rs.name) as secrets
-		from request_secrets rs where rs.request_id = a.request_id
-	) s on true
-	left join lateral (
-		select ca.detail from audit ca where ca.request_id = a.request_id and ca.kind = 'request.created' order by ca.id limit 1
-	) created on true
+	` + grantLogFactsJoins + `
 	where a.at >= $1 and a.at < $2 and a.id > $3
 	order by a.id
 	limit $4`
 
-// ReadGrantLog answers the audit rows of q's period, oldest first, as the access review reads
+// ReadGrantLog answers the audit rows of q's period in id order, as the access review reads
 // them: every grant and every refusal the broker recorded, each naming its session, that
 // session's person, the service the broker verified for it, the secrets it asked for, the
 // decision and who decided. It is the one read behind the grant-log route; readGrantLog says why
@@ -214,6 +199,7 @@ func ReadGrantLog(ctx context.Context, st *Store, q GrantLogQuery) ([]GrantLogEv
 	for rows.Next() {
 		var ev GrantLogEvent
 		var secrets, raw []byte
+		// The row's own columns, then grantLogFactsColumns in their order, then its detail.
 		if err := rows.Scan(&ev.ID, &ev.At, &ev.Kind, &ev.Actor,
 			&ev.EnrollmentID, &ev.RequestID, &ev.GrantID,
 			&ev.Session.Kind, &ev.Session.SessionID, &ev.Session.RuntimeID,

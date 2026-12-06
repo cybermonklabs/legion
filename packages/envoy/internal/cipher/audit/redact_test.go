@@ -107,10 +107,11 @@ func textFields(typ reflect.Type) []textField {
 	return fields
 }
 
-// recordTypes are the types whose text reaches a record: every Event type, and the grant-log
-// route's answer and line (store.GrantLogEvent). A release's line is its GrantUsed's fields.
+// recordTypes are the types whose text reaches a record: every Event type, the grant-log route's
+// answer and line (store.GrantLogEvent), and the facts a row freezes (audit.Facts). A release's
+// line is its GrantUsed's fields.
 func recordTypes() []reflect.Type {
-	types := []reflect.Type{reflect.TypeFor[store.GrantLogEvent]()}
+	types := []reflect.Type{reflect.TypeFor[store.GrantLogEvent](), reflect.TypeFor[audit.Facts]()}
 	for _, e := range audit.Events {
 		types = append(types, reflect.TypeOf(e))
 	}

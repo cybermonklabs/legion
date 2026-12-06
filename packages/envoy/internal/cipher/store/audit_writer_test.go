@@ -203,13 +203,15 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // (api/grantlog_test.go) and for ReadGrantLog (store/grantlog_test.go), a row of the shape an
 // older broker wrote, with caller text in its detail, for the grant-log answer's redaction
 // (api/redact_record_test.go), the append-only trigger's own appends
-// (store/audit_append_only_test.go), and the frozen statement of the default branch that
-// withhold's write is compared with (requests/grant_readers_test.go).
+// (store/audit_append_only_test.go), the frozen statement of the default branch that
+// withhold's write is compared with (requests/grant_readers_test.go), and the previous release's
+// own writer, whose rows take the expansion's defaults and no facts (store/audit_facts_test.go).
 var auditTestFixtures = []string{
 	"api/grantlog_test.go",
 	"api/redact_record_test.go",
 	"requests/grant_readers_test.go",
 	"store/audit_append_only_test.go",
+	"store/audit_facts_test.go",
 	"store/grantlog_test.go",
 }
 

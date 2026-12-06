@@ -1446,16 +1446,20 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes four subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes six subcommands, `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above) and `profiles check`, which reads the
+rolling `BROKER_DISPATCH_SIGNIN` back, above), `migrate`, which applies every pending database
+migration, the concurrent index builds the serving boot leaves to it included,
+`audit-generation rotate <fresh-uuid>`, which a database move or restore runs on its destination
+before any writer resumes, and `profiles check`, which reads the
 file `BROKER_PROFILES_FILE` names and needs no setting; the removed `airlock-check` is refused
 naming `profiles check`, anything else is refused with a usage line, and `envoy-broker` with no
-argument serves. The first three read the broker's database, sign in to it as the server does,
+argument serves. The first five read the broker's database, sign in to it as the server does,
 and bind no listener. `end-sessions` and `versions` read the broker's settings, so either runs in
 any one-off process of the image that has what the serving broker has, all three items below.
-`revoke-dispatch-signins` reads no broker setting but `BROKER_DATABASE_URL`, so it needs the first
-item alone, signing in by RDS IAM token or by password as that item says:
+`revoke-dispatch-signins`, `migrate` and `audit-generation rotate` read no broker setting but
+`BROKER_DATABASE_URL`, so each needs the first item alone, signing in by RDS IAM token or by
+password as that item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -1476,9 +1480,11 @@ Take those from wherever your deployment keeps them, and run the subcommand wher
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions`
-writes nothing. Run `end-sessions` and `revoke-dispatch-signins` with the image that serves now,
-and `versions` with the image you mean to roll out.
+writes through that login, and `revoke-dispatch-signins` through the broker itself; `migrate`
+writes the schema, and `audit-generation rotate` the audit generation registry, each as the
+login that runs the migrations; `versions` writes nothing. Run `end-sessions` and
+`revoke-dispatch-signins` with the image that serves now, and `versions` with the image you mean
+to roll out.
 
 ### A broker that signs nobody in
 

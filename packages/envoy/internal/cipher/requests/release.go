@@ -190,11 +190,14 @@ type grantUse struct {
 // release's redactor. Its detail is also every field its ReleasedMessage line writes
 // (releasedAttrs), so a field added here reaches both, redacted alike. A call's reason that
 // record.Sanitize may have cut, at its whole length, is held to the rule at the cut
-// (audit.Redactor.CutText); the request's own reason was signed whole.
+// (audit.Redactor.CutText); the request's own reason was signed whole. The event carries the
+// redactor itself too, which redacts the reason and the decision's detail the row's facts freeze
+// (audit.FreezeFacts).
 func (u grantUse) event(grantID string, checked grantRelease) audit.GrantUsed {
 	used := audit.GrantUsed{
 		EnrollmentID: checked.enrollmentID, RequestID: checked.requestID, GrantID: grantID,
 		Actor: "session:" + checked.enrollmentID, Names: u.names, Reason: u.redact.Text(checked.reason),
+		Redactor: u.redact,
 	}
 	if !u.airlock {
 		redactCall := u.redact.Text

@@ -21,12 +21,14 @@ func TestMigrateJudgesTheRecordedIdentityOfEveryVersion(t *testing.T) {
 // records a version for every file of the shipped set and no name: the first boot of this runner
 // fills every row and refuses none (pgmigratetest.CheckVersionsOfAnEarlierRunner, which simulates
 // that table's shape with this runner and does not run main's). The check is the one
-// `envoy-broker versions` runs, on the store's own pool.
+// `envoy-broker versions` runs, on the store's own pool. The set is applied whole by MigrateAll,
+// since the serving boot leaves its concurrent index builds for `envoy-broker migrate`; MigrateAll
+// fills and judges the recorded rows as the boot does.
 func TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated(t *testing.T) {
 	s := emptySchemaStore(t)
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load the shipped set: %v", err)
 	}
-	pgmigratetest.CheckVersionsOfAnEarlierRunner(t, versionTable, s.Pool, s.Migrate, s.CheckVersions, len(migrations))
+	pgmigratetest.CheckVersionsOfAnEarlierRunner(t, versionTable, s.Pool, s.MigrateAll, s.CheckVersions, len(migrations))
 }

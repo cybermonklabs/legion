@@ -47,7 +47,7 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes five subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes six subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
@@ -65,6 +65,35 @@ Exit codes are 0 for success (including nothing pending), 1 for connection or mi
 and 2 for usage or configuration errors.
 SIGINT and SIGTERM cancel the run.
 
+`envoy-broker audit-generation rotate <fresh-uuid>` makes that UUID the active source generation
+of the audit table, sealing the one active before it: the step a database move or restore runs on
+its destination, once the data is in place and before any writer or exporter resumes, so the
+destination's later rows belong to a generation no other history holds.
+It reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs, binds no listener,
+applies no migration, and signs in as the migrations' login, since its fence takes the audit table
+in a mode only the table's owner may.
+In one READ COMMITTED transaction with a five-second `lock_timeout`, it locks `audit` in SHARE ROW
+EXCLUSIVE mode, which waits for every writer already appending, holds off every later one and
+serializes two rotations, then the registry row, then the active generation and its export
+progress row; it seals that generation, inserts the new one and its progress row, and updates the
+registry, all in one commit.
+A writer queued behind it appends into the new generation; a REPEATABLE READ or SERIALIZABLE
+transaction whose snapshot is older fails with SQLSTATE 40001 rather than append into the sealed
+one.
+The command never chooses a UUID of its own.
+
+| Exit | Meaning | Standard output |
+| --- | --- | --- |
+| 0 | The UUID is the active generation: rotated now, or by an identical earlier rotation | one JSON line `{"result":"rotated"\|"already-active","generation":…,"predecessor":…}` |
+| 1 | Another failure before the commit (database unreachable, sign-in refused); nothing changed | none |
+| 2 | Usage or configuration error | none |
+| 3 | The five-second lock wait ran out; nothing changed; run the same UUID again with the destination stopped | none |
+| 4 | The UUID is the initial generation or one a rotation sealed; nothing changed | none |
+| 5 | The commit's outcome is unknown; keep the destination stopped and run the same UUID again, which answers 0 or a retry | none |
+
+Every nonzero exit writes one line to standard error naming the reason.
+Keep the destination stopped after a nonzero exit.
+
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
 the 57 numbered files keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
@@ -81,6 +110,16 @@ advisory registry's named `migration-runner` class.
 `Store.migrationRunnerConnection` is the connection-owning integration point for that class,
 not a substitute advisory key or a no-op lock.
 Do not deploy the concurrent-index runner until that registry integration is present.
+
+The audit expansion (`20261206180444_audit_expansion`) is transactional, so serving boot applies
+it: each new audit row records its frozen facts (`facts`, the grant log's join at the moment the
+row is appended; NULL on a row an older broker wrote), its transaction (`xact_id`) and its source
+generation, and `at` is read only after the row's transaction holds its id.
+It adds the generation registry, each generation's export progress and the append-only
+`audit_facts_backfill`, and rewrites, updates and deletes no audit row.
+Its three indexes, (`at`, `id`), (`source_generation`, `xact_id`, `id`) and the partial
+(`source_generation`, `id`) of rows with no `xact_id`, are concurrent builds that `migrate`
+applies.
 
 Serving also opens one Store-owned work pool, capped at four connections, alongside its request
 pool and dedicated LISTEN connection.

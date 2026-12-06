@@ -272,6 +272,10 @@ type GrantUsed struct {
 	Names        []string   `source:"broker"`
 	Reason       CallerText `source:"session"`
 	Session      *SessionRelease
+	// Redactor is that release's own, which made Reason and Session's text. It is a redaction
+	// input alone: no row, line or facts object holds it, and FreezeFacts redacts the row's frozen
+	// reason and detail with it. The zero Redactor redacts the credentials of a known shape alone.
+	Redactor Redactor
 }
 
 // SessionRelease is what a session's own release adds to its grant.used row: the reason its call
