@@ -1,7 +1,7 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { WriteProvenance } from "./own-work-search-discovery";
+import type { CaptureWindow, WriteProvenance } from "./own-work-search-discovery";
 import { type BasePolicy, SearchIndex } from "./own-work-search-index";
 import { applyVerdict, type VerdictIndex } from "./own-work-search-judge";
 import {
@@ -12,6 +12,7 @@ import {
   type RefusedCase,
 } from "./own-work-search-manifest";
 import { type Case, caseId, type Kind, kindCounts } from "./own-work-search-model";
+import { observationWindow } from "./own-work-search-observations";
 import {
   type CaseDetails,
   caseAvailability,
@@ -24,7 +25,12 @@ import {
   type UnavailableCounts,
 } from "./own-work-search-record";
 import { baseRefAtCut, type Candidate, caseFor, type Note, Replay } from "./own-work-search-replay";
-import { recordedThreadsRoute, type Sources, type Turn } from "./own-work-search-sources";
+import {
+  recordedThreadsRoute,
+  type Sources,
+  type Transcript,
+  type Turn,
+} from "./own-work-search-sources";
 import {
   nearMissRecorder,
   RecordedVariantCache,
@@ -344,6 +350,33 @@ type RecordRebuildOptions = {
   historicalReads?: boolean;
 };
 
+/** Read one cached transcript at a time and keep only deduplicated window metadata. This does
+ * not reconstruct cases, judge acts, keep baseline copies or change the record's row order.
+ * A failed transcript still takes the ordinary rebuild path and its existing error handling. */
+export async function prepareRecordedWindows(
+  sources: Sources,
+  rows: readonly RecordedRow[],
+  additional: readonly CaptureWindow[] = []
+) {
+  const windows = new Map<string, CaptureWindow>(
+    additional.map((window) => [JSON.stringify(window), window])
+  );
+  for (const group of groupRecordedCases(rows).values()) {
+    const row = group[0];
+    if (!row) continue;
+    let transcript: Transcript | undefined;
+    try {
+      transcript = await sources.session(row.session);
+    } catch {
+      continue;
+    }
+    const turn = transcript?.turns.find(({ at }) => at === row.at);
+    const window = turn && observationWindow(turn).window;
+    if (window) windows.set(JSON.stringify(window), window);
+  }
+  await sources.prepareRecordedWrites([...windows.values()]);
+}
+
 /** Rebuild every named case at its exact cut, serving each base branch's policy from the record,
  * and scan each case that matches its hash, and each refused row, as the stage would. Only clean
  * cases go in the runnable directory; a refused case is not kept. A row whose base the record holds
@@ -380,6 +413,7 @@ export async function rebuildFromRecord(
   const variantSources = new Set<string>();
   const rows: ChunkRow[] = [...cases, ...refused];
   const groups = [...groupRecordedCases(rows).values()];
+  if (historicalReads) await prepareRecordedWindows(sources, rows);
   for (let offset = 0; offset < groups.length; offset += 4) {
     const batch = await Promise.all(
       groups

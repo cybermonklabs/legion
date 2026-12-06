@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  appendFile,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
@@ -16,23 +25,29 @@ import {
 import { parseGhApi } from "./gh-api";
 import {
   type CaptureWindow,
+  type DiscoveryProgress,
+  discoveryBatchBytes,
+  discoveryBatchQuery,
   discoveryLimits,
+  discoverySizingQuery,
   incompleteCauses,
   retentionDays,
-  type StoreAnswer,
   type StoreRead,
   type WriteCandidate,
   type WriteDiscovery,
   windowCovered,
   writeCandidatesQuery,
 } from "./own-work-search-discovery";
+import { chunkDiscoveryStatement, discoverChunkedFile } from "./own-work-search-discovery-chunks";
 import { type Finding, repository, type Step, uuid } from "./own-work-search-model";
 import {
   readSessionStore,
+  readSessionStoreSnapshot,
   type SessionStoreEnvironment,
   SessionStoreFailure,
   type SessionStoreVariable,
   sessionStoreEnvironment,
+  sessionStoreLines,
   sessionStoreServiceName,
 } from "./rebuild";
 import type { GhRoute } from "./scored-runs-contracts";
@@ -209,24 +224,43 @@ function advertisedRetryMs(diagnostic: string) {
 const parseJson = (s: string): unknown => JSON.parse(s);
 // The discovery statement and its limits, by hash: a change of either is another read.
 const discoveryStatement = createHash("sha256")
-  .update(JSON.stringify({ query: writeCandidatesQuery, limits: discoveryLimits }))
+  .update(
+    JSON.stringify({
+      query: writeCandidatesQuery,
+      batching: discoveryBatchQuery.toString(),
+      sizing: discoverySizingQuery,
+      chunks: chunkDiscoveryStatement,
+      batchBytes: discoveryBatchBytes,
+      limits: discoveryLimits,
+      isolation: "repeatable-read/framed-v1",
+    })
+  )
   .digest("hex");
 
 type GitHubOptions = { headers?: string[] };
 export class Sources {
   private readonly writeDiscoveries = new Map<string, Promise<WriteDiscovery>>();
+  private discoveryPreparation = Promise.resolve();
   constructor(
     private readonly dir: string,
     private readonly stores: SessionStores,
     private readonly sleep: (ms: number) => Promise<void> = Bun.sleep
   ) {}
 
+  private cacheFile(key: string) {
+    return path.join(
+      this.dir,
+      "read-cache",
+      `${createHash("sha256").update(key).digest("hex")}.json`
+    );
+  }
+
   // Historical source answers can span more days than fit in memory. Capture each once in
   // this run's private scratch directory rather than fetching it again after eviction.
   private async cached<T>(key: string, load: () => Promise<T>): Promise<T> {
     const cache = path.join(this.dir, "read-cache");
-    const name = createHash("sha256").update(key).digest("hex");
-    const file = path.join(cache, `${name}.json`);
+    const file = this.cacheFile(key);
+    const name = path.basename(file, ".json");
     const kept = async () => {
       // This run wrote the file, as `{ value }`.
       const cached = parseJson(await readFile(file, "utf8")) as { value: T };
@@ -528,70 +562,222 @@ export class Sources {
     return undefined;
   }
 
-  /** Recorded writes in `window` from every configured store, not only the case's role sessions:
-   * the stores send only bounded candidates, never whole transcripts. The private read cache keeps
-   * each store's first answer, with the time the store gave it, for every later build of the
-   * window from the same stores, service file, statement and limits; any other is a new
-   * discovery, never an earlier, narrower one. One discovery of a window runs at a time. */
-  async recordedWrites(window: CaptureWindow): Promise<WriteDiscovery> {
-    const key = `write-candidates:${JSON.stringify({
+  private discoveryKey(window: CaptureWindow) {
+    return `write-candidates:${JSON.stringify({
       window,
       services: this.stores.services,
       serviceFile: this.stores.env.PGSERVICEFILE,
       statement: discoveryStatement,
     })}`;
+  }
+
+  /** Prepare collected windows without keeping their answers in memory. Stores run sequentially;
+   * each has one snapshot, byte-sized path ranges and privately staged per-window candidate rows.
+   * A failed range invalidates every window of that store, including already staged answers. */
+  prepareRecordedWrites(windows: readonly CaptureWindow[]): Promise<void> {
+    const unique = [
+      ...new Map(windows.map((window) => [this.discoveryKey(window), window])).values(),
+    ];
+    const prepare = this.discoveryPreparation.then(async () => {
+      const missing: CaptureWindow[] = [];
+      for (const window of unique) {
+        try {
+          await access(this.cacheFile(this.discoveryKey(window)));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          missing.push(window);
+        }
+      }
+      if (!missing.length) return;
+      const cache = path.join(this.dir, "read-cache");
+      await mkdir(cache, { recursive: true, mode: 0o700 });
+      const draft = await mkdtemp(path.join(cache, "discovery."));
+      try {
+        for (const [storeId, store] of this.stores.services.entries())
+          await this.discoverStore(store, storeId, missing, draft);
+        // Only after every store's transaction ended can any answer become a cache entry.
+        // Load and publish one window at a time: no windows-times-8-MiB Bun buffer.
+        for (const [id, window] of missing.entries()) {
+          await this.cached(this.discoveryKey(window), async (): Promise<WriteDiscovery> => {
+            const reads: StoreRead[] = [];
+            const candidates: WriteCandidate[] = [];
+            for (const [storeId] of this.stores.services.entries()) {
+              const prefix = path.join(draft, `${storeId}.${id}`);
+              const read = JSON.parse(await readFile(`${prefix}.receipt`, "utf8")) as StoreRead;
+              reads.push(read);
+              if (
+                read.causes?.includes("store-read-failed") ||
+                read.causes?.includes("answer-unreadable")
+              )
+                continue;
+              for await (const line of sessionStoreLines(Bun.file(`${prefix}.rows`).stream()))
+                candidates.push(JSON.parse(line) as WriteCandidate);
+            }
+            return {
+              source: "configured-session-store-corpus",
+              covered: reads.length > 0 && reads.every(({ covered }) => covered),
+              reads,
+              candidates,
+            };
+          });
+        }
+      } finally {
+        await rm(draft, { recursive: true });
+      }
+    });
+    // An unexpected filesystem error must not strand all future preparations.
+    this.discoveryPreparation = prepare.catch(() => {});
+    return prepare;
+  }
+
+  private async discoverStore(
+    store: string,
+    storeId: number,
+    windows: readonly CaptureWindow[],
+    draft: string
+  ) {
+    const progress: DiscoveryProgress[] = windows.map((window, id) => ({
+      ...window,
+      id,
+      count: 0,
+      bytes: 0,
+      answered: 0,
+    }));
+    const prefix = (id: number) => path.join(draft, `${storeId}.${id}`);
+    for (const { id } of progress) await writeFile(`${prefix(id)}.rows`, "", { mode: 0o600 });
+    let readAt: string | undefined;
+    let unreadableLines = 0;
+    let patchedCalls = 0;
+    let failure: "store-read-failed" | "answer-unreadable" | undefined;
+    const ranges = path.join(draft, `${storeId}.ranges`);
+    await writeFile(ranges, "", { mode: 0o600 });
+    try {
+      await readSessionStoreSnapshot(store, this.stores.env, async (select) => {
+        let lower: string | null = null;
+        let bytes = 0;
+        let files = 0;
+        let largePath: string | null = null;
+        await select(discoverySizingQuery, async (line) => {
+          const row = JSON.parse(line);
+          if (row.kind === "snapshot" && typeof row.readAt === "string" && !readAt) {
+            readAt = row.readAt;
+          } else if (row.kind === "file" && typeof row.path === "string") {
+            const size =
+              Number.isSafeInteger(row.bytes) && row.bytes >= 0 ? row.bytes : discoveryBatchBytes;
+            // A range with an oversized file holds that file alone, whatever sizes the rest report.
+            const oversized = size >= discoveryBatchBytes;
+            if (files && (largePath !== null || oversized || bytes + size > discoveryBatchBytes)) {
+              await appendFile(ranges, `${JSON.stringify([lower, row.path, largePath])}\n`);
+              lower = row.path;
+              bytes = 0;
+              files = 0;
+              largePath = null;
+            }
+            bytes += size;
+            files++;
+            if (oversized) largePath = row.path;
+          } else throw new SyntaxError("Unreadable discovery sizing row");
+        });
+        if (!readAt) throw new SyntaxError("Missing discovery snapshot");
+        // Even an empty sizing result covers the entire path domain.
+        await appendFile(ranges, `${JSON.stringify([lower, null, largePath])}\n`);
+        for await (const line of sessionStoreLines(Bun.file(ranges).stream())) {
+          const [from, until, oversized] = JSON.parse(line) as [
+            string | null,
+            string | null,
+            string | null,
+          ];
+          const seen = new Set<number>();
+          const received = new Map<number, number>();
+          let batchUnreadable: number | undefined;
+          let batchPatched: number | undefined;
+          const consume = async (line: string) => {
+            const row = JSON.parse(line);
+            const state = progress[row.window];
+            if (!state || seen.has(state.id)) throw new SyntaxError("Unexpected discovery frame");
+            if (row.kind === "candidate") {
+              if (
+                !row.item ||
+                typeof row.item.path !== "string" ||
+                (received.get(state.id) ?? 0) + state.answered >= discoveryLimits.maxCandidates
+              )
+                throw new SyntaxError("Unreadable discovery candidate");
+              await appendFile(`${prefix(state.id)}.rows`, `${JSON.stringify(row.item)}\n`);
+              received.set(state.id, (received.get(state.id) ?? 0) + 1);
+            } else if (row.kind === "summary") {
+              for (const key of ["count", "bytes", "answered", "unreadableLines", "patchedCalls"])
+                if (!Number.isSafeInteger(row[key]) || row[key] < 0)
+                  throw new SyntaxError("Unreadable discovery summary");
+              if (
+                row.count < state.count ||
+                row.count > discoveryLimits.maxCandidates + 1 ||
+                row.bytes < state.bytes ||
+                row.answered !== state.answered + (received.get(state.id) ?? 0) ||
+                (batchUnreadable !== undefined && batchUnreadable !== row.unreadableLines) ||
+                (batchPatched !== undefined && batchPatched !== row.patchedCalls)
+              )
+                throw new SyntaxError("Inconsistent discovery summary");
+              Object.assign(state, { count: row.count, bytes: row.bytes, answered: row.answered });
+              batchUnreadable = row.unreadableLines;
+              batchPatched = row.patchedCalls;
+              seen.add(state.id);
+            } else throw new SyntaxError("Unknown discovery frame");
+          };
+          if (oversized) await discoverChunkedFile(select, oversized, progress, draft, consume);
+          else await select(discoveryBatchQuery(progress, from, until), consume);
+          if (seen.size !== progress.length) throw new SyntaxError("Missing discovery summary");
+          unreadableLines += batchUnreadable ?? 0;
+          patchedCalls += batchPatched ?? 0;
+        }
+      });
+      await this.log(["psql", `service=${store}`, "recorded-write-snapshot"], {}, 0, "");
+    } catch (error) {
+      if (!(error instanceof SessionStoreFailure) && !(error instanceof SyntaxError)) throw error;
+      failure = error instanceof SyntaxError ? "answer-unreadable" : "store-read-failed";
+      await this.log(
+        ["psql", `service=${store}`, "recorded-write-snapshot"],
+        {},
+        error instanceof SessionStoreFailure ? error.status : 1,
+        String(error)
+      );
+    }
+    for (const state of progress) {
+      const causes = failure
+        ? [failure]
+        : incompleteCauses({
+            readAt,
+            candidates: [],
+            unreadableLines,
+            patchedCalls,
+            candidateCap: state.count > discoveryLimits.maxCandidates,
+            answerSizeCap: state.answered < Math.min(state.count, discoveryLimits.maxCandidates),
+          });
+      const read: StoreRead = {
+        store,
+        window: windows[state.id]!,
+        ...(readAt && { readAt }),
+        retentionDays,
+        complete: !causes.length,
+        ...(causes.length && { causes }),
+        covered: !causes.length && readAt !== undefined && windowCovered(state, readAt),
+      };
+      await writeFile(`${prefix(state.id)}.receipt`, JSON.stringify(read), { mode: 0o600 });
+    }
+  }
+
+  /** Direct callers use the very same complete batched snapshot machinery as prepared records.
+   * Only pending answers stay in memory; the first finished answer and its readAt live on disk. */
+  async recordedWrites(window: CaptureWindow): Promise<WriteDiscovery> {
+    const key = this.discoveryKey(window);
     const pending = this.writeDiscoveries.get(key);
     if (pending) return pending;
-    const discovery = this.cached(key, async (): Promise<WriteDiscovery> => {
-      const reads: StoreRead[] = [];
-      const candidates: WriteCandidate[] = [];
-      for (const store of this.stores.services) {
-        let answer: StoreAnswer;
-        try {
-          answer = await this.sessionQuery(
-            store,
-            "capture_window",
-            JSON.stringify({ ...window, ...discoveryLimits }),
-            writeCandidatesQuery,
-            this.stores.env,
-            async (stdout) => parseJson(await new Response(stdout).text()) as StoreAnswer
-          );
-        } catch (error) {
-          // A failed or unreadable read covers nothing.
-          if (!(error instanceof SessionStoreFailure) && !(error instanceof SyntaxError))
-            throw error;
-          const cause = error instanceof SyntaxError ? "answer-unreadable" : "store-read-failed";
-          reads.push({
-            store,
-            window,
-            retentionDays,
-            complete: false,
-            causes: [cause],
-            covered: false,
-          });
-          continue;
-        }
-        const readAt = typeof answer?.readAt === "string" ? answer.readAt : undefined;
-        const causes = incompleteCauses(answer ?? {});
-        reads.push({
-          store,
-          window,
-          ...(readAt && { readAt }),
-          retentionDays,
-          complete: !causes.length,
-          ...(causes.length && { causes }),
-          covered: !causes.length && readAt !== undefined && windowCovered(window, readAt),
-        });
-        if (Array.isArray(answer?.candidates))
-          candidates.push(...(answer.candidates as WriteCandidate[]));
-      }
-      return {
-        source: "configured-session-store-corpus",
-        covered: reads.length > 0 && reads.every(({ covered }) => covered),
-        reads,
-        candidates,
+    const discovery = (async () => {
+      await this.prepareRecordedWrites([window]);
+      const kept = JSON.parse(await readFile(this.cacheFile(key), "utf8")) as {
+        value: WriteDiscovery;
       };
-    });
+      return kept.value;
+    })();
     this.writeDiscoveries.set(key, discovery);
     try {
       return await discovery;

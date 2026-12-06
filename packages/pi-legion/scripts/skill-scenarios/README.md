@@ -188,11 +188,27 @@ GraphQL requests are read by `gh-graphql.ts`, the selected-operation parser that
 The launcher's `gh` stand-in is to answer requests with this same parser; no stand-in of this part imports it yet.
 
 A recorded write is GitHub-reaching text in a call that any session in the configured stores (`OWN_WORK_SESSION_STORES`) recorded, whoever started that session, not only the case's role sessions.
-One statement per store and observation window (`writeCandidatesQuery` in `own-work-search-discovery.ts`) runs in the read-only session-store transaction and sends back only bounded candidates.
+The capture collects and deduplicates observation windows with the same pure calculation that capture uses, then reads each configured store sequentially in one client-owned `REPEATABLE READ, READ ONLY` transaction.
+The trusted client sets `SET LOCAL transaction_isolation = 'repeatable read'` with a fixed `-c` argument before the first data SELECT, beside the existing safety pins and read-only setup.
+Supplied query text contains only its first-line `SET LOCAL statement_timeout = '120s'` and reads, never transaction control or psql commands.
+Record rebuilds prepare all listed turns together; search and refresh prepare a whole day's candidates, keeping only one batch's evidence in memory and deleting private candidate drafts as they are consumed.
+Direct, unprepared windows use the same complete batched machinery.
+A capped or otherwise incomplete partial candidate array cannot authorize a historical field, even when it is empty or names no write to that field's object.
+Such partial arrays are not historical snapshots; complete uncapped answers retain full candidate ordering and size-peer semantics.
 It needs PostgreSQL 16 or later, for `pg_input_is_valid`.
-It reads each transcript one stored row at a time, the root row and then its own parts in `start_offset` order, and never builds one value per transcript; a row over 8 MiB is read in 8 Mi-character slices.
+The first data SELECT fixes the snapshot and records the database's actual `readAt`; every window of that store keeps that time.
+An ordered metadata-only read sizes non-overlapping path ranges to a 16 MiB throughput target, with unknown-length files charged as a full batch.
+Oversized and unknown-length files use bounded per-file chunk state in the same snapshot, never a whole-file statement or an exclusion.
+Only source-filtered metadata and relevant lines cross the connection; a private SQLite file keeps call metadata, late patches/prunes and result locations with an 8 MiB page cache.
+It resolves patches before choosing calls, rereads a candidate's first valid later result by its exact stored coordinates, and keeps only bounded normalized result data.
+One window at a time, PostgreSQL merges bounded candidate prefixes and computes their JSONB sizes and default-collation order.
+The chunk-state file is removed after its file is processed.
+The ranges cover the entire path domain, bottom to top, not just the sizing list, and use the database's default collation throughout.
+Each transcript is read one stored row at a time, the root row and then its own parts in `start_offset` order, never as one value per transcript; a row over 8 MiB is read in 8 Mi-character slices.
 It joins the pieces at row and slice boundaries into lines, assembles a line across rows only up to 64 MiB, and parses only tool-call, prune and patch lines, and the results of candidate calls, found by the call id in a result line's first 4 KiB.
 A marker that a row or slice boundary cuts is still found, from the 18 characters on each side of each boundary, so a tool-call, prune or patch line over 64 MiB is counted as unreadable rather than left out, and a long line with no marker is not.
+Result lines are materialized before JSON validation, and the wanted-result join sorts only ordinals, call ids and reread flags, not large text.
+Each call position takes its first later result with that id, never an earlier result, including when one entry repeats an id.
 It applies `tool_result_prune` and then `entry_patch` records as Oh My Pi does.
 It keeps a call whose command, URL or inline code is GitHub-capable text (`gh`, `git … push`, `jj … push`, `curl`, `wget`, `github`, `octokit`) or longer than 64 KiB, or whose tool's name says GitHub.
 It keeps such a call where it started by the window's end and its result came at or after the window's start, never came or could not be read, or says the command went on in the background; such a call's end is unknown.
@@ -210,9 +226,16 @@ A write to a pull request reaches its reviews, comments, threads and labels; a c
 Each session database keeps the sessions written in the last 14 days (the deployment's read guide, "The session stores"), and no archive is read.
 So a window is covered only where every store answered completely and the whole window lay within the 14 days before that store's read; an uncovered window makes the field unavailable.
 A store's answer is incomplete, with its `causes`, where the read failed (`store-read-failed`), its answer could not be read (`answer-unreadable`), more than 2048 candidates matched (`candidate-cap`), the candidates passed 8 MiB (`answer-size-cap`), a tool-call, prune or patch line was too long or malformed to parse (`unreadable-relevant-lines`), or a patch gave tool calls to an entry with no tool-call line (`patch-adds-tool-call`).
+Candidate counts and server-computed size prefixes accumulate independently for each window across all ranges, preserving default-collation order and equal size-cut peers.
+Malformed relevant lines and patch-added calls affect every window, even when their file supplies no candidate for that window.
+A failed later range, missing summary or duplicate summary invalidates every window of that store; candidates staged before that failure cannot establish coverage.
+Other stores are still read.
 An omission is never read as no write.
-The statement runs under a 120 s statement timeout; a timeout is `store-read-failed`.
-Each store read records the database's own statement time (`readAt`, UTC), not the case's cut or the time a cached answer is replayed.
+Each statement retains its 120 s server timeout.
+The client also bounds the whole batch, including all cursor fetches, to 120 s; a timeout is `store-read-failed`, not 120 s per fetch.
+psql fetches at most 16 framed result rows at a time, and Bun streams candidates into private per-window drafts instead of holding every window's 8 MiB answer.
+Only after each store's transaction has ended are finished answers published atomically to the private read cache, one window at a time.
+Each store receipt records the first database `readAt`, not the case cut, a later batch's time or the time a cached answer is replayed.
 The private read cache keeps that first answer for every later build of the window from the same configured stores, service file, statement and limits, so a rebuild serves the same bytes and the same receipt.
 Any other store list, service file, statement or limit is a new discovery: an earlier answer of fewer stores never covers more.
 The receipt is provenance, outside the hashed case: `writeDiscovery` has `source`, `covered` and `reads`, and each read has `store`, `window`, `readAt`, `retentionDays`, `complete`, `causes` where incomplete, and `covered`.

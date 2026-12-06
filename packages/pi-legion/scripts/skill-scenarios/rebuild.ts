@@ -793,6 +793,115 @@ export async function sessionStoreRead(
   );
 }
 
+function sessionStoreArguments(service: string, options: string[] = []) {
+  if (!sessionStoreServiceName.test(service)) throw new Error("Invalid session store service name");
+  return [
+    "psql",
+    "-XqwtA",
+    "--set=ON_ERROR_STOP=1",
+    "--single-transaction",
+    ...options,
+    "-c",
+    "SET LOCAL search_path = pg_catalog, pg_temp",
+    "-c",
+    "SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'",
+    "-c",
+    "SET LOCAL row_security = off",
+    "-c",
+    "SET TRANSACTION READ ONLY",
+    "-f",
+    "-",
+    `--dbname=service=${service}`,
+  ];
+}
+
+/** Reads newline-framed JSON without collecting a statement's or a store's output in Bun. */
+export async function* sessionStoreLines(stdout: ReadableStream<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let pending = "";
+  for await (const bytes of stdout) {
+    const text = decoder.decode(bytes, { stream: true });
+    let start = 0;
+    for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
+      const line = pending + text.slice(start, end);
+      pending = "";
+      if (line) yield line;
+      start = end + 1;
+    }
+    pending += text.slice(start);
+  }
+  pending += decoder.decode();
+  if (pending) yield pending;
+}
+
+export type SessionStoreSelect = (
+  query: string,
+  row: (line: string) => Promise<void> | void
+) => Promise<void>;
+
+/** The trusted client owns transaction setup. Supplied text contains only SELECT/SET LOCAL,
+ * never transaction control or psql commands. FETCH_COUNT bounds libpq's result buffer; the
+ * wall timer covers the whole query, including every cursor fetch, not 120 seconds per fetch. */
+export async function readSessionStoreSnapshot<T>(
+  service: string,
+  env: SessionStoreEnvironment,
+  consume: (select: SessionStoreSelect) => Promise<T>
+): Promise<T> {
+  const args = sessionStoreArguments(service, ["--set=FETCH_COUNT=16"]);
+  // Transaction properties precede the first data SELECT, outside supplied query text.
+  args.splice(args.indexOf("-f"), 0, "-c", "SET LOCAL transaction_isolation = 'repeatable read'");
+  const proc = Bun.spawn(args, {
+    env: { PATH: env.PATH, PGSERVICEFILE: env.PGSERVICEFILE, PGPASSFILE: env.PGPASSFILE },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const diagnostics = (async () => {
+    let text = "";
+    for await (const line of sessionStoreLines(proc.stderr)) text = (text + line).slice(-8192);
+    return text;
+  })();
+  const lines = sessionStoreLines(proc.stdout);
+  try {
+    const value = await consume(async (query, row) => {
+      const end = JSON.stringify({ end: randomUUID() });
+      const timer = setTimeout(() => proc.kill(), 120_000);
+      try {
+        proc.stdin.write(`${query}\nSELECT '${end}';\n`);
+        await proc.stdin.flush();
+        for (;;) {
+          const next = await lines.next();
+          if (next.done) {
+            const status = await proc.exited;
+            if (status !== 0) throw new SessionStoreFailure(status, await diagnostics);
+            throw new SyntaxError("The session store omitted its statement boundary");
+          }
+          if (next.value === end) break;
+          await row(next.value);
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    await proc.stdin.end();
+    // A successful transaction must end cleanly too; never publish drafts before this.
+    const extra = await lines.next();
+    if (!extra.done) throw new SyntaxError("Unexpected session store output");
+    const status = await proc.exited;
+    if (status !== 0) throw new SessionStoreFailure(status, await diagnostics);
+    return value;
+  } catch (error) {
+    if (proc.exitCode !== null && proc.exitCode !== 0)
+      throw new SessionStoreFailure(proc.exitCode, await diagnostics);
+    throw error;
+  } finally {
+    if (proc.exitCode === null) proc.kill();
+    await proc.exited;
+    await diagnostics;
+    await lines.return(undefined);
+  }
+}
+
 /** Read a session store via a named libpq service, without inheriting PG connection settings. */
 export async function readSessionStore<T>(
   service: string,
@@ -802,34 +911,12 @@ export async function readSessionStore<T>(
   env: SessionStoreEnvironment,
   consume: (stdout: ReadableStream<Uint8Array>) => Promise<T>
 ): Promise<T> {
-  if (!sessionStoreServiceName.test(service)) throw new Error("Invalid session store service name");
-  const proc = Bun.spawn(
-    [
-      "psql",
-      "-XqwtA",
-      "--set=ON_ERROR_STOP=1",
-      "--single-transaction",
-      "--set",
-      `${parameter}=${value}`,
-      "-c",
-      "SET LOCAL search_path = pg_catalog, pg_temp",
-      "-c",
-      "SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'",
-      "-c",
-      "SET LOCAL row_security = off",
-      "-c",
-      "SET TRANSACTION READ ONLY",
-      "-f",
-      "-",
-      `--dbname=service=${service}`,
-    ],
-    {
-      env: { PATH: env.PATH, PGSERVICEFILE: env.PGSERVICEFILE, PGPASSFILE: env.PGPASSFILE },
-      stdin: new Blob([query]),
-      stdout: "pipe",
-      stderr: "pipe",
-    }
-  );
+  const proc = Bun.spawn(sessionStoreArguments(service, ["--set", `${parameter}=${value}`]), {
+    env: { PATH: env.PATH, PGSERVICEFILE: env.PGSERVICEFILE, PGPASSFILE: env.PGPASSFILE },
+    stdin: new Blob([query]),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [status, diagnostic, result] = await Promise.all([
     proc.exited,
     new Response(proc.stderr).text(),

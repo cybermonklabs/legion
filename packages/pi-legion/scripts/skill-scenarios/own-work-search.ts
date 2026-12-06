@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
-import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import type { CaptureWindow } from "./own-work-search-discovery";
 import { type BasePolicy, SearchIndex } from "./own-work-search-index";
 import {
   applyJudgment,
@@ -25,7 +26,9 @@ import {
   recordedActKey,
 } from "./own-work-search-manifest";
 import { caseId, days, kindCounts, kinds, searchMaxDays, turnKey } from "./own-work-search-model";
+import { observationWindow } from "./own-work-search-observations";
 import {
+  prepareRecordedWindows,
   readBasePolicies,
   rebuildFromRecord,
   rebuildListed,
@@ -116,6 +119,7 @@ export async function search(dir: string, date: string, options: SearchOptions) 
   const matchedKinds = new Set<string>();
   const writtenKinds = new Set<string>();
   const nearMisses: NearMiss[] = [];
+  const candidateDrafts = new Set<string>();
   await record.start(
     date,
     (await sources.command(["date", "-u"])).trim(),
@@ -133,11 +137,36 @@ export async function search(dir: string, date: string, options: SearchOptions) 
       const eligible = kindCounts();
       let acts = 0;
       let peakBatchRss = 0;
+      let prepared: string | undefined;
+      if (options.historicalReads) {
+        // Discover the day's exact windows before historical capture, without retaining its
+        // candidates in RAM or calling forPull twice (which would change attempted-act gates).
+        prepared = await mkdtemp(path.join(dir, "candidate-drafts."));
+        candidateDrafts.add(prepared);
+        const windows = new Map<string, CaptureWindow>();
+        for (let start = 0; start < relevant.length; start += 4) {
+          const results = await Promise.all(
+            relevant.slice(start, start + 4).map((pull) => replay.forPull(pull, day))
+          );
+          for (const candidate of results.flat()) {
+            const { window } = observationWindow(candidate.facts.turn);
+            if (window) windows.set(JSON.stringify(window), window);
+          }
+          await writeFile(path.join(prepared, `${start}.json`), JSON.stringify(results), {
+            mode: 0o600,
+            flag: "wx",
+          });
+        }
+        await prepareRecordedWindows(sources, previousRows, [...windows.values()]);
+      }
       // Only one batch's evidence stays in memory. The turn keys also group acts across batches.
       for (let start = 0; start < relevant.length; start += 4) {
-        const results = await Promise.all(
-          relevant.slice(start, start + 4).map((pull) => replay.forPull(pull, day))
-        );
+        const results: Candidate[][] = prepared
+          ? JSON.parse(await readFile(path.join(prepared, `${start}.json`), "utf8"))
+          : await Promise.all(
+              relevant.slice(start, start + 4).map((pull) => replay.forPull(pull, day))
+            );
+        if (prepared) await rm(path.join(prepared, `${start}.json`));
         const candidates = results.flat();
         for (let offset = 0; offset < candidates.length; offset += judgeLimit) {
           const judging = candidates.slice(offset, offset + judgeLimit).map((candidate) => {
@@ -240,6 +269,10 @@ export async function search(dir: string, date: string, options: SearchOptions) 
         peakBatchRss = Math.max(peakBatchRss, rss);
         if (rss >= 768 * 1024 * 1024) Bun.gc(true);
       }
+      if (prepared) {
+        await rm(prepared, { recursive: true });
+        candidateDrafts.delete(prepared);
+      }
       await record.finishDay({
         groups,
         finished: (await sources.command(["date", "-u"])).trim(),
@@ -264,6 +297,7 @@ export async function search(dir: string, date: string, options: SearchOptions) 
     await record.stopped();
     throw error;
   } finally {
+    for (const draft of candidateDrafts) await rm(draft, { recursive: true });
     for (const row of previousRows)
       if (!found.has(row.file) && !record.notRebuilt.has(row.file))
         record.notRebuilt.set(row.file, undefined);

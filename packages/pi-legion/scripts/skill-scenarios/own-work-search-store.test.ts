@@ -1,13 +1,26 @@
-import { expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { windowCovered } from "./own-work-search-discovery";
+import { hostTool } from "@legion/test-fixtures/host-tools";
+import { available, type OwnDatabase, ownDatabase } from "@legion/test-fixtures/postgres";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
+import {
+  discoveryBatchBytes,
+  discoveryBatchQuery,
+  type WriteCandidate,
+  type WriteDiscovery,
+  windowCovered,
+} from "./own-work-search-discovery";
 import { at, head, noStores, reader, repo } from "./own-work-search-fixtures";
 import { SearchIndex } from "./own-work-search-index";
+import { CutObservations, observationWindow } from "./own-work-search-observations";
 import { Sources, sessionStores } from "./own-work-search-sources";
+import { readSessionStoreSnapshot, type SessionStoreEnvironment } from "./rebuild";
 
 it("requires named libpq stores and passes only the intended psql environment", () => {
   expect(() => sessionStores({})).toThrow("OWN_WORK_SESSION_STORES");
@@ -225,27 +238,71 @@ it.each([
   expect(windowCovered({ from, until }, "2026-01-16T00:00:00.000Z")).toBe(covered);
 });
 
+/** A framed transport stand-in for cache/receipt tests, not a SQL semantic proof. The PostgreSQL
+ * row below exercises the actual statements and transaction boundaries. */
+async function discoveryTransport(
+  dir: string,
+  answers: Record<string, Record<string, unknown> | number | string>,
+  loads?: string
+) {
+  await writeFile(
+    path.join(dir, "psql"),
+    `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+import { sessionStoreLines } from ${JSON.stringify(path.join(import.meta.dir, "rebuild.ts"))};
+const store = Bun.argv.find(arg => arg.startsWith("--dbname=service="))?.slice(17);
+if (${JSON.stringify(loads)} !== undefined) appendFileSync(${JSON.stringify(loads)}, store + "\\n");
+const answer = ${JSON.stringify(answers)}[store];
+if (typeof answer === "number") process.exit(answer);
+if (typeof answer === "string") { console.log(answer); process.exit(0); }
+let query = "";
+for await (const line of sessionStoreLines(Bun.stdin.stream())) {
+  const boundary = /^SELECT '({"end":".*"})';$/.exec(line);
+  if (!boundary) { query += line + "\\n"; continue; }
+  const data = /SELECT (\\$capture_*\\$)(.*?)\\1::jsonb/.exec(query);
+  if (!data) console.log(JSON.stringify({ kind: "snapshot", readAt: answer.readAt }));
+  else for (const window of JSON.parse(data[2]).windows) {
+    for (const item of answer.candidates ?? [])
+      console.log(JSON.stringify({ kind: "candidate", window: window.id, item }));
+    console.log(JSON.stringify({ kind: "summary", window: window.id,
+      count: answer.candidateCap ? 2049 : (answer.candidates ?? []).length,
+      bytes: 0, answered: (answer.candidates ?? []).length,
+      unreadableLines: answer.unreadableLines, patchedCalls: answer.patchedCalls }));
+  }
+  console.log(boundary[1]);
+  query = "";
+}
+`,
+    { mode: 0o700 }
+  );
+}
+
 it("discovers across every configured store with bounded quoted queries and retains the original cached read times", async () => {
   const dir = pageDirs();
   const window = { from: at, until: "2026-01-01T12:00:05.000Z" };
   const times = ["2026-01-02T12:00:00.000Z", "2026-01-02T12:00:01.000Z"];
-  const script = `#!${process.execPath}
-const argv = Bun.argv.slice(2), sql = await Bun.stdin.text();
-const must = (condition) => { if (!condition) process.exit(19); };
-const value = argv.find((arg) => arg.startsWith("capture_window="));
-must(value && sql.includes(":'capture_window'::jsonb"));
-const window = JSON.parse(value.slice("capture_window=".length));
-must(window.from === ${JSON.stringify(at)} && window.maxCandidates > 0 && window.maxResultBytes === 8388608);
-must(!sql.includes(window.from) && !sql.includes(window.until));
-const first = argv.includes("--dbname=service=first");
-console.log(JSON.stringify({ readAt: first ? ${JSON.stringify(times[0])} : ${JSON.stringify(times[1])}, candidateCap: false, answerSizeCap: false, unreadableLines: 0, patchedCalls: 0, candidates: first ? [{
-  path: "/example/unrelated-session.jsonl", call: "outside-role-registry", tool: "bash",
-  arguments: { command: "gh api repos/example/tools/pulls/12 -X PATCH -f title=changed" },
-  at: ${JSON.stringify(at)}, outputAt: ${JSON.stringify(window.until)},
-  failed: false, pruned: false, asynchronous: false, truncated: false
-}] : [] }));
-`;
-  await writeFile(path.join(dir, "psql"), script, { mode: 0o700 });
+  await discoveryTransport(dir, {
+    first: {
+      readAt: times[0],
+      unreadableLines: 0,
+      patchedCalls: 0,
+      candidates: [
+        {
+          path: "/example/unrelated-session.jsonl",
+          call: "outside-role-registry",
+          tool: "bash",
+          arguments: { command: "gh api repos/example/tools/pulls/12 -X PATCH -f title=changed" },
+          at,
+          outputAt: window.until,
+          failed: false,
+          pruned: false,
+          asynchronous: false,
+          truncated: false,
+        },
+      ],
+    },
+    second: { readAt: times[1], unreadableLines: 0, patchedCalls: 0, candidates: [] },
+  });
   const sources = new Sources(
     dir,
     sessionStores({
@@ -284,20 +341,36 @@ it("never answers a wider store list from a narrower cached discovery, and reuse
   const dir = pageDirs();
   const window = { from: at, until: "2026-01-01T12:00:05.000Z" };
   const loads = path.join(dir, "loads");
-  await writeFile(
-    path.join(dir, "psql"),
-    `#!${process.execPath}
-import { appendFileSync } from "node:fs";
-await Bun.stdin.text();
-const store = Bun.argv.find((arg) => arg.startsWith("--dbname=service="))?.slice(17);
-appendFileSync(${JSON.stringify(loads)}, store + "\\n");
-console.log(JSON.stringify({ readAt: "2026-01-02T12:00:00.000Z", candidateCap: false, answerSizeCap: false, unreadableLines: 0, patchedCalls: 0, candidates: store === "two" ? [{
-  path: "/example/other-session.jsonl", call: "store-two-write", tool: "bash",
-  arguments: { command: "gh pr close 12" }, at: ${JSON.stringify(at)}, outputAt: ${JSON.stringify(at)},
-  failed: false, pruned: false, asynchronous: false, truncated: false
-}] : [] }));
-`,
-    { mode: 0o700 }
+  await discoveryTransport(
+    dir,
+    {
+      one: {
+        readAt: "2026-01-02T12:00:00.000Z",
+        unreadableLines: 0,
+        patchedCalls: 0,
+        candidates: [],
+      },
+      two: {
+        readAt: "2026-01-02T12:00:00.000Z",
+        unreadableLines: 0,
+        patchedCalls: 0,
+        candidates: [
+          {
+            path: "/example/other-session.jsonl",
+            call: "store-two-write",
+            tool: "bash",
+            arguments: { command: "gh pr close 12" },
+            at,
+            outputAt: at,
+            failed: false,
+            pruned: false,
+            asynchronous: false,
+            truncated: false,
+          },
+        ],
+      },
+    },
+    loads
   );
   const configured = (stores: string) =>
     new Sources(
@@ -331,14 +404,14 @@ console.log(JSON.stringify({ readAt: "2026-01-02T12:00:00.000Z", candidateCap: f
 
 it("marks a source-filtered read uncovered when its window crosses retention rather than treating an empty result as no write", async () => {
   const dir = pageDirs();
-  await writeFile(
-    path.join(dir, "psql"),
-    `#!${process.execPath}
-await Bun.stdin.text();
-console.log(JSON.stringify({ readAt: "2026-01-16T00:00:00.000Z", candidateCap: false, answerSizeCap: false, unreadableLines: 0, patchedCalls: 0, candidates: [] }));
-`,
-    { mode: 0o700 }
-  );
+  await discoveryTransport(dir, {
+    first: {
+      readAt: "2026-01-16T00:00:00.000Z",
+      unreadableLines: 0,
+      patchedCalls: 0,
+      candidates: [],
+    },
+  });
   const sources = new Sources(
     dir,
     sessionStores({
@@ -385,18 +458,7 @@ it("names why a store's answer is incomplete and covers nothing from it", async 
       candidates: [],
     },
   };
-  await writeFile(
-    path.join(dir, "psql"),
-    `#!${process.execPath}
-await Bun.stdin.text();
-const answers = ${JSON.stringify(answers)};
-const store = Bun.argv.find((arg) => arg.startsWith("--dbname=service="))?.slice(17);
-if (store === "third") process.exit(3);
-if (store === "fourth") console.log("not an answer");
-else console.log(JSON.stringify(answers[store]));
-`,
-    { mode: 0o700 }
-  );
+  await discoveryTransport(dir, { ...answers, third: 3, fourth: "not an answer" });
   const sources = new Sources(
     dir,
     sessionStores({
@@ -420,10 +482,338 @@ else console.log(JSON.stringify(answers[store]));
     {
       store: "second",
       complete: false,
-      causes: ["candidate-cap", "patch-adds-tool-call"],
+      causes: ["candidate-cap", "answer-size-cap", "patch-adds-tool-call"],
       covered: false,
     },
     { store: "third", complete: false, causes: ["store-read-failed"], covered: false },
     { store: "fourth", complete: false, causes: ["answer-unreadable"], covered: false },
   ]);
+});
+
+// What the statements mean is PostgreSQL's answer to them, so this row runs the real psql on a
+// database of its own, on the server LEGION_TEST_PG_DSN names: an issue pod's test server, never a
+// session store. The pi-legion CI job has no Postgres, so the row skips there. Where psql or the
+// server is missing, the run prints one line naming what it lacks, composed as
+// packages/dispatch/e2e/__tests__/psql-session.test.ts composes its gate.
+const psql = hostTool("psql");
+const missing = [
+  ...(psql === null ? ["psql on this host's PATH"] : []),
+  ...(available() ? [] : ["LEGION_TEST_PG_DSN, naming a server this run may create a database on"]),
+];
+const live = missing.length === 0;
+if (!live) {
+  console.warn(
+    `Skipped the tests in ${import.meta.path} that need a database. This run does not have: ` +
+      `${missing.join("; ")}. Supply what is missing and run the tests again.`
+  );
+}
+
+// The row carries the skip, not its describe: Bun 1.4.4 counts each hook of a describe it skips as
+// a skipped test, which would report five skips for this one row. A describe whose rows all skip
+// still runs its hooks, so the one that makes the database does nothing then.
+describe("recorded-write discovery on PostgreSQL", () => {
+  const files = temporaryDirectory("own-work-discovery-store");
+  // psql's whole environment, as a deployment gives it: the host's own psql, which the client
+  // starts by name, and libpq's two files. A password in the server's URL goes to psql through
+  // the password file alone, never in an argument.
+  const env: SessionStoreEnvironment = {
+    PATH: psql === null ? undefined : path.dirname(psql),
+    PGSERVICEFILE: path.join(files, "service.conf"),
+    PGPASSFILE: path.join(files, "pgpass"),
+  };
+  let database: OwnDatabase | undefined;
+
+  beforeAll(async () => {
+    if (!live) return;
+    database = await ownDatabase("own_work_discovery");
+    // The server's URL as a libpq service entry, without its password: the URL's query
+    // parameters are libpq's own settings, and a host in brackets is an IPv6 address.
+    const url = new URL(database.url);
+    const service = [
+      ["host", url.hostname.replace(/^\[(.*)\]$/, "$1")],
+      ["port", url.port],
+      ["user", decodeURIComponent(url.username)],
+      ["dbname", database.name],
+      ...url.searchParams,
+    ].flatMap(([key, value]) => (value ? [`${key}=${value}\n`] : []));
+    await writeFile(env.PGSERVICEFILE, `[synthetic]\n${service.join("")}`, { mode: 0o600 });
+    const password = decodeURIComponent(url.password);
+    await writeFile(
+      env.PGPASSFILE,
+      password === "" ? "" : `*:*:${database.name}:*:${password.replace(/[\\:]/g, "\\$&")}\n`,
+      { mode: 0o600 }
+    );
+  }, 60_000);
+
+  // Drops the one database this file made, with force, so a psql a failed row left behind does
+  // not keep it on the shared test server.
+  afterAll(async () => {
+    await database?.drop();
+  }, 60_000);
+
+  it.skipIf(!live)(
+    "capture keeps zero-sized roots before batch-sized and unknown-length ones, late patches, first-later duplicate results, shared windows and snapshot provenance",
+    async () => {
+      const sql = async (query: string) => {
+        const proc = Bun.spawn(
+          ["psql", "-XqwtA", "--set=ON_ERROR_STOP=1", "--dbname=service=synthetic"],
+          {
+            env,
+            stdin: new Blob([query]),
+            stdout: "pipe",
+            stderr: "pipe",
+          }
+        );
+        const [text, err, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        if (code !== 0) throw new Error(err);
+        return text.trim();
+      };
+      const from = new Date(Date.now() - 60_000).toISOString();
+      const until = new Date(Date.now() - 30_000).toISOString();
+      const turn = JSON.stringify({
+        type: "message",
+        id: "assistant",
+        timestamp: from,
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "same",
+              name: "bash",
+              arguments: { command: "gh pr close 12" },
+            },
+            {
+              type: "toolCall",
+              id: "same",
+              name: "bash",
+              arguments: { command: "gh pr merge 12" },
+            },
+          ],
+        },
+      });
+      const result = (id: string, text: string, call = "same") =>
+        JSON.stringify({
+          type: "message",
+          id,
+          timestamp: until,
+          message: {
+            role: "toolResult",
+            toolCallId: call,
+            content: [{ type: "text", text }],
+          },
+        });
+      const transcript = [
+        result("before", "earlier result"),
+        turn,
+        result("first", "first later result"),
+        result("second", "not first"),
+        JSON.stringify({
+          type: "custom",
+          customType: "tool_result_prune",
+          data: { results: [{ entryId: "first", notice: "[pruned]", prunedAt: until }] },
+        }),
+        JSON.stringify({
+          type: "custom",
+          customType: "entry_patch",
+          data: {
+            patches: [
+              {
+                entryId: "first",
+                message: { content: [{ type: "text", text: "late patch" }], prunedAt: "" },
+              },
+            ],
+          },
+        }),
+      ].join("\n");
+      // One recorded write and its result: what a root holds that no size may skip.
+      const write = (call: string) =>
+        [
+          JSON.stringify({
+            type: "message",
+            id: "assistant",
+            timestamp: from,
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "toolCall",
+                  id: call,
+                  name: "bash",
+                  arguments: { command: "gh pr close 12" },
+                },
+              ],
+            },
+          }),
+          result(`${call}-result`, `${call} ran`, call),
+        ].join("\n");
+      // In path order, each root that reports zero bytes comes just before a root that runs alone:
+      // one of exactly a batch's bytes, and one of unknown length. byte_len is the store's
+      // metadata and all that sizing reads, so the batch-sized root states its size without
+      // holding 16 MiB. A zero says nothing of a root's content or of its parts.
+      const zeroContent = "/synthetic/a-zero-content.jsonl";
+      const batchSized = "/synthetic/b-batch-sized.jsonl";
+      const zeroParts = "/synthetic/c-zero-parts.jsonl";
+      const unknown = "/synthetic/é.jsonl";
+      const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
+      const root = (file: string, content: string, bytes: number | null) =>
+        `INSERT INTO public.omp_session_files VALUES(${quoted(file)},${quoted(content)},${bytes ?? "NULL"});`;
+      const parts = (file: string, content: string) => {
+        const rows: string[] = [];
+        for (let offset = 0; offset < content.length; offset += 41)
+          rows.push(
+            `INSERT INTO public.omp_session_files_parts VALUES(${quoted(file)},${offset},${quoted(content.slice(offset, offset + 41))});`
+          );
+        return rows;
+      };
+      await sql(
+        [
+          "CREATE TABLE public.omp_session_files(path text PRIMARY KEY,content text,byte_len bigint);",
+          "CREATE TABLE public.omp_session_files_parts(path text,start_offset bigint,content text);",
+          root(zeroContent, write("zero-content"), 0),
+          root(batchSized, write("batch-sized"), discoveryBatchBytes),
+          root(zeroParts, "", 0),
+          ...parts(zeroParts, write("zero-parts")),
+          root(unknown, "", null),
+          ...parts(unknown, transcript),
+        ].join("\n")
+      );
+      // The store's own collation puts the roots in that order, or the row proves nothing.
+      expect(
+        JSON.parse(
+          await sql(
+            "SELECT jsonb_agg(jsonb_build_array(path, byte_len) ORDER BY path) FROM public.omp_session_files;"
+          )
+        )
+      ).toEqual([
+        [zeroContent, 0],
+        [batchSized, discoveryBatchBytes],
+        [zeroParts, 0],
+        [unknown, null],
+      ]);
+      const windows = [
+        { from, until },
+        { from: until, until },
+      ];
+      // The trusted answer: the one statement over the whole corpus, with no range and no chunk.
+      const expected: WriteCandidate[][] = [];
+      await readSessionStoreSnapshot("synthetic", env, async (select) => {
+        for (const [id, window] of windows.entries()) {
+          const items: WriteCandidate[] = [];
+          await select(
+            discoveryBatchQuery([{ ...window, id, count: 0, bytes: 0, answered: 0 }], null, null),
+            (line) => {
+              const row = JSON.parse(line);
+              if (row.kind === "candidate") items.push(row.item);
+            }
+          );
+          expected.push(items);
+        }
+      });
+      const source = new Sources(pageDirs(), { services: ["synthetic"], env });
+      await source.prepareRecordedWrites([...windows, windows[0]!]);
+      const captures = await Promise.all(windows.map((window) => source.recordedWrites(window)));
+      expect(captures.map(({ candidates }) => candidates)).toEqual(expected);
+      // Each zero-sized root's write is in the prepared answer, before the root that runs alone
+      // after it, and the duplicate call id's two calls each keep the late patch.
+      expect(
+        captures[0]?.candidates.map(({ path: file, call, output }) => [file, call, output])
+      ).toEqual([
+        [zeroContent, "zero-content", "zero-content ran"],
+        [batchSized, "batch-sized", "batch-sized ran"],
+        [zeroParts, "zero-parts", "zero-parts ran"],
+        [unknown, "same", "late patch"],
+        [unknown, "same", "late patch"],
+      ]);
+      expect(captures.every(({ covered }) => covered)).toBe(true);
+      expect(captures[0]!.reads[0]!.readAt).toBe(captures[1]!.reads[0]!.readAt);
+      expect(await source.recordedWrites(windows[0]!)).toEqual(captures[0]!);
+      await readSessionStoreSnapshot("synthetic", env, async (select) => {
+        const counts: string[] = [];
+        await select(
+          "SELECT json_build_object('isolation',current_setting('transaction_isolation'),'readOnly',current_setting('transaction_read_only'));",
+          (line) => {
+            expect(JSON.parse(line)).toEqual({ isolation: "repeatable read", readOnly: "on" });
+          }
+        );
+        await select("SELECT count(*) FROM public.omp_session_files;", (line) => {
+          counts.push(line);
+        });
+        await sql("INSERT INTO public.omp_session_files VALUES('/synthetic/new.jsonl','',0);");
+        await select("SELECT count(*) FROM public.omp_session_files;", (line) => {
+          counts.push(line);
+        });
+        // The four roots of the fixture, before and after the concurrent write of a fifth.
+        expect(counts).toEqual(["4", "4"]);
+      });
+    },
+    60_000
+  );
+});
+
+it("cannot authorize historical fields from any capped partial candidate array, including an empty one", () => {
+  const outputAt = "2026-01-01T12:00:01.000Z";
+  const turn = {
+    at,
+    entry: "read",
+    text: "",
+    commands: [
+      {
+        at,
+        outputAt,
+        command: "gh pr view 99999 --json body",
+        output: '{"body":"recorded body"}',
+      },
+    ],
+  };
+  const partial: WriteCandidate = {
+    path: "/synthetic/other.jsonl",
+    call: "partial",
+    tool: "bash",
+    arguments: { command: `gh pr close 12 --repo ${repo}` },
+    at,
+    outputAt,
+    output: "ok",
+    failed: false,
+    pruned: false,
+    asynchronous: false,
+    truncated: false,
+  };
+  for (const candidates of [[], [partial], [{ ...partial, call: "different-partial" }]]) {
+    for (const covered of [true, false]) {
+      const discovery: WriteDiscovery = {
+        source: "synthetic-corpus",
+        covered,
+        candidates,
+        reads: [
+          {
+            store: "synthetic",
+            window: { from: at, until: outputAt },
+            readAt: "2026-01-02T00:00:00.000Z",
+            retentionDays: 14,
+            complete: covered,
+            covered,
+            ...(!covered && { causes: ["candidate-cap"] }),
+          },
+        ],
+      };
+      const observations = new CutObservations(
+        turn,
+        { number: 99999, head },
+        observationWindow(turn),
+        discovery,
+        "/synthetic/case.jsonl"
+      );
+      if (covered) expect(observations.pullValues.body).toBe("recorded body");
+      else {
+        expect(observations.pullValues).not.toHaveProperty("body");
+        expect(observations.invalidViewFields.get("body")).toBe("write-window-uncovered");
+        expect(observations.reads[0]?.unavailable?.reason).toBe("write-window-uncovered");
+      }
+    }
+  }
 });

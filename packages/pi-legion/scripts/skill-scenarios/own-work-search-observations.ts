@@ -577,6 +577,23 @@ export class CutObservations {
   }
 }
 
+/** Shared by discovery preparation and capture: changing eligibility cannot leave the prepass
+ * preparing a different window from the one observationsAtCut actually asks for. */
+export function observationWindow(turn: Turn) {
+  const cut = time(turn.at);
+  const turnWrite = firstTurnWrite(turn);
+  const reads = eligibleReads(turn, cut, turnWrite);
+  const until = Math.max(
+    cut,
+    ...reads.map((read) => time(read.outputAt ?? read.at)).filter(Number.isFinite)
+  );
+  return {
+    reads,
+    turnWrite,
+    window: reads.length ? { from: turn.at, until: new Date(until).toISOString() } : undefined,
+  };
+}
+
 /** The case turn's observations, with one recorded-write discovery over the time from the cut to
  * its last eligible read's result. */
 export async function observationsAtCut(
@@ -585,15 +602,9 @@ export async function observationsAtCut(
   pullNode?: string
 ) {
   const { turn, pull, head, sessionPath } = facts;
-  const cut = time(turn.at);
-  const turnWrite = firstTurnWrite(turn);
-  const reads = eligibleReads(turn, cut, turnWrite);
-  const until = Math.max(
-    cut,
-    ...reads.map((read) => time(read.outputAt ?? read.at)).filter(Number.isFinite)
-  );
-  const discovery: WriteDiscovery = reads.length
-    ? await index.sources.recordedWrites({ from: turn.at, until: new Date(until).toISOString() })
+  const { reads, turnWrite, window } = observationWindow(turn);
+  const discovery: WriteDiscovery = window
+    ? await index.sources.recordedWrites(window)
     : { source: "configured-session-store-corpus", covered: true, reads: [], candidates: [] };
   return new CutObservations(
     turn,

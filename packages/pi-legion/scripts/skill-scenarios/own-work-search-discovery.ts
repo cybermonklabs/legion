@@ -1,7 +1,7 @@
 import { dayMs } from "./own-work-search-model";
 
-/** Recorded-write discovery: one bounded, source-filtered statement per configured session store
- * and window, over every session the store holds, not only the case's role sessions. */
+/** Recorded-write discovery over every session of every configured store. Windows share one
+ * source-filtered pass and one repeatable-read snapshot; each keeps its own answer bounds. */
 export type CaptureWindow = { from: string; until: string };
 
 /** Each session database keeps the sessions written in the last 14 days (the deployment's read
@@ -94,40 +94,89 @@ export type StoreAnswer = {
   candidates?: unknown;
 };
 
-/** One read-only statement per store and window over the established path/content interface,
- * one stored row at a time and never as one value per transcript. A transcript is its row's
- * `content`, then its own parts in `start_offset` order; staged parts have no row and are never
- * read. A row longer than `sliceChars` bytes is read in character slices. Each row or slice is
- * split on newlines; the first and last piece of each are kept and joined with their neighbours
- * into whole lines, in transcript order, and a line across rows is assembled only up to
- * `maxLineBytes`. A marker cut by a row or slice boundary is found from the 18 characters on each
- * side of each boundary, so a line over that size is still known to be relevant without being built.
- * Only tool-call, prune and patch lines are parsed, and a tool-result line only where its call id,
- * from its first 4 KiB, is one of the file's candidate calls; the rows are read a second time for
- * those results alone. Prunes apply before the last valid entry patch of each entry, as Oh My Pi
- * reads a transcript.
- *
- * A call is a candidate where its command, URL or inline code is GitHub-capable text, or longer
- * than `maxArgumentsBytes`, or its tool's name says GitHub; it started by the window's end; and its
- * result came at or after the window's start, never came or was not read, or says the command went
- * on running in the background. A relevant line too long or malformed to parse, or a patch that
- * gives tool calls to an entry with no tool-call line, makes the answer incomplete, as do the
- * candidate and answer caps. The statement's own time is the read's time. */
+/** Shared by whole-range and chunk-state discovery. Size and ordering always use this exact
+ * server-side JSONB representation, including fields whose JS numeric representation differs. */
+export const candidateProjection = `jsonb_strip_nulls(jsonb_build_object(
+  'path', f.path,
+  'call', j.part->>'id', 'tool', j.part->>'name', 'at', j.started,
+  'arguments', CASE WHEN octet_length((j.part->'arguments')::text) <= b.max_arguments_bytes
+                    THEN j.part->'arguments' END,
+  'outputAt', j.result->>'timestamp',
+  'failed', COALESCE(jsonb_typeof(j.result#>'{message,isError}') = 'boolean'
+                     AND (j.result#>>'{message,isError}')::boolean, false),
+  'pruned', COALESCE(j.pruned_at <> '', false),
+  'asynchronous', j.asynchronous,
+  'output', CASE WHEN COALESCE(j.pruned_at, '') = ''
+                 THEN left(CASE WHEN jsonb_typeof(j.result_content) = 'string' THEN j.result_content#>>'{}'
+                                ELSE (SELECT string_agg(p.value->>'text', E'\\n')
+                                      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(j.result_content) = 'array'
+                                                                     THEN j.result_content ELSE '[]'::jsonb END) p(value)
+                                      WHERE p.value->>'type' = 'text') END,
+                           b.max_outcome_chars) END,
+  'truncated', octet_length((j.part->'arguments')::text) > b.max_arguments_bytes
+))`;
+
+/** Final bounds shared by full-range and chunk-state reads; `found` is left open by its caller. */
+export const windowAnswerProjection = `), windows AS MATERIALIZED (
+  SELECT w.* FROM config, LATERAL jsonb_to_recordset(config->'windows')
+    AS w(id int, "from" timestamptz, until timestamptz, count bigint, bytes bigint, answered bigint)
+), faults AS (
+  SELECT COALESCE(sum(unreadable), 0) AS unreadable, COALESCE(sum(patched), 0) AS patched FROM found
+)
+SELECT frame FROM windows w CROSS JOIN bounds b CROSS JOIN faults
+CROSS JOIN LATERAL (
+  WITH candidates AS MATERIALIZED (
+    SELECT item FROM found
+    WHERE item IS NOT NULL AND (started IS NULL OR started <= w.until)
+      AND (ended IS NULL OR ended >= w."from" OR asynchronous)
+    LIMIT greatest(0, b.max_candidates + 1 - w.count)
+  ), sized AS MATERIALIZED (
+    -- Default RANGE includes every equal sort-key peer at the size boundary.
+    SELECT item, w.bytes + sum(octet_length(item::text)) OVER (
+      ORDER BY item->>'path', item->>'at', item->>'call', item::text) AS bytes
+    FROM candidates
+  ), answered AS MATERIALIZED (
+    SELECT item FROM sized WHERE bytes <= b.max_result_bytes
+    ORDER BY item->>'path', item->>'at', item->>'call', item::text
+    LIMIT greatest(0, b.max_candidates - w.answered)
+  ), frames AS (
+    SELECT 0 AS phase, item, jsonb_build_object('kind', 'candidate', 'window', w.id, 'item', item) AS frame
+    FROM answered
+    UNION ALL
+    SELECT 1, NULL, jsonb_build_object(
+      'kind', 'summary', 'window', w.id,
+      'count', w.count + (SELECT count(*) FROM candidates),
+      'bytes', w.bytes + (SELECT COALESCE(sum(octet_length(item::text)), 0) FROM candidates),
+      'answered', w.answered + (SELECT count(*) FROM answered),
+      'unreadableLines', faults.unreadable, 'patchedCalls', faults.patched)
+  )
+  SELECT frame FROM frames ORDER BY phase, item->>'path', item->>'at', item->>'call', item::text
+) result;`;
+
+/** One path range of the corpus. The client supplies JSON as a quoted SQL literal over stdin,
+ * never executable database text or an argv-sized list. All comparisons use database collation.
+ * `result_lines` must stay materialized: otherwise PostgreSQL validates unrelated result text
+ * before the wanted join and splits the entire file again. */
 export const writeCandidatesQuery = `SET LOCAL statement_timeout = '120s';
-WITH bounds AS (
-  SELECT (config->>'from')::timestamptz AS window_from,
-         (config->>'until')::timestamptz AS window_until,
+WITH config AS MATERIALIZED (
+  SELECT :'capture_window'::jsonb AS config
+), bounds AS (
+  SELECT
          (config->>'sliceChars')::bigint AS slice_chars,
          (config->>'maxLineBytes')::bigint AS max_line_bytes,
          (config->>'maxCandidates')::bigint AS max_candidates,
          (config->>'maxArgumentsBytes')::bigint AS max_arguments_bytes,
          (config->>'maxOutcomeChars')::int AS max_outcome_chars,
          (config->>'maxResultBytes')::bigint AS max_result_bytes
-  FROM (SELECT :'capture_window'::jsonb AS config) given
-), files AS (
-  SELECT path FROM public.omp_session_files WHERE path LIKE '%.jsonl'
-), found AS (
-  SELECT x.item, x.unreadable, x.patched
+  FROM config
+), files AS MATERIALIZED (
+  SELECT path FROM public.omp_session_files, config
+  WHERE path LIKE '%.jsonl'
+    AND (config->>'lower' IS NULL OR path >= config->>'lower')
+    AND (config->>'upper' IS NULL OR path < config->>'upper')
+  ORDER BY path
+), found AS MATERIALIZED (
+  SELECT x.*
   FROM files f CROSS JOIN bounds b CROSS JOIN LATERAL (
     WITH units AS (
       SELECT r.start_offset, s.slice, s.text
@@ -254,10 +303,12 @@ WITH bounds AS (
         AND (strpos(lower(part.value->>'name'), 'github') > 0
              OR CASE WHEN octet_length(w.words) > b.max_arguments_bytes THEN true
                      ELSE w.words ~* '\\mgh\\M|\\mgit\\M.*\\mpush\\M|\\mjj\\M.*\\mpush\\M|\\mcurl\\M|\\mwget\\M|github|octokit' END)
+    ), result_metadata AS MATERIALIZED (
+      SELECT ordinal, result_of, text IS NULL AS reread FROM relevant WHERE result_of IS NOT NULL
     ), wanted AS MATERIALIZED (
-      SELECT DISTINCT l.ordinal, l.text IS NULL AS reread
-      FROM relevant l JOIN calls c ON l.result_of = c.part->>'id' AND l.ordinal > c.ordinal
-    ), result_lines AS (
+      SELECT DISTINCT l.ordinal, l.reread
+      FROM result_metadata l JOIN calls c ON l.result_of = c.part->>'id' AND l.ordinal > c.ordinal
+    ), result_lines AS MATERIALIZED (
       SELECT l.ordinal, l.text FROM relevant l JOIN wanted w USING (ordinal) WHERE NOT w.reread
       UNION ALL
       SELECT fi.first + p.n - 1, p.piece
@@ -302,57 +353,61 @@ WITH bounds AS (
       LEFT JOIN answers a ON a.call_id = c.part->>'id' AND a.ordinal > c.ordinal
       ORDER BY c.ordinal, c.position, a.ordinal
     )
-    SELECT jsonb_strip_nulls(jsonb_build_object(
-      'path', f.path,
-      'call', j.part->>'id', 'tool', j.part->>'name', 'at', j.started,
-      'arguments', CASE WHEN octet_length((j.part->'arguments')::text) <= b.max_arguments_bytes
-                        THEN j.part->'arguments' END,
-      'outputAt', j.result->>'timestamp',
-      'failed', COALESCE(jsonb_typeof(j.result#>'{message,isError}') = 'boolean'
-                         AND (j.result#>>'{message,isError}')::boolean, false),
-      'pruned', COALESCE(j.pruned_at <> '', false),
-      'asynchronous', j.asynchronous,
-      'output', CASE WHEN COALESCE(j.pruned_at, '') = ''
-                     THEN left(CASE WHEN jsonb_typeof(j.result_content) = 'string' THEN j.result_content#>>'{}'
-                                    ELSE (SELECT string_agg(p.value->>'text', E'\\n')
-                                          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(j.result_content) = 'array'
-                                                                         THEN j.result_content ELSE '[]'::jsonb END) p(value)
-                                          WHERE p.value->>'type' = 'text') END,
-                               b.max_outcome_chars) END,
-      'truncated', octet_length((j.part->'arguments')::text) > b.max_arguments_bytes
-    )) AS item, 0::bigint AS unreadable, 0::bigint AS patched
+    SELECT ${candidateProjection} AS item, j.started::timestamptz AS started, j.ended, j.asynchronous,
+       0::bigint AS unreadable, 0::bigint AS patched
     FROM joined j
-    WHERE (j.started IS NULL OR j.started::timestamptz <= b.window_until)
-      AND (j.ended IS NULL OR j.ended >= b.window_from OR j.asynchronous)
     UNION ALL
-    SELECT NULL, (SELECT count(*) FROM relevant WHERE marked AND NOT readable), (SELECT lines FROM patched)
+    SELECT NULL, NULL, NULL, false,
+           (SELECT count(*) FROM relevant WHERE marked AND NOT readable), (SELECT lines FROM patched)
   ) x
-), limited AS MATERIALIZED (
-  -- One count row per file and the candidates: more rows than files plus the cap means the cap
-  -- was passed, so reading stops there.
-  SELECT * FROM found
-  LIMIT (SELECT count(*) FROM files) + (SELECT max_candidates FROM bounds) + 1
-), candidates AS (
-  SELECT item FROM limited WHERE item IS NOT NULL
-), sized AS (
-  SELECT item, sum(octet_length(item::text)) OVER (
-           ORDER BY item->>'path', item->>'at', item->>'call', item::text) AS bytes
-  FROM candidates
-), answered AS (
-  SELECT item FROM sized WHERE bytes <= (SELECT max_result_bytes FROM bounds)
-  ORDER BY item->>'path', item->>'at', item->>'call', item::text
-  LIMIT (SELECT max_candidates FROM bounds)
-)
-SELECT jsonb_build_object(
-  'readAt', to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-  'candidateCap', (SELECT count(*) FROM candidates) > (SELECT max_candidates FROM bounds),
-  'answerSizeCap', (SELECT count(*) FROM answered)
-                   < LEAST((SELECT count(*) FROM candidates), (SELECT max_candidates FROM bounds)),
-  'unreadableLines', (SELECT COALESCE(sum(unreadable), 0) FROM limited),
-  'patchedCalls', (SELECT COALESCE(sum(patched), 0) FROM limited),
-  'candidates', COALESCE((SELECT jsonb_agg(item ORDER BY item->>'path', item->>'at', item->>'call', item::text)
-                          FROM answered), '[]'::jsonb)
-);`;
+${windowAnswerProjection}`;
+
+/** Sizing fixes the snapshot too. Unknown lengths count as a full batch; empty roots and
+ * parts-only transcripts are included. Ranges, not this list, select the actual corpus. */
+export const discoverySizingQuery = `SET LOCAL statement_timeout = '120s';
+SELECT jsonb_build_object('kind', 'snapshot', 'readAt',
+  to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
+SELECT jsonb_build_object('kind', 'file', 'path', path, 'bytes', byte_len)
+FROM public.omp_session_files WHERE path LIKE '%.jsonl' ORDER BY path;`;
+
+/** A throughput target, not an exclusion or a maximum file size. Oversized files run alone. */
+export const discoveryBatchBytes = 16 * 1024 * 1024;
+
+export type DiscoveryProgress = CaptureWindow & {
+  id: number;
+  count: number;
+  bytes: number;
+  answered: number;
+};
+
+/** Quoting data with a collision-free dollar tag avoids SQL/psql interpolation and argv limits.
+ * Database content is never interpreted as a statement. */
+export function discoveryBatchQuery(
+  windows: readonly DiscoveryProgress[],
+  lower: string | null,
+  upper: string | null
+) {
+  // Non-null bounds are scalar initplans, so every inner range can use the path index.
+  // An optional-bound OR against a materialized config otherwise forces repeated root scans.
+  return writeCandidatesQuery
+    .replace(
+      "(config->>'lower' IS NULL OR path >= config->>'lower')",
+      lower === null ? "true" : "path >= (SELECT config->>'lower' FROM config)"
+    )
+    .replace(
+      "(config->>'upper' IS NULL OR path < config->>'upper')",
+      upper === null ? "true" : "path < (SELECT config->>'upper' FROM config)"
+    )
+    .replace(":'capture_window'", discoveryData({ ...discoveryLimits, lower, upper, windows }));
+}
+
+/** A SQL JSON data literal, not executable query text and never an argv parameter. */
+export function discoveryData(value: unknown) {
+  const data = JSON.stringify(value);
+  let tag = "$capture$";
+  while (data.includes(tag)) tag = `${tag.slice(0, -1)}_$`;
+  return `${tag}${data}${tag}::jsonb`;
+}
 
 /** Why a store's answer, as the statement gave it, is incomplete. */
 export function incompleteCauses(answer: StoreAnswer): IncompleteCause[] {
