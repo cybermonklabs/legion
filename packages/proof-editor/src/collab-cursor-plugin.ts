@@ -6,7 +6,7 @@ import {
 } from "proof-sdk-upstream/src/editor/plugins/collab-cursors";
 import { yCursorPlugin, yCursorPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
-import { readThePage } from "./progressive-build";
+import { canReadTheCaret, readThePage } from "./progressive-build";
 
 /** The class `lib.css` hangs a peer's caret label with back from the caret, toward the line's
  *  start. */
@@ -28,32 +28,24 @@ const INWARD_LABEL_CLASS = "proof-collab-cursor__label--inward";
  * else — the awareness updates, the peer's selection highlight, the builders — is
  * y-prosemirror's own plugin.
  *
- * Why the page is read first. A key the browser moves the caret with - an arrow, End, Home -
- * moves the page's selection at once, and ProseMirror reads the move only when the browser
- * reports it, with a `selectionchange` a task later (`prosemirror-view`'s
- * `DOMObserver.onSelectionChange`). y-prosemirror answers each awareness change with a
- * transaction that changes nothing but its plugin's state (its cursor plugin's
- * `awarenessListener`: `setMeta(view, yCursorPluginKey, { awarenessUpdated: true })`), and the
- * redraw of the decorations that transaction changes has ProseMirror write the selection it holds
- * over the page's (`selectionToDOM`, from `EditorView.updateState`). Another reader's caret move
- * arriving between the key and its `selectionchange` put the reader's caret back where it was,
- * and their next character went in there. So for an awareness change of another reader's, this
- * plugin has ProseMirror read the page first (`readThePage`): ProseMirror's DOM observer reads the
- * move and dispatches it in a transaction that changes no document, and the redraw then writes
- * the caret the page already shows. Its listener is added before y-prosemirror's own, which
- * `peerCursorsView` adds, because lib0's `Observable.emit` calls the listeners in the order they
- * were added.
+ * Why the page is read first. y-prosemirror answers each awareness change with a transaction
+ * that changes nothing but its plugin's state (its cursor plugin's `awarenessListener`:
+ * `setMeta(view, yCursorPluginKey, { awarenessUpdated: true })`), and the redraw of the
+ * decorations that transaction changes has ProseMirror write the selection it holds over the
+ * page's. Another reader's caret move arriving between a caret move of the reader's and
+ * ProseMirror's read of it (`readThePage` in `./progressive-build.ts` says when the page holds
+ * one) put the reader's caret back where it was, and their next character went in there. So for
+ * an awareness change of another reader's, this plugin has ProseMirror read the page first
+ * (`readThePage`), and the redraw then writes the caret the page already shows. Its listener is
+ * added before y-prosemirror's own, which `peerCursorsView` adds, because lib0's
+ * `Observable.emit` calls the listeners in the order they were added.
  *
- * The read is made only while the editor has the focus, since an unfocused editor holds no caret
- * of the reader's on the page and ProseMirror then writes no selection to it
- * (`editorOwnsSelection`), and only while no composition is in progress, since a transaction
- * dispatched then writes its selection under text the input method still holds, and the
- * composition does not end as it would with no write between (`afterTheComposition` in
- * `./progressive-build.ts`). The editor's own cursor publish (origin `"local"`) is left alone:
+ * The read is made only where `canReadTheCaret` says the page's caret may be read, for the
+ * reasons it gives. The editor's own cursor publish (origin `"local"`) is left alone:
  * y-prosemirror makes it from its plugin view's `update`, inside ProseMirror's view update, where
  * a dispatch would nest in the update under way. An awareness change reaches the editor outside
  * any Yjs transaction, so the transaction the read dispatches is never written into another
- * person's change (`./pending-selection.ts` says why that matters).
+ * person's change (`./caret-through-their-changes.ts` says why that matters).
  */
 export function collabCursorPlugin(awareness: Awareness): Plugin {
   const peerCursors: Plugin = yCursorPlugin(awareness, {
@@ -73,7 +65,7 @@ export function collabCursorPlugin(awareness: Awareness): Plugin {
     view: (view) => {
       editor = view;
       const readThePageFirst = (_changes: unknown, origin: unknown): void => {
-        if (origin === "local" || view.isDestroyed || !view.hasFocus() || view.composing) return;
+        if (origin === "local" || !canReadTheCaret(view)) return;
         readThePage(view);
       };
       awareness.on("change", readThePageFirst);

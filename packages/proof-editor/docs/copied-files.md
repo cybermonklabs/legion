@@ -194,7 +194,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
 
-65. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./pending-selection`.
+65. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
 ## The two micromark copies
 

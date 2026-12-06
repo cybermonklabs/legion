@@ -22,11 +22,14 @@ interface KeptTransaction {
 
 /** The editor's ProseMirror view, as far as these rows read it. */
 interface KeptView {
-  readonly dom: HTMLElement;
   readonly state: { readonly selection: { readonly head: number } };
   dispatch: (transaction: KeptTransaction) => void;
   posAtDOM(node: Node, offset: number): number;
 }
+
+/** A transaction another party's act makes the document editor dispatch
+ *  (`recordRemoteDispatches`). */
+type RemoteDispatch = "caret redraw" | "remote change";
 
 // What these rows keep on the page's window.
 declare global {
@@ -36,12 +39,12 @@ declare global {
     /** The listener that holds `selectionchange` back (`holdSelectionReads`). */
     __unreadCaretHold?: (event: Event) => void;
     /** What the editor dispatched for another party's act (`recordRemoteDispatches`). */
-    __unreadCaretDispatches?: ("caret redraw" | "remote change")[];
+    __unreadCaretDispatches?: RemoteDispatch[];
   }
 }
 
 /** Three paragraphs, the document each run opens fresh. */
-export const THREE_PARAGRAPHS = ["abcdef", "abcdef", "abcdef"];
+const THREE_PARAGRAPHS = ["abcdef", "abcdef", "abcdef"];
 
 /** Opens a fresh document holding `THREE_PARAGRAPHS` and answers its issue key and artifact. */
 export async function freshDocument(): Promise<{ key: string; artifactId: string }> {
@@ -77,7 +80,7 @@ export function paragraph(page: Page, number: number): Locator {
 }
 
 /** The document's stored text, one entry per paragraph (an empty paragraph is an empty entry). */
-export async function storedParagraphs(artifactId: string): Promise<string[]> {
+async function storedParagraphs(artifactId: string): Promise<string[]> {
   const { markdown } = await getArtifactText(artifactId);
   return markdown.replace(/\n$/, "").split("\n\n");
 }
@@ -191,7 +194,7 @@ export function recordRemoteDispatches(page: Page): Promise<void> {
   return page.evaluate(() => {
     const view = window.__unreadCaretView;
     if (view === undefined) throw new Error("the document editor's view is not kept");
-    const record: ("caret redraw" | "remote change")[] = [];
+    const record: RemoteDispatch[] = [];
     window.__unreadCaretDispatches = record;
     const dispatch = view.dispatch;
     view.dispatch = (transaction) => {
@@ -206,7 +209,7 @@ export function recordRemoteDispatches(page: Page): Promise<void> {
 }
 
 /** What the document editor dispatched, in order, since `recordRemoteDispatches`. */
-export function remoteDispatches(page: Page): Promise<string[]> {
+export function remoteDispatches(page: Page): Promise<RemoteDispatch[]> {
   return page.evaluate(() => {
     const record = window.__unreadCaretDispatches;
     if (record === undefined) throw new Error("no dispatches are recorded");
@@ -214,15 +217,16 @@ export function remoteDispatches(page: Page): Promise<string[]> {
   });
 }
 
-/** Where the carets stand in paragraph `number` of the first reader's page, as the number of
- *  characters a caret can enter before each: null for the browser's where its selection is not
- *  a caret in that paragraph, and ProseMirror's read against the paragraph's start, so a
- *  selection in another paragraph reads as an offset outside 0 to its length. */
+/** Where the carets stand in a paragraph: the browser's and ProseMirror's (`readCarets`). */
 export interface Carets {
   browser: number | null;
   proseMirror: number;
 }
 
+/** Where the carets stand in paragraph `number` of `page`, as the number of characters a caret
+ *  can enter before each: null for the browser's where its selection is not a caret in that
+ *  paragraph, and ProseMirror's read against the paragraph's start, so a selection in another
+ *  paragraph reads as an offset outside 0 to its length. */
 export function readCarets(page: Page, number: number): Promise<Carets> {
   return paragraph(page, number).evaluate((element) => {
     const view = window.__unreadCaretView;

@@ -26,8 +26,8 @@ import {
 // remote edit, the selection ProseMirror held before it (`beforeAllTransactions`, `_typeChanged`),
 // and the redraw for another reader's caret writes ProseMirror's selection into the page
 // (`EditorView.updateStateInner`, `selectionToDOM`), so `X` went to the start of paragraph 2.
-// `packages/proof-editor/src/pending-selection.ts` reads the browser's selection before a remote
-// edit, and `collab-cursor-plugin.ts` before a caret redraw.
+// `packages/proof-editor/src/caret-through-their-changes.ts` reads the browser's selection before
+// a remote edit, and `collab-cursor-plugin.ts` before a caret redraw.
 //
 // D's edit comes from no browser reader but through Dispatch's document edit route, as an agent
 // edits a document a person has open: a second reader's edit in a browser comes with its caret

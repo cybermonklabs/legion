@@ -107,6 +107,7 @@ import {
   type HostBlockRenderer,
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
+import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { clipboardPastePlugin } from "./clipboard-paste";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
@@ -134,7 +135,6 @@ import {
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
-import { caretThroughTheirChangesPlugin } from "./pending-selection";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,

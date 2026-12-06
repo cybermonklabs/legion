@@ -260,8 +260,24 @@ export function readThePage(view: EditorView): void {
  *  leaves it for a timer of its own (`readThePage` says when). Until it reads that change, the
  *  page holds text the editor's document does not, so neither the page nor a position on it is
  *  read while one waits. */
-export function aDOMChangeWaits(view: EditorView): boolean {
+function aDOMChangeWaits(view: EditorView): boolean {
   return domObserverOf(view).queue.length > 0;
+}
+
+/**
+ * Whether a plugin may read the reader's caret off the page into `view` now, with `readThePage`
+ * or by reading the page's selection itself.
+ *
+ * Only while `view` is not destroyed. Only while the editor has the focus: an unfocused editor
+ * holds no caret of the reader's on the page, and ProseMirror then writes no selection to the
+ * page (`editorOwnsSelection`). Only while no composition is in progress, and no DOM change waits
+ * in ProseMirror's DOM observer (`aDOMChangeWaits`): the page then holds text the document does
+ * not, so a position on the page may name another place in the document. And a transaction
+ * dispatched during a composition writes its selection under text the input method still holds,
+ * and the composition does not end as it would with no write between (`afterTheComposition`).
+ */
+export function canReadTheCaret(view: EditorView): boolean {
+  return !view.isDestroyed && view.hasFocus() && !view.composing && !aDOMChangeWaits(view);
 }
 
 /** How long `afterTheComposition` waits for a `compositionend` before it reads `composing`
