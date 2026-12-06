@@ -1045,6 +1045,33 @@ function emptyStateMessage({
   return selection.length === 0 ? "Nothing needs anyone" : "Nothing matches this filter";
 }
 
+/** What the list says where the reader's thread read was refused (`InboxThreadRows.refused`). */
+const THREADS_REFUSED_TEXT = "Could not load your replies.";
+
+/**
+ * The list's line for a refused thread read (`InboxThreadRows.refused`): wherever the list asks
+ * that read, which it does not for a list narrowed to asks (an agent filter, `?section=needs-you`).
+ * It is the thread read's own line, not the asks read's. A refused asks read says "Could not load
+ * your inbox." in place of the whole Inbox, since no row of it can be drawn; a refused thread read
+ * leaves every ask row the asks read gave, so this line stands in the list beside them. `focus`
+ * is for where it is the list's only message, in the empty state's place: it then takes the
+ * keyboard focus a bar's press that leaves no row hands on (`EMPTY_ATTRIBUTE`, read by
+ * `pane-selection.ts`), with the empty state's ring, so the Inbox's keys still work from there.
+ */
+function ThreadsRefused({ focus = false }: { focus?: boolean }): ReactNode {
+  const focusRing = focus ? ` outline-none focus-visible:ring-2 ${focusVisibleRing}` : "";
+  return (
+    <p
+      {...(focus ? { [EMPTY_ATTRIBUTE]: "" } : {})}
+      className={`text-sm ${dangerText}${focusRing}`}
+      role="alert"
+      tabIndex={focus ? -1 : undefined}
+    >
+      {THREADS_REFUSED_TEXT}
+    </p>
+  );
+}
+
 /**
  * What the Inbox's header line holds around its search box, by where the Inbox stands. On the
  * page, the title is the page's `h1` and the line ends in the **Answered by you** link: only the
@@ -3672,12 +3699,18 @@ function InboxBody({
     // its column here too: the reader's text is in it. The message takes the keyboard focus a
     // bar's press that leaves no row hands on to it, so the Inbox's keys still work from
     // there.
+    //
+    // Where the thread read was refused after its retries (`threads.refused`), the list says so
+    // in place of the empty state, whatever that would have said: "Nothing needs you" would tell
+    // a reader whose threads could not be read that nothing waits on them.
     presented.current = [];
     presentedBands.current = { headings: [], layout };
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
       <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>
-        {emptyMessage === undefined ? null : (
+        {threads.refused ? (
+          <ThreadsRefused focus />
+        ) : emptyMessage === undefined ? null : (
           <EmptyState
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}
@@ -3875,6 +3908,9 @@ function InboxBody({
         rootRef={listRef}
         scroller={mode === "columns" ? listScroller : scroller}
       >
+        {/* Without this line a reader whose threads could not be read would take the ask rows
+            for all that waits on them (`ThreadsRefused`). */}
+        {threads.refused ? <ThreadsRefused /> : null}
         <ul className="space-y-3">
           {drawn.flatMap(({ band, rows: visible }, index) =>
             groupItems({

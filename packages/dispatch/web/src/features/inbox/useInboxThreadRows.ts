@@ -27,11 +27,19 @@ export interface InboxThreadRows {
    *  narrowed to asks lists no thread whatever the read says, so its none is the answer. */
   readonly answered: boolean;
   /** Whether the list draws every thread row it will draw from this read: the read of the list
-   *  showing has settled with an error, or with rows the pointer hold has handed on (`rows`), or
-   *  this list reads none - asks only, or a principal that is no person. A read that lands while
-   *  a pointer travels over the list is not drawn until the pointer settles, and until then the
-   *  list holds none of its rows. */
+   *  showing was refused (`refused`), or has settled with rows the pointer hold has handed on
+   *  (`rows`), or this list reads none - asks only, or a principal that is no person. A read that
+   *  lands while a pointer travels over the list is not drawn until the pointer settles, and until
+   *  then the list holds none of its rows. */
   readonly ready: boolean;
+  /** Whether the read of the list showing - the Inbox read, or the Dismissed view's paged read -
+   *  was refused: the last of its fetches to settle failed after its retries, so the list cannot
+   *  say which of the reader's threads it holds, and `rows` are what an earlier read answered (in
+   *  the Dismissed view, the pages before a refused **Show more**), or none. False while that read
+   *  has not failed, once a later read answers (a refetch after the refusal keeps it true until
+   *  its answer lands), and where this list reads none: asks only, or a principal that is no
+   *  person. */
+  readonly refused: boolean;
   readonly rows: readonly InboxListRow[];
   /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
    *  Inbox's own list is unpaged, and the last dismissed page names no next cursor. */
@@ -90,6 +98,12 @@ export function useInboxThreadRows({
   const listed = asksOnly ? [] : (adopted ?? []);
   const reads = human && !asksOnly;
   const shownRead = show === "dismissed" ? dismissed : threads;
+  // A query that holds an earlier answer keeps its `error` status through the refetch after a
+  // refusal, and drops it once a fetch answers. One that holds none does not: TanStack puts it
+  // back to `pending` when its next fetch starts (`fetchState`), so a fetched read that holds no
+  // data, which only a refusal leaves, counts as refused too. Either way the refusal stands while
+  // a later read is out and goes only when one answers.
+  const refused = reads && shownRead.isFetched && (shownRead.isError || read === undefined);
   return {
     answered: asksOnly || adopted !== undefined,
     // The mark of the read these rows came from: the Dismissed view's is its first page's, the
@@ -98,9 +112,8 @@ export function useInboxThreadRows({
     // A settled read whose rows the hold still keeps back is not ready: the hold's first value
     // is the `undefined` from before the read landed. A read that answered no rows at all (`rows:
     // null`) has nothing to keep back.
-    ready:
-      !reads ||
-      (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),
+    ready: !reads || refused || (shownRead.isFetched && adopted !== undefined),
+    refused,
     rows: listed.map((thread): InboxListRow => ({ kind: "thread", thread })),
     showMore:
       show === "dismissed" && dismissed.hasNextPage
