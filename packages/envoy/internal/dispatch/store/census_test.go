@@ -1238,13 +1238,13 @@ func TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize(t *testing.T) {
 
 // filedIssuesIndexVersion builds events_issue_created_by_session, the partial index of issue_key
 // over the `issue.created` events a session wrote, that metrics.Population.readFiledIssues reads
-// each filed issue's filing through (dispatch://INFRA-7958).
-const filedIssuesIndexVersion = 20261205164544
+// each filed issue's filing through.
+const filedIssuesIndexVersion = 20261206093914
 
 // sessionFilingsIndexVersion builds events_session_issue_created, the partial index of the
 // session's id over the `issue.created` events a session wrote with an issue key, that
-// legionfacts' sessionIssues reads the filings of a page's sessions through (dispatch://INFRA-7958).
-const sessionFilingsIndexVersion = 20261205170502
+// legionfacts' sessionIssues reads the filings of a page's sessions through.
+const sessionFilingsIndexVersion = 20261206093930
 
 // filedIssuesIndexVersion and sessionFilingsIndexVersion, one right after the other, are each one
 // marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which the census admits over events
@@ -1267,8 +1267,8 @@ func TestCensusAdmitsTheFilingsIndexesOfEventsAtAnyTableSize(t *testing.T) {
 
 // sessionPairsIndexVersion builds issue_sessions_session, the index of (session_id, issue_key) on
 // issue_sessions that legionfacts' sessionIssues reads the issues each retitled session of a page
-// wrote on through (dispatch://INFRA-7958).
-const sessionPairsIndexVersion = 20261205170503
+// wrote on through.
+const sessionPairsIndexVersion = 20261206093943
 
 // sessionPairsIndexVersion is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which
 // the census admits over issue_sessions at any size: over a database at the version before it, with
@@ -1282,6 +1282,26 @@ func TestCensusAdmitsTheSessionPairsIndexAtAnyTableSize(t *testing.T) {
 	if entry := entries[sessionPairsIndexVersion]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
 		t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
 			entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+	}
+}
+
+// 20261206023335, 20261206023336 and 20261206023337 build embeddings_cosine_issue,
+// embeddings_cosine_ask_part and embeddings_cosine_message_block, the HNSW indexes search's issue,
+// ask and message arms order by (dispatch://INFRA-6601). Each is one marked, non-unique CREATE
+// INDEX CONCURRENTLY IF NOT EXISTS, which the census admits over embeddings at any size: over a
+// database at 20261205103102, a version before them, with the limit at one byte, all three are
+// pending, each touches embeddings alone, which is over the limit, and none refuses, each carrying
+// the concurrent index exemption. Only their entries are read, never the verdict of the whole set,
+// for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheMeaningArmIndexesAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	const issue, ask, message = 20261206023335, 20261206023336, 20261206023337
+	_, entries := indexCensus(t, "embeddings", 20261205103102, message, issue, ask, message)
+	for _, version := range []int{issue, ask, message} {
+		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
 	}
 }
 
