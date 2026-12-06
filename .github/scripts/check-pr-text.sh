@@ -40,7 +40,7 @@
 # out a spent API budget (REST's or GraphQL's) within the JOB_TIMEOUT_MINUTES both jobs that run
 # this script set, and fails by name past it. The title, body and branch name are the pull request's
 # as it has them now, not the payload's: `.github/workflows/ci.yaml#pr-title` job checks at a push and can finish
-# long after a later edit's pr-title.yaml run, and both carry pr-title on the head, so a check of
+# long after a later edit's run, and both carry pr-title on the head, so a check of
 # the push's own text would report a pass over the edit's refusal. The commits are those from the
 # base branch to the event's head, and the issue comments, reviews and review comments every one
 # the pull request holds. GitHub reports a total for each list, and its count and its items can
@@ -53,20 +53,24 @@
 # `grep -I` treat the file as binary and skip it, is stripped first.
 #
 # Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> .github/scripts/check-pr-text.sh
+# Before it checks the pull request's text it prints one PR_TEXT_RECEIPT line (THE RECEIPT below):
+# a hash of the title and body it read and GitHub's updatedAt from the same answer, so a reading of
+# the job log can prove which text each run checked, with no copy of the text.
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job at every push to a pull request that is not a draft, when
 # a draft is marked ready, and on the merge queue's group, where that job finds the queued pull
 # request with find-pr-payload.sh; that job's own check run carries the verdict as pr-title on
-# each. It runs in pr-title.yaml when a pull request is edited, the event ci.yaml does not run on
-# (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says why it runs on no
-# other); its tests are in check-private-names.test.sh, those of the term list in
-# check-private-names-terms.test.sh, and those of the issue-key rule in
+# each. It runs in pr-title.yaml when a stacked pull request's title or body is edited, the event
+# ci.yaml does not run on (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
+# says why it runs on no other); its tests are in check-private-names.test.sh, those of the term
+# list in check-private-names-terms.test.sh, and those of the issue-key rule in
 # check-private-names-keys.test.sh.
 # check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
 # PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
 # a pull request's own workflow files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
 # .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
-# pull request's events, under the check name private-names; without the list there, a
-# pull_request_target run, the script exits 2.
+# pull request's events, under the check name private-names, or pr-title at an edit of the title
+# or the body, and public-only at a fork's edit; with neither the list nor
+# PRIVATE_NAME_PUBLIC_ONLY=yes there, a pull_request_target run, the script exits 2.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -88,11 +92,12 @@ base=$(jq -er '.base.sha' "$pull")
 head=$(jq -er '.head.sha' "$pull")
 cutoff_file=.github/issue-key-cutoff
 
-# THE READ. One GraphQL query, PrText, asks for the pull request's title, body, branch names,
-# creation time and diff totals; the commits of GitHub's comparison of its base branch with the
-# event's head; the commits on the base branch that touch the issue-key rule's marker (THE
-# ISSUE-KEY RULE below); and its issue comments, reviews and review threads, each thread with its
-# review comments. Every list comes as a page of 100 with its total, but a thread's comments come
+# THE READ. One GraphQL query, PrText, asks for the pull request's title, body, updatedAt
+# (THE RECEIPT below), branch names, creation time and diff totals; the commits of GitHub's
+# comparison of its base branch with the event's head; the commits on the base branch that touch
+# the issue-key rule's marker (THE ISSUE-KEY RULE below); and its issue comments, reviews and
+# review threads, each thread with its review comments. Every list comes as a page of 100 with
+# its total, but a thread's comments come
 # 20 to a thread at first, so that one answer holds at most 2,000 review comments however many
 # threads anyone signed in opens. While a page says more follow, the same query is asked again for
 # those lists alone, each from its own cursor, so a pull request with no more than 100 of each (and
@@ -124,6 +129,7 @@ query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $ma
     pullRequest(number: $number) {
       title @include(if: $full)
       body @include(if: $full)
+      updatedAt @include(if: $full)
       headRefName @include(if: $full)
       baseRefName @include(if: $full)
       createdAt @include(if: $full)
@@ -303,10 +309,23 @@ whole() {
   done
 }
 
-if ! jq -e '(.title | type == "string") and (.headRefName | type == "string")' "$live" > /dev/null 2>&1; then
-  echo "::error::GitHub's GraphQL API answered no title and head branch for #$number" >&2
+if ! jq -e '(.title | type == "string") and (.headRefName | type == "string")
+    and (.updatedAt | type == "string")' "$live" > /dev/null 2>&1; then
+  echo "::error::GitHub's GraphQL API answered no title, head branch and update time for #$number" >&2
   exit 1
 fi
+# THE RECEIPT. A reading of the job logs judges, edit by edit, whether a completed run read the
+# text after that edit or newer text, from logs that hold no copy of the text. So, before any of
+# the text is checked and whatever the verdict, the run prints one line: PR_TEXT_RECEIPT, a space
+# and a JSON object of v (1), pr (the number), head (the event's head), updated_at (THE READ's
+# updatedAt), sha256 (the SHA-256 of the bytes `jq -cj '[.title, (.body // "")]'` prints of THE
+# READ's answer) and encoding (json-array-utf8-v1). A run refused before this point prints none,
+# which the reading counts as unknown, never as a pass.
+digest=$(jq -cj '[.title, (.body // "")]' "$live" | sha256sum)
+receipt=$(jq -c --argjson pr "$number" --arg head "$head" --arg sha256 "${digest%% *}" \
+  '{v: 1, pr: $pr, head: $head, updated_at: .updatedAt, sha256: $sha256, encoding: "json-array-utf8-v1"}' \
+  "$live")
+echo "PR_TEXT_RECEIPT $receipt"
 jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
@@ -472,8 +491,8 @@ if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/repo
   echo "    edit history, which anyone who can read the repository can open; a submitted review"
   echo "    cannot be deleted, so edit its body and delete the old revision from that history."
   echo "    Then re-run the newest failed run of each check that reported it on the current head:"
-  echo "    lint, which also posts the push's pr-title, and pr-title.yaml's run once for each other"
-  echo "    event that is red (\`gh run rerun <run-id> --failed\`)."
+  echo "    lint, which also posts the push's pr-title, and private-names.yaml's or pr-title.yaml's"
+  echo "    run once for each other event that is red (\`gh run rerun <run-id> --failed\`)."
   echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
   echo "    its check lands on that head, not the current one."
 fi

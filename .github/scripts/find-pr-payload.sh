@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The pull request payload a check of a pull request's text reads, as a file: its path on stdout.
 # `.github/workflows/ci.yaml#pr-title` job hands that path to check-pr-text.sh as GITHUB_EVENT_PATH, because one
-# of the events that job runs on, a merge group, carries no pull request. pr-title.yaml runs on
-# an edit alone, whose payload carries it, so that workflow reads the run's own
-# GITHUB_EVENT_PATH and calls nothing here.
+# of the events that job runs on, a merge group, carries no pull request. pr-title.yaml and
+# private-names.yaml run on pull request events alone, whose payloads carry it, so those
+# workflows read the run's own GITHUB_EVENT_PATH and call nothing here.
 #
 # A payload that is not a merge group's carries the pull request already, so for any other event
 # the script prints GITHUB_EVENT_PATH and reads nothing. A merge_group payload carries no pull

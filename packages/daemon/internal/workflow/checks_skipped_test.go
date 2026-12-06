@@ -312,7 +312,8 @@ func lanesSkipped(id int64) []record.AttemptRun {
 // review but a trusted approval of a large pull request its three jobs skip: at a head's first
 // review each is a check name new to the head, and at each later review, and each reply to a
 // review thread, a newer run of the same name, so the head settles again (dispatch://INFRA-6293
-// R6). Every title or body edit runs pr-title again (.github/workflows/pr-title.yaml) and skips
+// R6). Every title or body edit runs pr-title again (the edit job of
+// .github/workflows/private-names.yaml, or pr-title.yaml for a stacked pull request) and skips
 // the Large PR label job, so the head settles again with a newer pr-title run that stays success
 // beside the label job's skipped run. A settlement of the head whose only change since the one
 // standing is such skipped runs, beside newer runs of checks that keep the word success, tells no

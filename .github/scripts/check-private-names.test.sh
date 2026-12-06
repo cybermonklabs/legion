@@ -2,7 +2,8 @@
 # Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
 # identifiers and the English word it must pass, what it skips, its two modes (the repository, and
 # named paths such as the built site), file names, and a pull request's title, body, branch name,
-# commits (message, author and committer), issue comments, reviews and review comments. The
+# commits (message, author and committer), issue comments, reviews and review comments, and the
+# receipt of the title and body each run read (testdata/pr-text-receipts holds its digests). The
 # deployment's own term list, the script's fifth rule, has a harness of its own,
 # check-private-names-terms.test.sh, and so does the issue-key rule,
 # check-private-names-keys.test.sh; the fixtures, the name pieces and the stand-in GitHub API they
@@ -444,17 +445,55 @@ run_pr_text "feat!: keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a breaking change with no scope passes" "$(is "$status" 0)"
 
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
+# receipts: each PR_TEXT_RECEIPT line of the last run's output, its JSON alone.
+receipts() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$out"; }
+# want_receipt <updated_at>: the receipt a run owes for the pull request as GitHub's API answers it
+# ($work/pull) at the event's head, with that update time: the SHA-256 of the bytes `jq -cj` prints
+# of its [title, body].
+want_receipt() {
+  local digest
+  digest=$(jq -cj '[.title, (.body // "")]' "$work/pull" | sha256sum)
+  printf '{"v":1,"pr":7,"head":"event-head-sha","updated_at":"%s","sha256":"%s","encoding":"json-array-utf8-v1"}' \
+    "$1" "${digest%% *}"
+}
+# live_receipt <run>: the run printed one receipt, and it describes the pull request as GitHub's API
+# answers it now ($work/pull), not as the event's payload carried it: the SHA-256 of the bytes
+# `jq -cj` prints of its [title, body], its updatedAt and the event's head, and no copy of the title
+# or the body. The case makes the event's text and update time differ from those, so the receipt
+# could not match both.
+live_receipt() {
+  local run=$1 digest event_digest updated title body
+  digest=$(jq -cj '[.title, (.body // "")]' "$work/pull" | sha256sum)
+  digest=${digest%% *}
+  event_digest=$(jq -cj '.pull_request | [.title, (.body // "")]' "$work/event.json" | sha256sum)
+  updated=$(jq -r '.updated_at' "$work/pull")
+  title=$(jq -r '.title' "$work/pull")
+  body=$(jq -r '.body' "$work/pull")
+  check "$run: the event carried another text and update time than GitHub answers now" \
+    "$([ "$digest" != "${event_digest%% *}" ] && [ "$updated" != "$(jq -r '.pull_request.updated_at' "$work/event.json")" ] &&
+      echo true || echo false)"
+  check "$run: prints one receipt, of the text and update time GitHub answers now and the event's head" \
+    "$(is "$(receipts)" "$(want_receipt "$updated")")"
+  check "$run: the receipt holds no copy of the title" "$(is "$(grep -q -F -- "$title" <<< "$(receipts)" && echo true || echo false)" false)"
+  check "$run: nor of the body" "$(is "$(grep -q -F -- "$body" <<< "$(receipts)" && echo true || echo false)" false)"
+}
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-jq --arg key "$key" '.title = "fix(dispatch): keep the inbox order (\($key)-7)"' "$work/pull" > "$work/pull.next"
+jq --arg key "$key" '.title = "fix(dispatch): keep the inbox order (\($key)-7)" | .body = "Refs LEGION-8"
+  | .updated_at = "2026-12-01T09:05:00Z"' "$work/pull" > "$work/pull.next"
 mv "$work/pull.next" "$work/pull"
 run_pr_text
 check "a title edited to name a deployment issue key fails although the event's was clean" "$(is "$status" 1)"
 check "names the title" "$(contains "$out" 'title:1: names the private deployment repository')"
+live_receipt "the failing run"
+check "the failing run prints its receipt before the check's report" \
+  "$(awk 'index($0, "PR_TEXT_RECEIPT ") == 1 && !r { r = NR } /title:1: names/ && !t { t = NR }
+    END { print (r && t && r < t) ? "true" : "false" }' <<< "$out")"
 write_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-jq '.title = "fix(dispatch): keep the inbox order"' "$work/pull" > "$work/pull.next"
+jq '.title = "fix(dispatch): keep the inbox order" | .updated_at = "2026-12-01T09:05:00Z"' "$work/pull" > "$work/pull.next"
 mv "$work/pull.next" "$work/pull"
 run_pr_text
 check "a title edited to a conventional one passes although the event's was not" "$(is "$status" 0)"
+live_receipt "the passing run"
 
 run_pr_text "fix(dispatch): keep the inbox order" "$(printf 'Line one.\nAs %s Labs found.\n' "$company_proper")" "fix: keep the order"
 check "a body naming the company fails" "$(is "$status" 1)"
@@ -483,6 +522,53 @@ run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the
   "dev@example.com" "a@$company$labs.example"
 check "a commit's committer email naming the company fails, with a clean message and author" "$(is "$status" 1)"
 check "names the commits line" "$(contains "$out" 'commits:5: names the company')"
+
+echo "case: receipt: Unicode and body boundaries"
+# Each text of testdata/pr-text-receipts, which a reader of the receipts hashes too, is the pull
+# request's text as GitHub answers it, its body null where the text's is: the run's one receipt
+# holds the digest the text's file holds.
+receipts_dir="$script_dir/testdata/pr-text-receipts"
+for text in unicode body-null body-empty body-newline body-no-newline; do
+  clean_pr
+  jq --slurpfile text "$receipts_dir/text-$text.json" '.title = $text[0].text.title | .body = $text[0].text.body' \
+    "$work/pull" > "$work/pull.next"
+  mv "$work/pull.next" "$work/pull"
+  if [ "$(jq -r '.text.body | type' "$receipts_dir/text-$text.json")" = null ]; then touch "$work/body-null"; fi
+  run_pr_text
+  check "$text: passes" "$(is "$status" 0)"
+  check "$text: its one receipt holds the text's digest" \
+    "$(is "$(receipts | jq -r '.sha256')" "$(jq -r '.sha256' "$receipts_dir/text-$text.json")")"
+done
+check "a null body and an empty one hash alike" \
+  "$(is "$(jq -r '.sha256' "$receipts_dir/text-body-null.json")" "$(jq -r '.sha256' "$receipts_dir/text-body-empty.json")")"
+check "a body that ends with a newline and one that does not hash apart" \
+  "$([ "$(jq -r '.sha256' "$receipts_dir/text-body-newline.json")" != \
+    "$(jq -r '.sha256' "$receipts_dir/text-body-no-newline.json")" ] && echo true || echo false)"
+
+echo "case: receipt: a merge group's run, from find-pr-payload.sh's payload, prints one the same way"
+clean_pr
+jq '.pull_request | {pull_request: {number, base: {sha: .base.sha}, head: {sha: .head.sha}}, number}' \
+  "$work/event.json" > "$work/event.next"
+mv "$work/event.next" "$work/event.json"
+GITHUB_EVENT_NAME=merge_group run_pr_text
+check "passes" "$(is "$status" 0)"
+check "prints one receipt, of the text and update time GitHub answers and the payload's head" \
+  "$(is "$(receipts)" "$(want_receipt 2026-12-01T09:00:00Z)")"
+
+echo "case: receipt: a run refused before it holds the pull request's whole text prints none"
+clean_pr
+echo 1 > "$work/graphql-fails"
+run_pr_text
+check "a first read GitHub's GraphQL API does not answer is refused" "$(is "$status" 1)"
+check "and prints no receipt" "$(is "$(receipts)" "")"
+clean_pr
+jq 'del(.updated_at)' "$work/pull" > "$work/pull.next"
+mv "$work/pull.next" "$work/pull"
+run_pr_text
+check "an answer that holds no update time is refused" "$(is "$status" 1)"
+check "names what it lacks" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API answered no title, head branch and update time for #7\$")"
+check "and prints no receipt" "$(is "$(receipts)" "")"
 
 echo "case: the commits of the head the run checks, when a later push lands while it runs"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"

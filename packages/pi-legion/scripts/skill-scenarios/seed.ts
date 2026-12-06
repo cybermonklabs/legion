@@ -702,10 +702,10 @@ export async function implementHandoff(
  * run's issue, as the Legion daemon publishes it once the tester's claim registers. The daemon
  * sends the issue's whole set, which holds the tester alone: the implementer's claim retired when
  * the issue left its phase. Dispatch stores, as a result's role, the role its recording session
- * holds on the issue, and score.ts's testerProof reads the tester's line in the PR body by that
- * role (`recorded by tester`). rig.sh's run_tester_proof runs it once the session's claim
- * registration names it, and no other run does: the call replaces the issue's whole holder set,
- * and testerProof is the one score that reads the role. */
+ * holds on the issue, so `dispatch results`, which the tester reads and which its PR body's
+ * `Checks` line names, prints the tester's result as the tester's. rig.sh's run_tester_proof runs
+ * it once the session's claim registration names it, and no other run does: the call replaces the
+ * issue's whole holder set, and tester-proof is the one scenario that needs the role. */
 export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);

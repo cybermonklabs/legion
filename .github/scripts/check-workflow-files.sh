@@ -74,17 +74,21 @@
 #      '<last>'` one whose `if:` is not `(<condition>) || <second condition>` word for word
 #      (GitHub evaluates the name only where the job runs); named by an expression that can yield
 #      the check's name in any other form (in an arm between the first and the last, or in the
-#      first of four arms or more), which this rule cannot read; and, in its
-#      file, each job that waits for nothing whose `if:` is not that job's. A job is selected by
-#      the name it can carry, not by its condition's text, so no drift of a condition, a name or
+#      first of four arms or more), which this rule cannot read; and, in its file, each job that
+#      waits for nothing and is named for no required check whose `if:` is not that of the file's
+#      first job named for one. A job named for a required check is held to its own `if:` alone,
+#      never to another's, since it posts its own check wherever it runs: private-names.yaml's
+#      scan job and edit job, which post `private-names` and `pr-title` on events of their own,
+#      stand side by side. A job is selected by the name it can carry, not by its condition's
+#      text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
 #      its conditions fail (the `ci-ok (dispatch)` and `pr-title (schedule)` names of the main CI
 #      workflow) is evaluated wherever its job runs, and
 #      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
 #      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF, its first
 #      condition, `.github/workflows/ci.yaml#private-names`) is held to its `if:` as any other is
-#      but sets no condition for the other jobs of its
-#      file, since such a check holds no pull request out of the queue. A job that can carry such a
+#      but sets no condition for the other jobs of its file, since such a check holds no pull
+#      request out of the queue. A job that can carry such a
 #      check's name, plainly or as a literal of its name expression, is refused unless it is that
 #      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
 #      for private-names) or ci.yaml's job of that id, or its workflow runs only when another calls
@@ -433,11 +437,14 @@ def check_check_posters(path: Path, jobs: dict) -> None:
 def check_one_condition(path: Path, jobs: dict) -> None:
     """Rule 9, which the header says in full. Every job is read: its name is its `name:`, or its job
     id where it has none, as GitHub names it; a plain name that is a required check, or an
-    expression any literal of which is one, selects the job. The first selected job's own `if:`
-    is the condition every job of the file that waits for nothing must write, whether or not its
-    name agrees with it, so a drift of the name is reported beside a drift of the others."""
+    expression any literal of which is one, selects the job. Each selected job's name is held to
+    its own `if:`, never to another selected job's, since each posts its own required check where
+    it runs. The first selected job's own `if:` is the condition every job of the file that waits
+    for nothing and is selected by no name must write, whether or not the selected job's name
+    agrees with it, so a drift of the name is reported beside a drift of the others."""
     held = holder = None
     verdict_named = False
+    selected: set[str] = set()
     for job_id, job in jobs.items():
         if not isinstance(job, dict):
             continue
@@ -445,16 +452,19 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         name = job_name(job_id, job)
         given = "its `name:`" if "name" in job else "its job id, which GitHub names a job by when it has no `name:`"
         if "${{" not in name:
-            if name in REQUIRED_CHECKS and own:
-                problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a check main's "
-                              f"ruleset requires, as a plain word, and carries an `if:`, so where "
-                              f"that `if:` skips the job its check run {name} reads as a pass. Write "
-                              f"the `if:` into the name: `${{{{ <if> && '{name}' || '<another "
-                              f"name>' }}}}`." + limits(path))
+            if name in REQUIRED_CHECKS:
+                selected.add(str(job_id))
+                if own:
+                    problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a check main's "
+                                  f"ruleset requires, as a plain word, and carries an `if:`, so where "
+                                  f"that `if:` skips the job its check run {name} reads as a pass. Write "
+                                  f"the `if:` into the name: `${{{{ <if> && '{name}' || '<another "
+                                  f"name>' }}}}`." + limits(path))
             continue
         yields = carried_names(name) & set(REQUIRED_CHECKS)
         if not yields:
             continue
+        selected.add(str(job_id))
         arms = name_arms(name)
         required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
         if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3):
@@ -495,7 +505,7 @@ def check_one_condition(path: Path, jobs: dict) -> None:
     if holder is None:
         return
     for job_id, job in jobs.items():
-        if not isinstance(job, dict) or str(job_id) == holder or "needs" in job:
+        if not isinstance(job, dict) or str(job_id) in selected or "needs" in job:
             continue
         own = condition_text(job.get("if", ""))
         if own != held:
@@ -867,7 +877,8 @@ print(
     f"at most {CALL_LIMIT} unique reusable workflows, set JOB_TIMEOUT_MINUTES and "
     f"STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service on "
     f"{SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
-    f"every scope it declares, write one condition in a job's name and in every `if:` beside it, "
+    f"every scope it declares, write one condition in each required check's job name and `if:`, "
+    f"and the first one's in every `if:` beside them of a job that waits for nothing, "
     f"and {kept}"
 )
 print(
