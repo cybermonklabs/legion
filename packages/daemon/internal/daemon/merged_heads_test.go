@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -379,12 +380,18 @@ func TestAPodUpdateRoundsLauncherReadSendsTheMergedHeads(t *testing.T) {
 	}
 }
 
+// podlessRuntime is a runtime whose processes run in no pod, as tmux's do: it has runtime.Runtime's
+// methods alone, so it is no runtime.PodWorkspaceReader, whatever runtime it wraps.
+type podlessRuntime struct{ runtime.Runtime }
+
 // A worker's launch carries the merged heads its issue's record names
-// (runtime.SpawnSpec.MergedHeads), read from the daemon's store as boot wires it
-// (launchMergedHeads), which the Sandbox runtime sends with the read before the launch's own
-// replacement of the issue's pod (its launchTaken): the merge snapshot's head, and none where the
-// record names none. A read of them that fails fails the launch, naming the claim, as a failed read
-// of the repository does.
+// (runtime.SpawnSpec.MergedHeads), read from the daemon's store by the reader boot wires
+// (launchMergedHeads) under a runtime that sends them with the read before the launch's own
+// replacement of the issue's pod (runtime.PodWorkspaceReader, the Sandbox runtime's launchTaken;
+// here the fake runtime): the merge snapshot's head, and none where the record names none. Under a
+// runtime that is no runtime.PodWorkspaceReader, tmux's among them, boot wires no reader, so the
+// launch of an issue whose record names a merged head reads no store and carries none. A read of
+// them that fails fails the launch, naming the claim, as a failed read of the repository does.
 func TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -409,11 +416,19 @@ func TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames(t *testing.T) {
 		return spec, token, err
 	}
 
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, mergedHeads: launchMergedHeads(st, "s1")}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, mergedHeads: launchMergedHeads(fake.NewRuntime(), st, "s1")}
 	for issue, want := range map[string][]string{"S1-2": {snapshotHead}, "S1-3": nil} {
 		if spec, _, err := launch(s, issue); err != nil || !slices.Equal(spec.MergedHeads, want) || (want == nil) != (spec.MergedHeads == nil) {
 			t.Fatalf("the launch of %s carries the merged heads %q, %v; want %q", issue, spec.MergedHeads, err, want)
 		}
+	}
+
+	s.mergedHeads = launchMergedHeads(podlessRuntime{fake.NewRuntime()}, st, "s1")
+	if s.mergedHeads != nil {
+		t.Fatal("launchMergedHeads answers a read of the store under a runtime that is no runtime.PodWorkspaceReader")
+	}
+	if spec, _, err := launch(s, "S1-2"); err != nil || spec.MergedHeads != nil {
+		t.Fatalf("the launch of S1-2 under a runtime that is no runtime.PodWorkspaceReader carries the merged heads %q, %v; want none", spec.MergedHeads, err)
 	}
 
 	s.mergedHeads = func(context.Context, string) ([]string, error) { return nil, errors.New("the database refused") }

@@ -2047,8 +2047,15 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // launchMergedHeads is the one reader a launch's merged heads come from (specs.mergedHeads): the
 // merged heads the record of the launch's issue names, read from the daemon's own store for
 // project, the claim token's spelling (store.Store.MergedHeads), as the reads of the issue's
-// workspace that the idle release and the update round make read them.
-func launchMergedHeads(st *store.Store, project string) func(ctx context.Context, issue string) ([]string, error) {
+// workspace that the idle release and the update round make read them. There is one only under a
+// runtime rt that sends them, one whose launch reads the issue's pod through its launcher before
+// its own replacement of that pod (runtime.PodWorkspaceReader, the Sandbox runtime's
+// launchTaken); under any other, tmux's among them, it is nil, and a launch reads and carries
+// none.
+func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func(ctx context.Context, issue string) ([]string, error) {
+	if _, ok := rt.(runtime.PodWorkspaceReader); !ok {
+		return nil
+	}
 	return func(ctx context.Context, issue string) ([]string, error) {
 		return st.MergedHeads(ctx, project, issue)
 	}
@@ -2593,14 +2600,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
-	// A launch reads the merged heads its issue's record names only under a runtime that sends
-	// them, one whose launch reads the issue's pod through its launcher before its own replacement
-	// of that pod (runtime.PodWorkspaceReader, the Sandbox runtime's launchTaken); under any other,
-	// tmux's among them, it reads and carries none (specs.mergedHeads).
-	var mergedHeads func(ctx context.Context, issue string) ([]string, error)
-	if _, ok := rt.(runtime.PodWorkspaceReader); ok {
-		mergedHeads = launchMergedHeads(st, p.project)
-	}
 	// The clean stops of session registrations the machines send run past their decisions and are
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
@@ -2608,7 +2607,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Runtime:                   rt,
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), mergedHeads),
+		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project)),
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
