@@ -14,12 +14,13 @@ import (
 // stands the issue in that phase, and b's own work holds. So does b's work at a phase the issue
 // does not stand in, a working step after a's, and so does a's acceptance, the architect's step,
 // while it runs unheld. A delivery or a start that names no task is judged on the issue's own
-// standing as before: the phase the issue stands in, or an unheld retro or merge running there.
-// A task named for a phase no step runs as is judged the same way, on the issue's phase.
+// standing (PhaseHoldsNamingNoTask, HoldsStart): the phase the issue stands in, or an unheld retro
+// or merge running there. A task named for a phase no step runs as is judged on the issue's phase.
+// The zero TaskID names no task, and works and holds nowhere in every row.
 //
-// The fault it catches is PhaseHolds judging a named task on the issue's standing (its control:
-// the code at 7dbe43ec, under which the rows of a stopped task, of a's retro beside b's while a is
-// held at a working step, of b's working step after a's and of a's running acceptance fail).
+// The fault it catches is PhaseHolds judging a named task on the issue's standing, as work that
+// names no task is judged, under which the rows of a stopped task, of a's retro beside b's while a
+// is held at a working step, of b's working step after a's and of a's running acceptance fail.
 func TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep(t *testing.T) {
 	t.Parallel()
 	standing := func(at phase.Phase, rows ...pods.RunningRow) Issue {
@@ -54,7 +55,7 @@ func TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep(t *testing.T)
 		return []row{
 			{name + ": a's work", issue, at, "a", false},
 			{name + ": b's own work", issue, at, "b", true},
-			{name + ": work naming no task, as before", issue, at, "", true},
+			{name + ": work naming no task, on the issue's standing", issue, at, "", true},
 		}
 	}
 	var rows []row
@@ -83,13 +84,13 @@ func TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep(t *testing.T)
 		row{"a held at its implementer's step beside b at its retro: a's step", heldAtWork, phase.Implementing, "a", false},
 		row{"a held at its implementer's step beside b at its retro: a retro naming a", heldAtWork, phase.Retro, "a", false},
 		row{"a held at its implementer's step beside b at its retro: b's own retro", heldAtWork, phase.Retro, "b", true},
-		row{"a held at its implementer's step beside b at its retro: a retro naming no task, as before", heldAtWork, phase.Retro, "", true},
-		row{"a held at its implementer's step beside b at its retro: a step naming no task, as before", heldAtWork, phase.Implementing, "", false},
+		row{"a held at its implementer's step beside b at its retro: a retro naming no task, on the issue's standing", heldAtWork, phase.Retro, "", true},
+		row{"a held at its implementer's step beside b at its retro: a step naming no task, on the issue's standing", heldAtWork, phase.Implementing, "", false},
 		row{"a stopped at its implementer's step beside b at its retro: a's step", stoppedAtWork, phase.Implementing, "a", false},
 		row{"a stopped at its implementer's step beside b at its retro: b's own retro", stoppedAtWork, phase.Retro, "b", true},
-		row{"a stopped at its implementer's step beside b at its retro: a retro naming no task, as before", stoppedAtWork, phase.Retro, "", true},
+		row{"a stopped at its implementer's step beside b at its retro: a retro naming no task, on the issue's standing", stoppedAtWork, phase.Retro, "", true},
 		row{"b's tester's step after a's implementer's step: b's own work", afterA, phase.Testing, "b", true},
-		row{"b's tester's step after a's implementer's step: work naming no task, as before", afterA, phase.Testing, "", false},
+		row{"b's tester's step after a's implementer's step: work naming no task, on the issue's standing", afterA, phase.Testing, "", false},
 		row{"a's acceptance beside b's implementer's step: a's acceptance", accepting, phase.Accepting, "a", true},
 		row{"a held at its acceptance beside b's implementer's step: a's acceptance", heldAccepting, phase.Accepting, "a", false},
 		row{"a task named for verifying, where the issue stands", standing(phase.Verifying), phase.Verifying, "a", true},
@@ -98,15 +99,25 @@ func TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep(t *testing.T)
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.task != "" && standsAtStep(tc.at) {
-				if got := tc.issue.TaskWorksAt(tc.task, tc.at); got != tc.want {
+			task, named := TaskOf(tc.task)
+			if named && standsAtStep(tc.at) {
+				if got := tc.issue.TaskWorksAt(task, tc.at); got != tc.want {
 					t.Errorf("TaskWorksAt(%q, %s), the issue at %s (hold %+v) with the running steps %+v = %t, want %t",
 						tc.task, tc.at, tc.issue.Phase, tc.issue.Hold, tc.issue.Running, got, tc.want)
 				}
 			}
-			if got := PhaseHolds(&tc.issue, tc.at, tc.task, tc.issue.Generation); got != tc.want {
-				t.Errorf("PhaseHolds of %s for task %q, the issue at %s (hold %+v) with the running steps %+v = %t, want %t",
-					tc.at, tc.task, tc.issue.Phase, tc.issue.Hold, tc.issue.Running, got, tc.want)
+			if named {
+				if got := PhaseHolds(&tc.issue, tc.at, task, tc.issue.Generation); got != tc.want {
+					t.Errorf("PhaseHolds of %s for task %q, the issue at %s (hold %+v) with the running steps %+v = %t, want %t",
+						tc.at, tc.task, tc.issue.Phase, tc.issue.Hold, tc.issue.Running, got, tc.want)
+				}
+			} else if got := PhaseHoldsNamingNoTask(&tc.issue, tc.at, tc.issue.Generation); got != tc.want {
+				t.Errorf("PhaseHoldsNamingNoTask of %s, the issue at %s (hold %+v) with the running steps %+v = %t, want %t",
+					tc.at, tc.issue.Phase, tc.issue.Hold, tc.issue.Running, got, tc.want)
+			}
+			if tc.issue.TaskWorksAt(TaskID{}, tc.at) || PhaseHolds(&tc.issue, tc.at, TaskID{}, tc.issue.Generation) {
+				t.Errorf("the zero TaskID works or holds at %s, the issue at %s with the running steps %+v; want neither",
+					tc.at, tc.issue.Phase, tc.issue.Running)
 			}
 			start := SuperviseRequest{Op: "start", Phase: tc.at, Generation: tc.issue.Generation, PlanTask: tc.task}
 			if got := tc.issue.HoldsStart(start); got != tc.want {

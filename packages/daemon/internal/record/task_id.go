@@ -1,0 +1,29 @@
+package record
+
+// TaskID names one plan task of an issue's run (StoredPlan's task id, RunningStep.Task): the task
+// whose step a role's claim, a start, a delivery or a phases row is about. A role, an agent or a
+// claim never names that step alone: one claim serves each role of an issue
+// (SuperviseRequest.ClaimOf, claim.NewToken), and NameAgents gives the role's own name to the
+// first agent of a role and no name to the next, so two tasks' steps of one role run on the role's
+// one claim and share one agent name. A reader of a task's step therefore takes the task as a
+// TaskID, and a TaskID is made only from a non-empty id (TaskOf), so such a reader cannot be called
+// with a role, an agent or a claim alone. Its zero value names no task: each function that takes
+// one answers for no step with it, never for the role's first step or its row now.
+//
+// Data stays a string (RunningStep.Task, SuperviseRequest.PlanTask, supervise.Delivery.PlanTask,
+// PhaseRow.StepTask): a caller that holds a string crosses into a TaskID through TaskOf, and
+// decides there, by name, what work that names no plan task means.
+type TaskID struct{ id string }
+
+// TaskOf is the TaskID of id, and false for "": a start, a delivery or a row that names no plan
+// task.
+func TaskOf(id string) (TaskID, bool) {
+	return TaskID{id: id}, id != ""
+}
+
+// String is the task's id, as the store and the wire write it, "" for the zero TaskID.
+func (t TaskID) String() string { return t.id }
+
+// TaskID is the task whose step s is. A running step always names its task: a run with no plan
+// rows runs plan.DefaultTask (RunningOf).
+func (s RunningStep) TaskID() TaskID { return TaskID{id: s.Task} }

@@ -29,13 +29,13 @@ import (
 // which the workflow's move of the issue does not wait on: a move that commits after that read and
 // before the claim is brought back would leave a process started for work the issue has left,
 // which nothing then stops, since no move stops a worker. So the machine judges it again under its
-// own lock, by the answer its pending task is judged by too (Deps.PhaseHolds, record.PhaseHolds):
-// as a delivery of that phase, run and plan task, so a start of a held or a stopped task's step is
-// judged by that task's own standing, whatever another task keeps the issue standing in, and a
-// start that names no plan task by the phase the issue stands in. It is judged where the request
-// brings the claim back (startHolds), and where each wait of the launch it raised ends
-// (startLeftWhileParked), for which the claim keeps it (Claim.Start). The zero StartWork — an
-// operator's request, a start of no phase — is judged by nothing.
+// own lock, by the answer its pending task is judged by too (Deps.PhaseHolds): as a delivery of
+// that phase, run and plan task, so a start of a held or a stopped task's step is judged by that
+// task's own standing (record.PhaseHolds), whatever another task keeps the issue standing in, and
+// a start that names no plan task by the phase the issue stands in (record.PhaseHoldsNamingNoTask).
+// It is judged where the request brings the claim back (startHolds), and where each wait of the
+// launch it raised ends (startLeftWhileParked), for which the claim keeps it (Claim.Start). The
+// zero StartWork — an operator's request, a start of no phase — is judged by nothing.
 //
 // PlanTask is the plan task whose step the start starts (record.SuperviseRequest.PlanTask), ""
 // for a start of a run with no plan rows, a start that hands its role nothing of a step of its own

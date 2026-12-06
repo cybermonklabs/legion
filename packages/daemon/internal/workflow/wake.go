@@ -704,8 +704,8 @@ func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role 
 // pull request on a branch no one task holds. A hold the issue stands in from another phase, for
 // another task's step, holds no acceptance.
 func taskAtAcceptance(issue record.Issue, task string) bool {
-	if task != "" {
-		return issue.TaskWorksAt(task, phase.Accepting)
+	if id, named := record.TaskOf(task); named {
+		return issue.TaskWorksAt(id, phase.Accepting)
 	}
 	return slices.ContainsFunc(issue.RunningAt(phase.Accepting), func(step record.RunningStep) bool { return !issue.HoldsStep(step) })
 }

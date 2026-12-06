@@ -3484,8 +3484,8 @@ func (r *outbox) heldStartRefused(ctx context.Context, row record.OutboxRow, iss
 	r.log.Error("outbox start finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's content, and no start of the daemon's own launches its agent again",
 		"row", row.ID, "issue", row.Issue, "role", payload.Role, "phase", payload.Phase, "claim", held.Token, "error", err)
 	works := payload.Phase == issue.Phase && issue.RunsAt(issue.Phase, payload.Role)
-	if payload.PlanTask != "" {
-		works = issue.TaskWorksAt(payload.PlanTask, payload.Phase)
+	if task, named := record.TaskOf(payload.PlanTask); named {
+		works = issue.TaskWorksAt(task, payload.Phase)
 	}
 	if payload.CheckLook > 0 || payload.Phase == "" || payload.Role == claim.RoleArchitect || !works {
 		return nil
@@ -3604,11 +3604,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
 		// A start names the phase it was queued for, and one of a phase the issue has left is not
-		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
-		// fence above); a start that names its plan task is judged by that task's own standing, so
-		// the start of a held or a stopped task's step finishes here though another task stands the
-		// issue in its phase. The supervisor asks record.PhaseHolds again under the machine's lock,
-		// with the run and the plan task as well (supervise.StartWork, the machine's own judge below).
+		// its work (record.Issue.HoldsStart: record.PhaseHolds on the plan task the start names, or
+		// record.PhaseHoldsNamingNoTask where it names none, with the run left to the fence above);
+		// a start that names its plan task is judged by that task's own standing, so the start of a
+		// held or a stopped task's step finishes here though another task stands the issue in its
+		// phase. The supervisor asks the same rule again under the machine's lock, with the run and
+		// the plan task as well (supervise.StartWork, the machine's own judge below).
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
 			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
@@ -3972,11 +3973,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// the claim back (supervise.StartWork): the fences above read the issue in a transaction of
 		// their own, which the workflow's move of the issue does not wait on, so the machine judges
 		// the same rule again under its own lock before it starts a process (record.PhaseHolds, by
-		// the plan task's own standing for a start that names one), and a start the issue has left
-		// since, or whose task was held or stopped since, starts none and is finished without acting
-		// here (supervise.ErrStartLeft). So does the agent of the start's step (startAgent): the
-		// decision that brings the claim back leaves the claim's session behind where it is another
-		// agent's, and records this one.
+		// the plan task's own standing for a start that names one, and record.PhaseHoldsNamingNoTask
+		// for one that names none), and a start the issue has left since, or whose task was held or
+		// stopped since, starts none and is finished without acting here (supervise.ErrStartLeft).
+		// So does the agent of the start's step (startAgent): the decision that brings the claim
+		// back leaves the claim's session behind where it is another agent's, and records this one.
 		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, found)
 		if err != nil {
 			return err

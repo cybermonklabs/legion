@@ -51,20 +51,25 @@ func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 // the send and the root architect's summary all name it (NewsClaims.HolderOf): the claim of the
 // role of the member's step that takes work and that agent works (PhaseHolder), or, for a member
 // in accepting, the architect that owns it. Issue is the issue whose role that claim holds, the
-// member itself or the issue the owning architect's token names, Phase is the phase of that
-// running step (empty for an architect), and Role and Token are the claim's.
+// member itself or the issue the owning architect's token names; Phase, Task and Place are the
+// phase, the plan task and the place of that running step (RunningStep), each zero for an
+// architect; and Role and Token are the claim's. One claim serves each role of an issue, so the
+// step, not the claim, names the task a start of the holder is about (ReadOwedHolders).
 type NewsHolder struct {
 	Issue Issue
 	Role  claim.Role
 	Phase phase.Phase
+	Task  TaskID
+	Place TaskPlace
 	Token claim.Token
 }
 
 // PhaseHolder is the holder of agent's step of member where a phase worker holds it: in the
 // project whose token is project, the claim of the role of member's running step whose agent is
 // agent (Issue.Running, RunningStep.Agent), one of the steps that take work (Issue.TakesWork: not
-// held, not the architect's). An agent that runs no such step, accepting, which the owning
-// architect holds (NewsClaims.HolderOf), and a token that cannot be built name none.
+// held, not the architect's), with that step's phase, task and place. An agent that runs no such
+// step, accepting, which the owning architect holds (NewsClaims.HolderOf), and a token that cannot
+// be built name none.
 func PhaseHolder(project string, member Issue, agent claim.Agent) (NewsHolder, bool) {
 	running := member.Running
 	at := slices.IndexFunc(running, func(step RunningStep) bool {
@@ -78,7 +83,7 @@ func PhaseHolder(project string, member Issue, agent claim.Agent) (NewsHolder, b
 	if err != nil {
 		return NewsHolder{}, false
 	}
-	return NewsHolder{Issue: member, Role: step.Role, Phase: step.Phase, Token: token}, true
+	return NewsHolder{Issue: member, Role: step.Role, Phase: step.Phase, Task: step.TaskID(), Place: step.Place, Token: token}, true
 }
 
 // NewsClaims names the holder of each member of one tree (HolderOf). project is the tree's project
@@ -267,11 +272,23 @@ func (c *NewsClaims) RootArchitect() (NewsHolder, bool) {
 }
 
 // OwedHolder is the holder of one told row news owes (NewsHolder), with what the record holds of
-// its claim: the entry its role's phases row names, 0 where the row names none, the plan task
-// that row runs (PhaseRow.StepTask, empty for a run with no plan rows and for an architect), and
-// its run (RoleRun: its queued starts and its claim). An architect's entry is read as a phase
-// worker's is: a root's architect holds a phases row that states the work it is owed, and a
-// child's own architect, which no start hands an entry, holds none.
+// its claim and its step, and its run (RoleRun: its queued starts and its claim).
+//
+// Entry is the highest entry of the holder's role's phases rows (RoleEntryNow), 0 where it has
+// none: the entry the role's one claim was handed last or is owed, whatever task's step raised it.
+// It is the number the claim's given entry is compared with (RecordedClaimTakesNews: the daemon's
+// settleNews and holderTold), as the daemon's start of the news compares the claim its machine
+// holds with the role's entry (newsOnlyRefusal), so the reconcile queues a news-only start exactly
+// where that start may reach the claim. The entry of the holder's own step's row would not do:
+// one claim serves each role of an issue, and where another task's later step of the same role was
+// handed to it, that claim was given the later entry, so it would read as behind a step it is past
+// and be queued nothing. An architect's entry is read as a phase worker's is: a root's architect
+// holds a phases row that states the work it is owed, and a child's own architect, which no start
+// hands an entry, holds none.
+//
+// PlanTask is the plan task of the holder's step, read from that step's own phases row
+// (holderPlanTask), which a news-only start names beside that step's phase (NewsHolder.Phase), so
+// PhaseHolds judges the start by the step it is about, whatever task the role's latest row runs.
 type OwedHolder struct {
 	NewsHolder
 	Entry    int64
@@ -281,11 +298,11 @@ type OwedHolder struct {
 
 // ReadOwedHolders is the one read of who is told each told row of keys, rows owed news: the holder
 // of the step of a member's agent whose record it is (NewsClaims.HolderOf), and of the tree root's
-// architect row (NewsClaims.RootArchitect), each with its entry and run, by told row. A row whose
-// holder cannot be named is absent, and a row of an issue the record does not hold in the tree is
-// an error (NewsClaims.Member). The daemon's reconcile asks it of the rows it sends news to, and
-// the root architect's summary of the record of each agent of a member owed news, to say how each
-// is told.
+// architect row (NewsClaims.RootArchitect), each with its role's entry, its step's plan task and
+// its run, by told row (OwedHolder). A row whose holder cannot be named is absent, and a row of an
+// issue the record does not hold in the tree is an error (NewsClaims.Member). The daemon's
+// reconcile asks it of the rows it sends news to, and the root architect's summary of the record of
+// each agent of a member owed news, to say how each is told.
 func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *NewsClaims, keys []ToldKey) (map[ToldKey]OwedHolder, error) {
 	holders := make(map[ToldKey]OwedHolder, len(keys))
 	for _, key := range keys {
@@ -313,11 +330,8 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 		if err != nil {
 			return nil, err
 		}
-		row := PhaseRowOf(rows, holder.Role)
-		holder.Entry = row.Entry
-		if holder.Role != claim.RoleArchitect {
-			holder.PlanTask = row.StepTask
-		}
+		holder.Entry = RoleEntryNow(rows, holder.Role)
+		holder.PlanTask = holderPlanTask(rows, holder.NewsHolder)
 		holders[key] = holder
 		runKeys = append(runKeys, RunKey(holder.Token, holder.Issue, holder.Role))
 	}
@@ -330,6 +344,25 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 		holders[key] = holder
 	}
 	return holders, nil
+}
+
+// holderPlanTask is the plan task a news-only start of holder names (OwedHolder.PlanTask), among
+// rows, the phases rows of holder's issue: the task of holder's step where rows hold that step's
+// own row (StepRowOf, RowOfTheStep), the row its entry raised, and none where they hold none. A
+// holder names no task where it works no step, an architect; where its step's role keeps one row of
+// no step, every step of a run with no plan rows, whose start names no task either (workflow's
+// startRequest), so the start is judged on the issue's standing (PhaseHoldsNamingNoTask); and where
+// a new generation cleared its step's row or a release before wrote it, until that step's entry
+// moves the row to it.
+func holderPlanTask(rows []PhaseRow, holder NewsHolder) string {
+	if holder.Task.String() == "" {
+		return ""
+	}
+	row, found := StepRowOf(rows, holder.Role, holder.Task.String(), holder.Place.Position)
+	if found != RowOfTheStep {
+		return ""
+	}
+	return row.StepTask
 }
 
 // NewsStartQueued says whether run holds a news-only start still to run (SuperviseRequest.News):

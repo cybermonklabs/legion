@@ -1374,13 +1374,13 @@ const (
 // The phase fence (dropPhaseLeft) puts p to the judge whole (phaseHolds), its plan task with it
 // (Delivery.PlanTask): a task of a plan task's step is judged by that task's own standing, so the
 // task of a held or a stopped task is dropped though another task stands the issue in its phase
-// (record.PhaseHolds). A task that names no plan task is judged on the phase the issue stands in,
-// which is right for each such task: a task of a run with no plan rows, whose one step is the
-// issue's; one an earlier release queued before a start named its plan task, whose
-// pending_task_deliveries.plan_task is empty (internal/store's claims read), since no release
-// that queued one registered a plan of several tasks, so its one task holds its issue where it is
-// held or stopped; and the daemon's or an operator's own task, which names no phase and is never
-// put to the judge.
+// (record.PhaseHolds). A task that names no plan task is judged on the phase the issue stands in
+// (record.PhaseHoldsNamingNoTask), which is right for each such task: a task of a run with no plan
+// rows, whose one step is the issue's; one an earlier release queued before a start named its plan
+// task, whose pending_task_deliveries.plan_task is empty (internal/store's claims read), since no
+// release that queued one registered a plan of several tasks, so its one task holds its issue
+// where it is held or stopped; and the daemon's or an operator's own task, which names no phase and
+// is never put to the judge.
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
 	if _, asks := updateRoundOf(p.ID); asks {
 		return dropUpdateAsk, nil

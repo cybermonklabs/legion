@@ -1412,10 +1412,14 @@ func (i Issue) FirstOpenStep() (RunningStep, bool) {
 // step waits for its agent and a done task run no step at all (RunningOf), so none of them works at
 // any phase, whatever another task keeps the issue standing in. The architect's step at the
 // owner's acceptance is a running step like any other, so a task works at accepting while its
-// acceptance runs unheld, though that step takes no worker's work (TakesWork).
-func (i Issue) TaskWorksAt(task string, p phase.Phase) bool {
+// acceptance runs unheld, though that step takes no worker's work (TakesWork). The zero TaskID
+// names no task and works nowhere.
+func (i Issue) TaskWorksAt(task TaskID, p phase.Phase) bool {
+	if task.id == "" {
+		return false
+	}
 	for _, step := range i.Running {
-		if step.Task == task && step.Phase == p && !i.HoldsStep(step) {
+		if step.Task == task.id && step.Phase == p && !i.HoldsStep(step) {
 			return true
 		}
 	}
@@ -5278,63 +5282,91 @@ func (i Issue) Standing() pods.Standing {
 func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase != phase.Done }
 
 // HoldsStart says whether the outbox's start row start is the work of the place the issue stands
-// at now: PhaseHolds on the phase and the plan task the start names, with its run left out
-// (generation 0), since the outbox fences the row to the issue's run before it asks (daemon's
-// supervise). The supervisor judges the same start again under the machine's lock
-// (supervise.StartWork) by PhaseHolds on its phase, its run and its plan task.
+// at now: PhaseHolds on the phase and the plan task the start names, or PhaseHoldsNamingNoTask on
+// its phase where it names none, with its run left out (generation 0), since the outbox fences the
+// row to the issue's run before it asks (daemon's supervise). The supervisor judges the same start
+// again under the machine's lock (supervise.StartWork), on its phase, its run and its plan task,
+// by the same two rules (daemon's workflowRuntime.phaseHolds).
 func (i Issue) HoldsStart(start SuperviseRequest) bool {
-	return PhaseHolds(&i, start.Phase, start.PlanTask, 0)
+	if task, named := TaskOf(start.PlanTask); named {
+		return PhaseHolds(&i, start.Phase, task, 0)
+	}
+	return PhaseHoldsNamingNoTask(&i, start.Phase, 0)
 }
 
-// PhaseHolds says whether a task queued for phase queuedFor on run generation is still the work
-// of issue, the record of the issue its claim works. task is the plan task whose step the task is
-// of (supervise.Delivery.PlanTask, SuperviseRequest.PlanTask), "" for a task that names none.
+// PhaseHolds says whether a task queued for phase queuedFor on run generation, the work of a step
+// of plan task task (supervise.Delivery.PlanTask, SuperviseRequest.PlanTask), is still the work of
+// issue, the record of the issue its claim works. Work that names no plan task is judged by
+// PhaseHoldsNamingNoTask, which lists its writers, and the zero TaskID holds nowhere.
 //
-// A task that names its plan task is judged by that task's own standing alone (TaskWorksAt): it
-// holds where that task runs a step at queuedFor that no hold holds, and nowhere else, whatever
-// another task keeps the issue standing in. So the queued work of a held or a stopped task holds
-// nowhere, even where another task's step of the same phase, its retro or its merge, stands the
-// issue there, and the work of a task whose step runs at a phase the issue does not stand in,
-// beside another task's earlier step, holds. Each writer of a plan task names the phase its task
-// works: a phase worker's start (workflow's startRequest) the phase its task's copy stands in, the
-// phase of the step it starts; the news start of the daemon's settleNews the phase of the step its
-// holder works, with the task its role's phases row runs (OwedHolder.PlanTask); a claim's pending
-// task the phase and plan task its start named. A task named for a phase no step runs as
-// (standsAtStep: admitted, awaiting_person, awaiting_children, verifying, held, done), as a start
-// on the copy of a task that stands held or waits would be, has no running step to be judged by,
-// so it is judged as a task that names none, on the issue's phase, as such a task was before
-// tasks.
-//
-// A task that names none is judged on the issue's own standing: it holds where the issue stands in
-// queuedFor, or a retro or a merge of it runs in queuedFor that no hold holds (HoldsStep), beside
-// another task's hold, whose standing the issue's phase or hold is. That is right for each task that
-// names none: a task of a run with no plan rows, whose one step is the issue's own, so the issue
-// stands where that step does and its hold holds it; a task an earlier release queued before a
-// start named its plan task (a claim's pending task whose pending_task_deliveries.plan_task is
-// empty, a start row with no planTask), since no release that queued one registered a plan of
-// several tasks (plan.Supported), so its run's one task stands where its issue does and a held or
-// stopped task holds its issue; and a start that brings a role back to the phase the issue stands
-// in and hands it nothing of a step of its own (admit's startMidPhaseMembers, its other roles). A
-// wake and an operator's own task name no phase and are never asked.
+// The task is judged by that task's own standing alone (TaskWorksAt): it holds where that task
+// runs a step at queuedFor that no hold holds, and nowhere else, whatever another task keeps the
+// issue standing in. So the queued work of a held or a stopped task holds nowhere, even where
+// another task's step of the same phase, its retro or its merge, stands the issue there, and the
+// work of a task whose step runs at a phase the issue does not stand in, beside another task's
+// earlier step, holds. Each writer of a plan task names the phase its task works: a phase worker's
+// start (workflow's startRequest) the phase its task's copy stands in, the phase of the step it
+// starts; the news start of the daemon's settleNews the phase and the task of the step its holder
+// works (OwedHolder.PlanTask, ReadOwedHolders); a claim's pending task the phase and plan task its
+// start named. A task named for a phase no step runs as (standsAtStep: admitted, awaiting_person,
+// awaiting_children, verifying, held, done), as a start on the copy of a task that stands held or
+// waits would be, has no running step to be judged by, so it is judged on the issue's standing: it
+// holds where the issue stands in queuedFor.
 //
 // A delivery for a generation above 0 also has to match the issue's run. An issue not in the
 // record (nil) holds every task, since only a claim the workflow never made has none. The daemon
 // answers supervise's Deps.PhaseHolds with this rule (daemon's workflowRuntime.phaseHolds), the
 // outbox's start runner reads it (HoldsStart), and tests use it too.
-func PhaseHolds(issue *Issue, queuedFor phase.Phase, task string, generation uint64) bool {
-	if issue == nil {
-		return true
-	}
-	if generation != 0 && generation != issue.Generation {
+func PhaseHolds(issue *Issue, queuedFor phase.Phase, task TaskID, generation uint64) bool {
+	switch {
+	case task.id == "":
 		return false
-	}
-	if task != "" && standsAtStep(queuedFor) {
+	case issue == nil:
+		return true
+	case generation != 0 && generation != issue.Generation:
+		return false
+	case standsAtStep(queuedFor):
 		return issue.TaskWorksAt(task, queuedFor)
 	}
-	if issue.Phase == queuedFor {
+	return issue.Phase == queuedFor
+}
+
+// PhaseHoldsNamingNoTask says whether a task queued for phase queuedFor on run generation that
+// names no plan task is still the work of issue, the record of the issue its claim works. Work
+// that names its plan task is judged by PhaseHolds.
+//
+// Such a task is judged on the issue's own standing: it holds where the issue stands in queuedFor,
+// or a retro or a merge of it runs in queuedFor that no hold holds (HoldsStep), beside another
+// task's hold, whose standing the issue's phase or hold is. That is right for each writer of work
+// that names no plan task:
+//   - a start of a run with no plan rows (workflow's startRequest, whose TaskScope.pullRequestTask
+//     is "" for such a run), whose one step is the issue's own, so the issue stands where that step
+//     does and its hold holds it;
+//   - a news start whose holder's step has no phases row of its own (ReadOwedHolders): every step
+//     of a run with no plan rows, whose role keeps one row of no step, and a step whose row a new
+//     generation cleared or a release before wrote, until that step's entry moves the row to it;
+//   - a task an earlier release queued before starts named their plan task (a claim's pending task
+//     whose pending_task_deliveries.plan_task is empty, a start row with no planTask), since no
+//     release that queued one registered a plan of several tasks (plan.Supported), so its run's
+//     one task stands where its issue does and a held or stopped task holds its issue;
+//   - a claim's launch start read back from the claim's row after a restart or a rebuild
+//     (supervise.Claim.Start: the row keeps its phase and run alone), whose task, if it handed one,
+//     keeps its plan task in its own row and is judged by PhaseHolds at its send;
+//   - a start that brings a role back to the phase the issue stands in and hands it nothing of a
+//     step of its own (admit's startMidPhaseMembers, its other roles).
+//
+// A wake and an operator's own task name no phase and are never asked. A delivery for a generation
+// above 0 also has to match the issue's run, and an issue not in the record (nil) holds every task,
+// as PhaseHolds says.
+func PhaseHoldsNamingNoTask(issue *Issue, queuedFor phase.Phase, generation uint64) bool {
+	switch {
+	case issue == nil:
 		return true
-	}
-	if !AcceptedPhase(queuedFor) {
+	case generation != 0 && generation != issue.Generation:
+		return false
+	case issue.Phase == queuedFor:
+		return true
+	case !AcceptedPhase(queuedFor):
 		return false
 	}
 	for _, step := range issue.Running {

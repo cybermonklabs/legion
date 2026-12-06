@@ -553,7 +553,7 @@ func acceptingScope(issue record.Issue, stored *record.StoredPlan) (TaskScope, b
 		return TaskScope{}, false
 	}
 	for _, s := range scopesOn(issue, stored) {
-		if issue.TaskWorksAt(s.walk.Task, phase.Accepting) {
+		if task, named := record.TaskOf(s.walk.Task); named && issue.TaskWorksAt(task, phase.Accepting) {
 			return s, true
 		}
 	}

@@ -23,9 +23,7 @@ const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptan
 // architect's step, runs unheld), and the place's latest run is open at the count of starts the
 // notice names. A run that ended, one a later start replaced, and a hold of the step make the notice
 // stale, a hold of the task alone among them: the acceptance of a task held beside another task's
-// working step is no running acceptance, though the issue stands unheld in that step's phase. A
-// notice that names no task, which no writer queues (workflow's tellOwner names its step's), is
-// judged on the issue as before: it runs while the issue stands unheld.
+// working step is no running acceptance, though the issue stands unheld in that step's phase.
 func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
 	var runs bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -33,7 +31,9 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 		if err != nil || stored == nil {
 			return err
 		}
-		if step.Task != "" && !stored.TaskWorksAt(step.Task, phase.Accepting) || step.Task == "" && stored.Hold != nil {
+		// Every owner-step names its step's task (workflow's tellOwner), and the zero TaskID works
+		// the issue nowhere.
+		if task, _ := record.TaskOf(step.Task); !stored.TaskWorksAt(task, phase.Accepting) {
 			return nil
 		}
 		start, err := r.records.StepStarts(ctx, tx, issue, step.StepPlace())

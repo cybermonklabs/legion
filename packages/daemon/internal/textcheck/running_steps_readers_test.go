@@ -97,9 +97,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/project.go", fn: "acceptedAncestorHolding"}: {calls: 1, tests: []string{
 		"TestALastMergeWaitsForAnAdmittedChildThatStillRunsItsMerge"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
-	{file: "internal/record/record.go", fn: "PhaseHolds"}: {calls: 1, tests: []string{
-		"TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted", "TestHoldsStartHoldsNoStartOfThePhaseAHoldIsFrom",
-		"TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep"}},
+	// The running steps at one phase of work that names no plan task, judged by HoldsStep: an unheld
+	// retro or merge there holds it beside another task's hold, on the issue's standing.
+	{file: "internal/record/record.go", fn: "PhaseHoldsNamingNoTask"}: {calls: 1, tests: []string{
+		"TestHoldsStartHoldsNoStartOfThePhaseAHoldIsFrom", "TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep"}},
 	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}: {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
 		"TestAnIssueReadsEachOfItsRunningSteps", "TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"}},

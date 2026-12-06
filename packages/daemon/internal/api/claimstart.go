@@ -177,7 +177,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		s.logRequestFailure(r, err, "api: read the issue after the operator's retry of its phase", "claim", token, "issue", c.Issue)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err), nil, true
 	}
-	if after != nil && after.Phase == phase.Held && (retry.task == "" || !after.TaskWorksAt(retry.task, working)) {
+	if task, named := record.TaskOf(retry.task); after != nil && after.Phase == phase.Held && (!named || !after.TaskWorksAt(task, working)) {
 		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token), nil, true
 	}
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
@@ -258,7 +258,8 @@ func (s *server) ownStep(ctx context.Context, recorded *record.Issue, c supervis
 // step stands at no place of role's: another role's, a task that waits, one whose step waits for its
 // agent, and one that is done.
 func taskRetry(issue record.Issue, stored *record.StoredPlan, task string, role claim.Role) phaseRetry {
-	if task == "" {
+	id, named := record.TaskOf(task)
+	if !named {
 		return phaseRetry{}
 	}
 	for _, held := range record.HeldTasks(issue, stored) {
@@ -270,7 +271,7 @@ func taskRetry(issue record.Issue, stored *record.StoredPlan, task string, role 
 		}
 	}
 	for _, step := range issue.Running {
-		if step.Task == task && step.Role == role && issue.TaskWorksAt(task, step.Phase) {
+		if step.Task == task && step.Role == role && issue.TaskWorksAt(id, step.Phase) {
 			return phaseRetry{task: task, at: step.Phase, works: true}
 		}
 	}

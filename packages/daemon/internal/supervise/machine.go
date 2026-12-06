@@ -306,11 +306,11 @@ type Claim struct {
 	// (StartWork.kept); the claim's row keeps its phase and run alone (internal/store's
 	// claims.start_phase and claims.start_generation), so a start read back from the row, after a
 	// restart or a rebuild, names no plan task and is judged on the phase the issue stands in, as a
-	// start that names none is (record.PhaseHolds). A held or a stopped task's work does not go out
-	// through that gap: the task the start handed the claim keeps its plan task in its own row
-	// (pending_task_deliveries.plan_task), and its send judges it by that task (pendingDrop), so
-	// such a launch may start the process but sends it none of that task's work. The rule of its
-	// value is stated here alone:
+	// start that names none is (record.PhaseHoldsNamingNoTask). A held or a stopped task's work does
+	// not go out through that gap: the task the start handed the claim keeps its plan task in its
+	// own row (pending_task_deliveries.plan_task), and its send judges it by that task
+	// (pendingDrop), so such a launch may start the process but sends it none of that task's work.
+	// The rule of its value is stated here alone:
 	//   - Every revive sets it with the claim's admission: a workflow start's spawn, rule
 	//     resume or retry to the work its row was queued for, the boot's relaunch of a launch the
 	//     previous daemon left to the claim's own (RequestSpawn.Unfinished), and every operator's
@@ -1350,11 +1350,20 @@ type Deps struct {
 	// than sent. A delivery of a plan task's step (Delivery.PlanTask) is that task's work alone: it
 	// holds only where that task still works the phase (record.PhaseHolds, record.Issue.TaskWorksAt),
 	// so a held or a stopped task's delivery is dropped though another task stands the issue in its
-	// phase. The same answer judges a start's work before the claim is brought back for it
-	// (StartWork), as a delivery of that phase, run and plan task. It is asked only about a delivery
-	// or a start that names a phase; a task an operator delivered by hand names none and is never
-	// put to it, which the machine decides rather than this answer. d's generation is 0 for a task
-	// of no run. nil holds every delivery.
+	// phase; a delivery that names no plan task is judged on the issue's standing
+	// (record.PhaseHoldsNamingNoTask). The machine hands the plan task over as the data it holds
+	// (Delivery.PlanTask, StartWork.PlanTask, a string), and the daemon's answer
+	// (workflowRuntime.phaseHolds) decides between the two rules by record.TaskOf. The same answer
+	// judges a start's work before the claim is brought back for it (StartWork), as a delivery of
+	// that phase, run and plan task. It is asked only about a delivery or a start that names a
+	// phase; a task an operator delivered by hand names none and is never put to it, which the
+	// machine decides rather than this answer. d's generation is 0 for a task of no run. nil holds
+	// every delivery.
+	//
+	// This package's tests inject a judge of their own here, so none of them pins the rule itself:
+	// a revert of record.PhaseHolds passes them all. The rule's tests are record's
+	// (TestAHeldOrStoppedTasksWorkHoldsNowhereBesideAnotherTasksStep) and the daemon's that wire
+	// the daemon's answer (internal/daemon's phase_holds_task_test.go), which that revert fails.
 	PhaseHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
@@ -4149,8 +4158,8 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 // (Claim.Start), so a parked start of a task held or stopped since is left. A start read back from
 // the claim's row — the boot's relaunch, a rebuild after a refused claim write — names no plan task,
 // since the row keeps the start's phase and run alone, and is judged on the phase the issue stands
-// in, as a start that names none is (record.PhaseHolds); the task the claim holds keeps its own
-// plan task, and its send drops it where that task no longer works there (pendingDrop).
+// in, as a start that names none is (record.PhaseHoldsNamingNoTask); the task the claim holds keeps
+// its own plan task, and its send drops it where that task no longer works there (pendingDrop).
 //
 // It answers whether the launch ends here, and what ending it answered: the start left (startLeft),
 // or a read failed — the start's or the held task's — which is logged as that read's and which

@@ -98,6 +98,23 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 	return PhaseRow{Role: role, StepTask: task, StepPlace: place}, NoRowOfTheStep
 }
 
+// RoleEntryNow is the highest entry among role's rows, 0 where rows hold no row of role: the entry
+// the role's one claim was handed last, or is owed, whatever task's step that entry raised. One
+// claim serves each role of an issue (claim.NewToken), and each step's start raises its entry above
+// every row of its role, so this is the number a comparison of that claim reads: the entry the
+// claim was last given (supervise.Claim.GivenEntry) is behind it exactly while a start of the role
+// is owed, as the news reconcile's holder reads it (ReadOwedHolders, NewsClaimTakes). It gives no
+// row, so no step's task, place or claim can be read from it.
+func RoleEntryNow(rows []PhaseRow, role claim.Role) int64 {
+	var entry int64
+	for i := range rows {
+		if rows[i].Role == role {
+			entry = max(entry, rows[i].Entry)
+		}
+	}
+	return entry
+}
+
 // rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose
 // steps are steps: its steps, and where merges is true the retro, the implementer's
 // (phase.RoleFor), and the merge, the merger's; from 1 for a step, 0 for the retro and the merge

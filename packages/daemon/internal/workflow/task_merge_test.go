@@ -647,7 +647,7 @@ func assertActContinues(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	if step, ok := issue.StepOfAgent(agent); !ok || step.Held || step.Task != "b" || step.Phase != at {
 		t.Errorf("task b's %s running step for %s = %+v (found %t), want it unheld", at, agent, step, ok)
 	}
-	if !issue.HoldsStart(start) || !record.PhaseHolds(&issue, at, start.PlanTask, issue.Generation) {
+	if task, named := record.TaskOf(start.PlanTask); !named || !issue.HoldsStart(start) || !record.PhaseHolds(&issue, at, task, issue.Generation) {
 		t.Errorf("task b's %s work is fenced out while the issue is %s", at, issue.Phase)
 	}
 	if len(issueSuspensions(t, pool, key)) != 0 {

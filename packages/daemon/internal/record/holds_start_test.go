@@ -107,8 +107,12 @@ func TestHoldsStartHoldsNoStartOfThePhaseAHoldIsFrom(t *testing.T) {
 				t.Errorf("HoldsStart of %s's start of %s for task %q, the issue at %s (hold %+v) with the running steps %+v = %t, want %t",
 					tc.start.Role, tc.start.Phase, tc.start.PlanTask, tc.issue.Phase, tc.issue.Hold, tc.issue.Running, got, tc.want)
 			}
-			if got := PhaseHolds(&tc.issue, tc.start.Phase, tc.start.PlanTask, tc.issue.Generation); got != tc.want {
-				t.Errorf("PhaseHolds of %s for task %q on run %d = %t, want %t", tc.start.Phase, tc.start.PlanTask, tc.issue.Generation, got, tc.want)
+			if task, named := TaskOf(tc.start.PlanTask); named {
+				if got := PhaseHolds(&tc.issue, tc.start.Phase, task, tc.issue.Generation); got != tc.want {
+					t.Errorf("PhaseHolds of %s for task %q on run %d = %t, want %t", tc.start.Phase, tc.start.PlanTask, tc.issue.Generation, got, tc.want)
+				}
+			} else if got := PhaseHoldsNamingNoTask(&tc.issue, tc.start.Phase, tc.issue.Generation); got != tc.want {
+				t.Errorf("PhaseHoldsNamingNoTask of %s on run %d = %t, want %t", tc.start.Phase, tc.issue.Generation, got, tc.want)
 			}
 		})
 	}

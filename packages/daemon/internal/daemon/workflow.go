@@ -1791,13 +1791,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
 // issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, asked
-// once, of the delivery's phase, run and plan task (supervise.Delivery.PlanTask), which a test that
-// wires this answer without a daemon calls too.
+// once, of the delivery's phase, run and plan task (supervise.Delivery.PlanTask), or
+// record.PhaseHoldsNamingNoTask of its phase and run where the delivery names no plan task, which
+// a test that wires this answer without a daemon calls too. A start's own judge comes here as well
+// (supervise.StartWork, as a delivery of its phase, run and plan task).
 //
 // One task holds although its issue has left its phase: a task of the retro phase of run g while
 // the retro after the close of run g that was running at the close is open (record.RunRetro, its
 // Entry set), on the claim of that retro's agent (RunRetro.Agent), read in the same read as the
-// issue and only where record.PhaseHolds answers false. The close keeps that retro's turn and sends
+// issue and only where that comparison answers false. The close keeps that retro's turn and sends
 // it no task of its own (workflow's retroAtClose, P4 of dispatch://INFRA-5602), so this task is the
 // retro's whole work: one the claim holds and no turn has taken yet, its claim booting after a
 // resume, queued behind a turn of the agent's own or in a send's backoff, and one a provider error
@@ -1817,7 +1819,12 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 		if err != nil {
 			return err
 		}
-		if holds = record.PhaseHolds(issue, d.Phase, d.PlanTask, d.Generation); holds || d.Phase != phase.Retro || d.Generation == 0 {
+		if task, named := record.TaskOf(d.PlanTask); named {
+			holds = record.PhaseHolds(issue, d.Phase, task, d.Generation)
+		} else {
+			holds = record.PhaseHoldsNamingNoTask(issue, d.Phase, d.Generation)
+		}
+		if holds || d.Phase != phase.Retro || d.Generation == 0 {
 			return nil
 		}
 		retro, err := w.records.RunRetro(ctx, tx, c.Issue, d.Generation)
