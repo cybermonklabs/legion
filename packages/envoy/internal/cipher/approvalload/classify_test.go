@@ -606,6 +606,33 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 			},
 			classes: tallies{FirstAsk: {1, 0}, AfterDenial: {1, 1}}, total: Tally{2, 1},
 		},
+		{
+			name: "a_broker_prefixed_email_denial_is_history_but_no_person_decision",
+			scene: func(s *scene) {
+				s.wait(l, enrollment, t0, 900, key)
+				s.deniedBy(l, enrollment, after(2*time.Minute), "broker:policy@example.com")
+				s.wait(w, enrollment, after(3*time.Minute), 900, key)
+			},
+			classes: tallies{FirstAsk: {1, 0}, AfterDenial: {1, 0}}, total: Tally{2, 0},
+		},
+		{
+			name: "a_judge_prefixed_email_grant_is_history_but_no_person_decision",
+			scene: func(s *scene) {
+				s.wait(l, enrollment, t0, 32400, key)
+				s.granted(l, enrollment, after(time.Minute), "judge:model@example.com", 32400)
+				s.wait(w, enrollment, after(5*time.Minute), 900, key)
+			},
+			classes: tallies{FirstAsk: {1, 0}, BesideCovering: {1, 0}}, total: Tally{2, 0},
+		},
+		{
+			name: "a_session_prefixed_email_grant_is_history_but_no_person_decision",
+			scene: func(s *scene) {
+				s.wait(l, enrollment, t0, 900, key)
+				s.granted(l, enrollment, after(time.Minute), "session:enrollment@example.com", 900)
+				s.wait(w, enrollment, after(20*time.Minute), 900, key)
+			},
+			classes: tallies{FirstAsk: {1, 0}, AfterExpiry: {1, 0}}, total: Tally{2, 0},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

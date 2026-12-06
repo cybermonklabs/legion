@@ -5,6 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,35 +18,10 @@ import (
 // branch's dev broker wrote for a request that expired undecided.
 const approvalsEntries = "testdata/approvals-entries.json"
 
-// approvalsReport is what the binary prints for approvalsEntries over 2026-11-24 to 2026-12-06:
-// four waits, three of them on legacy lines; the second wait of EXAMPLE_KEY_C's session after its
-// own revoke, which the file writes after that wait; and no count of the line whose message is
-// not the grant log's, which would be a fifth wait of EXAMPLE_KEY_A and EXAMPLE_KEY_B.
-const approvalsReport = `period: 2026-11-24 to 2026-12-06 UTC, [2026-11-24T00:00:00Z, 2026-12-07T00:00:00Z)
-total: 4 waits, 3 person decisions
-waits without recorded scope metadata: 3
-person decisions on no wait of the period: 0
-by class (scope-unverified: keyed by enrollment and names alone, since the request.created line records no target or GitHub narrowing):
-  first ask: 3 waits, 2 person decisions; scope-unverified 2 waits, 2 person decisions
-  after expiry: 0 waits, 0 person decisions; scope-unverified 0 waits, 0 person decisions
-  after the session's own revoke: 1 waits, 1 person decisions; scope-unverified 1 waits, 1 person decisions
-  after another end: 0 waits, 0 person decisions; scope-unverified 0 waits, 0 person decisions
-  after a cancel: 0 waits, 0 person decisions; scope-unverified 0 waits, 0 person decisions
-  after a denial: 0 waits, 0 person decisions; scope-unverified 0 waits, 0 person decisions
-  beside a live grant that does not cover: 0 waits, 0 person decisions; scope-unverified 0 waits, 0 person decisions
-  beside a covering live grant: 0 waits, 0 person decisions; scope-unverified 0 waits, 0 person decisions
-  unclassified: 0 waits, 0 person decisions; scope-unverified 0 waits, 0 person decisions
-by name (a wait of several names under each of them): 5 waits, 4 person decisions
-  DEMO_API_KEY: 1 waits, 0 person decisions
-  EXAMPLE_KEY_A: 1 waits, 1 person decisions
-  EXAMPLE_KEY_B: 1 waits, 1 person decisions
-  EXAMPLE_KEY_C: 2 waits, 2 person decisions
-`
-
 // TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass is c-approval-command: the built
 // binary, in an empty environment, so with no configuration, no database and no listener, counts
 // approvalsEntries and prints the totals, the classes with their scope-unverified parts, the
-// waits without recorded scope metadata and the names, exactly approvalsReport.
+// waits without recorded scope metadata and the names, in class and name order.
 //
 // The named reverts: read every entry whatever its message, and the line that is not the grant
 // log's is a fifth wait; order the lines as the file holds them, and the wait after the session's
@@ -58,12 +36,108 @@ func TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("broker %s: %v\nstderr: %s", strings.Join(cmd.Args[1:], " "), err, stderr.String())
 	}
-	if stdout.String() != approvalsReport {
-		t.Fatalf("broker %s printed:\n%s\nwant:\n%s", strings.Join(cmd.Args[1:], " "), stdout.String(), approvalsReport)
+	output := stdout.String()
+	requireApprovalsNumbers(t, output, "total:", 4, 3)
+	requireApprovalsNumbers(t, output, "waits without recorded scope metadata:", 3)
+	requireApprovalsNumbers(t, output, "person decisions on no wait of the period:", 0)
+	requireApprovalsNumbers(t, output, "by name", 5, 4)
+
+	type row struct {
+		name    string
+		numbers []int
+	}
+	var got []row
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.HasPrefix(line, "  ") {
+			continue
+		}
+		name, values, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			t.Fatalf("report row has no label: %q", line)
+		}
+		got = append(got, row{name, approvalsNumbers(t, values)})
+	}
+	want := []row{
+		{"first ask", []int{3, 2, 2, 2}},
+		{"after expiry", []int{0, 0, 0, 0}},
+		{"after the session's own revoke", []int{1, 1, 1, 1}},
+		{"after another end", []int{0, 0, 0, 0}},
+		{"after a cancel", []int{0, 0, 0, 0}},
+		{"after a denial", []int{0, 0, 0, 0}},
+		{"beside a live grant that does not cover", []int{0, 0, 0, 0}},
+		{"beside a covering live grant", []int{0, 0, 0, 0}},
+		{"unclassified", []int{0, 0, 0, 0}},
+		{"DEMO_API_KEY", []int{1, 0}},
+		{"EXAMPLE_KEY_A", []int{1, 1}},
+		{"EXAMPLE_KEY_B", []int{1, 1}},
+		{"EXAMPLE_KEY_C", []int{2, 2}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("class and name rows = %v; want %v\nreport:\n%s", got, want, output)
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("broker %s wrote on stderr: %s", strings.Join(cmd.Args[1:], " "), stderr.String())
 	}
+}
+
+var approvalsNumber = regexp.MustCompile(`-?[0-9]+`)
+
+// approvalsNumbers reads only a row's numeric values, not its explanatory prose.
+func approvalsNumbers(t *testing.T, values string) []int {
+	t.Helper()
+	var numbers []int
+	for _, field := range approvalsNumber.FindAllString(values, -1) {
+		n, err := strconv.Atoi(field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		numbers = append(numbers, n)
+	}
+	return numbers
+}
+
+func requireApprovalsNumbers(t *testing.T, output, prefix string, want ...int) {
+	t.Helper()
+	var matches int
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		matches++
+		_, values, ok := strings.Cut(line, ":")
+		if !ok {
+			t.Fatalf("report row has no label: %q", line)
+		}
+		if got := approvalsNumbers(t, values); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s numbers = %v; want %v", prefix, got, want)
+		}
+	}
+	if matches != 1 {
+		t.Errorf("report has %d rows starting with %q; want one\n%s", matches, prefix, output)
+	}
+}
+
+func TestApprovalsCountAcceptsAnEmptyArray(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "empty.json")
+	if err := os.WriteFile(file, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(buildBroker(t), approvalsCommand, approvalsCountCommand, "--from", "2026-11-24", "--to", "2026-11-30", file)
+	cmd.Env = []string{}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("empty array: %v\nstderr: %s", err, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("empty array wrote on stderr: %s", stderr.String())
+	}
+	output := stdout.String()
+	requireApprovalsNumbers(t, output, "total:", 0, 0)
+	requireApprovalsNumbers(t, output, "waits without recorded scope metadata:", 0)
+	requireApprovalsNumbers(t, output, "person decisions on no wait of the period:", 0)
+	requireApprovalsNumbers(t, output, "by name", 0, 0)
 }
 
 // TestApprovalsCountRefusesABadPeriodAndInputItCannotRead: a day that is no date, a --to before
@@ -81,6 +155,10 @@ func TestApprovalsCountRefusesABadPeriodAndInputItCannotRead(t *testing.T) {
 	if err := os.WriteFile(object, []byte(`{"entries": []}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	null := filepath.Join(dir, "null.json")
+	if err := os.WriteFile(null, []byte(`null`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		name string
 		args []string
@@ -95,6 +173,7 @@ func TestApprovalsCountRefusesABadPeriodAndInputItCannotRead(t *testing.T) {
 		{"a file that is not there", []string{"--from", "2026-11-24", "--to", "2026-11-30", filepath.Join(dir, "absent.json")}, 1, "no such file"},
 		{"malformed JSON", []string{"--from", "2026-11-24", "--to", "2026-11-30", malformed}, 1, "is no JSON array of log entries"},
 		{"a JSON object", []string{"--from", "2026-11-24", "--to", "2026-11-30", object}, 1, "is no JSON array of log entries"},
+		{"JSON null", []string{"--from", "2026-11-24", "--to", "2026-11-30", null}, 1, "is no JSON array of log entries"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

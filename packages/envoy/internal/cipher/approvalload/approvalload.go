@@ -184,7 +184,11 @@ const sessionActor = "session:"
 // decided_by, is a person's login: the email address the approval page signed the person in with,
 // which is what the broker records as deciding for a person (oidc.WorkspaceLogin, oidc.EmailShape).
 // The judge's actor, the broker's own actors, a session's actor and an empty decider are none.
+// Actor prefixes stay excluded even when their suffix has an email address's shape.
 func PersonDecider(decidedBy string) bool {
+	if strings.HasPrefix(decidedBy, "broker:") || strings.HasPrefix(decidedBy, "judge:") || strings.HasPrefix(decidedBy, sessionActor) {
+		return false
+	}
 	return oidc.EmailShape.MatchString(decidedBy)
 }
 
@@ -427,11 +431,15 @@ type entry struct {
 
 // read decodes input, a JSON array of log entries, and answers the grant-log lines of the period
 // [from, until), ordered by their timestamps and, for one timestamp, by their order in input.
+// JSON null is not an array; an empty array holds no lines.
 func read(input io.Reader, from, until time.Time) ([]line, error) {
 	var entries []json.RawMessage
 	decoder := json.NewDecoder(input)
 	if err := decoder.Decode(&entries); err != nil {
 		return nil, fmt.Errorf("the input is no JSON array of log entries: %w", err)
+	}
+	if entries == nil {
+		return nil, errors.New("the input is no JSON array of log entries: got null")
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("the input holds more than one JSON array of log entries")
