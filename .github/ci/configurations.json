@@ -37,7 +37,6 @@
         {
           "from": "ci-images/ci-images",
           "patterns": [
-            "//.github/scripts:check_ci_images_package",
             "//.github/ci/jobs:ci-images_steps"
           ]
         },
@@ -823,6 +822,23 @@
           "from": "tool-fallback/tool-fallback",
           "patterns": [
             "//.github/ci/jobs:tool_fallback_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-base",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_env=CI_BASE_SHA"
+      ],
+      "pattern_sets": [
+        {
+          "from": "ci-images/ci-images",
+          "patterns": [
+            "//.github/scripts:check_ci_images_package"
           ]
         }
       ]

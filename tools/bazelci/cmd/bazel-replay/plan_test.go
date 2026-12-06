@@ -39,12 +39,16 @@ func TestShardPlanReadsEntriesGroupsAndRelativeLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
+	var names, artifacts []string
 	for _, j := range p.Jobs {
 		names = append(names, j.Name)
+		artifacts = append(artifacts, j.Artifact)
 	}
 	if p.Head != "head" || !slices.Equal(names, []string{"shard-x86-64-1", "shard-arm64-1", "browser-alone", "lint"}) {
 		t.Fatalf("plan %+v, jobs %v", p, names)
+	}
+	if !slices.Equal(artifacts, []string{"shard-x86-64-1", "shard-arm64-1", "browser-alone", "lint-lint"}) {
+		t.Fatalf("producer artifact tokens %v", artifacts)
 	}
 	if !slices.Equal(p.Jobs[0].Groups[0].Labels, []string{"//:pass_test", "//:fail_test"}) || p.Jobs[0].Groups[1].Command != "build" || p.Jobs[3].Groups[1].Configuration != "lint-base" {
 		t.Fatalf("group order, build command or label order lost: %+v", p.Jobs)
@@ -78,6 +82,20 @@ func TestShardPlanRejectsAJobsEnvelope(t *testing.T) {
 	path := writeShardPlan(t, `{"jobs":[{"name":"shard-x64-0","architecture":"x86_64","targets":["//:pass_test"]}]}`, nil)
 	if _, err := ReadShardPlan(path); err == nil || !strings.Contains(err.Error(), `unknown field "jobs"`) {
 		t.Fatalf("jobs envelope: %v", err)
+	}
+}
+
+func TestShardPlanRejectsStaticProducerArtifactCollision(t *testing.T) {
+	path := writeShardPlan(t, `{"head":"h","shard":[],"browser":[{"entry":"report","architecture":"x86-64","groups":[{"configuration":"browser","command":"test","labels_file":"browser.txt","count":1}]}],"lint":[]}`,
+		map[string]string{"browser.txt": "//:pass_test\n"})
+	_, err := ReadShardPlan(path)
+	if err == nil {
+		t.Fatal("browser entry report was accepted as the static browser-report producer")
+	}
+	for _, want := range []string{path, `browser entry "report"`, "artifact token browser-report", "static browser-report producer"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not name %q", err, want)
+		}
 	}
 }
 

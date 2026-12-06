@@ -67,7 +67,7 @@ Bazel's cached `PASSED` results count.
 Whole-run success or a requested label alone does not prove that the compatibility suite passed.
 
 The plan prints the time each query took and their sum.
-The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query; the current file holds 53 configurations, with the registry's varying inputs confined to its own query.
+The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query, with the registry's varying inputs confined to its own query.
 The step keeps its 15-minute bound.
 The job's 35 minutes hold the copy's 25, which the job that made the copy before held for it, and the plan.
 
@@ -394,6 +394,10 @@ run keeps that run's id, so no two scheduled runs share a group either. No run o
 can have such a group: a pull request keys on its number, a merge group and a dispatch of main on
 a commit, and a dispatch of any other ref on that ref.
 
+The browser image pin is a separate cause of failure: the daily run can fail after a new
+recipe merges and before the reviewed pin update merges. See
+[the browser image publication and pin procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image).
+
 Its verdict, on main's tip. The changes job's ref step reads refs/heads/main on a scheduled run,
 so ref_is_main is true, the ci-ok job is named `ci-ok`, and its step "Set every other ci-ok on this
 head to this job's conclusion" runs, exactly as on the bypass check's dispatch of main
@@ -432,7 +436,7 @@ A dispatch on any ref may name it; its concurrency group adds the input (#what-a
 ## The commit a change is measured against
 
 Every base-reading check reads one CI_BASE_SHA: the migration check, the pmdoc differential,
-the move registry, the daemon API contract, ShellCheck and the clone gate.
+the move registry, the daemon API contract, ShellCheck, the clone gate and browser recipe admission.
 The changes job runs `.github/scripts/edited-migrations-base.sh`, resolves its answer to a whole
 commit, and gives it to `bazel-shards plan --base`; each job exports that commit from the plan.
 The script is the only base policy:
@@ -1013,9 +1017,17 @@ names the open pull requests whose own lines the new formatter rewrites.
 
 ## What the changes job copies, and why the order is the point
 
-`changes` copies every row .github/ci-images.yaml names into ghcr.io/cybermonklabs/legion/ci that the package does not hold (.github/scripts/mirror-ci-images.sh), and fills the copy of every tool asset of .github/ci-tools.yaml (.github/scripts/mirror-ci-tools.sh), under one login.
+`changes` copies each upstream row .github/ci-images.yaml names that the package does not hold into ghcr.io/cybermonklabs/legion/ci (.github/scripts/mirror-ci-images.sh), and fills the copy of every tool asset of .github/ci-tools.yaml (.github/scripts/mirror-ci-tools.sh), under one login.
 The order is the point: every shard, browser and lint job needs `changes`, so the copy for this change lands before any service, test image or tool fetch reads the package, and `//.github/scripts:check_ci_images_package`, a target of an arm64 shard, reads the package after it.
 It runs on a pull request, a merge group and a dispatch, which is every event that can bring a new row in, and skips a fork's run, which gets no `packages: write`.
+
+`check_ci_images_package` runs from the checkout in `arm64-base`, which passes `--test_env=CI_BASE_SHA` only to that check.
+The immutable commit is part of this target's native key, not a global environment input for unrelated targets.
+The script invokes `edited-migrations-base.sh` in keyed mode at that same working path.
+It fetches the declared object when absent and exports it as `RECIPE_BASE`, without reading the event or choosing another base.
+The [browser publication and pin procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image) defines rule 10's recipe comparison and retained-base-pin exception.
+It also defines independent pinning and the stale-pin interval for requested package checks.
+
 
 ## Why the changes job holds packages write
 
@@ -1615,21 +1627,17 @@ step) and its `attest` job's id-token and attestations: write. A pull request ru
 
 ## Why the browser image's build runs on a merge group too
 
-The browser image's build: browser-image.yaml builds .github/docker/browser.Dockerfile and
-pushes it when the package does not already hold an image built from it. Unlike the worker-image
-job, this job has no `pull_request` term: it runs on a merge group too, so the image a
-merged head's `container:` jobs pin — the shard and alone jobs of
-.github/workflows/dispatch-browser.yaml — is built from that head.
+The existing `//:browser_image` target runs in `x86-64-home`, in the shard job.
+Pull requests request it without a lane label, and merge groups request it with every required target.
+Native input-keyed reuse decides whether it executes.
+The [browser build and probe procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image) defines its recipe, probe and main-only publication.
 
-## Why the browser-image job grants every scope the called workflow declares
+## Why the reusable browser build has no publication scopes
 
-GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
-whatever their `if:`: its workflow-level block (the build's packages: write, and the
-actions: read and checks: write of its ci-ok-report step) and its `attest` job's id-token
-and attestations: write. That `attest` job runs whenever the build pushed, whatever the
-event, a pull request's run included, because the two-push order .github/ci-images.yaml's
-header describes has a pull request's run push the image the rows then pin
-(`.github/workflows/browser-image.yaml#attest` job says why).
+The reusable build and its caller grant only `contents: read`.
+The [publisher procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image) defines that ceiling and the separate publication rights.
+These rights are separate from the shard's OIDC remote-cache reader permission.
+
 
 ## The merge window worker's image is built on every change to what it builds from
 

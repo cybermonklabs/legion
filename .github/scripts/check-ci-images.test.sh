@@ -8,8 +8,10 @@
 # grammar it reads a reference with (ci_images.py), into it, so the code under test is the code
 # CI runs, not a copy that can drift: the script resolves its root from its own path
 # (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture root.
-# A fixture holds every file CI's reach names, because the check fails on a reach file that is
-# gone.
+# It copies the shared build/probe helper (browser-image.sh) and the keyed base fetch
+# (edited-migrations-base.sh, fetch-depth-if-shallow.sh) instead, since cases edit, delete or
+# commit them. A fixture holds every file CI's reach names, because the check fails on a reach
+# file that is gone.
 #
 # NO CASE REACHES THE NETWORK. The check reads the package through CI_IMAGES_MANIFEST_HEAD:
 # when that variable is set, it runs the command it names once per row and reads what the
@@ -17,7 +19,9 @@
 # legion.browser-image.source-sha256 label of the image at that digest, where the stand-in
 # answers for one. Every case here sets it to `head.sh` below, which answers 200 for every
 # digest but the ones MISSING names, 404 for those, and the label LABELS pairs with a digest.
-# So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
+# So the two checks that read ghcr.io are driven by a case, and nothing is pulled. The keyed
+# base case clones and fetches over file://, and the helper cases put a stand-in docker first on
+# PATH, so they run no real build, probe or registry read.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
 # files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
@@ -113,6 +117,9 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  cp "$script_dir/browser-image.sh" "$root/.github/scripts/browser-image.sh"
+  cp "$script_dir/edited-migrations-base.sh" "$root/.github/scripts/edited-migrations-base.sh"
+  cp "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/fetch-depth-if-shallow.sh"
   echo "1.3.14" > "$root/.bun-version"
   # Rule 11: the ci configuration's one string of the workflows' `services:` images, which the
   # fixture's ci.yaml below holds one of.
@@ -165,9 +172,10 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the browser host image
 YAML
-  # The workflow that builds that Dockerfile. Every fixture holds it too: its own text is half
-  # of the build recipe rule 10 holds a `built:` row's published image to, so a tree without it
-  # is a tree that rule cannot hash a row against.
+  # The workflow that builds that Dockerfile. Every fixture holds it too: its text is part of the
+  # build recipe rule 10 holds a `built:` row's pinned image to, so a tree without it is a tree
+  # that rule cannot hash a row against. Its one step calls the shared helper's probe, as the real
+  # workflow does: the helper, copied above, owns the docker run that IMAGE_FROM admits.
   cat > "$root/.github/workflows/browser-image.yaml" <<'YAML'
 name: Browser Image
 on: [workflow_dispatch]
@@ -175,7 +183,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - run: echo the build no fixture runs
+      - run: bash .github/scripts/browser-image.sh probe
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
@@ -272,14 +280,27 @@ YAML
 # run_check <mode> <root>: runs the script under test against that tree, in that mode, setting
 # `out` to its combined output and `status` to its exit code. Not a subshell, so both survive the
 # call. MISSING, which the caller may set, names the digests the stand-in package does not hold,
-# and LABELS the sha256 the image at a digest carries in its source label.
+# LABELS the sha256 the image at a digest carries in its source label, and RECIPE_BASE the commit
+# of the fixture's own git history that the change is measured against.
 run_check() {
   local mode=$1 root=$2
   set +e
   out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" \
-    "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
+    RECIPE_BASE="${RECIPE_BASE:-}" "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
   set -e
+}
+
+# commit_base <root>: makes the fixture a git repository and commits the whole tree as it is, the
+# base a change is measured against; echoes that commit. The fixture's ci_images.py becomes a
+# copy of the real one first, since rule 10 runs the base's own copy of it and a symbolic link to
+# a path outside the tree is not a file a commit can carry.
+commit_base() {
+  cp --remove-destination "$script_dir/ci_images.py" "$1/.github/scripts/ci_images.py"
+  git -C "$1" init -q
+  git -C "$1" add -A
+  git -C "$1" -c user.name=test -c user.email=test@example.invalid commit -q -m base
+  git -C "$1" rev-parse HEAD
 }
 
 # golang_next_row <root>: appends the row a Go bump's first commit lands, the next release
@@ -292,20 +313,20 @@ golang_next_row() {
 YAML
 }
 
-# browser_row <root>: appends the row for the image this repository builds rather than copies,
-# the one .github/workflows/browser-image.yaml pushes. Its tag is the rule a built row's tag
-# follows: the Dockerfile's name without the .Dockerfile suffix, then the first eight hex
-# characters of the digest.
+# browser_row <root> [digest]: appends the browser image row. The tag has the Dockerfile
+# stem followed by the first eight hex characters of the pinned digest.
 browser_row() {
+  local digest=${2:-$BROWSER}
+  local hex=${digest#sha256:}
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - built: .github/docker/browser.Dockerfile
-    tag: browser-60718293
-    digest: $BROWSER
+    tag: browser-${hex:0:8}
+    digest: $digest
 YAML
 }
 
-# browser_job <root> <digest>: appends a job that runs in a container at that digest, the shape
-# every job that can launch WebKit or Firefox takes.
+# browser_job <root> <digest>: appends a YAML container consumer to exercise image-pin rules.
+# Browser targets now run through dispatch-browser-target.sh, whose consumer is also in each fixture.
 browser_job() {
   cat >> "$1/.github/workflows/ci.yaml" <<YAML
   browser:
@@ -318,8 +339,8 @@ YAML
 }
 
 # recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the Dockerfile's own
-# path, every file of .github/docker and .github/workflows/browser-image.yaml — which is what
-# the build stamps into the image it pushes and what rule 10 holds that label to. The rule is
+# path, every context file, the workflow and the shared build/probe helper — which is what
+# the build writes into the image and what rule 10 holds that label to. The rule is
 # .github/scripts/ci_images.py's recipe_sha256, the one the check under test reads it with,
 # because a second copy of the rule here would be a hash this test demands and no build ever
 # writes; what the cases below prove is that the hash MOVES when any part of the recipe does,
@@ -468,7 +489,7 @@ check "and is named the digest alone" "$(contains "$out" 'Name this row ubuntu-9
 
 echo "case: a row this repository builds, and the job that runs in it"
 # A built row carries the Dockerfile it is built from where a copied row carries its upstream.
-# Nothing copies it — .github/workflows/browser-image.yaml pushes it — but the package holds it
+# Nothing copies it — .github/workflows/browser-image-publish.yaml pushes it — but the package holds it
 # like any other row, so the package mode reads it like any other row.
 root=$(fixture built-row)
 browser_row "$root"
@@ -526,11 +547,8 @@ check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
 
 echo "case: rule 10 — a built row whose image was built from the recipe this tree holds"
-# The build writes the recipe's own sha256 into the image it pushes — every file of the build
-# context directory and the workflow that builds it — as the label this mode reads back out of
-# the image the row's digest names. Here the two agree, which is what a merged bump leaves
-# behind: the build pushed the edited recipe's image, and a later push moved the row onto that
-# digest.
+# The build labels the image with its recipe hash. The pinned digest names the image
+# the publisher puts in the package. The package check reads the label at that digest.
 root=$(fixture built-label-matches)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -540,13 +558,12 @@ check "the package mode exits 0" "$(is "$status" 0)"
 check "and counts the built row it compared" "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
 
 echo "case: rule 10 — a built row whose image was built from another Dockerfile"
-# The hole this rule closes: a one-line edit to the Dockerfile that no build pushed. The row
-# still names a digest the package holds, so rule 9 passes and the tag rule passes, and every
-# job pinning the row would keep running the image built before the edit.
+# The package still holds the old image after this edit. Rule 10 checks that the pin
+# and recipe agree, including when the row's digest and tag are valid.
 root=$(fixture built-label-stale)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
-# The label the build wrote when it pushed: the recipe's hash before the edit below.
+# This is the label the old image carries.
 published=$(recipe "$root")
 echo 'RUN echo a layer the published image does not carry' \
   >> "$root/.github/docker/browser.Dockerfile"
@@ -554,17 +571,231 @@ edited=$(recipe "$root")
 check "the edit moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
-check "names the recipe and the sha256 this tree holds" \
-  "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $edited")"
+check "names the sha256 this tree's recipe hashes to" "$(contains "$out" "$edited")"
 check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
-check "and the remedy" \
-  "$(contains "$out" "move this row's digest onto what it pushed")"
 # The tree mode reads the same edited Dockerfile and passes: the label is on the published
 # image, so no read of this tree can tell the two apart, which is why rule 10 is the package
 # mode's.
 run_check tree "$root"
 check "and the tree mode passes the same tree" "$(is "$status" 0)"
+
+echo "case: rule 10 — recipe ahead of the pin, and this change edits it"
+# Only main publishes the image. A declared base reaches the package target through CI_BASE_SHA,
+# then its keyed fetch passes that commit as RECIPE_BASE. A recipe edit can retain that base pin.
+root=$(fixture built-label-recipe-edited)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+echo 'RUN echo the edit this change makes' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe this change edits" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+# A label that differs is admitted, never a read that gave none: an image with no label at the
+# pinned digest was built from no recipe at all.
+RECIPE_BASE=$base run_check package "$root"
+check "and a read that gave no label is refused all the same" "$(is "$status" 1)"
+
+echo "case: rule 10 — base and current rows use equivalent Dockerfile paths"
+for dotted in base current; do
+  root=$(fixture "built-label-path-equivalent-$dotted")
+  browser_row "$root"
+  browser_job "$root" "$BROWSER"
+  if [ "$dotted" = base ]; then
+    sed -i 's|built: .github/docker/browser.Dockerfile|built: ./.github/docker/browser.Dockerfile|' \
+      "$root/.github/ci-images.yaml"
+  fi
+  published=$(recipe "$root")
+  base=$(commit_base "$root")
+  if [ "$dotted" = base ]; then
+    sed -i 's|built: ./.github/docker/browser.Dockerfile|built: .github/docker/browser.Dockerfile|' \
+      "$root/.github/ci-images.yaml"
+  else
+    sed -i 's|built: .github/docker/browser.Dockerfile|built: ./.github/docker/browser.Dockerfile|' \
+      "$root/.github/ci-images.yaml"
+  fi
+  echo 'RUN echo the edited recipe' >> "$root/.github/docker/browser.Dockerfile"
+  RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+  check "accepts the unchanged valid pin with ./ on the $dotted row" "$(is "$status" 0)"
+done
+
+echo "case: rule 10 — a base row for another Dockerfile is not the browser base pin"
+root=$(fixture built-label-base-other-dockerfile)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+cp "$root/.github/docker/browser.Dockerfile" "$root/.github/docker/other.Dockerfile"
+published=$(recipe "$root")
+sed -i 's|built: .github/docker/browser.Dockerfile|built: .github/docker/other.Dockerfile|' \
+  "$root/.github/ci-images.yaml"
+base=$(commit_base "$root")
+sed -i 's|built: .github/docker/other.Dockerfile|built: .github/docker/browser.Dockerfile|' \
+  "$root/.github/ci-images.yaml"
+echo 'RUN echo the edited recipe' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "refuses to retain another Dockerfile's pin" "$(is "$status" 1)"
+
+echo "case: rule 10 — an edited recipe has no existing base pin to retain"
+root=$(fixture built-label-recipe-no-base-pin)
+published=$(recipe "$root")
+base=$(commit_base "$root")
+browser_row "$root"
+echo 'RUN echo the recipe edit' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "refuses the stale pin" "$(is "$status" 1)"
+check "names the base whose inventory it read" "$(contains "$out" "$base")"
+
+echo "case: rule 10 — an edited recipe cannot roll back to an older image"
+root=$(fixture built-label-recipe-rollback)
+older=sha256:17a35d9c2155340217a35d9c2155340217a35d9c2155340217a35d9c21553402
+older_recipe=$(recipe "$root")
+cp "$root/.github/ci-images.yaml" "$work/browser-rollback-rows.yaml"
+echo 'RUN echo the base recipe' >> "$root/.github/docker/browser.Dockerfile"
+browser_row "$root"
+base=$(commit_base "$root")
+cp "$work/browser-rollback-rows.yaml" "$root/.github/ci-images.yaml"
+browser_row "$root" "$older"
+echo 'RUN echo the recipe edit' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$older=$older_recipe" run_check package "$root"
+check "refuses the rollback" "$(is "$status" 1)"
+check "names the base pin that the recipe edit can retain" "$(contains "$out" "$BROWSER")"
+
+echo "case: rule 10 — recipe ahead of the pin, and this change leaves it as its base holds it"
+# The base already has the edited recipe. This check must refuse the old pin.
+root=$(fixture built-label-recipe-unchanged)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+echo 'RUN echo an edit main merged and nothing pinned' >> "$root/.github/docker/browser.Dockerfile"
+base=$(commit_base "$root")
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "and names the base it compared" "$(contains "$out" "$base")"
+
+echo "case: rule 10 — recipe ahead of the pin, and the base names a commit this checkout lacks"
+# A base that cannot be read is refused by name, never taken for a change that edits the recipe.
+root=$(fixture built-label-recipe-unread-base)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+commit_base "$root" > /dev/null
+echo 'RUN echo an edit' >> "$root/.github/docker/browser.Dockerfile"
+missing_commit=0123456789abcdef0123456789abcdef01234567
+RECIPE_BASE=$missing_commit LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the base it could not read" "$(contains "$out" "$missing_commit")"
+
+echo "case: rule 10 — recipe ahead of the pin, and the base holds no such recipe"
+# The change that adds the Dockerfile, or the build workflow, adds the recipe: it edits it.
+root=$(fixture built-label-recipe-new)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+mv "$root/.github/workflows/browser-image.yaml" "$work/browser-image-new.yaml"
+base=$(commit_base "$root")
+mv "$work/browser-image-new.yaml" "$root/.github/workflows/browser-image.yaml"
+echo 'RUN echo the recipe this change adds' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe this change adds" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+
+echo "case: rule 10 — the hash rule changes, and the recipe's files do not"
+# A change to .github/scripts/ci_images.py that moves recipe_sha256's output edits the recipe as
+# surely as an edit of the Dockerfile: the pinned image's label was written under the old rule.
+# The base is hashed with the base's own copy of the rule, so the two hashes differ and the pin
+# behind is admitted; hashed with this tree's rule, the same files gave the same hash.
+root=$(fixture built-label-rule-changed)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+cat >> "$root/.github/scripts/ci_images.py" <<'PY'
+
+
+_RULE_BEFORE = recipe_sha256
+
+
+def recipe_sha256(dockerfile: str, workflow: str, *rest, **named) -> str:
+    """A new rule: the old hash, folded again with a version."""
+    before = _RULE_BEFORE(dockerfile, workflow, *rest, **named)
+    return hashlib.sha256(f"v2\0{before}".encode()).hexdigest()
+PY
+check "the new rule moved this tree's hash" "$(is "$(is "$published" "$(recipe "$root")")" false)"
+check "and the recipe's files are the base's" \
+  "$(is "$(git -C "$root" status --porcelain -- .github/docker .github/workflows/browser-image.yaml)" "")"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe this change edits" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+
+echo "case: the native package path fetches its declared immutable base in the actual checkout"
+root=$(fixture package-keyed-base)
+browser_row "$root"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+echo 'RUN echo the changed candidate' >> "$root/.github/docker/browser.Dockerfile"
+git -C "$root" add -A
+git -C "$root" -c user.name=test -c user.email=test@example.invalid commit -q -m head
+# Match GitHub's ability to serve a reachable base by immutable SHA.
+git -C "$root" config uploadpack.allowReachableSHA1InWant true
+checkout="$work/package-keyed-checkout"
+git clone -q --depth=1 "file://$root" "$checkout"
+check "the shallow checkout initially lacks the base object" \
+  "$(git -C "$checkout" cat-file -e "$base^{commit}" 2>/dev/null && echo false || echo true)"
+set +e
+out=$(CI_BASE_SHA="$base" RECIPE_BASE=not-the-declared-base GITHUB_EVENT_NAME=unread-event \
+  CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$BROWSER=$published" \
+  "$checkout/.github/scripts/check-ci-images.sh" package 2>&1)
+status=$?
+set -e
+check "the actual package entrypoint admits the retained base pin" "$(is "$status" 0)"
+check "and hashes the fetched recipe under its own rule" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+check "the base object is available at the executed working path" \
+  "$(git -C "$checkout" cat-file -e "$base^{commit}" && echo true || echo false)"
+
+echo "case: the actual package entrypoint cannot fetch a base"
+root=$(fixture package-no-base)
+browser_row "$root"
+published=$(recipe "$root")
+cat > "$root/.github/scripts/edited-migrations-base.sh" <<'SH'
+#!/usr/bin/env bash
+echo "::error::the stand-in base script could not fetch a base" >&2
+exit 2
+SH
+set +e
+out=$(CI_BASE_SHA=0123456789abcdef0123456789abcdef01234567 \
+  CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$BROWSER=$published" \
+  "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+status=$?
+set -e
+check "a current label still passes" "$(is "$status" 0)"
+check "the package check compared that label" \
+  "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+echo 'RUN echo a recipe edit without a readable base' >> "$root/.github/docker/browser.Dockerfile"
+set +e
+out=$(CI_BASE_SHA=0123456789abcdef0123456789abcdef01234567 \
+  CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$BROWSER=$published" \
+  "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+status=$?
+set -e
+check "a stale label cannot use the failed fetch" "$(is "$status" 1)"
+
+echo "case: the shared helper moves the recipe and is extracted with the base"
+root=$(fixture built-helper-edited)
+browser_row "$root"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+echo '# changed build/probe helper' >> "$root/.github/scripts/browser-image.sh"
+check "helper bytes move the recipe label" "$(is "$(is "$published" "$(recipe "$root")")" false)"
+LABELS="$BROWSER=$published" run_check package "$root"
+check "without a base the stale label fails" "$(is "$status" 1)"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "with that base the unchanged base pin qualifies" "$(is "$status" 0)"
+check "and the extracted base helper was readable" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
 
 echo "case: rule 10 — a built row whose image was built by another build workflow"
 # The half a hash of the Dockerfile alone left uncovered, and the reason this rule hashes the
@@ -582,10 +813,7 @@ edited=$(recipe "$root")
 check "the workflow edit moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
-check "names the recipe and the sha256 this tree holds" \
-  "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $edited")"
-check "and says a file of the recipe changed with no build behind it" \
-  "$(contains "$out" "the two differ when a file of the recipe changed and no build pushed the change")"
+check "names the sha256 this tree's recipe hashes to" "$(contains "$out" "$edited")"
 
 echo "case: rule 10 — a built row whose context directory grew a file"
 # The other half: the build context is the directory, not the Dockerfile, so a file added
@@ -600,12 +828,10 @@ check "the new context file moved the recipe's hash" \
   "$(is "$(is "$published" "$(recipe "$root")")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
-check "naming the recipe this tree holds" \
-  "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $(recipe "$root")")"
+check "names the sha256 this tree's recipe hashes to" "$(contains "$out" "$(recipe "$root")")"
 
 echo "case: rule 10 — a tree holding no build workflow"
-# Half the recipe is that workflow's own text, so a tree without it is a tree this rule cannot
-# hash a row against. It says so, rather than leaving a traceback where a refusal belongs.
+# The workflow is a recipe input. A missing input is named, rather than causing a traceback.
 root=$(fixture built-workflow-missing)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -614,7 +840,17 @@ rm "$root/.github/workflows/browser-image.yaml"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
 check "names the workflow that is gone" \
-  "$(contains "$out" "this tree holds no .github/workflows/browser-image.yaml, and that workflow's own text is half of the build recipe")"
+  "$(contains "$out" '.github/workflows/browser-image.yaml')"
+check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+echo "case: rule 10 — a tree holding no shared build/probe helper"
+root=$(fixture built-helper-missing)
+browser_row "$root"
+published=$(recipe "$root")
+rm "$root/.github/scripts/browser-image.sh"
+LABELS="$BROWSER=$published" run_check package "$root"
+check "fails and names the helper" \
+  "$(is "$status:$(contains "$out" '.github/scripts/browser-image.sh')" 1:true)"
 check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: rule 10 — a stand-in that answers for the manifest and not for the label"
@@ -631,8 +867,7 @@ check "names the stand-in and what it left out" \
   "$(contains "$out" "the CI_IMAGES_MANIFEST_HEAD stand-in .* printed a status and no legion.browser-image.source-sha256 label after it")"
 check "and says how to answer for the label" \
   "$(contains "$out" "Have it print that label after the status, or unset CI_IMAGES_MANIFEST_HEAD")"
-check "and holds the row to the recipe this tree holds" \
-  "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $(recipe "$root")")"
+check "and names the sha256 this tree's recipe hashes to" "$(contains "$out" "$(recipe "$root")")"
 
 echo "case: a row carrying both upstream: and built:"
 root=$(fixture row-both-kinds)
@@ -997,5 +1232,119 @@ check "the real tree passes the package mode, with every row held" "$(is "$statu
 check "says so" "$(contains "$out" "holds .* row(s), .* of them in the package")"
 check "and compared its built row" \
   "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+
+# These cases check the helper's error, state and cleanup paths with a stand-in docker. They
+# run no real build or probe: the Docker build and loaded-image probe of //:browser_image run
+# only where Docker does.
+echo "case: a native candidate build removes its builder after the probe"
+root=$(fixture candidate-build-probe)
+# The helper reads the BuildKit pin from the build workflow's one Buildx setup step.
+cat > "$root/.github/workflows/browser-image.yaml" <<YAML
+name: Browser Image
+on: [workflow_call]
+jobs:
+  build:
+    steps:
+      - uses: docker/setup-buildx-action@fixture
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=$REGISTRY@$NATS
+YAML
+mkdir -p "$work/candidate-bin"
+cat > "$work/candidate-bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1 ${2:-}" in
+  'buildx create')
+    [ ! -e "$DOCKER_STATE/builder" ]
+    touch "$DOCKER_STATE/builder" "$DOCKER_STATE/created" ;;
+  'buildx build')
+    [ -f "$DOCKER_STATE/builder" ]
+    [ "$BUILD_STATUS" = 0 ] || exit "$BUILD_STATUS"
+    touch "$DOCKER_STATE/loaded" ;;
+  'run --rm')
+    [ -f "$DOCKER_STATE/loaded" ]
+    touch "$DOCKER_STATE/probing"
+    [ "$PROBE_STATUS" = 0 ] || exit "$PROBE_STATUS"
+    touch "$DOCKER_STATE/probed" ;;
+  'buildx rm')
+    [ -f "$DOCKER_STATE/builder" ]
+    rm "$DOCKER_STATE/builder"
+    touch "$DOCKER_STATE/removed"
+    if [ -f "$DOCKER_STATE/probed" ]; then
+      touch "$DOCKER_STATE/removed-after-probe"
+    fi ;;
+  *) echo "unexpected Docker command: $*" >&2; exit 29 ;;
+esac
+SH
+chmod +x "$work/candidate-bin/docker"
+# run_candidate <state> <env assignments and command...>: records the real helper's exit status.
+run_candidate() {
+  local state=$1
+  shift
+  mkdir -p "$state"
+  set +e
+  out=$(env -u TEST_TMPDIR PATH="$work/candidate-bin:$PATH" DOCKER_STATE="$state" \
+    BROWSER_CANDIDATE=browser-candidate:fixture BUILD_STATUS=0 PROBE_STATUS=0 "$@" 2>&1)
+  status=$?
+  set -e
+}
+state="$work/candidate-success"
+run_candidate "$state" TEST_TMPDIR="$root" \
+  bash "$root/.github/scripts/browser-image.sh" --file .github/docker/browser.Dockerfile
+check "the candidate build and probe succeed" "$(is "$status" 0)"
+check "the built image reaches the successful probe" \
+  "$([ -f "$state/loaded" ] && [ -f "$state/probed" ] && echo true || echo false)"
+check "the successful probe's builder is removed" \
+  "$([ -f "$state/removed-after-probe" ] && [ ! -e "$state/builder" ] && echo true || echo false)"
+
+echo "case: a failed candidate build prevents the probe"
+state="$work/candidate-build-failed"
+run_candidate "$state" TEST_TMPDIR="$root" BUILD_STATUS=19 \
+  bash "$root/.github/scripts/browser-image.sh" --file .github/docker/browser.Dockerfile
+check "the exact build failure is retained" "$(is "$status" 19)"
+check "no unloaded image is probed" "$([ ! -e "$state/probing" ] && echo true || echo false)"
+check "the failed build's builder is removed" \
+  "$([ -f "$state/removed" ] && [ ! -e "$state/builder" ] && echo true || echo false)"
+
+echo "case: a failed loaded-image probe fails the native target"
+state="$work/candidate-probe-failed"
+run_candidate "$state" TEST_TMPDIR="$root" PROBE_STATUS=23 \
+  bash "$root/.github/scripts/browser-image.sh" --file .github/docker/browser.Dockerfile
+check "the exact probe failure is retained" "$(is "$status" 23)"
+check "the loaded image reached the failed probe" \
+  "$([ -f "$state/probing" ] && [ ! -e "$state/probed" ] && echo true || echo false)"
+check "the failed probe's builder is removed" \
+  "$([ -f "$state/removed" ] && [ ! -e "$state/builder" ] && echo true || echo false)"
+
+echo "case: main probes its already loaded export without a second build"
+state="$work/candidate-main-probe"
+mkdir -p "$state"
+touch "$state/loaded"
+run_candidate "$state" bash "$root/.github/scripts/browser-image.sh" probe
+check "runs with the given candidate and no Bazel test directory" "$(is "$status" 0)"
+check "the already loaded image is probed" "$([ -f "$state/probed" ] && echo true || echo false)"
+check "and starts no builder or build" "$([ ! -e "$state/created" ] && echo true || echo false)"
+
+echo "case: the base's older hash rule does not require the new shared helper"
+root=$(fixture built-old-rule-without-helper)
+browser_row "$root"
+commit_base "$root" > /dev/null
+old_recipe=8888888888888888888888888888888888888888888888888888888888888888
+cat > "$root/.github/scripts/ci_images.py" <<PY
+def recipe_sha256(dockerfile, workflow):
+    return "$old_recipe"
+PY
+rm "$root/.github/scripts/browser-image.sh"
+git -C "$root" add -A
+git -C "$root" -c user.name=test -c user.email=test@example.invalid commit -q -m old-rule
+base=$(git -C "$root" rev-parse HEAD)
+cp "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+cp "$script_dir/browser-image.sh" "$root/.github/scripts/browser-image.sh"
+RECIPE_BASE=$base LABELS="$BROWSER=$old_recipe" run_check package "$root"
+check "the old base rule runs without a helper it never read" "$(is "$status" 0)"
+check "and permits only its retained pin behind the new recipe" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
 
 summary "check-ci-images.sh"

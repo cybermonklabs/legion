@@ -373,6 +373,57 @@ run_check "$root"
 check "a gate on an output that is no Bazel answer fails, rather than reading as ungated" "$(is "$status" 1)"
 check "names the output" "$(contains "$out" 'gated on needs.changes.outputs.manual, which is not the changes job.s Bazel answer')"
 
+echo "case: an ungated call from a push trigger owes every input to that trigger's paths"
+# The browser image publisher's shape: a push to main, filtered by path, calls the build with no
+# gate on the call, so those paths are the whole of what starts the build, and each input they
+# leave out is a commit main publishes no image for.
+# publisher <root> <path lines>: image.yaml becomes a called workflow, and publish.yaml calls it
+# on a push to main whose paths are the lines given.
+publisher() {
+  local root=$1 paths=$2
+  sed -i 's|^  workflow_dispatch:$|  workflow_call:|; /^  push:$/,/^  workflow_call:$/{/^  workflow_call:$/!d}' \
+    "$root/.github/workflows/image.yaml"
+  cat > "$root/.github/workflows/publish.yaml" <<YAML
+name: Publish
+on:
+  push:
+    branches: [main]
+    paths:
+$paths
+jobs:
+  build:
+    uses: ./.github/workflows/image.yaml
+YAML
+}
+publish_paths='      - "package.json"
+      - "packages/app/**"
+      - "docker/**"
+      - ".dockerignore"
+      - ".github/workflows/image.yaml"
+      - ".github/workflows/publish.yaml"'
+
+root=$(fixture publish-green)
+publisher "$root" "$publish_paths"
+run_check "$root"
+check "push paths covering every input pass" "$(is "$status" 0)"
+
+# These build-input patterns each leave an uncovered input when removed.
+while IFS='|' read -r input named; do
+  root=$(fixture "publish-drops-$(echo "$input" | tr '/.*' '---')")
+  publisher "$root" "$publish_paths"
+  drop_path "$root" "$input" publish.yaml
+  run_check "$root"
+  check "push paths without $input fail" "$(is "$status" 1)"
+  check "  naming the publisher's trigger and $named" \
+    "$(contains "$out" "publish.yaml on.push.paths (jobs.build) does not cover $named")"
+done <<'TABLE'
+package.json|package.json
+packages/app/**|packages/app
+docker/**|docker/Dockerfile
+.dockerignore|.dockerignore
+.github/workflows/image.yaml|.github/workflows/image.yaml
+TABLE
+
 echo "case: the gate shape release.yaml writes is read"
 root=$(fixture called-release-shape)
 callers "$root"
@@ -1213,92 +1264,16 @@ run_check "$root"
 check "a call-mode term in the build step's own if: is refused" "$(is "$status" 1)"
 check "  and quotes the term" "$(contains "$out" "step 'Build image' builds or calls an image, and its if: is narrowed by \`inputs.mode == ''\`")"
 
-echo "case: one gate is admitted as data, for one workflow and one job and no other"
-# The live shape: the browser image's build step is skipped where the published image was
-# already built from the tree's Dockerfile, which no path filter can say. The hatch is an entry
-# in PINNED_IMAGE_GATES, keyed to the workflow, the job and the term's exact text.
-#
-# pin_gate <root> <workflow file> <job id> <term>: replaces the symlinked checker with a copy
-# whose PINNED_IMAGE_GATES names one gate - the reviewed edit a refusal asks for. Editing the
-# script is the point: the hatch is data in a reviewed file, not a shape a gate can claim.
-pin_gate() {
-  local root=$1
-  rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
-  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "$2" "$3" "$4" <<'PYEOF'
-import sys
-source, destination, workflow, job, term = sys.argv[1:6]
-text = open(source).read()
-anchor = "PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [\n"
-entry = f"    ({workflow!r}, {job!r}, {term!r}, 'the argument a reviewer read'),\n"
-assert anchor in text
-open(destination, "w").write(text.replace(anchor, anchor + entry, 1))
-PYEOF
-  chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
-}
+echo "case: package state cannot narrow the image build"
 published="steps.decide.outputs.publish == 'true'"
 
-root=$(fixture pinned-gate-unlisted)
+root=$(fixture package-state-gate)
 gate_probe "$root" "$unchanged"
 step_if "$root" "$published"
 run_check "$root"
-check "a gate on what the package already serves is refused unlisted" "$(is "$status" 1)"
+check "a gate on what the package already serves is refused" "$(is "$status" 1)"
 check "  and quotes the term" "$(contains "$out" "is narrowed by \`$published\`")"
 
-root=$(fixture pinned-gate-listed)
-gate_probe "$root" "$unchanged"
-step_if "$root" "$published"
-pin_gate "$root" ".github/workflows/image.yaml" "docker" "$published"
-run_check "$root"
-check "  and goes green once listed" "$(is "$status" 0)"
-check "  and the excusal names the if: it was read in" \
-  "$(contains "$out" "listed in PINNED_IMAGE_GATES: .github/workflows/image.yaml: jobs.docker step 'Build image' if: \`$published\`")"
-
-# Keyed to one job: the same term in a job no entry names is refused, and the entry that
-# excused nothing fails beside it rather than standing as an exemption nobody reviews again.
-root=$(fixture pinned-gate-other-job)
-gate_probe "$root" "$unchanged"
-step_if "$root" "$published"
-pin_gate "$root" ".github/workflows/image.yaml" "changes" "$published"
-run_check "$root"
-check "the same term in another job is refused" "$(is "$status" 1)"
-check "  and quotes the term" "$(contains "$out" "is narrowed by \`$published\`")"
-check "  and the entry that excused nothing fails too" \
-  "$(contains "$out" "PINNED_IMAGE_GATES names .github/workflows/image.yaml job changes term")"
-
-# And to one workflow: a second workflow of this tree, with a job of the same id and no such
-# term, is not the holder the entry names either. (An entry for a workflow the tree does not
-# hold at all is passed over, since this check runs over the fixtures here as well as over the
-# repository, so the second workflow is a real one.)
-root=$(fixture pinned-gate-other-workflow)
-gate_probe "$root" "$unchanged"
-step_if "$root" "$published"
-cat > "$root/.github/workflows/other.yaml" <<'YAML'
-name: Other
-on:
-  workflow_dispatch:
-jobs:
-  docker:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo nothing is built here
-YAML
-pin_gate "$root" ".github/workflows/other.yaml" "docker" "$published"
-run_check "$root"
-check "the same term in another workflow is refused" "$(is "$status" 1)"
-check "  and quotes the term" "$(contains "$out" "is narrowed by \`$published\`")"
-check "  and the entry that excused nothing fails too" \
-  "$(contains "$out" "PINNED_IMAGE_GATES names .github/workflows/other.yaml job docker term")"
-
-# An entry excuses its own term and nothing beside it: the answer gating the same `if:` is read
-# as it always was, so an image target that leaves an input out still fails.
-root=$(fixture pinned-gate-beside-an-answer)
-gate_probe "$root" "$unchanged"
-step_if "$root" "needs.changes.outputs.img == 'true' && $published"
-pin_gate "$root" ".github/workflows/image.yaml" "docker" "$published"
-undeclare "$root" package.json
-run_check "$root"
-check "the answer beside an excused term still decides" "$(is "$status" 1)"
-check "  and names the input its image target leaves out" "$(contains "$out" 'does not cover package.json')"
 
 echo "case: a file computed into a build's inputs is data, and then read like the context"
 # The live shape: browser-image.yaml's build step writes a `labels:` whose value is the recipe
@@ -1307,8 +1282,7 @@ echo "case: a file computed into a build's inputs is data, and then read like th
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
 #
 # computed_input <root> <workflow file> <job id> <path>: replaces the symlinked checker with a
-# copy whose COMPUTED_BUILD_INPUTS names one file - the reviewed edit this hatch asks for, as
-# pin_gate above does for a gate term.
+# copy whose COMPUTED_BUILD_INPUTS names one reviewed file.
 computed_input() {
   local root=$1
   rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
@@ -1352,8 +1326,8 @@ check "  counting it among the inputs" \
 check "  and printing the entry with the argument for it" \
   "$(contains "$out" "listed in COMPUTED_BUILD_INPUTS: .github/workflows/image.yaml: jobs.docker reads scripts/recipe.py - the argument a reviewer read")"
 
-# An entry that reached no build fails rather than standing for nothing, as the gate list's
-# does: a job renamed or no longer building would otherwise stop asking the trigger for a path.
+# A computed-input entry naming no build fails.
+# A renamed job must not silently stop requiring trigger coverage for that input.
 root=$(fixture computed-input-other-job)
 mkdir -p "$root/scripts"
 echo 'print("the hash the labels: carries")' > "$root/scripts/recipe.py"
@@ -1552,11 +1526,10 @@ allowlist() {
 # building only.
 plumbing_reason="the fixture pins it as plumbing of the image build"
 
-echo "case: every build shape is refused, and only a listed step is excused"
-# A table, not single literals: every row is a real invocation, asserting the refusal, that the
-# step is named and that the matched text is printed, so no row can pass on the zero-build
-# guard. `\n` in a body is a newline: a build under a wrapper, or after an inspecting command,
-# is the shape that hid an escape hatch in every pattern-based veto this replaced.
+echo "case: the listed build shapes are refused, and only an eligible listed step is excused"
+# Each row supplies a command for the checker, not a command this harness executes.
+# Require the refusal to name its detected step, so the zero-build guard cannot pass a case.
+# A \n in a body becomes a newline, covering wrappers and commands after inspecting commands.
 while IFS='|' read -r label certain body; do
   [ -n "$label" ] || continue
   root=$(fixture "build-$label")

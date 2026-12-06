@@ -135,11 +135,11 @@ if [ "${CI_BASE_SHA+set}" = set ]; then
     echo "::error::CI_BASE_SHA is '$CI_BASE_SHA', not a whole commit id: the shard plan holds the commit this script printed in the changes job" >&2
     exit 2
   fi
-  head=$(git rev-parse --verify 'HEAD^{commit}')
   if ! git cat-file -e "$CI_BASE_SHA^{commit}" 2>/dev/null; then
     "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$CI_BASE_SHA" >&2
   fi
   if [ "${1:-}" = --require-ancestor ]; then
+    head=$(git rev-parse --verify 'HEAD^{commit}')
     keyed_ready() { ancestor_ready "$CI_BASE_SHA" "$head"; }
     deepen_until keyed_ready 64 "$head"
   fi

@@ -60,7 +60,9 @@ type Origin struct {
 	RunID      int64  `json:"run_id"`
 	// Attempt is GitHub's run_attempt, not a Bazel retry.
 	Attempt int `json:"attempt"`
-	// Job is the job token: the workflow job and its matrix identity (shard-x64-0).
+	// Job is the producer's artifact token. A nonmatrix job uses its literal workflow job ID
+	// (changes, browser-report). A planned matrix entry uses matrix + "-" + entry
+	// (lint-lint, shard-x86-64-1).
 	Job string `json:"job"`
 	// Invocation is the invocation token: the configuration group and the command's ordinal
 	// within the job (ci-0000). It names the artifact and never stands for BazelUUID.

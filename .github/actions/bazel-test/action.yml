@@ -1,21 +1,17 @@
 name: Run one leg of a unit with Bazel
 description: >-
-  Runs one leg of one unit of a job of .github/workflows/ci.yaml (a unit is one runner shape of
-  the job, named by its sub-job's BAZEL_UNIT and BAZEL_TARGETS:
-  .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan). It reads the
-  targets ci.yaml's first job wrote for this leg,
-  bazel-reached/<job>/<unit>.<leg>.txt of the artifact bazel-reached, and runs
-  `bazel <startup-flags> <command> --config=ci <flags>` on them, with the Build Event Protocol
-  file kept. A file that reads `whole` and then the unit's patterns is a unit the first job runs
-  whole: this leg expands the patterns with bazel query (`tests(...)` for a test unit, the
-  patterns themselves for a build) and takes its share, the same contiguous run of the sorted
-  labels the first job gives a leg (the `leg` verb of bazel/bazel-select.sh is that one split).
-  When the first job did not succeed (`changes`' result is not success), or the artifact or this
-  leg's file is missing, the leg runs the unit whole in the same way, on the unit's patterns and
-  legs as the workflows write them (the `units` verb of bazel/bazel-select.sh): the rule that a
-  job whose `changes` did not succeed runs its unit whole
-  (.github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan). Then,
-  pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
+  Runs one leg of a unit declared by a reusable job, currently in docs-site.yaml or worker-image.yaml.
+  The job's BAZEL_UNIT and BAZEL_TARGETS name that unit and its target patterns.
+  ci.yaml itself runs the shard plan instead
+  (.github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan).
+  When available, this action reads bazel-reached/<job>/<unit>.<leg>.txt from the bazel-reached artifact.
+  It runs `bazel <startup-flags> <command> --config=ci <flags>` and keeps the Build Event Protocol file.
+  A leg file starting with `whole` supplies patterns instead of labels.
+  This action expands them with bazel query (`tests(...)` for a test unit, the patterns themselves for a build).
+  It takes a contiguous share of the sorted labels through bazel/bazel-select.sh's leg verb.
+  If changes failed, or the artifact or leg's file is missing, this action runs the unit whole.
+  It reads the declared patterns and leg count through bazel/bazel-select.sh's units verb.
+  Pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs).
 
@@ -24,13 +20,13 @@ description: >-
   tests a change reaches.
 inputs:
   job:
-    description: The id of the job of .github/workflows/ci.yaml this unit belongs to.
+    description: The caller's job id, which is the first component of the unit's BAZEL_UNIT.
     required: true
   changes:
     description: >-
       `toJSON(needs.changes)` of the job (a called workflow takes it as an input from its caller,
-      `ci-ok-changes`): a result other than success runs the unit whole. Empty, the artifact alone
-      decides: .github/workflows/browser-image.yaml passes none.
+      `ci-ok-changes`): a result other than success runs the unit whole.
+      Empty, the artifact alone decides, as in docs-site.yaml when docs-pages.yaml calls it.
     required: false
     default: ""
   unit:

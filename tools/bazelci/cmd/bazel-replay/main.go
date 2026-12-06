@@ -21,8 +21,8 @@
 // the runner-minutes per merged change, the cache's own cost per merged change (cost.go), the
 // share of each merge-group build's test seconds that run again although a build ahead ran the
 // same target with the same inputs, the predicted wall times, the 20 configured targets with
-// the most executed minutes, and a forecast of GitHub's storage of the jobs' artifacts per merged
-// change (artifacts.go).
+// the most executed minutes, and a lifetime forecast of GitHub's artifact storage per merged
+// change, including retention past the replay window (artifacts.go).
 //
 // A configured target is a label as one named configuration of the plan runs it on one
 // architecture. One label can be several configured targets: in two configurations, or on both
@@ -67,12 +67,11 @@
 //	--fixed-costs  each job's start to first Bazel action (analysis included), cores and
 //	               upload seconds; analysis_seconds is accepted but ignored (plan.go, FixedCosts)
 //	--held-back    the held-back slow suites' labels, one a line
-//	--prototype-run its run id: its artifact list gives each job's bazel-results-* and
-//	               bazel-cache-* artifact sizes, which the artifact storage forecast takes
 //
 // and the runs: gh api (or --runs with pages --save-runs wrote), mapped through --git-dir.
-// The artifact list of --prototype-run comes from gh api too, or from --prototype-artifacts, a
-// file of the pages --save-prototype-artifacts wrote or that
+// --prototype-run names the change's own full ci.yaml run and is required for a full replay.
+// Its artifact list comes from gh api too, or from --prototype-artifacts, a file of the pages
+// --save-prototype-artifacts wrote or that
 //
 //	gh api --paginate 'repos/<owner/name>/actions/runs/<run id>/artifacts?per_page=100'
 //
@@ -83,10 +82,15 @@
 // must hold both its bazel-results-* and its bazel-cache-* artifact, and the run may hold no
 // other job's. An earlier attempt's artifact never stands in for one the newest lacks. Otherwise
 // the replay fails, naming each job missing, each artifact the newest attempt lacks and each job
-// the plan does not hold. The forecast assumes that each run of the window stores what that run
-// stored in those newest attempts, and that GitHub keeps each artifact from its run's start for
-// its family's retention-days in ci.yaml (90 days for bazel-results-*, 30 for bazel-cache-*), and
-// it prints those assumptions. It prices that storage as costs does: $0 for cybermonklabs/legion,
+// the plan does not hold. The selected artifacts' independently stamped created_at and expires_at
+// must show their families' nominal retention: 90 days for bazel-results-*, 30 for bazel-cache-*.
+// Each expiry must be within one hour of creation plus that retention (one producer-job window).
+// Metadata outside that allowance cannot establish the required retention, so the replay fails,
+// naming the artifact, its job and its actual and required retention. Superseded attempts need not
+// show this retention. The forecast assumes that each run of the window stores what the full run
+// stored in those newest attempts. It assumes that GitHub keeps each artifact from its run's start
+// for its family's retention-days in ci.yaml, and it prints those assumptions.
+// It prices that storage as costs does: $0 for cybermonklabs/legion,
 // a public repository, and unknown for another --repo. The artifacts' downloads are not measured,
 // and print at $0. The forecast changes neither the measurement status nor --cost-out.
 // With --dry-run it reads and maps the runs only, and prints how many it could map. With
@@ -100,8 +104,11 @@
 // each stream that no configuration of the plan takes, and why, and the replay reads nothing of it.
 //
 // Its subcommand costs reads the cache's cost after the cut-over (costs.go), using the jobs'
-// request records and the bucket's listings, beside this estimate, and GitHub's storage of the
-// jobs' artifacts from the runs' artifact lists.
+// request records and the bucket's listings, beside this estimate. GitHub artifact window accrual
+// counts only kept hours overlapping [since, until), unlike the lifetime forecast. Its input
+// procedure queries every day from since minus 90 days through until for current and prior runs.
+// Later artifact lists cannot reconstruct deleted artifacts, so the reading states its supported
+// lower bound and unmeasured history. See costs.go for the collection commands and their bounds.
 //
 // Exit codes: 0 complete measured replay (or dry run/cost reading), 1 failure, 2 usage error,
 // 3 incomplete measurements (figures and --cost-out are still written).

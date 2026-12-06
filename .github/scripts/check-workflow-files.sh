@@ -65,6 +65,8 @@
 #      a scope added to a called workflow alone stops every run of its caller with no signal on the
 #      head. A caller with no `permissions` anywhere passes GitHub's
 #      default, which this check cannot read, so it is refused too.
+#      The browser build and its callers also have a ceiling: contents: read only.
+#      The build must declare its own explicit permissions block.
 #   9. a job that a check main's ruleset requires is named for, read from its `name:` or, where it
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
@@ -322,6 +324,8 @@ SCOPES = (
 )
 LEVELS = {"none": 0, "read": 1, "write": 2}
 LEVEL_NAMES = {level: name for name, level in LEVELS.items()}
+BROWSER_BUILD = Path(".github/workflows/browser-image.yaml")
+BROWSER_BUILD_MAX = {"contents": LEVELS["read"]}
 
 
 def granted(block: object) -> dict[str, int]:
@@ -337,14 +341,27 @@ def granted(block: object) -> dict[str, int]:
     return {}
 
 
+def check_browser_permissions(path: Path, holder: str, block: object) -> None:
+    too_much = sorted(scope for scope, level in granted(block).items()
+                      if level > BROWSER_BUILD_MAX.get(scope, 0))
+    if block is None or too_much:
+        reason = f"grants extra permissions ({', '.join(too_much)})" if too_much else "uses default permissions"
+        allowed = ", ".join(f"{scope}: {LEVEL_NAMES[level]}" for scope, level in sorted(BROWSER_BUILD_MAX.items()))
+        problem(path, f"{path}: {holder} {reason}; the browser build permits only "
+                      f"{allowed}." + limits(path))
+
+
 def check_call_permissions(path: Path, document: dict, jobs: dict) -> None:
-    """Rule 8: each job of `path` that calls a workflow of this repository grants, scope by scope,
-    at least what that workflow's `permissions` and its jobs' `permissions` declare."""
+    """Rule 8: callers grant each scope their callee declares.
+    Browser-build callers must also stay within BROWSER_BUILD_MAX."""
     for job_id, job in jobs.items():
         uses = job.get("uses") if isinstance(job, dict) else None
         callee = local_callee(uses.strip()) if isinstance(uses, str) else None
         if callee is None or not callee.is_file():
             continue
+        block = job["permissions"] if "permissions" in job else document.get("permissions")
+        if callee == BROWSER_BUILD and block is not None:
+            check_browser_permissions(path, f"job '{job_id}'", block)
         # A callee that does not load is named by that file's own read. One that is no mapping (a
         # file of comments alone loads as None, a list as a list) declares no scope; rule 3 lets
         # such a file through, so it is read as declaring nothing.
@@ -356,13 +373,12 @@ def check_call_permissions(path: Path, document: dict, jobs: dict) -> None:
         called_jobs = called.get("jobs")
         bodies = called_jobs.values() if isinstance(called_jobs, dict) else ()
         blocks += [body.get("permissions") for body in bodies if isinstance(body, dict)]
-        for block in blocks:
-            for scope, level in granted(block).items():
+        for callee_block in blocks:
+            for scope, level in granted(callee_block).items():
                 need[scope] = max(need.get(scope, 0), level)
         if not any(need.values()):
             continue
         declared = ", ".join(f"{s}: {LEVEL_NAMES[n]}" for s, n in sorted(need.items()) if n)
-        block = job["permissions"] if "permissions" in job else document.get("permissions")
         if block is None:
             problem(path, f"{path}: job '{job_id}' calls {callee}, which declares {declared}, and "
                           f"names no `permissions`, nor does its workflow, so GitHub hands it the "
@@ -860,6 +876,11 @@ for path in targets:
         bad_workflow_yaml = True
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if isinstance(jobs, dict):
+        if path == BROWSER_BUILD:
+            check_browser_permissions(path, "the workflow", document.get("permissions"))
+            for job_id, job in jobs.items():
+                if isinstance(job, dict) and "permissions" in job:
+                    check_browser_permissions(path, f"job '{job_id}'", job["permissions"])
         check_call_permissions(path, document, jobs)
         check_one_condition(path, jobs)
         if set(map(str, events(document))) != {"workflow_call"}:
@@ -911,7 +932,8 @@ print(
     f"at most {CALL_LIMIT} unique reusable workflows, set JOB_TIMEOUT_MINUTES and "
     f"STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service on "
     f"{SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
-    f"every scope it declares, write one condition in a job's name and in every `if:` beside it, "
+    f"every scope it declares, keep the browser build and its callers within contents: read, "
+    f"write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
 )
 print(

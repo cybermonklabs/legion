@@ -209,13 +209,16 @@ harness_test(
     ],
 )
 
-# Job test: the CI image check. Its last case runs the package mode over this repository's own
-# image list, whose built row it holds to the recipe ci_images.recipe_sha256 hashes: every file of
-# .github/docker and the build workflow.
+# Job test: the CI image check. Its package case reads this repository's image list and
+# holds its built row to ci_images.recipe_sha256: the Dockerfile path, context, workflow
+# and shared build/probe helper.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
     data = [
+        "browser-image.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
         "check-ci-images.sh",
         "ci_images.py",
         "test-lib.sh",
@@ -231,6 +234,7 @@ harness_test(
     name = "mirror_ci_images_test",
     src = "mirror-ci-images.test.sh",
     data = [
+        "browser-image.sh",
         "check-ci-images.sh",
         "ci_images.py",
         "mirror-ci-images.sh",
@@ -533,6 +537,7 @@ harness_test(
         "check-release-credentials.sh",
         "shell_commands.py",
         "test-lib.sh",
+        "//:.github/workflows/browser-image-publish.yaml",
     ],
 )
 
@@ -1527,23 +1532,28 @@ harness_test(
     tools = ["changie"],
 )
 
-# Job ci-images: `.github/scripts/check-ci-images.sh package`. It asks the package (ghcr.io) for
-# each row with crane, the pinned one the target holds, first on its PATH (bazel/tools/defs.bzl),
-# and holds the built row to the recipe ci_images.recipe_sha256 hashes: every file of
-# .github/docker and the browser image's workflow. ci.yaml's changes job copies the images and
-# tools into the package outside Bazel, before the shard job that runs this target.
-harness_test(
+# The package read runs in the checkout so Git can read the immutable declared base.
+# arm64-base alone forwards CI_BASE_SHA into the test key. The script's keyed fetch keeps
+# that base's recipe and inventory available here; it chooses no event-local base.
+# All current reads remain declared rather than widening unrelated targets to //:tree.
+step_test(
     name = "check_ci_images_package",
-    src = "check-ci-images.sh",
-    args = ["package"],
+    command = [".github/scripts/check-ci-images.sh", "package"],
     data = [
+        "check-ci-images.sh",
+        "browser-image.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
         "ci_images.py",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/browser-image.yaml",
         "//:github_docker",
     ],
-    tags = ["requires-network"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
     tools = ["crane"],
 )
 
@@ -1681,6 +1691,7 @@ exports_files(
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
     [
+        "browser-image.sh",
         "build-envoy-command.sh",
         "bun_test_record.py",
         "bun_test_run.py",
@@ -1743,6 +1754,7 @@ exports_files(
         "workflow_paths.py",
     ],
     visibility = [
+        "//:__pkg__",
         "//.github/actions/architecture-check:__pkg__",
         "//.github/actions/spec-check:__pkg__",
         "//.github/ci/jobs:__pkg__",

@@ -36,6 +36,8 @@ It exports the binaries' paths, the JSON report's path (#what-a-leg-keeps-after-
 Where a leg runs:
 
 - The shard and alone legs run in the browser image of .github/ci-images.yaml, which .github/docker/browser.Dockerfile builds, by its digest, through `docker run --network host` with the checkout and Bazel's output base mounted at their own paths.
+  Main's `browser-image-publish.yaml` publishes this image after a recipe change merges.
+  A later trusted `mirror-ci-images.sh pin-built` operation verifies main's attestation and updates the row and this shell-script consumer.
   A full-lane shard leg runs WebKit and Firefox projects beside Chromium's, and `firefox-alone` and `webkit-alone` are alone legs, so these legs need the browsers' system libraries and the DejaVu font the image installs: without that font a layout row of the reasoning link measured 0.8 px off (the Dockerfile's comment names the runs).
   The leg's Playwright runs there whole, and not against a browser server in the image: `download.path()`, which `e2e/download-names.e2e.ts` reads, throws on a remote browser.
   In the image the leg's stacks take PostgreSQL 18 with pgvector from the image's own binaries (`DISPATCH_E2E_PG_BIN`) and a shard leg's file store is the image's `weed`, since a process in the container reaches no Docker daemon to run their images.

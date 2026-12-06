@@ -41,11 +41,11 @@ func TestNoWorkerArgHoldsAPinOfARow(t *testing.T) {
 const browserDockerfilePath = ".github/docker/browser.Dockerfile"
 
 // The browser image checks the apt.postgresql.org key the worker image checks, against the
-// default of its own ARG PGDG_KEY_SHA256, and that default is the pgdg-key row's digest. It is no
-// build argument: .github/workflows/browser-image.yaml builds and pushes only when the hash of
-// the recipe (.github/scripts/ci_images.py's recipe_sha256: the Dockerfile, its context directory
-// and the workflow) moves, so a value passed in from the row would leave that hash, and the image
-// the row's consumers pin, as they were.
+// default of its own ARG PGDG_KEY_SHA256, and that default is the pgdg-key row's digest.
+// The recipe hash identifies the image, including its Dockerfile path, context, build workflow
+// and shared build/probe helper. Native input keys decide candidate execution.
+// browser-image-publish.yaml builds and publishes changed recipes on main.
+// Passing the key from the row would leave the recipe hash unchanged.
 func TestBrowserImageKeyIsThePgdgKeyRow(t *testing.T) {
 	row, ok := rowNamed(ParseRows(readTree(t, CIToolsPath)), "pgdg-key")
 	if !ok || row.Fields["digest"] == "" {

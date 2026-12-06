@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The units the workflows write, and the targets one leg of a unit runs: the two reads of
 # .github/actions/bazel-test, which the workflows that run their Bazel targets by unit still use
-# (dispatch-browser.yaml, docs-site.yaml, worker-image.yaml and browser-image.yaml). ci.yaml's own
+# (docs-site.yaml and worker-image.yaml). ci.yaml's own
 # jobs run the shard plan of tools/bazelci/cmd/bazel-shards instead
 # (.github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan).
 #
@@ -10,9 +10,8 @@
 # target patterns, a leading - subtracting; BAZEL_UNIT_<n> and BAZEL_TARGETS_<n>, n from 2 to 9,
 # are further units of the same sub-job. <job> is the job id the workflow's caller hands
 # .github/actions/bazel-test: in a workflow a job of ci.yaml runs, that job's id; in a workflow no
-# job of ci.yaml runs, such as dispatch-browser.yaml under dispatch-browser-nightly.yaml or
-# docs-site.yaml under docs-pages.yaml, the id its own caller passes. They are read at the head,
-# from every workflow file that writes one.
+# job of ci.yaml runs, such as docs-site.yaml under docs-pages.yaml, the id its own caller passes.
+# They are read at the head, from every workflow file that writes one.
 #
 #   leg <file> <legs> <leg> <command>
 #       The targets one leg of a unit runs, one a line: the file's labels as written, or, for a

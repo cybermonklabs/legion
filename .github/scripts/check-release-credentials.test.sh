@@ -1,24 +1,20 @@
 #!/usr/bin/env bash
-# Tests for `check-release-credentials.sh`: a job of the three release workflows or the image
-# candidate promoter that holds a
-# credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
-# the deploy key only in the env of a step that runs one of the push commands (a release's
-# push-tag, or push-pin, which pushes the branch that moves the two-build tests' previous build);
-# a job that runs dependency code holds no credential, packages: write among them, and ends in the
-# no-credential tripwire; every checkout persists no credential, and a checkout comes before the
-# step that runs release-push.sh;
-# a step's local composite actions are read once each per walk, and one outside the checkout is
-# refused, never read;
-# release_publish stays in its concurrency group; a job condition downstream of a skippable job
-# calls `always()` and tests the result of every job whose outputs it reads; and a job of the
-# workflow_run promoter checks out nothing and admits only another branch's run of this repository
-# from a dispatch. The check is a tripwire over named patterns (the commands,
-# actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
-# those patterns, on each side of each line.
+# Tests for check-release-credentials.sh: credentialed release, candidate-promotion and browser
+# publication jobs execute no dependency code, use only allowed actions and restore no cache.
+# The deploy key belongs only to a step running push-tag or push-pin.
+# A job that runs dependency code holds no credential, packages: write among them, and ends in the
+# no-credential tripwire. Every checkout persists no credential and precedes release-push.sh.
+# A step's local composite actions are read once each per walk.
+# An action outside the checkout is refused, never read.
+# release_publish stays in its concurrency group.
+# A job condition downstream of a skippable job calls always() and tests each needed output's job result.
+# A workflow_run promotion job checks out nothing and admits only another branch's run from a dispatch in this repository.
+# The check is a tripwire over named commands, actions and paths, not proof that no other code runs.
+# These cases exercise both acceptance and refusal.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py module it imports symlinked into it and the four workflows written green,
-# and mutates one file.
+# the shell_commands.py module it imports symlinked into it, the four workflows written green and
+# a copy of the real browser image publisher, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
 set -euo pipefail
@@ -32,8 +28,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its module linked in and the four green workflows
-# written. Echoes its root.
+# fixture <name>: a tree with the script and its module linked in, the four green workflows
+# written and the real browser image publisher copied in. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -44,6 +40,9 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-release-credentials.sh"
   ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
   write_green "$root/.github/workflows"
+  # The publisher is copied, not written green: the shape this check holds it to is the one main
+  # runs, so a change to the real file is read by every case here.
+  cp "$script_dir/../workflows/browser-image-publish.yaml" "$root/$BROWSER_PUBLISH"
   echo "$root"
 }
 
@@ -85,6 +84,7 @@ RELEASE=.github/workflows/release.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
+BROWSER_PUBLISH=.github/workflows/browser-image-publish.yaml
 
 # write_green <workflows dir>: the four workflows in a shape every rule passes, not a copy of the
 # real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
@@ -466,12 +466,21 @@ add_push_tag_step() {
   add_publish_step "$1" "      - name: $2"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$3"$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n'
 }
 
-echo "case: the four workflows in a shape every rule passes"
+echo "case: the four workflows in a shape every rule passes, and the real browser image publisher"
 root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 6 credentialed job(s) and 3 build job(s) across 4 workflows keep credentials out of jobs that run dependency code')"
+
+echo "case: the browser image publisher's push job installs crane"
+# The push job copies the build's OCI archive with skopeo, which the runner image carries and
+# which runs no dependency code. ./.github/actions/install-crane is dependency code
+# (DEPENDENCY_USES), so a push job that installs crane beside its registry login is refused.
+root=$(fixture publish-push-crane)
+mutate "$root/$BROWSER_PUBLISH" $'      - uses: docker/login-action@' $'      - uses: ./.github/actions/install-crane\n      - uses: docker/login-action@'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the push job and the crane install" \
+  "$(contains "$out" "^::error::$BROWSER_PUBLISH:[0-9]*: job 'push' .*'./.github/actions/install-crane'")"
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)

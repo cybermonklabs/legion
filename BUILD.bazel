@@ -448,6 +448,7 @@ exports_files(
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/browser-image.yaml",
+        ".github/workflows/browser-image-publish.yaml",
         ".github/workflows/ci.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
@@ -506,30 +507,25 @@ filegroup(
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
-# Job browser-image: the build of its step "Build and push" (.github/workflows/browser-image.yaml),
-# its image target, in this package because .github/docker is the build's whole context
-# and ci_images.recipe_sha256 hashes every file of it, so a BUILD.bazel there would move the
-# published row's recipe. Its data are the context, whose one file is the Dockerfile; the
-# Dockerfile copies nothing out of it. The job keeps its step for the push: that step runs only
-# when the recipe's hash is not the published image's label (a registry read no file holds), and
-# its digest and label feed the record step. This target runs the same build (the context, the
-# Dockerfile, the platform) with no output whenever a change reaches it, so it proves the build;
-# on the job's builder (--test_env=HOME) the push that follows reads its cache.
+# The existing browser-image build/probe target. Its small context remains .github/docker.
+# The loaded candidate carries the same recipe label as main's build, then runs the shared
+# PostgreSQL/vector, weed and installed-browser-directory probe. Nothing here publishes.
+# Workflow, hash-rule and helper changes must invalidate this target, not only the steps target.
 step_test(
     name = "browser_image",
     timeout = "moderate",
     command = [
-        "docker",
-        "buildx",
-        "build",
+        "bash",
+        ".github/scripts/browser-image.sh",
         "--file",
         ".github/docker/browser.Dockerfile",
-        "--platform",
-        "linux/amd64",
-        "--provenance=false",
-        ".github/docker",
     ],
-    data = [":github_docker"],
+    data = [
+        ".github/workflows/browser-image.yaml",
+        ":github_docker",
+        "//.github/scripts:browser-image.sh",
+        "//.github/scripts:ci_images.py",
+    ],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -544,13 +540,16 @@ filegroup(
     visibility = ["//docs/site:__pkg__"],
 )
 
-# The browser image's build recipe, which ci_images.recipe_sha256 hashes whole: every file of
-# .github/docker, for the harnesses that hash it.
+# The Docker context portion of the recipe ci_images.recipe_sha256 hashes.
+# Each reader also declares the build workflow and shared build/probe helper.
 # keep
 filegroup(
     name = "github_docker",
     srcs = glob([".github/docker/**"]),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
 )
 
 # Every workflow, for the harnesses that read each of them (ci-ok's and the workflow secret

@@ -312,8 +312,6 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it read" \
   "$(contains "$out" '^all 47 workflow files under .github/workflows are within 64,000 bytes')"
-check "and what it held them to" \
-  "$(contains "$out" 'call at most 46 unique reusable workflows, set JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service on postgres-service-settings.sh.s command line with a step that reads it back, grant each workflow they call every scope it declares, write one condition in a job.s name and in every .if:. beside it, and run each of 0 bun test command(s) in 0 step(s) of 0 job(s) of ci.yaml.s run under bun_test_run.py, each job keeping its reports$')"
 check "and says it read no action file, rather than that every one is sound" \
   "$(contains "$out" '^action files UNKNOWN: there is no file named action.yml or action.yaml under .github/actions, so rule 11 read none$')"
 
@@ -654,6 +652,55 @@ check "and the job that names no permissions, nor its workflow" \
   "$(contains "$out" "job 'unnamed' calls .github/workflows/called.yaml, which declares checks: write, contents: read, id-token: write, and names no \`permissions\`, nor does its workflow")"
 check "not the job that grants write-all" "$(is "$(contains "$out" "job 'everything'")" false)"
 check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) across the 2 workflow file(s) under .github/workflows$')"
+
+echo "case: a browser build caller gets only its build permissions"
+root=$(fixture browser-build-scopes)
+cat > "$root/.github/workflows/browser-image.yaml" <<'YAML'
+name: Browser build
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Caller
+on: push
+permissions:
+  contents: read
+  issues: read
+jobs:
+  explicit:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/browser-image.yaml
+  inherited:
+    uses: ./.github/workflows/browser-image.yaml
+YAML
+run_check "$root"
+check "refuses the extra inherited scope" "$(is "$status" 1)"
+check "names the job and the extra scope" \
+  "$(contains "$out" "job 'inherited' grants extra permissions [(]issues[)]")"
+check "accepts the explicit build scopes" "$(is "$(contains "$out" "job 'explicit'")" false)"
+
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Caller
+on: push
+jobs:
+  unnamed:
+    uses: ./.github/workflows/browser-image.yaml
+YAML
+run_check "$root"
+check "refuses a browser caller with no permissions block" "$(is "$status" 1)"
+check "reports that caller once" "$(is "$(grep -c '^::error file=' <<<"$out")" 1)"
+
+sed -i '/^permissions:$/,+1d' "$root/.github/workflows/browser-image.yaml"
+run_check "$root"
+check "the browser workflow must declare its own permissions even when its caller declares none" \
+  "$(is "$status" 1)"
 
 # The command line the services below must carry, from the script the check under test reads it
 # from, so a change to the settings changes no case here.

@@ -17,9 +17,11 @@
 #             not hold, so this repository reads an upstream registry a few times a year.
 #   built     the Dockerfile this repository builds the image from, where a copied row names an
 #             upstream: .github/docker/browser.Dockerfile is one.
-#             .github/workflows/browser-image.yaml builds that file and pushes the image into
-#             the package, so mirror-ci-images.sh copies nothing for such a row. Whether the
-#             package holds it is read by the gate's package mode, as it is for every row.
+#             .github/workflows/browser-image.yaml builds that file on every change to its
+#             recipe, and .github/workflows/browser-image-publish.yaml pushes the image into the
+#             package from main alone, so mirror-ci-images.sh copies nothing for such a row.
+#             Whether the package holds it is read by the gate's package mode, as it is for
+#             every row.
 #   tag       the image's tag in the package. A tag keeps the manifest from being a package
 #             version nothing names, which a retention policy may remove. For a copied row the
 #             rule is the upstream repository's last path element, then the upstream tag when
@@ -33,7 +35,7 @@
 #             a new tag with it, and the digest it leaves keeps the tag it had.
 #             .github/scripts/check-ci-images.sh refuses a tag that is not that whole string.
 #   digest    the manifest digest. `crane copy` keeps it, so a copied row's digest and its
-#             upstream's are one string, and a built row's digest is the one its build pushed.
+#             upstream's are one string. Main's publisher pushes a built row's digest.
 #             Every consumer names this digest.
 #
 # To add an image: add its row and push. ci.yaml's changes job copies the rows the package
@@ -41,12 +43,16 @@
 # that answers for it, reads the package in a shard job. The changes job is the one copy path.
 # The gate refuses a consumer that names anything but a digest this file holds.
 #
-# To add an image this repository builds rather than copies, or to change one, commit and push
-# its build recipe (rule 10 of check-ci-images.sh says what the recipe holds) to a branch, then
-# dispatch .github/workflows/browser-image.yaml on that branch
-# (`gh workflow run browser-image.yaml --ref <branch>`). That run builds the image from the
-# branch's recipe and pushes it into the package; no push builds it. Then move the row's
-# `digest:`, and every consumer that pins it, onto the digest that run reports.
+# To change a built image, merge its recipe change first. The existing //:browser_image target
+# builds and probes it without publishing. After the merge, browser-image-publish.yaml builds
+# the recipe on main, pushes its OCI archive and attests the digest.
+# From a trusted checkout, run `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>` in
+# a later pull request. It verifies main-publisher provenance, then updates the row and every
+# matching .github consumer. Verify the proposed digest independently before approving it
+# (.github/ci-notes/browser-image-publish.md).
+# Rule 10 permits a changed recipe to retain only its declared base's valid digest.
+# Until the pin update merges, a change with no recipe delta fails package admission,
+# including the daily audit. Retaining the base pin does not prove publication.
 #
 # To move an image to a new version, push two commits. The first adds the new version's row and
 # leaves every consumer on the row it has, so the changes job of that run copies the new
@@ -245,8 +251,8 @@ images:
 
   # Playwright's own published browser image, with two readers. It is the base of
   # .github/docker/browser.Dockerfile, which the row below builds, and it is the container the
-  # Dispatch browser suite's visual job compares its snapshots in
-  # (.github/workflows/dispatch-browser.yaml's visual job, packages/dispatch/e2e/visual-run.sh).
+  # Dispatch browser suite's visual target compares its snapshots in
+  # (.github/scripts/dispatch-browser-visual-suite.sh, packages/dispatch/e2e/visual-run.sh).
   # A baseline is a rendering, so the fonts, the freetype and the browser build that made it
   # decide every pixel of it: the container is what makes one taken by a person and one taken by
   # CI the same image. Its upstream tag carries the Playwright release bun.lock resolves, and
@@ -260,8 +266,9 @@ images:
 
   # The browser image this repository builds from the row above, and the one row of this file
   # with `built:` where every other has `upstream:`: .github/workflows/browser-image.yaml builds
-  # and pushes it, and nothing copies it. Every browser target that can launch WebKit or Firefox
-  # runs in it, pinned at this digest by .github/scripts/dispatch-browser-target.sh.
+  # it, and browser-image-publish.yaml publishes it from main. Nothing copies it.
+  # Every browser target that can launch WebKit or Firefox runs in it, pinned by
+  # .github/scripts/dispatch-browser-target.sh at this digest.
   - built: .github/docker/browser.Dockerfile
     tag: browser-b12f94e6
     digest: sha256:b12f94e6637c3358b843a67f785cf7b21265b7f57f9b85a7b231f39cb0cc157f

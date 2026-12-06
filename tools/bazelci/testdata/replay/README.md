@@ -148,14 +148,36 @@ A replay given `--prototype-run` alone reads the list with `gh api`, and `--save
 The run must be a full run of the `--shard-plan`: its jobs are `changes`, each plan entry under its matrix and entry as `ci.yaml` names the artifacts (`shard-x86-64-1`, `browser-alone`, `lint-lint`), and `browser-report`.
 For each of those jobs the forecast takes the newest attempt over both families, and that attempt must hold both the job's `bazel-results-*` and its `bazel-cache-*` artifact.
 An earlier attempt's artifact never stands in for one that the newest attempt lacks.
+The selected pairs' `created_at` and `expires_at` must establish the nominal retention: 90 days for results, 30 for cache.
+Each expiry must be within one hour of creation plus that retention.
+The replay refuses selected metadata outside that allowance.
+Superseded attempts need not establish this retention.
 A job with no artifact, a newest attempt that lacks one of its pair, a job the plan does not hold, two artifacts of one name, and an artifact of another run each fail the replay, named, so no missing job counts as zero bytes.
 The forecast assumes that each run of the window stores what those newest attempts stored.
 It keeps each artifact from its run's start for its family's `retention-days` in `ci.yaml`, 90 days for results and 30 for cache, and prints those assumptions.
 A full replay without `--prototype-run` is a usage error.
 The forecast changes neither the measurement status nor `--cost-out`.
 
-`costs --artifact-lists <file>` reads the window's own artifact lists, one line per run: the run id and its file, which `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<run id>/artifacts?per_page=100'` printed after the window's end.
-It counts each artifact's `size_in_bytes` over the hours of the window from its `created_at` to its `expires_at`, so an artifact kept only outside the window costs nothing.
-A page saved twice counts once, and an artifact id listed twice with another name, size, creation, expiry or run makes the list unreadable.
-A run whose list is gone, malformed, short of its `total_count`, another run's, or missing a member's size or expiry prints as `UNKNOWN run <id>`, and the sums leave it out.
-A list read with no member is a run that kept nothing.
+`costs --artifact-lists <file>` measures the window's artifact storage, separately from that lifetime forecast.
+Follow the collection procedure in `tools/bazelci/cmd/bazel-replay/costs.go`, also referenced by `main.go`.
+The input has one line per run: its id and its artifact-list file, relative to the input file.
+Discover current and prior `ci.yaml` runs for every UTC day from `--since` minus 90 days through `--until`, including both endpoint days.
+Include all events.
+Use UTC midnights as query bounds.
+GitHub caps each `created` query at 1,000 runs, so split any query returning 1,000 raw ids into shorter intervals.
+Deduplicate ids at the inclusive query boundaries.
+Capture each run's complete paginated artifact list at or after `--until`.
+Run ids alone do not prove coverage.
+
+The reading counts each artifact only over `[max(created_at, since), min(expires_at, until))`.
+It divides GB-hours by the full hours of each UTC calendar month, not a fixed 30-day month.
+A page saved twice counts once.
+A missing or invalid list, another run's artifact, conflicting metadata for one id, or a count other than `total_count` makes that run `UNKNOWN`.
+A member missing its size, creation or expiry also makes the run `UNKNOWN`.
+The sums exclude such runs, not as measured zeroes.
+
+Post-window lists establish only a lower bound: the listed artifacts' overlapping kept hours.
+They cannot reconstruct artifacts deleted before capture, and an empty list does not prove zero historical use.
+Earlier lists cannot establish survival to `--until`.
+Deleted artifacts and omitted runs remain unmeasured, including older runs outside the discovery lookback and their later reruns.
+Downloads remain unmeasured and print at $0.
