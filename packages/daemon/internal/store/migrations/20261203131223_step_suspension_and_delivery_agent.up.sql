@@ -37,7 +37,11 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the
--- ways back of the migrations it goes past newest first. The update, the drops and the delete of this
+-- newest releases' ways back first, whatever their stamps: 20261203182606_release_suspends_claims,
+-- then 20261203182604_pod_resume_claim, then this one, where the rollback runs them.
+-- Next run 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
+-- 20261204085751_cap_prompt, then the older releases, in that order.
+-- The update, the drops and the delete of this
 -- migration's row go together: the delete makes the version the store reports that release's own
 -- again, and the drops are owed to the roll-forward, which adds the columns again at their defaults;
 -- the update, which strips `releaseResume` from each queued supervise start, is owed to the release

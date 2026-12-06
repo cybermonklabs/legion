@@ -9,7 +9,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -19,15 +21,16 @@ import (
 // of one issue can hold one role (record.WorkerClaim), a numbered agent `…-implementer-2` beside the
 // role's own claim. Each row stores an issue's role's own claim and a second agent's and asserts the
 // walk names the second claim in the row it builds, read back as the executor reads it
-// (record.SuperviseRequest.ClaimOf).
+// (record.SuperviseRequest.ClaimOf or record.CapPrompt.Claim).
 //
 // This package's rows are Engine.suspend (a suspend row per claim of the role, claimTargets), the
 // admission pass's retire_task (StopForChildren names the step worker's claim), step_stop (stopTask
 // names the stopped step's worker), the production check's look start, its retirement and the
 // check's close (lookStart, retireLook, closeCheck name the claim that works the checking role's
 // step), and the old tree's suspend of a left issue (StopLeftTree), a leaving issue's close (leave)
-// and a lingering tree's member suspend (beginLinger), each over everyClaim/claimTargets. A row's
-// control narrows that walk's read of the claim to the role's own token.
+// and a lingering tree's member suspend (beginLinger), each over everyClaim/claimTargets; and the
+// review cap's prompts to every worker of its task (capAgents). A row's control narrows that
+// walk's read of the claim to the role's own token.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -43,8 +46,56 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"StopLeftTree names the second claim of a role left in the old tree in its suspend row", stopLeftTreeReachesSecondClaim},
 		{"leave names the second claim of a role of a leaving issue in its suspend row", leaveReachesSecondClaim},
 		{"beginLinger names the second claim of a role of a lingering tree's member in its suspend row", beginLingerReachesSecondClaim},
+		{"capAgents prompts the second claim of a role once across its task's steps", capPromptReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
+	}
+}
+
+// capPromptReachesSecondClaim gives the task two stored implementer claims and prompts each
+// step's own worker. Its rows may stand, be absent or have been cleared by a generation; repeated
+// steps of one agent still prompt that claim only once.
+func capPromptReachesSecondClaim(t *testing.T) {
+	t.Parallel()
+	for _, rows := range []string{"each step's row", "no rows", "a cleared row"} {
+		t.Run(rows, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, phase.Admitted)
+			second := seedTwoImplementerClaims(t, pool, engine, root)
+			seedPlanSteps(t, pool, root.Key, root.Generation, []record.PlanStep{
+				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "first", Agent: "implementer"},
+				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: "implementer-2"},
+				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: "implementer-2"},
+				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 4, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
+				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 5, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
+			})
+			own := claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer))
+			switch rows {
+			case "each step's row":
+				for i, token := range []claim.Token{own, second, second} {
+					seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: i + 1, Entry: int64(i + 1), Claim: token})
+				}
+			case "a cleared row":
+				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: second})
+			}
+			w := readOnlyWalk(t, pool, engine, root.Key)
+			for range 3 {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return engine.recordRound(t.Context(), tx, root, w, nil, nil)
+				})
+			}
+			topics := capTopicOf(t, root.Key, claim.RoleImplementer) + ", the implementer-2 at `" + notify.RoleTopicPrefix + string(second) + "`, " +
+				capTopicOf(t, root.Key, claim.RoleTester) + " and " + capTopicOf(t, root.Key, claim.RoleReviewer)
+			body := capPromptWords(root.Key, "a", topics, "the implementer or the implementer-2")
+			assertCapPrompts(t, pool, root.Key, []record.CapPrompt{
+				{Role: claim.RoleImplementer, Claim: own, Body: body},
+				{Role: claim.RoleImplementer, Claim: second, Body: body},
+				{Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Body: body},
+				{Role: claim.RoleReviewer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleReviewer)), Body: body},
+			})
+		})
 	}
 }
 

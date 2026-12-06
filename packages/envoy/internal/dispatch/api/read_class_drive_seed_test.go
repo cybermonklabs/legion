@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -51,6 +52,11 @@ const (
 	// repository, the one whose branches driveGitHub answers for, since a save proves its branch
 	// (checkSourceAccess).
 	driveSpecRepo = "legion/arch"
+	// driveWindowRepo is the repository the server's merge window serves, with a queue cap of
+	// driveWindowCap. It is not driveRepo, so the window owes no read of a pull request the drive
+	// project's issues link, which would add to what the seed writes.
+	driveWindowRepo = "acme/gadgets"
+	driveWindowCap  = 2
 	// driveSessionsJSON is every session the listener stand-in lists: S alone, live, seen at a
 	// fixed moment, so two reads of the roster answer alike.
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
@@ -109,8 +115,8 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	return world
 }
 
-// newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener
-// and the test hooks, and mints the four tokens; it seeds nothing else.
+// newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener,
+// a merge window and the test hooks, and mints the four tokens; it seeds nothing else.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -129,7 +135,9 @@ func newDriveRig(t *testing.T) *driveWorld {
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
-		dashboardAssets: holdingSourceMap(driveSourceMap),
+		mergeWindowRepos:     []string{driveWindowRepo},
+		mergeWindowQueueCaps: mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
+		dashboardAssets:      holdingSourceMap(driveSourceMap),
 	})
 	world.rig.served.readWorkers = &backgroundWork{}
 	world.tracer.waitWork = world.waitReadWork
@@ -525,6 +533,25 @@ func (w *driveWorld) seed(t *testing.T) {
 		t.Fatalf("read the near-copy gate's answer to a drive project create: %v", err)
 	}
 	w.values["nearCopy"] = nearCopy
+
+	// The merge window's facts of the repository it serves, as its reconcile records them, which
+	// the tail row plans from: a complete read of the repository and a read of its queue, one entry
+	// being built and two behind it, which the plan removes. Both reads are stamped at the end of
+	// the run (runLeft), since the window holds a read older than 15 minutes as not read, and the
+	// plan then lists however late in the run the drive reads it.
+	if _, err := w.raw.Pool.Exec(context.Background(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now() + make_interval(secs => $2));
+		`, driveWindowRepo, runLeft(t).Seconds()); err != nil {
+		t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
+	}
+	if _, err := w.raw.Pool.Exec(context.Background(), `
+		insert into merge_window_queues (repo, read_at, entries) values ($1, now() + make_interval(secs => $2),
+			'[{"number": 21, "head": "head-21", "group": "group-21", "position": 1, "state": "AWAITING_CHECKS"},
+			  {"number": 22, "head": "head-22", "position": 2, "state": "QUEUED"}, {"number": 23, "head": "head-23", "position": 3, "state": "QUEUED", "against_held": true}]')
+		`, driveWindowRepo, runLeft(t).Seconds()); err != nil {
+		t.Fatalf("record the merge window's read of the queue of %s: %v", driveWindowRepo, err)
+	}
 
 	// The pre-check's prose: a document no other test or world of this process has shown. A write
 	// stores the tree of a document's text in the latest mode (and of a body in the body mode), and

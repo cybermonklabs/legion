@@ -33,7 +33,7 @@ type keyedTask struct {
 // seedKeyed writes version 1 of the owner's plan of key at generation, holding tasks (seedTasks),
 // with the agent of each step named by the base's one rule of a name (record.NameAgents), where
 // each key the steps name holds its own word as its name: so the steps of key k are one agent, k,
-// in every task, and a step with no key is the agent of its own role (record.RoleName). Taking a
+// in every task, and a step with no key is the agent of its own role (claim.RoleAgentName). Taking a
 // key off a step gives that step an agent of its own.
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()

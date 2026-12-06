@@ -173,9 +173,11 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // (mergeForwardLanded). Where the merge of the head is still owed, it queues the ask for a launch
 // it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). A new generation
 // deletes a pull request that is not open, and all of them with it. An issue that waits to close on
-// its recorded merge (awaitsMerge) keeps that merge: GitHub never sends the merge again, so a pull
-// request opened from its branch is not recorded, while an issue set back to todo reruns and its
-// branch's new pull request replaces the merged one. The pull request is the row of its branch
+// its recorded merge (waitsToCloseOnMerge: one that awaits its merge, and a parent held for its
+// children, whose release leads it into merging, which takes that merge), or that waits in
+// verifying on it, keeps that merge: GitHub never sends the merge again, so a pull request opened
+// from its branch is not recorded, while an issue set back to todo reruns and its branch's new pull
+// request replaces the merged one. The pull request is the row of its branch
 // (record.Store.PutPullRequest), so it is recorded for the task whose branch it is
 // (record.PullRequest.Task), and the row it is judged against is the one it replaces, its branch's,
 // read whole (record.Store.PullRequestOnBranch): the pull request of one task of an issue never
@@ -254,9 +256,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of
 	// the issue, so the issue waits on no merge of it, and a later pull request from its branch is
 	// recorded as any other. The merge and the wait are those of the task whose branch it is (s):
-	// the copy of the task that merges stands in verifying while its issue does (scopeStanding).
+	// the copy of the task that merges stands in verifying while its issue does (scopeStanding). A
+	// parent held for its children waits on the merge too (waitsToCloseOnMerge): the release of its
+	// hold leads it into merging, which takes the merge already made.
 	if record.IssueMerged(recorded) && recorded.Number != fact.Number &&
-		(awaitsMerge(s.issue) || s.issue.Phase == phase.Verifying) {
+		(waitsToCloseOnMerge(s.issue) || s.issue.Phase == phase.Verifying) {
 		e.logOnCommit(ctx, "workflow: a pull request opened from a branch whose issue waits to close on its merge is not recorded",
 			"issue", issue.Key, "merged", recorded.Number, "opened", fact.Number)
 		return intake.Result{}, nil
@@ -505,13 +509,16 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // escalation, its owner's stop of its task at its merge or the upgrade's data move, since the merge
 // is the one fact GitHub never sends again. A merge before merging is the architect's to act on, as
 // the shipped daemon routes it: it is told, and the merge is taken once the issue reaches merging
-// (transition). A merge into the branch of another issue's pull request (OtherIssueBase) is no
-// merge of the issue: it records the pull request merged with that decision
-// (record.PullRequest.MergedIntoIssueBase), writes no merge snapshot, and tells the owning
-// architect once (otherIssueBaseReason). It takes no merge, moves no phase and settles no review
-// round. In either case, a merge advances production checks waiting for its branch: they open
-// when a later merge reaches the default branch or a base that is not another issue's branch. A
-// redelivered merge changes nothing.
+// (transition, through startMove). So is a merge while a parent is held from merging for its
+// children, which awaits no merge (awaitsMerge): the release of that hold moves it into merging,
+// which takes the merge (StartHeldRetro, through startMove). A merge into the branch of another
+// issue's pull request (OtherIssueBase) is no merge of the issue: it records the pull request
+// merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge snapshot,
+// and tells the owning architect once (otherIssueBaseReason). It takes no merge, here or at a
+// later move into merging (mergeClosesAtMove), moves no phase and settles no review round. In
+// each case, a merge advances production checks waiting for its branch: they open when a later
+// merge reaches the default branch or a base that is not another issue's branch. A redelivered
+// merge changes nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
 // head can be lost or wait behind a backlog, and after the merge nothing else moves the record's

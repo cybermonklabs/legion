@@ -63,11 +63,14 @@
 -- the rollback goes to, and so does which ways back run before them:
 -- git ls-tree --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). A rollback first runs the way back
--- of each migration above this one that the store recorded and that release does not hold, newest
--- first, then block A once for each project, with <PROJECT> its key, in any order. Block B runs
--- once, after block A ran for every project, only where that release does not hold 20261201223437
--- either: a release that holds 20261201223437 reads every column and value that block B drops.
+-- (select version from schema_version order by version desc). A rollback runs the way back of each
+-- migration that the store recorded and that release does not hold, newest first, whatever its
+-- version: a version number does not say which release added a migration, so one below this one,
+-- such as 20261201090000_run_retro_beside_merge, can be one of them. At this one's place in that
+-- order, after the ways back of the migrations above it and before those below it, block A runs
+-- once for each project, with <PROJECT> its key, in any order. Block B runs once, after block A
+-- ran for every project, only where that release does not hold 20261201223437 either: a release
+-- that holds 20261201223437 reads every column and value that block B drops.
 --
 -- Block A first prints the list that a person keeps, as two notices: the issues of the project that
 -- stand in verifying, and the open defects of the project. psql prints each notice: keep both. On

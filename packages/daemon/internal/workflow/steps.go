@@ -86,7 +86,7 @@ func retroAgentID(w Walk) plan.AgentID {
 
 // standing is the step an issue stands in: its place, its role and its type (stepAt), the identity
 // of the agent that does its work (stepOfWalk, stepAgent) and the phase it is the step of
-// (record.StandsAt).
+// (record.PlacedAt).
 type standing struct {
 	place record.StepPlace
 	role  stepRole
@@ -95,19 +95,20 @@ type standing struct {
 	at    phase.Phase
 }
 
-// standingStep is the step issue stands in on w, the walk of its run: stepAt where it stands
-// (record.StandsAt, so a held issue's is the step of the phase its hold is from). Every writer
-// of a step's record takes the step it found, or, for a phase the issue has left, stepAt's
-// (reportEndedStep). An issue its plan holds stands in no step (planHold): a stopped task's run
-// ended with its stop, and a parent held for its children has not started its retro, so the end
-// rule ends the run each stood in (runOver) and no start is made for either. Nor does a task whose
-// step waits for its agent (Walk.Wait): nothing of that step has started, so no run of it is
-// opened, at the boot either (OpenUncountedRuns), and its start opens one when it is delivered.
+// standingStep is the step issue stands in on w, the walk of its run: stepAt where its task stands
+// (standingIn the phase of its task's place, record.PlacedAt, so a held issue's is the step of the
+// phase its hold is from). Every writer of a step's record takes the step it found, or, for a phase
+// the issue has left, stepAt's (reportEndedStep). An issue its plan holds stands in no step
+// (planHold): a stopped task's run ended with its stop, and a parent held for its children has not
+// started its retro, so the end rule ends the run each stood in (runOver) and no start is made for
+// either. Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step has
+// started, so no run of it is opened, at the boot either (OpenUncountedRuns), and its start opens
+// one when it is delivered.
 func standingStep(w Walk, issue record.Issue) (standing, bool) {
 	if planHold(issue, w.Stored) || w.Wait != record.StepWaitNone {
 		return standing{}, false
 	}
-	return stepAt(w, issue, standingIn(record.StandsAt(issue)))
+	return stepAt(w, issue, standingIn(record.PlacedAt(issue)))
 }
 
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the

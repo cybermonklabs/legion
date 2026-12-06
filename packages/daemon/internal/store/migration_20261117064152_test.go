@@ -206,26 +206,31 @@ func (s rollBackStore) recordID(place string) string {
 // that keys a phases row by its step runs that migration's way back before this one
 // (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
-// the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
-// unique index of the newer key answers it. The ten migrations above it,
-// 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run,
+// the key (issue, role) again: the earlier release's upsert names it, and no newer-key index answers it.
+// The following list is the schema's higher-stamp inventory, not a way-back execution sequence.
+// This fixture omits those ways back; the operator runs release claims, pod-resume claim and
+// step suspension first, before release holds, claim start, cap prompt and the older releases.
+// Thirteen higher-stamped migrations are recorded here too:
+// 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
+// 20261204085751_cap_prompt, 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run,
 // 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
 // 20261204000100_task_held, 20261203182606_release_suspends_claims,
 // 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and
 // 20261203110224_claim_session_agent, are recorded here too, and wayBack leaves their ways back
-// out. The stacked merge snapshots' deletes only its version row. The tree run's writes
-// step_run_witness back as 20261117004117_step_starts wrote it, and the rest of what it writes
-// back no test here reads; left out, the witness the step records' way back keeps and the one the
-// roll forward reads are both the tree run's step_run_witness, since the roll forward applies
-// only the two migrations these ways back re-arm. The other eight touch only plan_tasks,
-// pending_task_deliveries, claims, pod_resumes, pod_releases, issue_releases, the queued
-// supervise starts and the function claim_agent_from_steps, which
-// 20261203110224_claim_session_agent creates over step_starts and plan_steps and whose way back
-// drops it. None of rollBackStore's tests seeds a supervise row, a pending delivery, a pod resume
-// or a release, or calls the function, and the two ways back here, the roll forward and each test
-// of them read only issues, phases, step_starts, step_starts_rollback and the outbox's step
-// records; and the roll forward then applies only the two migrations these ways back re-arm
-// (rollForward).
+// out. The release holds' and the stacked merge snapshots' delete only their version rows, and
+// the cap prompt's deletes the queued cap_prompt rows and that kind's row of outbox_kinds beside
+// its version row. The tree run's writes step_run_witness back as 20261117004117_step_starts wrote
+// it, and the rest of what it writes back no test here reads; left out, the witness the step
+// records' way back keeps and the one the roll forward reads are both the tree run's
+// step_run_witness, since the roll forward applies only the two migrations these ways back
+// re-arm. The other nine touch only plan_tasks, pending_task_deliveries, claims, pod_resumes,
+// pod_releases, issue_releases, the queued supervise starts and the function
+// claim_agent_from_steps, which 20261203110224_claim_session_agent creates over step_starts and
+// plan_steps and whose way back drops it. None of rollBackStore's tests seeds a supervise row, a
+// cap_prompt row, a pending delivery, a pod resume or a release, or calls the function, and the
+// two ways back here, the roll forward and each test of them read only issues, phases,
+// step_starts, step_starts_rollback and the outbox's step records; and the roll forward then
+// applies only the two migrations these ways back re-arm (rollForward).
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))

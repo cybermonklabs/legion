@@ -27,6 +27,11 @@
 -- takes no default. Every daemon on the database moves together, and the way back below drops the
 -- column before that release starts.
 --
+-- At a rollback, run 20261203182606_release_suspends_claims first, then this way back,
+-- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
+-- Next run release holds, claim start, cap prompt, then the older releases, in that order.
+-- Newest means the newest to reach main, not the largest migration stamp.
+--
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon on that database stopped and before the
