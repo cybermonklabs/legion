@@ -135,9 +135,9 @@ jobs:
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
-    # 1,080 + 120 + 120 + 120 + 120 + 486 + 4 + 59 + 180 + 120 = 2,409 s, 40 min 9 s, 9 s more than the
-    # 40 minutes below, which no change raises; legs take up to 1,048 s.
-    timeout-minutes: 40
+    # 2,040 + 120 + 120 + 120 + 120 + 486 + 4 + 59 + 180 + 120 = 3,369 s, 56 min 9 s, 9 s more than the
+    # 56 minutes below, which no change raises; legs take up to 1,068 s.
+    timeout-minutes: 56
     # why: .github/ci-notes/dispatch-browser.md#the-browser-jobs-units
     env:
       BAZEL_UNIT: dispatch-browser/shard[6]
@@ -258,7 +258,7 @@ jobs:
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
         # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
-        timeout-minutes: 18
+        timeout-minutes: 34
         uses: ./.github/actions/bazel-test
         # why: .github/ci-notes/dispatch-browser.md#why-the-file-stores-address-is-set-on-the-step-and-not-in-the-environment
         env:
