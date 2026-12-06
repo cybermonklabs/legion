@@ -23,12 +23,9 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
-import { filterChips } from "../../components/filter-chips";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
 import { Pill, StatusPill } from "../../components/Pill";
-import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import {
@@ -49,7 +46,7 @@ import {
 } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
+import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
@@ -247,9 +244,7 @@ const BoardColumnView = memo(function BoardColumnView({
       tabIndex={-1}
     >
       <header
-        className={`min-h-[52px] rounded-xl border px-3 py-2 ${borderDefault} ${surfaceMutedBg} ${
-          isOver ? selectedCardBorder : ""
-        }`}
+        className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
         <div
@@ -838,7 +833,10 @@ export function IssueBoard({
       id: "priority",
       keys: "p",
       label: "Focus the card's priority",
-      run: () => cardAround(document.activeElement)?.querySelector("select")?.focus(),
+      run: () =>
+        cardAround(document.activeElement)
+          ?.querySelector<HTMLElement>(PRIORITY_TRIGGER_SELECTOR)
+          ?.focus(),
       when: focusedCard,
     },
     {
@@ -878,56 +876,52 @@ export function IssueBoard({
         columnAround(document.activeElement) === document.activeElement,
     },
   ]);
-  // One row holds the Board's search and filtering, above whatever the board itself is showing
-  // - its cards, the skeleton or a refusal - so a reader who has narrowed the list keeps the
-  // controls that did it. Nothing they can press here makes the header taller:
-  // the filter panel is portalled over the page (`AnchoredPanel`), and the chips are the one
-  // part of the row that may take a second line.
+  // One bar holds the Board's search and filtering (`ControlRow`), above whatever the board
+  // itself is showing - its cards, the skeleton or a refusal - so a reader who has narrowed the
+  // list keeps the controls that did it: the search box, **Filters** over the labels and the
+  // three flags, and the chips, which the trigger's panel lists at its top too. Nothing they can
+  // press here makes the header taller: the bar is one line that never wraps, the chips stand in
+  // it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox & Done and
+  // Show lanes stay in the project's header.
   const controls = (
     <>
       <ControlRow
-        chips={filterChips(activeFilters)}
+        chips={activeFilters}
         className="mb-4"
-        search={
-          <SearchBox
-            className="w-full"
-            label="Search issues"
-            onChange={filters.setSearch}
-            placeholder="Issue key or title"
-            value={filters.search}
-          />
-        }
-        trigger={
-          <PanelTrigger
-            count={activeFilterCount}
-            focusOnOpen={pressedOpen}
-            label="Filters"
-            onOpenChange={openFilterPanel}
-            open={filtersExpanded}
-            stacked
-          >
-            {() => (
-              <>
-                <MultiSelect
-                  {...filterPanel("labels")}
-                  emptyMessage="No labels yet."
-                  label="Labels"
-                  onChange={setLabels}
-                  options={availableLabels}
-                  searchLabel="Search labels"
-                  selected={labels}
-                />
-                <IssueFlagChips />
-                <Chip
-                  onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                  selected={filters.unclaimed}
-                >
-                  Unclaimed
-                </Chip>
-              </>
-            )}
-          </PanelTrigger>
-        }
+        search={{
+          label: "Search issues",
+          onChange: filters.setSearch,
+          placeholder: "Issue key or title",
+          value: filters.search,
+        }}
+        trigger={{
+          children: () => (
+            <>
+              <MultiSelect
+                {...filterPanel("labels")}
+                emptyMessage="No labels yet."
+                label="Labels"
+                onChange={setLabels}
+                options={availableLabels}
+                searchLabel="Search labels"
+                selected={labels}
+              />
+              <IssueFlagChips />
+              <Chip
+                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
+                selected={filters.unclaimed}
+              >
+                Unclaimed
+              </Chip>
+            </>
+          ),
+          count: activeFilterCount,
+          focusOnOpen: pressedOpen,
+          label: "Filters",
+          onOpenChange: openFilterPanel,
+          open: filtersExpanded,
+          stacked: true,
+        }}
       />
       <UnclaimedUnchecked reason={filters.unclaimedUnchecked} />
     </>

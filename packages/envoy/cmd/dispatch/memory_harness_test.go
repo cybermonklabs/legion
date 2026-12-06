@@ -844,7 +844,11 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 	return peak
 }
 
+// tryPeakAboveIdle runs inside measureWindow, which holds the block-index lease from before it
+// starts to after it returns.
 func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (int64, error) {
+	// The window opens once the lease is held, so no block-index pass runs from here to the end.
+	opened := time.Now()
 	// Writing 5 to clear_refs resets the peak (VmHWM) to the memory resident now.
 	if err := os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", p.pid), []byte("5"), 0); err != nil {
 		return 0, fmt.Errorf("reset the server's peak memory: %w", err)
@@ -855,27 +859,64 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (in
 	if err == nil && onClose != nil {
 		onClose()
 	}
-	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written)))
+	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written), opened))
 }
 
-// noBlockIndexPass returns an error where the server logged a block-index pass during the
-// measured window. A block-index pass reads whole documents of its own, so one
-// inside the window would make what the window measured that pass's memory rather than the
-// request's. start leaves nothing owed, and a pass that finds nothing owed logs nothing, so a
-// clean window holds no such line. What a drain taken before the server started cannot cover is a
-// window that fills an owed queue itself - any window that stores a document - since that row is
-// owed while the measurement runs and the server's next tick would index it there; the pass is
-// held off for the window's length by its own lease (holdBlockIndexLease) instead, and this guard
-// stays as the proof that it was. The handler is the slog.NewTextHandler main installs with
-// slog.SetDefault in cmd/dispatch/main.go, which writes the message mid-line as
-// msg="dispatch: block index", so the substring is the match and not a line's prefix.
-func noBlockIndexPass(window string) error {
-	for line := range strings.Lines(window) {
-		if strings.Contains(line, "dispatch: block index") {
-			return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", strings.TrimSuffix(line, "\n"))
-		}
+// noBlockIndexPass returns an error where window, what the server logged during a measured
+// window, holds a line of a block-index pass that ran inside it: one stamped at or after opened,
+// the moment the window's lease was held (holdBlockIndexLease, which measureWindow takes). A
+// block-index pass reads whole documents of its own, so one inside the window would make what the
+// window measured that pass's memory rather than the request's. The lease holds every pass off for
+// the window's length, and this guard stays as the proof that it did.
+//
+// A line in window can still come from a pass that ran before the window opened. A pass logs a
+// line whenever what it did or what it leaves owed differs from the last line it logged, and the
+// first tick of a fresh server compares with nothing logged, so it logs one even with nothing to
+// do where another build serves (another_build=true, registerOtherBuild). That pass holds the
+// lease while it logs, so holdBlockIndexLease waits it out, but its line goes through the pipe
+// that cmdtest copies into the server's output and can land after the window read its start
+// offset. So the window's offset alone does not place a line in the window, and the guard reads
+// each line's own time instead (blockIndexPassIn).
+//
+// The handler is the slog.NewTextHandler main installs with slog.SetDefault in
+// cmd/dispatch/main.go, which writes the message mid-line as msg="dispatch: block index", so the
+// substring is the match and not a line's prefix.
+func noBlockIndexPass(window string, opened time.Time) error {
+	if line, found := blockIndexPassIn(window, opened); found {
+		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
+}
+
+// blockIndexPassIn answers the first line of window that a block-index pass wrote at or after
+// opened, and whether there is one. The line's time is the time= that slog.NewTextHandler writes
+// first, truncated to the millisecond (log/slog's appendRFC3339Millis), so it is compared with
+// opened truncated the same way: a line of the window's own first millisecond counts as inside it.
+// A block-index line with no time it can read counts as inside too, since nothing places it
+// before the window.
+func blockIndexPassIn(window string, opened time.Time) (string, bool) {
+	since := opened.Truncate(time.Millisecond)
+	for _, line := range strings.Split(window, "\n") {
+		if !strings.Contains(line, "dispatch: block index") {
+			continue
+		}
+		if stamp, ok := logLineTime(line); ok && stamp.Before(since) {
+			continue
+		}
+		return line, true
+	}
+	return "", false
+}
+
+// logLineTime reads the time= attribute that starts a slog.NewTextHandler line.
+func logLineTime(line string) (time.Time, bool) {
+	value, ok := strings.CutPrefix(line, "time=")
+	if !ok {
+		return time.Time{}, false
+	}
+	value, _, _ = strings.Cut(value, " ")
+	stamp, err := time.Parse(time.RFC3339Nano, value)
+	return stamp, err == nil
 }
 
 // blockIndexLeaseNamespace is the first key every loop lease is taken under - duty's

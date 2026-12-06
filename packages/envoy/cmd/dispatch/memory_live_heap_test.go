@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // The live-heap reading of a cold edit, which TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound
@@ -89,7 +90,10 @@ func collections(output string) ([]collection, error) {
 // collection between the two must be read from the trace: one the trace lost would leave the most
 // live heap unknown, which fails the test rather than reading lower.
 func (p *memoryServer) tryLiveHeapAboveIdle(during func() error, onClose func()) (int64, error) {
-	idle, opened, err := p.tryCollect()
+	// The window opens once the lease is held: measureWindow takes it before this runs
+	// (noBlockIndexPass).
+	opened := time.Now()
+	idle, offset, err := p.tryCollect()
 	if err != nil {
 		return 0, err
 	}
@@ -101,8 +105,8 @@ func (p *memoryServer) tryLiveHeapAboveIdle(during func() error, onClose func())
 	if onClose != nil {
 		onClose()
 	}
-	window := p.outputFrom(opened)
-	if err := noBlockIndexPass(window); err != nil {
+	window := p.outputFrom(offset)
+	if err := noBlockIndexPass(window, opened); err != nil {
 		return 0, errors.Join(operationErr, err)
 	}
 	held, err := liveHeapFromTrace(idle, last, window)
