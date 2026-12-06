@@ -200,12 +200,9 @@ type startPlan struct {
 // internal/daemon's tests start a Dispatch server (startScratchDispatchOn) and an Envoy listener
 // (startIdleRigListener) from tens of parallel tests, after a phase of serial tests that need
 // neither, so the builds and the template's migration run beside that phase.
-var startPlans = map[string]startPlan{
-	"github.com/sjawhar/legion/daemon/internal/daemon.test": {
-		commands:         []string{"./cmd/dispatch", "./cmd/listener"},
-		dispatchTemplate: true,
-	},
-}
+// Measurement only (INFRA-7828, never merged): no package starts anything, so the commands build
+// and the Dispatch template is prepared on first use, as on main.
+var startPlans = map[string]startPlan{}
 
 // testBinary is this process's import path as runtime/debug reads it, "" where the binary carries
 // no build information.
