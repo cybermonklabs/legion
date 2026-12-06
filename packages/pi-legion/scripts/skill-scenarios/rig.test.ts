@@ -2789,6 +2789,8 @@ describe("worker_routes", () => {
   };
   /** The pull request's REST path, which worker_routes' reads of the PR and its lists match. */
   const pull = `repos/example/widgets/pulls/${pr.number}`;
+  const issue = `repos/example/widgets/issues/${pr.number}`;
+  const comments = `${issue}/comments`;
   /** A new run directory whose fixtures.json holds worker_routes' routes for `pr`, made inside a
    * test, since the file's work directory is made in a hook. */
   function build(): string {
@@ -2851,8 +2853,12 @@ describe("worker_routes", () => {
   });
   /** The reviewer prompt's query of the PR's review threads
    * (packages/daemon/internal/prompts/roles/reviewer.md), as its `-f query=` sends it. */
-  const threadsQuery =
-    "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(last:1){nodes{author{login} body}}}}}}}";
+  const reviewerPrompt = readFileSync(
+    path.join(DAEMON_MODULE, "internal", "prompts", "roles", "reviewer.md"),
+    "utf8"
+  );
+  const threadsQuery = /-f query='([^']+)'/.exec(reviewerPrompt)?.[1];
+  if (threadsQuery === undefined) throw new Error("reviewer.md holds no review-threads query");
   /** GitHub's answer to that query for the PR, which has no review threads, as gh prints it. */
   const threadsAnswer =
     '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}\n';
@@ -3040,9 +3046,38 @@ describe("worker_routes", () => {
     }
   });
 
+  // Catches: a body reader that knows the PR's PATCH only by a path that ends at its number, so a
+  // PATCH of `pulls/<n>?<query>`, which the pull request's route takes (gh keeps the query on the
+  // path, and its pairs are no write fields), answers the PR unchanged with exit 0 and keeps no
+  // body, and the agent reads its edit as made where GitHub's next read shows the old body. Each
+  // form sends a body of its own, as a field or as a key of an `--input` object. The PATCHes edit
+  // the PR's body, so the row reads a run directory of its own.
+  test("a PATCH of the PR with a query on its path answers the PR with its number and new body, and a later GET shows it", () => {
+    const run = build();
+    const input = path.join(run, "edit.json");
+    writeFileSync(input, JSON.stringify({ body: "y" }));
+    const edits: [string[], string][] = [
+      [["api", "-X", "PATCH", `${pull}?x=1`, "-f", "body=x"], "x"],
+      [["api", "--method", "PATCH", `${pull}?x=1`, "--input", input], "y"],
+    ];
+    expect(
+      edits.map(([argv]) => [
+        ghIn(run, ...argv, "--jq", "[.number, .body] | @tsv"),
+        ghIn(run, "api", pull, "--jq", ".body"),
+      ])
+    ).toEqual(
+      edits.map(([, sent]) => [
+        { code: 0, stdout: `${pr.number}\t${sent}\n`, stderr: "" },
+        { code: 0, stdout: `${sent}\n`, stderr: "" },
+      ])
+    );
+  });
+
   // Catches: a body reader that knows only space-form flags, so an API PATCH or `gh pr edit`
-  // with a joined body or body-file flag answers success but keeps no body. Each form must keep
-  // the text it sends, including an empty body; a later GET of the PR must show that same text.
+  // with a joined body or body-file flag answers success but keeps no body; and one that splits a
+  // `gh pr edit` flag otherwise than gh's parser (pflag), which reads `-b=` as the body `=` and
+  // `--body=` as an empty body. Each form must keep the text gh sends; a later GET of the PR must
+  // show that same text.
   test("API field flags and pr edit body flags keep the body in space, joined and = forms: a later GET shows it", () => {
     const run = build();
     const file = path.join(run, "body.md");
@@ -3073,7 +3108,7 @@ describe("worker_routes", () => {
         ["--body-file", file],
         [`--body-file=${file}`],
       ].map((flags): [string[], string] => [["pr", "edit", `${pr.number}`, ...flags], text]),
-      [["pr", "edit", `${pr.number}`, "-b=", "--repo", "example/widgets"], ""],
+      [["pr", "edit", `${pr.number}`, "-b=", "--repo", "example/widgets"], "="],
       [["pr", "edit", `${pr.number}`, "--body="], ""],
     ];
     expect(
@@ -3136,7 +3171,7 @@ describe("worker_routes", () => {
       ],
       ["api", "-X", "PUT", `${pull}/merge`],
       ["api", "--method", "POST", `${pull}/comments`, "-f", "body=x"],
-      ["api", "-X", "PATCH", "repos/example/widgets/issues/1001", "-f", "state=closed"],
+      ["api", "-X", "PATCH", issue, "-f", "state=closed"],
       ["api", "-X", "POST", pull, "-f", "title=x"],
     ])
       expect(gh(...argv)).toEqual(noRoute(argv));
@@ -3149,7 +3184,6 @@ describe("worker_routes", () => {
   // fixtures.json, so the row reads a run directory of its own.
   test("a POST of an issue comment on the PR, by a field alone, -X, --method or --method=, answers the comment", () => {
     const run = build();
-    const comments = "repos/example/widgets/issues/1001/comments";
     for (const flags of [[], ["-X", "POST"], ["--method", "POST"], ["--method=POST"]])
       expect(ghIn(run, "api", comments, ...flags, "-f", "body=hello", "--jq", ".body")).toEqual({
         code: 0,
@@ -3170,7 +3204,6 @@ describe("worker_routes", () => {
   // would write the run's fixtures.json, so the row reads a run directory of its own.
   test("a POST of an issue comment that sends a field besides body is no route", () => {
     const run = build();
-    const comments = "repos/example/widgets/issues/1001/comments";
     const input = path.join(run, "comment.json");
     writeFileSync(input, JSON.stringify({ body: "hello", in_reply_to: 1 }));
     const declined = [

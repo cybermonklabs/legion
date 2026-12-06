@@ -1,11 +1,20 @@
 kind: Fixed
 body: |-
-    The skill-scenario rig's `worker_routes`, used by the tester-proof and separate-pod worlds, answers `viewer{login}` with the world's login and a pull request body PATCH with the pull request's number and new body.
-    The review-thread route accepts only the reviewer prompt's exact query for the world's repository and pull request, with no extra field.
-    Unsupported writes and fields are no route (exit 97), never a successful read or write answer: a pull request PATCH and an issue comment POST accept only `body`, and a review POST accepts only `event`, `body` and `commit_id`.
-    The gh stand-in reads API method, field, input, header, preview and include flags in gh's space, joined and `=` forms, including `-i` joined before another shorthand, and reads pull request body and body-file flags in the same forms.
-    A missing body file is gh's own refusal (exit 1), recorded without a route, not a crash or a rig error.
-    GET routes check pagination and other query pairs from both fields and URL-decoded endpoint queries; an endpoint query alone still selects GET, and its pairs are not write body fields.
+    The skill-scenario rig returns accurate GitHub responses in the tester-proof and separate-pod worlds.
+    `viewer{login}` returns the world's login.
+    A pull request body PATCH returns its number and new body, including a PATCH whose endpoint contains a query.
+    The review-thread route accepts only the reviewer prompt's exact query for the world's repository and pull request.
+    It refuses additional fields.
+    Unsupported writes and fields return the rig's no-route error (exit 97), not a successful response.
+    Pull request PATCHes and issue-comment POSTs accept only `body`.
+    Review POSTs accept only `event`, `body` and `commit_id`.
+    One parser reads API method, field, input, header, preview and include flags.
+    It accepts gh's space, joined and `=` forms, including `-i` before another shorthand.
+    Pull request body and body-file flags use the same value parser.
+    A missing body file returns gh's refusal (exit 1), recorded without a route.
+    GET routes check fields and URL-decoded endpoint query pairs.
+    An endpoint query alone selects GET.
+    Endpoint query pairs are not write-body fields.
 time: 2026-12-06T19:22:03Z
 custom:
     Issue: pr7578

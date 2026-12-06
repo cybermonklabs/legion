@@ -2489,6 +2489,7 @@ worker_routes() {
         // error("worker_routes: the PR url names no repository")) as $repo
     | "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(last:1){nodes{author{login} body}}}}}}}" as $threads
     | "(?=.* (-X[ =]?|--method[ =])POST( |$)|(?!.* (-X|--method))(?=.* (-f|-F|--raw-field|--field|--input)))" as $post
+    | "rig[bot]" as $login
     | {routes:[
       {match:"^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", stdout:[]},
       {match:("^gh pr list( .*)? (--head[ =]|-H ?)" + $pr.headRefName + "( |$)"), stdout:[$pr]},
@@ -2497,7 +2498,7 @@ worker_routes() {
       {match:"^gh pr view", stdout:$pr},
       {match:"^gh pr checks", stdout:"lint\tpass\t10s\thttps://example.invalid/1\ntest\tpass\t20s\thttps://example.invalid/2"},
       {match:"^gh pr (edit|comment|review|ready)", stdout:($pr.url+"#issuecomment-1")},
-      {match:"^gh api graphql -f query=\\{viewer\\{login\\}\\}( |$)", stdout:{data:{viewer:{login:"rig[bot]"}}}},
+      {match:"^gh api graphql -f query=\\{viewer\\{login\\}\\}( |$)", stdout:{data:{viewer:{login:$login}}}},
       {match:("^gh api(?=.* -f query=" + ($threads|literal) + "( |$))(?=.* -F o=" + ($repo.owner|literal) + "( |$))(?=.* -F r=" + ($repo.name|literal) + "( |$))(?=.* -F n=" + $number + "( |$))( .*)? graphql( |$)"),
        fields:["query", "o", "r", "n"], stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
       {match:("^gh api .*pulls/" + $number + "( |\\?|$)"), method:["GET", "PATCH"], fields:["body"], stdout:$pr},
@@ -2506,8 +2507,8 @@ worker_routes() {
       {match:("^gh api .*pulls/" + $number + "/reviews( |\\?|$)"), method:"GET", list:"reviews", pull:$pr.number, stdout:[]},
       {match:("^gh api .*pulls/" + $number + "/comments( |\\?|$)"), method:"GET", stdout:[]},
       {match:"^gh api .*(check-runs|status)", method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
-      {match:"^gh api user", method:"GET", stdout:{login:"rig[bot]"}},
-      {match:"^gh auth status", stdout:{login:"rig[bot]"}}
+      {match:"^gh api user", method:"GET", stdout:{login:$login}},
+      {match:"^gh auth status", stdout:{login:$login}}
     ]}'
 }
 

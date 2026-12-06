@@ -196,6 +196,18 @@ const VALUED: Record<
   hostname: "other",
   cache: "other",
 };
+/** Splits a flag's name and joined value as gh's parser does, keeping any preceding `-i`
+ * shorthands separate for `gh api` alone. A bare short `=` is a value (`-b=` sends `=`), unlike
+ * `--body=`, which sends an empty string. */
+function flagOf(arg: string) {
+  const long = /^--([^=]+)(?:=(.*))?$/s.exec(arg);
+  const short = long ? null : /^-(i*)([A-Za-z])(?:=?(.+))?$/s.exec(arg);
+  return {
+    name: long?.[1] ?? short?.[2] ?? "",
+    value: long ? long[2] : short?.[3],
+    prefix: short?.[1] ?? "",
+  };
+}
 /** What a `gh api` call sends, ARGV being its arguments after `api`, read in one scan of its flags
  * as gh's parser reads them (the header says how): its HTTP method, the value of `-X`/`--method`,
  * upper-cased, else POST when it sends a field or `--input`, else GET; each `-f`/`-F` field as
@@ -230,12 +242,11 @@ function requestOf(argv: string[]): {
       endpoint ??= arg;
       continue;
     }
-    const long = /^--([^=]+)(?:=(.*))?$/s.exec(arg);
-    const short = long ? null : /^-(i*)([A-Za-z])(?:=?(.+))?$/s.exec(arg);
+    const flag = flagOf(arg);
     // A boolean `-i` joined before another shorthand, as in `-iX PATCH`.
-    if (short?.[1]) include = true;
-    const name = long?.[1] ?? short?.[2] ?? "";
-    let value = long ? long[2] : short?.[3];
+    if (flag.prefix) include = true;
+    const { name } = flag;
+    let { value } = flag;
     if (name === "i" || name === "include") {
       include = value === undefined || /^(1|t|T|TRUE|true|True)$/.test(value);
       continue;
@@ -301,7 +312,7 @@ if (request?.input !== undefined) {
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
 const prPatch =
   request?.method === "PATCH" &&
-  args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
+  args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+(?:\?|$)/.test(arg));
 /** The body `gh pr edit`, `gh pr review` or `gh pr comment` sends: the text of `-b`/`--body`, or
  * what the file of `-F`/`--body-file` (`-` for stdin) holds, read in the forms the header names,
  * the last one given counting. Every other `gh` command but `gh api` has its `--body-file` read
@@ -310,12 +321,14 @@ let prText: string | undefined;
 if (as === "gh" && request === undefined) {
   const prWrite = args[0] === "pr" && ["edit", "review", "comment"].includes(args[1] ?? "");
   for (let index = 0; index < args.length && args[index] !== "--"; index += 1) {
-    const arg = args[index] ?? "";
-    const long = /^--(body|body-file)(?:=(.*))?$/s.exec(arg);
-    const short = long ? null : /^-([bF])(?:=(.*)|(.+))?$/s.exec(arg);
-    const flag = long?.[1] ?? short?.[1] ?? "";
-    if (flag === "" || (!prWrite && flag !== "body-file")) continue;
-    let value = long ? long[2] : (short?.[2] ?? short?.[3]);
+    const { name: flag, value: joined, prefix } = flagOf(args[index] ?? "");
+    if (
+      prefix ||
+      !["b", "body", "F", "body-file"].includes(flag) ||
+      (!prWrite && flag !== "body-file")
+    )
+      continue;
+    let value = joined;
     if (value === undefined) {
       index += 1;
       value = args[index] ?? "";
