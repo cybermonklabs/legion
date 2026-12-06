@@ -29,7 +29,11 @@
 #      on the store's refusal, and starts the stack on the vault with no GCP setting;
 #  10. on 1Password a restore that succeeds (STUB_RESTORES=1) fails the restore row;
 #  11. --store onepassword without its vault and token file exits 2 and starts no stack;
-#  12. --store onepassword --control vanished, which deletes the item through op, fails on show.
+#  12. --store onepassword --control vanished, which deletes the item through op, fails on show;
+#  13. a vault id op names Agent (STUB_VAULT_NAME=Agent) is refused, exit 2, before any stack starts;
+#  14. so is one op names agent in another case, with a space (STUB_VAULT_NAME=' aGeNt');
+#  15. so is the name Agent given in place of the id, before op is asked;
+#  16. so is a vault op cannot name (STUB_VAULT_FAIL=1): the check cannot see which vault it is.
 #
 # It prints a PASS: or FAIL: line per property and then `store-forms-check.test.sh: passed` or
 # `store-forms-check.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -155,12 +159,20 @@ restore)
   ;;
 esac
 EOF
-# The stand-in op: `op item get <title> --vault <vault> --fields credential` answers the value the
-# memory file holds under that title, and `op item delete <title> --vault <vault>` deletes it for
-# good, as op reads and deletes an item of the vault.
+# The stand-in op: `op vault get <vault> --format json` answers the vault's name, STUB_VAULT_NAME
+# (cipher-test where it is unset), or fails where STUB_VAULT_FAIL is set; `op item get <title>
+# --vault <vault> --fields credential` answers the value the memory file holds under that title,
+# and `op item delete <title> --vault <vault>` deletes it for good, as op reads and deletes an item
+# of the vault.
 cat >"$WORK/bin/op" <<'OP'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${1:-} ${2:-}" = "vault get" ]; then
+  # `op vault get <vault> --format json`: the vault's id and name, or a failed lookup.
+  [ -z "${STUB_VAULT_FAIL:-}" ] || { echo "[ERROR] the vault could not be found" >&2; exit 1; }
+  jq -n --arg id "$3" --arg name "${STUB_VAULT_NAME:-cipher-test}" '{id: $id, name: $name}'
+  exit 0
+fi
 [ "${1:-}" = item ] || { echo "stand-in op: unexpected command: $*" >&2; exit 2; }
 title="$3"
 file="$DEV_BROKER_DIR/memory-secrets.json"
@@ -266,6 +278,24 @@ judge "$([ "$(cat "$WORK/op-unset.exit")" = 2 ] && grep -qF 'store-forms-check: 
 run op-vanished "${onepassword[@]}" -- --store onepassword --control vanished
 judge "$([ "$(cat "$WORK/op-vanished.exit")" = 1 ] && grep -q '^PASS create: ' "$WORK/op-vanished.out" && grep -q '^FAIL show: ' "$WORK/op-vanished.out" && echo 0 || echo 1)" \
   "control 12: on a 1Password vault an item deleted through op behind the CLI's back fails the check on show" "$(seen op-vanished)"
+
+for row in "agent:Agent:13: a vault id op names Agent" "agent-case: aGeNt:14: a vault id op names agent in another case, with a space"; do
+  name="${row%%:*}"
+  rest="${row#*:}"
+  answered="${rest%%:*}"
+  rest="${rest#*:}"
+  run "op-$name" "${onepassword[@]}" STUB_VAULT_NAME="$answered" -- --store onepassword
+  judge "$([ "$(cat "$WORK/op-$name.exit")" = 2 ] && grep -qF 'is the vault Agent, which holds the agents'"'"' website logins' "$WORK/op-$name.err" && [ ! -e "$WORK/op-$name.stack" ] && echo 0 || echo 1)" \
+    "control ${rest%%:*}:${rest#*:} is refused before any stack starts" "$(seen "op-$name"), stderr $(tr '\n' '|' <"$WORK/op-$name.err")"
+done
+
+run op-agent-name DEV_BROKER_ONEPASSWORD_VAULT=Agent DEV_BROKER_ONEPASSWORD_TOKEN_FILE="$token" STUB_VAULT_FAIL=1 -- --store onepassword
+judge "$([ "$(cat "$WORK/op-agent-name.exit")" = 2 ] && grep -qF 'DEV_BROKER_ONEPASSWORD_VAULT names the vault Agent' "$WORK/op-agent-name.err" && [ ! -e "$WORK/op-agent-name.stack" ] && echo 0 || echo 1)" \
+  "control 15: the name Agent given in place of the vault id is refused before op is asked or any stack starts" "$(seen op-agent-name), stderr $(tr '\n' '|' <"$WORK/op-agent-name.err")"
+
+run op-unnamed "${onepassword[@]}" STUB_VAULT_FAIL=1 -- --store onepassword
+judge "$([ "$(cat "$WORK/op-unnamed.exit")" = 2 ] && grep -qF 'op cannot say which vault DEV_BROKER_ONEPASSWORD_VAULT names' "$WORK/op-unnamed.err" && [ ! -e "$WORK/op-unnamed.stack" ] && echo 0 || echo 1)" \
+  "control 16: a vault op cannot name is refused before any stack starts" "$(seen op-unnamed), stderr $(tr '\n' '|' <"$WORK/op-unnamed.err")"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "store-forms-check.test.sh: failed ($FAILED of $((PASSED + FAILED)))"

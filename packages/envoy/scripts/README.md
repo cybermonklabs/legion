@@ -938,14 +938,18 @@ delete` removes it outright, and the 1Password run leaves its item in the vault'
 person deletes it in the 1Password app. It needs bash, jq and setsid (the stack runs in a session
 of its own), what `dev-broker.sh` needs, and for `--store gcp` gcloud or for `--store onepassword`
 op; a missing one of jq, setsid, gcloud or op is refused by name, exit 2, before anything starts.
-`store-forms-check.test.sh` holds it to twelve controls behind stand-ins for `dev-broker.sh`,
+On 1Password it also refuses, exit 2 and before anything starts, the vault named `Agent`, which
+holds the agents' website logins: given by its name, or by an id `op vault get` names `Agent`, in
+any case; and a vault `op` cannot name, since it cannot then see which vault it would write.
+`store-forms-check.test.sh` holds it to sixteen controls behind stand-ins for `dev-broker.sh`,
 `dev-airlock-stands`, `agent-secrets` and `op` on `PATH`, which `envoy-go-checks` runs as
 "Isolation test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a
 banner without its exports, the vanished control, writes that change nothing, writes that take
 effect while the broker only accepts each reread, a stack the session cannot be enrolled in, a
 machine without setsid, and on 1Password a full pass with `restore` refused, a `restore` that
-succeeds failing its row, the vault and token file unset (exit 2), and the vanished control
-through `op`.
+succeeds failing its row, the vault and token file unset (exit 2), the vanished control through
+`op`, and four refusals of the `Agent` vault: an id `op` names `Agent`, one it names ` aGeNt`, the
+name `Agent` itself, and a vault `op` cannot name.
 
 ## aws-moto-check.sh
 

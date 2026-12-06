@@ -43,8 +43,10 @@
 # Needs bash, jq and setsid (the stack runs in a session of its own), what dev-broker.sh needs (go,
 # a Postgres: DEV_BROKER_POSTGRES_URL or Docker), and, for --store gcp, gcloud, or for --store
 # onepassword, op; it refuses, naming the tool, before it starts anything when one of jq, setsid,
-# gcloud or op is missing. dev-broker.sh, agent-secrets, dev-airlock-stands and op are taken from
-# PATH where a test puts stand-ins there, else from this directory and the stack.
+# gcloud or op is missing. On 1Password it refuses the same way the vault named Agent, by its name
+# or by an id op names Agent, and a vault op cannot name (the guard below). dev-broker.sh,
+# agent-secrets, dev-airlock-stands and op are taken from PATH where a test puts stand-ins there,
+# else from this directory and the stack.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -108,6 +110,32 @@ for tool in "${tools[@]}"; do
     exit 2
   }
 done
+
+# The forms create, change and archive an item, and --control vanished deletes one for good, so on
+# a 1Password vault the run refuses the vault named Agent, which holds the agents' website logins,
+# as the live tests do (guardLiveVault in onepassword/live_guard_test.go): given by its name, or by
+# an id op names Agent, in any case and with spaces around it; and it refuses a vault op cannot
+# name, since it cannot then see which vault it would write. op signs in as the forms do.
+protected_vault() {
+  local name="$1"
+  name="${name#"${name%%[![:space:]]*}"}"
+  name="${name%"${name##*[![:space:]]}"}"
+  [ "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" = agent ]
+}
+if [ "$store" = onepassword ]; then
+  if protected_vault "$DEV_BROKER_ONEPASSWORD_VAULT"; then
+    echo "store-forms-check: DEV_BROKER_ONEPASSWORD_VAULT names the vault Agent, which holds the agents' website logins; the forms write to their vault: make a vault of their own" >&2
+    exit 2
+  fi
+  if ! vault_name="$(op vault get "$DEV_BROKER_ONEPASSWORD_VAULT" --format json 2>/dev/null | jq -er '.name')"; then
+    echo "store-forms-check: op cannot say which vault DEV_BROKER_ONEPASSWORD_VAULT names, so the forms refuse to write to it" >&2
+    exit 2
+  fi
+  if protected_vault "$vault_name"; then
+    echo "store-forms-check: DEV_BROKER_ONEPASSWORD_VAULT is the vault Agent, which holds the agents' website logins; the forms write to their vault: make a vault of their own" >&2
+    exit 2
+  fi
+fi
 
 work="$(mktemp -d)"
 broker_pid=""
