@@ -259,10 +259,56 @@ func crHeadSHAFromKey(key string) string {
 // crWindowNames are the windows crWindow names, in time order.
 var crWindowNames = []string{"preparation", "first-10m", "rest-first-hour", "10m-after-kill", "rest-second-hour", "drain"}
 
-// crBackgroundWindow reports whether a baseline must show the reconcile's background state in the
-// window: heads_held and heads_waiting each above 0 on an actual pass line of the window.
-func crBackgroundWindow(name string) bool {
-	return name == "rest-first-hour" || name == "10m-after-kill"
+// crBackgroundCase is one of the two reconcile passes a baseline must show
+// (dispatch://INFRA-7885/comment/36a64b0f-abd4-4fff-964b-9a0ca2bab244): a pass of the case's
+// lease holder that starts in the case's span, logs heads_held and heads_waiting above 0, and has
+// at least one listener verify request and one read request put between its start (its line time
+// less its duration) and its line time. A pass logs only counts for its whole run, so its requests
+// are read over that run; no window places them. Pass is the first such pass, nil where none is.
+type crBackgroundCase struct {
+	Case           string           `json:"case"`
+	Holder         string           `json:"holder"`
+	From           time.Time        `json:"starts_from"`
+	Before         time.Time        `json:"starts_before"`
+	Pass           *crReconcilePass `json:"pass,omitempty"`
+	VerifyRequests int              `json:"verify_requests_in_pass"`
+	ReadRequests   int              `json:"read_requests_in_pass"`
+}
+
+// crBackgroundCases finds the first pass of each case: the first lease holder (the killed process)
+// in the rest of the first hour, and the new lease holder (the kill's takeover) starting within 10
+// minutes of the kill.
+func crBackgroundCases(passes []crReconcilePass, kv []crKVEntry, run *crRunRecord) []crBackgroundCase {
+	kill := run.Kill.SignalAt
+	cases := []crBackgroundCase{
+		{Case: "first lease holder, rest of the first hour", Holder: run.Kill.Name, From: run.T0.Add(10 * time.Minute), Before: kill},
+		{Case: "new lease holder, starting within 10 minutes of the kill", Holder: run.Kill.Takeover.Holder, From: kill, Before: kill.Add(10 * time.Minute)},
+	}
+	for i := range cases {
+		c := &cases[i]
+		for _, pass := range passes {
+			if pass.Process != c.Holder || pass.Started.Before(c.From) || !pass.Started.Before(c.Before) || pass.HeadsHeld == 0 || pass.HeadsWaiting == 0 {
+				continue
+			}
+			verify, read := 0, 0
+			for _, e := range kv {
+				if e.Op != "put" || e.T.Before(pass.Started) || e.T.After(pass.T) {
+					continue
+				}
+				switch e.Kind {
+				case crKeyVerify:
+					verify++
+				case crKeyRead:
+					read++
+				}
+			}
+			if verify > 0 && read > 0 {
+				c.Pass, c.VerifyRequests, c.ReadRequests = &pass, verify, read
+				break
+			}
+		}
+	}
+	return cases
 }
 
 type crWindowSummary struct {
@@ -282,20 +328,24 @@ type crWindowSummary struct {
 	ReconcilePasses     int     `json:"reconcile_passes"`
 	HeadsHeldMax        int     `json:"reconcile_heads_held_max"`
 	HeadsWaitingMax     int     `json:"reconcile_heads_waiting_max"`
-	BackgroundRequired  bool    `json:"background_required"`
 }
 
-// crReconcilePass is one actual reconcile pass line of a Dispatch process, as the judge posts it.
+// crReconcilePass is one actual reconcile pass line of a Dispatch process, as the judge posts it,
+// in the window of its line time, with its start: its line time less its duration. A pass logs its
+// counters at its end, over its whole run, so the baseline's background state is judged per pass
+// (crBackgroundCase), never by the window of its line.
 type crReconcilePass struct {
-	T            time.Time `json:"t"`
-	Process      string    `json:"process"`
-	Window       string    `json:"window"`
-	HeadsUnread  int       `json:"heads_unread"`
-	Heads        int       `json:"heads"`
-	HeadsFailed  int       `json:"heads_failed"`
-	HeadsWaiting int       `json:"heads_waiting"`
-	HeadsHeld    int       `json:"heads_held"`
-	Deadline     bool      `json:"deadline_reached"`
+	T            time.Time     `json:"t"`
+	Started      time.Time     `json:"started"`
+	Duration     time.Duration `json:"duration_ns"`
+	Process      string        `json:"process"`
+	Window       string        `json:"window"`
+	HeadsUnread  int           `json:"heads_unread"`
+	Heads        int           `json:"heads"`
+	HeadsFailed  int           `json:"heads_failed"`
+	HeadsWaiting int           `json:"heads_waiting"`
+	HeadsHeld    int           `json:"heads_held"`
+	Deadline     bool          `json:"deadline_reached"`
 }
 
 // crChronology is the run's chronology as the judge reads it from the evidence (crColdStart).
@@ -420,6 +470,7 @@ type crJudgment struct {
 	ReconcileHeldMin       int                `json:"observed_reconcile_heads_held_min"`
 	ReconcileHeldMax       int                `json:"observed_reconcile_heads_held_max"`
 	ReconcileLines         []crReconcilePass  `json:"reconcile_pass_lines"`
+	Background             []crBackgroundCase `json:"background_passes,omitempty"`
 	Verify                 []*crVerifyEpisode `json:"-"`
 	Reads                  []*crReadEvidence  `json:"-"`
 	ListenerLogs           []crLogLine        `json:"-"`
@@ -784,8 +835,7 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 	j.VerifyEpisodes, j.ReadRequests = len(j.Verify), len(j.Reads)
 	windows := map[string]*crWindowSummary{}
 	for _, name := range crWindowNames {
-		w := &crWindowSummary{Name: name, Required: name == "first-10m" || name == "rest-first-hour" || name == "10m-after-kill",
-			BackgroundRequired: run.Mode == "baseline" && crBackgroundWindow(name)}
+		w := &crWindowSummary{Name: name, Required: name == "first-10m" || name == "rest-first-hour" || name == "10m-after-kill"}
 		windows[name] = w
 		j.Windows = append(j.Windows, w)
 	}
@@ -838,13 +888,20 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 			invalid = append(invalid, fmt.Sprintf("modelled GitHub route %s returned an unexpected %d: %s", call.Route, call.Status, call.Note))
 		}
 	}
-	// Every actual reconcile pass line, posted with its process and window. Its heads_held and
-	// heads_waiting are the process's own retry waits, never seeded.
+	// Every actual reconcile pass line, posted with its process, its start and the window it started
+	// in (crReconcilePass). Its heads_held and heads_waiting are the process's own retry waits, never
+	// seeded.
 	for _, l := range j.DispatchLogs {
 		if l.Message != "ci reconcile pass" {
 			continue
 		}
-		pass := crReconcilePass{T: l.T, Process: l.Process, Window: crWindow(l.T, run.T0, run.Kill.SignalAt, run.MeasuredEnd),
+		duration, err := time.ParseDuration(l.Fields["duration"])
+		if err != nil || duration < 0 {
+			invalid = append(invalid, fmt.Sprintf("reconcile pass line of %s at %s has no readable duration %q, so its window is not known", l.Process, l.T.Format(time.RFC3339Nano), l.Fields["duration"]))
+			continue
+		}
+		started := l.T.Add(-duration)
+		pass := crReconcilePass{T: l.T, Started: started, Duration: duration, Process: l.Process, Window: crWindow(l.T, run.T0, run.Kill.SignalAt, run.MeasuredEnd),
 			HeadsUnread: int(l.uint("heads_unread")), Heads: int(l.uint("heads")), HeadsFailed: int(l.uint("heads_failed")),
 			HeadsWaiting: int(l.uint("heads_waiting")), HeadsHeld: int(l.uint("heads_held")), Deadline: l.Fields["deadline_reached"] == "true"}
 		j.ReconcileLines = append(j.ReconcileLines, pass)
@@ -924,6 +981,9 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 		}
 	}
 	j.Hours = crCountActualHeads(kv, &run, windows)
+	if run.Mode == "baseline" {
+		j.Background = crBackgroundCases(j.ReconcileLines, kv, &run)
+	}
 	j.Preparation = crPreparedHeads(prepared, deliveries, history, kv, &run)
 	if run.Probe {
 		if len(j.Verify) == 0 || !slices.ContainsFunc(j.Verify, func(ep *crVerifyEpisode) bool { return ep.Outcome == "settled" && !ep.NotificationAt.IsZero() }) {
@@ -945,8 +1005,10 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 		if w.Required && (w.VerifyRequests < 1 || w.ReadRequests < 1) {
 			invalid = append(invalid, fmt.Sprintf("window %s has verify=%d read=%d; both actual listener request kinds are required", w.Name, w.VerifyRequests, w.ReadRequests))
 		}
-		if w.BackgroundRequired && (w.HeadsHeldMax == 0 || w.HeadsWaitingMax == 0) {
-			invalid = append(invalid, fmt.Sprintf("baseline background coverage missing in window %s: over %d actual reconcile passes heads_held reached %d and heads_waiting %d; both must be above 0 while both request kinds flow, so the fixture, not production, failed", w.Name, w.ReconcilePasses, w.HeadsHeldMax, w.HeadsWaitingMax))
+	}
+	for _, c := range j.Background {
+		if c.Pass == nil {
+			invalid = append(invalid, fmt.Sprintf("baseline background coverage missing for the %s (%s, a pass starting from %s and before %s): no pass logged heads_held and heads_waiting above 0 with a listener verify request and read request between its start and its line, so the fixture, not production, failed", c.Case, c.Holder, c.From.Format(time.RFC3339Nano), c.Before.Format(time.RFC3339Nano)))
 		}
 	}
 	for _, hour := range j.Hours {
@@ -1161,9 +1223,16 @@ func crSaveJudgment(dir string, j *crJudgment) error {
 	for _, p := range j.Preparation {
 		fmt.Fprintf(&text, "prepared head %d %s: webhooks %s; finished on GitHub %s; read requests %s (first in %s)\n", p.Number, p.SHA, stamps(p.Webhooks), stamp(p.Completed), stamps(p.ReadRequests), p.FirstReadRequest)
 	}
-	fmt.Fprintln(&text, "window\tverify requests\tverify distinct heads\tverify episodes\tsettled\tverify failed\tread requests\tread distinct heads\tread answered\tread failed\tverify max ms\tread max ms\treconcile passes\theads_held max\theads_waiting max\tbackground required")
+	fmt.Fprintln(&text, "window\tverify requests\tverify distinct heads\tverify episodes\tsettled\tverify failed\tread requests\tread distinct heads\tread answered\tread failed\tverify max ms\tread max ms\treconcile passes\theads_held max\theads_waiting max")
 	for _, w := range j.Windows {
-		fmt.Fprintf(&text, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.3f\t%.3f\t%d\t%d\t%d\t%t\n", w.Name, w.VerifyRequests, w.VerifyDistinctHeads, w.VerifyEpisodes, w.VerifySettled, w.VerifyFailed, w.ReadRequests, w.ReadDistinctHeads, w.ReadAnswered, w.ReadFailed, w.VerifyMaxMs, w.ReadMaxMs, w.ReconcilePasses, w.HeadsHeldMax, w.HeadsWaitingMax, w.BackgroundRequired)
+		fmt.Fprintf(&text, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.3f\t%.3f\t%d\t%d\t%d\n", w.Name, w.VerifyRequests, w.VerifyDistinctHeads, w.VerifyEpisodes, w.VerifySettled, w.VerifyFailed, w.ReadRequests, w.ReadDistinctHeads, w.ReadAnswered, w.ReadFailed, w.VerifyMaxMs, w.ReadMaxMs, w.ReconcilePasses, w.HeadsHeldMax, w.HeadsWaitingMax)
+	}
+	for _, c := range j.Background {
+		if c.Pass == nil {
+			fmt.Fprintf(&text, "background pass of the %s (%s): none\n", c.Case, c.Holder)
+			continue
+		}
+		fmt.Fprintf(&text, "background pass of the %s (%s): started %s, line %s, heads_held=%d heads_waiting=%d, listener verify requests=%d read requests=%d in the pass\n", c.Case, c.Holder, stamp(c.Pass.Started), stamp(c.Pass.T), c.Pass.HeadsHeld, c.Pass.HeadsWaiting, c.VerifyRequests, c.ReadRequests)
 	}
 	for _, hour := range j.Hours {
 		fmt.Fprintf(&text, "measured hour %d: distinct verify-request heads=%d (chosen minimum %d), distinct read-request heads=%d\n", hour.Hour, hour.VerifyDistinctHeads, hour.MinimumVerify, hour.ReadDistinctHeads)
@@ -1171,7 +1240,7 @@ func crSaveJudgment(dir string, j *crJudgment) error {
 	fmt.Fprintf(&text, "give-ups=%d; already-settled-head give-ups=%d; stale-stamp observations=%d; injected GitHub 502 answers=%d\n", j.ListenerGiveUps, j.SettledHeadGiveUps, j.StaleStamps, j.InjectedFaults)
 	fmt.Fprintf(&text, "reconcile heads_held observed min=%d max=%d over %d pass lines (process-local retry waits, not listener waiting records)\n", j.ReconcileHeldMin, j.ReconcileHeldMax, j.ReconcilePasses)
 	for _, pass := range j.ReconcileLines {
-		fmt.Fprintf(&text, "reconcile pass %s %s %s: heads_held=%d heads_waiting=%d heads_failed=%d heads_unread=%d heads=%d deadline_reached=%t\n", stamp(pass.T), pass.Process, pass.Window, pass.HeadsHeld, pass.HeadsWaiting, pass.HeadsFailed, pass.HeadsUnread, pass.Heads, pass.Deadline)
+		fmt.Fprintf(&text, "reconcile pass %s %s %s (started %s): heads_held=%d heads_waiting=%d heads_failed=%d heads_unread=%d heads=%d deadline_reached=%t\n", stamp(pass.T), pass.Process, pass.Window, stamp(pass.Started), pass.HeadsHeld, pass.HeadsWaiting, pass.HeadsFailed, pass.HeadsUnread, pass.Heads, pass.Deadline)
 	}
 	for _, reason := range j.Reasons {
 		fmt.Fprintln(&text, reason)

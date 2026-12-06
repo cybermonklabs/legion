@@ -271,12 +271,14 @@ func crValidEvidence(mode string) *crEvidence {
 	for _, name := range []string{crDispatchA, crDispatchB} {
 		e.dispatchLog(name, t0.Add(time.Second), "dispatch: reconciling the CI records GitHub's webhook never delivered", "interval", "5m0s")
 	}
+	// A pass every 5 minutes, each running its whole 5 minutes as production's passes do, so each
+	// lease holder's pass covers the requests the listener sends while it runs.
 	for at := t0.Add(30 * time.Second); at.Before(end.Add(drain)); at = at.Add(5 * time.Minute) {
 		process := crDispatchA
 		if !at.Before(kill) {
 			process = crDispatchB
 		}
-		e.passes = append(e.passes, crReconcilePass{T: at, Process: process, HeadsUnread: 5, Heads: 5, HeadsFailed: 1, HeadsWaiting: 2, HeadsHeld: 3})
+		e.passes = append(e.passes, crReconcilePass{T: at, Duration: 5 * time.Minute, Process: process, HeadsUnread: 5, Heads: 5, HeadsFailed: 1, HeadsWaiting: 2, HeadsHeld: 3})
 	}
 	var rev uint64
 	next := func() uint64 {
@@ -345,8 +347,10 @@ func crValidEvidence(mode string) *crEvidence {
 	settle(1_000_001, t0.Add(2*time.Minute))
 	e.calls = append(e.calls, crGitHubRequest{T: t0.Add(3 * time.Minute), Done: t0.Add(3*time.Minute + 700*time.Millisecond), Method: "GET",
 		Route: crRouteCheckRuns, Status: 502, DelayMs: 688, Injected: true, Auth: "token", SHA: crHeadSHA(failing), Number: failing, Note: "injected 502"})
-	sent(1_000_002, crKindWithheld, t0.Add(9*time.Minute), &e.arrivals)
-	read(1_000_002, t0.Add(20*time.Minute), crDispatchA)
+	// Both request kinds of the first hour fall in the first holder's pass from T0+20m30s to
+	// T0+25m30s, and those after the kill in the new holder's pass that starts 5m30s after it.
+	sent(1_000_002, crKindWithheld, t0.Add(10*time.Minute), &e.arrivals)
+	read(1_000_002, t0.Add(21*time.Minute), crDispatchA)
 	settle(1_000_003, t0.Add(25*time.Minute))
 	if mode == "baseline" {
 		n := 1_000_004
@@ -356,9 +360,9 @@ func crValidEvidence(mode string) *crEvidence {
 		e.listenerLog(t0.Add(40*time.Minute), "checks verify gave up; the head is not announced until Dispatch answers a later episode",
 			"owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", crHeadSHA(n), "request", request)
 	}
-	sent(1_000_005, crKindWithheld, kill.Add(-9*time.Minute), &e.arrivals)
-	read(1_000_005, kill.Add(2*time.Minute), crDispatchB)
-	settle(1_000_006, kill.Add(3*time.Minute))
+	sent(1_000_005, crKindWithheld, kill.Add(-4*time.Minute), &e.arrivals)
+	read(1_000_005, kill.Add(7*time.Minute), crDispatchB)
+	settle(1_000_006, kill.Add(8*time.Minute))
 	return e
 }
 
@@ -402,6 +406,9 @@ func (e *crEvidence) window(at time.Time) string {
 	return crWindow(at, e.run.T0, e.run.Kill.SignalAt, e.run.MeasuredEnd)
 }
 
+// crFixturePassDuration is the duration a fixture pass line logs when its pass names none.
+const crFixturePassDuration = 1500 * time.Millisecond
+
 // judge writes the evidence into a directory of the test's own and judges it as
 // `loadgen ci-requested-judge` does.
 func (e *crEvidence) judge(t *testing.T) *crJudgment {
@@ -423,8 +430,12 @@ func (e *crEvidence) judge(t *testing.T) *crJudgment {
 		logs[name] = slices.Clone(e.dispatch[name])
 	}
 	for _, pass := range e.passes {
-		logs[pass.Process] = append(logs[pass.Process], fmt.Sprintf(`time=%s level=INFO msg="ci reconcile pass" heads_unread=%d heads_recorded=0 heads=%d records=0 rate_limited=false requests=%d heads_failed=%d heads_waiting=%d heads_held=%d heads_given_up=0 listener_marks=true marks_read=true deadline_reached=%t duration=1.5s`,
-			pass.T.Format(time.RFC3339Nano), pass.HeadsUnread, pass.Heads, 3*pass.Heads, pass.HeadsFailed, pass.HeadsWaiting, pass.HeadsHeld, pass.Deadline))
+		duration := pass.Duration
+		if duration == 0 {
+			duration = crFixturePassDuration
+		}
+		logs[pass.Process] = append(logs[pass.Process], fmt.Sprintf(`time=%s level=INFO msg="ci reconcile pass" heads_unread=%d heads_recorded=0 heads=%d records=0 rate_limited=false requests=%d heads_failed=%d heads_waiting=%d heads_held=%d heads_given_up=0 listener_marks=true marks_read=true deadline_reached=%t duration=%s`,
+			pass.T.Format(time.RFC3339Nano), pass.HeadsUnread, pass.Heads, 3*pass.Heads, pass.HeadsFailed, pass.HeadsWaiting, pass.HeadsHeld, pass.Deadline, duration))
 	}
 	if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
 		t.Fatal(err)
@@ -523,22 +534,40 @@ func TestCIRequestedJudgeRejectsWarmDispatch(t *testing.T) {
 
 func TestCIRequestedBaselineRequiresBackgroundCoverage(t *testing.T) {
 	t.Parallel()
-	// zero sets the counters of every pass line in windows to 0, held and waiting as named.
-	zero := func(held, waiting bool, windows ...string) func(*crEvidence) {
+	const (
+		firstHolder = "coverage missing for the first lease holder, rest of the first hour"
+		newHolder   = "coverage missing for the new lease holder, starting within 10 minutes of the kill"
+	)
+	// set changes every pass of process that starts in [from, before), the window of a case.
+	set := func(process string, from, before func(e *crEvidence) time.Time, change func(*crReconcilePass)) func(*crEvidence) {
 		return func(e *crEvidence) {
 			for i := range e.passes {
-				if slices.Contains(windows, e.window(e.passes[i].T)) {
-					if held {
-						e.passes[i].HeadsHeld = 0
-					}
-					if waiting {
-						e.passes[i].HeadsWaiting = 0
-					}
+				started := e.passes[i].T.Add(-e.passes[i].Duration)
+				if e.passes[i].Process == process && !started.Before(from(e)) && started.Before(before(e)) {
+					change(&e.passes[i])
 				}
 			}
 		}
 	}
-	later := []string{"preparation", "rest-first-hour", "10m-after-kill", "rest-second-hour", "drain"}
+	firstHour := func(e *crEvidence) time.Time { return e.run.T0.Add(10 * time.Minute) }
+	kill := func(e *crEvidence) time.Time { return e.run.Kill.SignalAt }
+	afterKill := func(e *crEvidence) time.Time { return e.run.Kill.SignalAt.Add(10 * time.Minute) }
+	// takeover replaces the new lease holder's passes after the kill with the two the base run of
+	// 2026-12-06 logged: its first pass, 5 minutes from just after the kill, with no held head (a
+	// process keeps its retry waits in its own memory), and a second, holding 73 heads, whose line
+	// comes 360 ms after the window ends and which ran for second. Both requests of the window fall
+	// in the second pass when it ran 5 minutes, as they did in that run.
+	takeover := func(second time.Duration) func(*crEvidence) {
+		return func(e *crEvidence) {
+			at := e.run.Kill.SignalAt
+			e.passes = slices.DeleteFunc(e.passes, func(pass crReconcilePass) bool { return pass.Process == crDispatchB })
+			e.passes = append(e.passes,
+				crReconcilePass{T: at.Add(5*time.Minute + 4*time.Second), Duration: 5 * time.Minute, Process: crDispatchB,
+					HeadsUnread: 106, Heads: 73, HeadsFailed: 32, HeadsWaiting: 73},
+				crReconcilePass{T: at.Add(10*time.Minute + 360*time.Millisecond), Duration: second, Process: crDispatchB,
+					HeadsUnread: 106, Heads: 73, HeadsFailed: 32, HeadsWaiting: 73, HeadsHeld: 73})
+		}
+	}
 	for _, row := range []struct {
 		name    string
 		mode    string
@@ -546,17 +575,28 @@ func TestCIRequestedBaselineRequiresBackgroundCoverage(t *testing.T) {
 		verdict string
 		reasons []string
 	}{
-		{"a baseline with held and waiting heads in both later windows", "baseline", func(*crEvidence) {}, "BASELINE_REPRODUCED", nil},
-		{"a baseline with no waiting head after the kill", "baseline", zero(false, true, "10m-after-kill"), "INVALID",
-			[]string{"coverage missing in window 10m-after-kill"}},
-		{"a baseline with no held head in the rest of the first hour", "baseline", zero(true, false, "rest-first-hour"), "INVALID",
-			[]string{"coverage missing in window rest-first-hour"}},
-		{"a baseline with no reconcile pass after the kill", "baseline", func(e *crEvidence) {
-			e.passes = slices.DeleteFunc(e.passes, func(pass crReconcilePass) bool { return e.window(pass.T) == "10m-after-kill" })
-		}, "INVALID", []string{"coverage missing in window 10m-after-kill"}},
-		{"a baseline whose background state is only in the first ten minutes", "baseline", zero(true, true, later...), "INVALID",
-			[]string{"coverage missing in window rest-first-hour", "coverage missing in window 10m-after-kill"}},
-		{"a fixed run that keeps no held or waiting head", "fixed", zero(true, true, crWindowNames...), "FIXED_PASS", nil},
+		{"a baseline with a held, waiting pass of each lease holder that both request kinds reach", "baseline", func(*crEvidence) {}, "BASELINE_REPRODUCED", nil},
+		{"a baseline whose first holder holds no head in the rest of the first hour", "baseline",
+			set(crDispatchA, firstHour, kill, func(p *crReconcilePass) { p.HeadsHeld = 0 }), "INVALID", []string{firstHolder}},
+		{"a baseline whose new holder has no waiting head in its passes after the kill", "baseline",
+			set(crDispatchB, kill, afterKill, func(p *crReconcilePass) { p.HeadsWaiting = 0 }), "INVALID", []string{newHolder}},
+		{"a baseline whose passes hold no request between their start and their line", "baseline", func(e *crEvidence) {
+			for i := range e.passes {
+				e.passes[i].Duration = time.Millisecond
+			}
+		}, "INVALID", []string{firstHolder, newHolder}},
+		{"a baseline whose held, waiting passes are the other holder's", "baseline", func(e *crEvidence) {
+			e.run.Kill.Name, e.run.Kill.Takeover.Holder = crDispatchB, crDispatchA
+		}, "INVALID", []string{firstHolder, newHolder}},
+		{"a baseline whose new holder's held pass started in the window and logged after it", "baseline", takeover(5 * time.Minute), "BASELINE_REPRODUCED", nil},
+		{"a baseline whose new holder's held pass started after the window", "baseline", takeover(100 * time.Millisecond), "INVALID", []string{newHolder}},
+		{"a pass line with no readable duration", "baseline", func(e *crEvidence) { e.passes[0].Duration = -time.Second }, "INVALID",
+			[]string{"has no readable duration"}},
+		{"a fixed run that keeps no held or waiting head", "fixed", func(e *crEvidence) {
+			for i := range e.passes {
+				e.passes[i].HeadsHeld, e.passes[i].HeadsWaiting = 0, 0
+			}
+		}, "FIXED_PASS", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -564,20 +604,27 @@ func TestCIRequestedBaselineRequiresBackgroundCoverage(t *testing.T) {
 			row.change(e)
 			j := e.judge(t)
 			crRequireVerdict(t, j, row.verdict, row.reasons...)
-			for _, w := range j.Windows {
-				if w.BackgroundRequired != (row.mode == "baseline" && crBackgroundWindow(w.Name)) {
-					t.Errorf("window %s: background required %t in a %s run", w.Name, w.BackgroundRequired, row.mode)
+			if (len(j.Background) == 2) != (row.mode == "baseline") {
+				t.Errorf("%d background cases judged in a %s run, want 2 in a baseline and none in a fixed run", len(j.Background), row.mode)
+			}
+			for _, c := range j.Background {
+				if c.Pass != nil && (c.Pass.Process != c.Holder || c.Pass.HeadsHeld == 0 || c.Pass.HeadsWaiting == 0 || c.VerifyRequests == 0 || c.ReadRequests == 0) {
+					t.Errorf("the %s qualified on %+v with %d verify and %d read requests", c.Case, *c.Pass, c.VerifyRequests, c.ReadRequests)
 				}
 			}
-			if row.mode == "fixed" {
-				for _, w := range j.Windows {
-					if w.HeadsHeldMax != 0 || w.HeadsWaitingMax != 0 {
-						t.Errorf("window %s reports heads_held max %d and heads_waiting max %d, not the zeros its pass lines logged", w.Name, w.HeadsHeldMax, w.HeadsWaitingMax)
-					}
+			readable := 0
+			for _, pass := range e.passes {
+				if pass.Duration >= 0 {
+					readable++
 				}
 			}
-			if len(j.ReconcileLines) != len(e.passes) {
-				t.Errorf("%d reconcile pass lines posted, want each of the %d", len(j.ReconcileLines), len(e.passes))
+			if len(j.ReconcileLines) != readable {
+				t.Errorf("%d reconcile pass lines posted, want each of the %d with a readable duration", len(j.ReconcileLines), readable)
+			}
+			for _, pass := range j.ReconcileLines {
+				if pass.Window != e.window(pass.T) || !pass.Started.Equal(pass.T.Add(-pass.Duration)) {
+					t.Errorf("pass line at %s posted started %s in window %s, want its line time less its duration %s, in its line's window", pass.T, pass.Started, pass.Window, pass.Duration)
+				}
 			}
 		})
 	}
