@@ -350,6 +350,24 @@ func Version(ctx context.Context, q Querier, artifactID string, number int) (mod
 	return version, stored, nil
 }
 
+// headTextsQuery and baseTextsQuery are the statement of Form.Texts on the head schema and on the
+// schema before the version-form migrations (Form.textsQuery), each built once at package
+// initialization, so a read builds no SQL.
+var (
+	headTextsQuery = HeadForm.textsQuery()
+	baseTextsQuery = BaseForm.textsQuery()
+)
+
+// textsQuery is the statement of Form.Texts on f's schema: the select list of f's schema
+// (Form.storedColumns) of the requested version numbers ($2) of one artifact ($1).
+func (f Form) textsQuery() string {
+	return `
+		select ` + f.storedColumns() + `
+		  from artifact_versions v
+		 where v.artifact_id = $1::uuid and v.number = any($2::int[])
+	`
+}
+
 // Texts reads the requested version numbers of artifactID in one query, keyed by version number,
 // on the head schema (HeadForm.Texts). Missing version numbers are omitted from the returned map.
 func Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (map[int]Stored, error) {
@@ -357,17 +375,17 @@ func Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (ma
 }
 
 // Texts reads the requested version numbers of artifactID in one query, keyed by version number,
-// with the select list of f's schema (Form.storedColumns), so it reads a database of either
-// schema. Missing version numbers are omitted from the returned map.
+// with the statement of f's schema (headTextsQuery or baseTextsQuery), so it reads a database of
+// either schema. Missing version numbers are omitted from the returned map.
 func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (map[int]Stored, error) {
 	if len(numbers) == 0 {
 		return map[int]Stored{}, nil
 	}
-	rows, err := q.Query(ctx, `
-		select `+f.storedColumns()+`
-		  from artifact_versions v
-		 where v.artifact_id = $1::uuid and v.number = any($2::int[])
-	`, artifactID, numbers)
+	query := baseTextsQuery
+	if f.hasTextForm {
+		query = headTextsQuery
+	}
+	rows, err := q.Query(ctx, query, artifactID, numbers)
 	if err != nil {
 		return nil, wrapReadError(err)
 	}
