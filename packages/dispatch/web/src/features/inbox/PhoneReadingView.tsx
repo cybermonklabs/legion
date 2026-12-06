@@ -45,14 +45,13 @@ export interface PhoneMore {
 }
 
 /** The issue of the open row, as the strip draws it: one unit, with the status its row carries
- *  (an ask's) or the issue's own read (a thread's, whose row names key and title alone - the
- *  read the thread's own body already holds, so the strip asks for nothing a second time).
+ *  (an ask's or a thread's), or the issue's own read for a row from a server that writes none -
+ *  the read the thread's own body already holds, so the strip asks for nothing a second time.
  *
  *  It goes through the strip's shared grid (`components/strip-text.tsx`'s `StripTitle`), as the
- *  owner link's strip form does: the cell is held to the key's own floor - its first three
- *  characters and an ellipsis, or a key of five characters or fewer whole - and the unit takes
- *  the strip's form (`onStrip`), where the key ends in an ellipsis and the title is cut on one
- *  line rather than clamped, so no part of a letter is ever drawn cut. */
+ *  owner link's strip form does: the cell is held to the issue's whole key as its floor, and the
+ *  unit takes the strip's form (`onStrip`), where the key stays whole and the title goes through
+ *  `StripText`, cut on one line rather than clamped, so no part of a letter is ever drawn cut. */
 function StripIssue({
   issue,
   status,
@@ -110,7 +109,16 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
         className="flex min-w-0 shrink-0 grow items-center overflow-hidden"
         data-inbox-reading-title=""
       >
-        <StripIssue issue={issue} status={row.kind === "ask" ? row.ask.issue?.status : undefined} />
+        <StripIssue
+          issue={issue}
+          status={
+            row.kind === "ask"
+              ? row.ask.issue?.status
+              : row.kind === "thread"
+                ? row.thread.issue?.status
+                : undefined
+          }
+        />
       </div>
     );
   }

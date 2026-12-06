@@ -18,7 +18,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
-import { textPrimaryOnSurface, unreadDotBg } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
@@ -60,6 +60,7 @@ import {
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
+import { UnreadMark } from "./ThreadTitle";
 import { UnsentText } from "./UnsentText";
 
 export type CreateReply = (
@@ -122,13 +123,7 @@ function AskReply({
         className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
       >
         <AskAvatar actor={comment.author} tone={tooltips ? "main" : "page"} />
-        {unread ? (
-          <span
-            aria-label="Unread"
-            className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-            role="img"
-          />
-        ) : null}
+        {unread ? <UnreadMark /> : null}
         <span className="min-w-0" data-reply-byline="">
           <AgentName actor={comment.author} inline markAfterName />
           <ThreadOn owner={threadOn} />
@@ -427,6 +422,7 @@ export function AskReplyComposer({
       <RefusableButton
         busy={sending ? "Replying…" : uploading ? "Reply" : undefined}
         className={sendInto === undefined ? "self-start" : "ml-auto"}
+        held={held}
         look="card"
         onRefusedPress={refusedPress}
         refusal={refusal}
@@ -699,6 +695,9 @@ export function AskThread({
   // the card's whole width, under a hairline, so a document scrolling above it is never read as
   // part of it.
   const pinned = pinAnswer && (answerBox !== undefined || answerControls !== undefined);
+  // With no reply the pinned block holds the box and its controls whole, and the thread draws
+  // neither.
+  const pinsWhole = pinned && replies.length === 0;
   // The foot of the box: for an open question the card's own line of controls, and for a
   // settled one the reply box's own line - what the reply reaches at its left and the send the
   // composer stands here at its right, so a settled ask draws one box with one line under it,
@@ -706,16 +705,13 @@ export function AskThread({
   const answerFoot =
     answerControls === undefined && !ownComposer ? null : ownComposer ? (
       <div
-        className={`flex flex-wrap items-center gap-2 ${pinned && replies.length === 0 ? "" : "mt-3"}`}
+        className={`flex flex-wrap items-center gap-2 ${pinsWhole ? "" : "mt-3"}`}
         ref={setSendFoot}
       >
         {recipients}
       </div>
     ) : (
-      <div
-        className={pinned && replies.length === 0 ? "space-y-3" : "mt-3 space-y-3"}
-        ref={setSendFoot}
-      >
+      <div className={pinsWhole ? "space-y-3" : "mt-3 space-y-3"} ref={setSendFoot}>
         {answerControls}
       </div>
     );
@@ -752,12 +748,12 @@ export function AskThread({
       {/* Three slots, so a change of order moves the ends and leaves the replies where they
           are: the box the reader writes in sits next to the newest message, the fold over the
           earlier replies furthest from it. */}
-      {pinned && replies.length === 0 ? null : composerFirst ? composer : fold}
+      {pinsWhole ? null : composerFirst ? composer : fold}
       {replyList}
-      {pinned && replies.length === 0 ? null : composerFirst ? fold : composer}
+      {pinsWhole ? null : composerFirst ? fold : composer}
     </section>
   );
-  if (pinned && replies.length === 0) {
+  if (pinsWhole) {
     return (
       <>
         {threadSection}

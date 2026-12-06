@@ -23,7 +23,17 @@ import type { AnsweredAsk, InboxListRow } from "./list-row";
 import { rowId } from "./list-row";
 
 /** The words an approval's answer picks for a request of changes (`useAskAnswerForm`). */
-const REQUEST_CHANGES = "Request changes";
+export const REQUEST_CHANGES = "Request changes";
+
+/** Whether an approval's answer requests changes rather than approving. */
+export function requestsChanges(entry: MyAnswerRow): boolean {
+  return (entry.answer?.selected ?? []).includes(REQUEST_CHANGES);
+}
+
+/** When a thread was dismissed, as Done orders it: its dismissal, else its newest reply. */
+function dismissedAt(thread: MyReplyRow): string {
+  return thread.dismissed_at ?? thread.reply.created_at;
+}
 
 /** One ask's record: the reader's answers and replies on it, newest first. Never empty. */
 export type DoneRecord = readonly [MyAnswerRow, ...MyAnswerRow[]];
@@ -57,14 +67,12 @@ export function entryHandled(entry: MyAnswerRow, entries: readonly MyAnswerRow[]
   const words = DONE_WORDS.handled;
   if (entry.kind === "reply") return words.replied;
   if (entry.ask_kind === "approval") {
-    return (entry.answer?.selected ?? []).includes(REQUEST_CHANGES)
-      ? words.changes
-      : words.approved;
+    return requestsChanges(entry) ? words.changes : words.approved;
   }
-  const at = entries.indexOf(entry);
-  return entries.slice(at + 1).some((earlier) => earlier.kind === "answer")
-    ? words.changed
-    : words.answered;
+  for (let at = entries.indexOf(entry) + 1; at < entries.length; at += 1) {
+    if (entries[at].kind === "answer") return words.changed;
+  }
+  return words.answered;
 }
 
 /** What an answer of the record is now (the design's 6.5): `current` while the ask is answered
@@ -77,8 +85,11 @@ export function entryState(
 ): "current" | "replaced" | "stale" | undefined {
   if (entry.kind !== "answer") return undefined;
   if (entry.current) return "current";
-  const at = entries.indexOf(entry);
-  return entries.slice(0, at).some((later) => later.kind === "answer") ? "replaced" : "stale";
+  const end = entries.indexOf(entry);
+  for (let at = 0; at < end; at += 1) {
+    if (entries[at].kind === "answer") return "replaced";
+  }
+  return "stale";
 }
 
 /** The newer of two times, as the reads write them. */
@@ -109,16 +120,11 @@ export function doneList({
 }): DoneList {
   // One record per ask, its entries in the read's own order, newest first: the one place that
   // makes Done one row per item rather than one per act (question 2).
-  const grouped = new Map<string, MyAnswerRow[]>();
+  const records = new Map<string, [MyAnswerRow, ...MyAnswerRow[]]>();
   for (const entry of answers) {
-    const entries = grouped.get(entry.ask_id);
-    if (entries === undefined) grouped.set(entry.ask_id, [entry]);
+    const entries = records.get(entry.ask_id);
+    if (entries === undefined) records.set(entry.ask_id, [entry]);
     else entries.push(entry);
-  }
-  const records = new Map<string, DoneRecord>();
-  for (const [askId, entries] of grouped) {
-    const [first, ...rest] = entries;
-    if (first !== undefined) records.set(askId, [first, ...rest]);
   }
   const handled = new Map<string, Handled>();
   const rows: InboxListRow[] = [];
@@ -127,11 +133,11 @@ export function doneList({
     const row: InboxListRow = { kind: "thread", thread };
     const record = thread.kind === "ask" ? records.get(thread.thread_id) : undefined;
     if (thread.kind === "ask") dismissedAsks.add(thread.thread_id);
-    const dismissedAt = thread.dismissed_at ?? thread.reply.created_at;
+    const threadDismissedAt = dismissedAt(thread);
     const newest = record?.[0];
-    const answeredLater = newest !== undefined && newer(newest.at, dismissedAt) === newest.at;
+    const answeredLater = newest !== undefined && newer(newest.at, threadDismissedAt) === newest.at;
     handled.set(rowId(row), {
-      at: newest === undefined ? dismissedAt : newer(newest.at, dismissedAt),
+      at: newest === undefined ? threadDismissedAt : newer(newest.at, threadDismissedAt),
       inInbox: thread.kind === "ask" && listedOf(thread.thread_id)?.kind === "ask",
       word:
         answeredLater && record !== undefined
@@ -157,10 +163,7 @@ export function doneList({
   const oldestAnswer = answers.at(-1);
   const bounds: { at: string; read: DoneRead }[] = [];
   if (more.dismissed && oldestDismissed !== undefined) {
-    bounds.push({
-      at: oldestDismissed.dismissed_at ?? oldestDismissed.reply.created_at,
-      read: "dismissed",
-    });
+    bounds.push({ at: dismissedAt(oldestDismissed), read: "dismissed" });
   }
   if (more.answers && oldestAnswer !== undefined) {
     bounds.push({ at: oldestAnswer.at, read: "answers" });
@@ -169,13 +172,15 @@ export function doneList({
     (kept, next) => (kept === undefined || newer(next.at, kept.at) === next.at ? next : kept),
     undefined
   );
-  const atOf = (row: InboxListRow) => handled.get(rowId(row))?.at ?? "";
   // A tie keeps the order the rows were pushed in (the sort is stable): each read's own, which
   // for the dismissed threads breaks a tie by the thread's id, highest first, as the Dismissed
-  // view drew them (6.7: "as both of today's places order").
+  // view drew them (6.7: "as both of today's places order"). Each row's time is read once,
+  // before the sort.
   const drawn = rows
-    .filter((row) => bound === undefined || compareTimestamps(atOf(row), bound.at) >= 0)
-    .sort((left, right) => compareTimestamps(atOf(right), atOf(left)));
+    .map((row) => ({ at: handled.get(rowId(row))?.at ?? "", row }))
+    .filter(({ at }) => bound === undefined || compareTimestamps(at, bound.at) >= 0)
+    .sort((left, right) => compareTimestamps(right.at, left.at))
+    .map(({ row }) => row);
   return {
     behind: bound?.read ?? (more.dismissed ? "dismissed" : more.answers ? "answers" : undefined),
     handled,

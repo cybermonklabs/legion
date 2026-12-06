@@ -10,7 +10,7 @@
  */
 
 /** An ask card anywhere on the page, wherever it is rendered. */
-const ASK_CARD = "[data-ask-card]";
+export const ASK_CARD = "[data-ask-card]";
 
 /** An ask body that draws an ask to answer, anywhere on the page: `AskBody`'s root while its ask
  *  takes an answer, the one element that carries `data-ask-answering`. Dashboard draws it with no

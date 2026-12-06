@@ -17,10 +17,10 @@ import type { ReactNode } from "react";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyReplyRow, MyReplyThreadRow } from "../../api/types";
-import { dsCardFrame, inlineWarningText } from "../../theme/classes";
+import { inlineWarningText } from "../../theme/classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
-import { AskCard } from "./AskCard";
+import { ASK_CARD_FRAME, AskCard } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import { DismissControl } from "./DismissControl";
 import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
@@ -84,7 +84,7 @@ function ThreadPaneCard({
   thread: MyReplyRow;
 }): ReactNode {
   return (
-    <article className={`relative w-full rounded-lg border ${dsCardFrame}`}>
+    <article className={ASK_CARD_FRAME}>
       <ThreadFrameHead thread={thread} />
       <div className="px-4 pt-3 pb-4 max-md:px-3">{children}</div>
     </article>
@@ -106,16 +106,9 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
   // Until that read lands, and where it failed, the body is a skeleton or a line of its own
   // with no card to carry a head, so the column draws the thread's card around it: Open page
   // and Dismiss stand there at every other body (the design's Part 2, 10.3 row 1).
-  if (pane.carded === true) {
-    return (
-      <PaneFrame head={null} label="Selected thread">
-        {body}
-      </PaneFrame>
-    );
-  }
   return (
     <PaneFrame head={null} label="Selected thread">
-      <ThreadPaneCard thread={pane.thread}>{body}</ThreadPaneCard>
+      {pane.carded === true ? body : <ThreadPaneCard thread={pane.thread}>{body}</ThreadPaneCard>}
     </PaneFrame>
   );
 }

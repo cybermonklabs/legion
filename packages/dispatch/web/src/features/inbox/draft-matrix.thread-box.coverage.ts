@@ -246,13 +246,12 @@ export const coverage: readonly CoverageEntry[] = [
     "ThreadBodyPane | ThreadBodyContent | address prop | <ThreadBodyContent {...pane}>",
     cells(`${HOST} · the column moves to another row, then back`)
   ),
-  ...answers("ThreadBodyPane | ThreadBodyContent | conditional | if (pane.carded === true)", {
+  ...answers("ThreadBodyPane | ThreadBodyContent | conditional | (pane.carded === true) ? …", {
     reason: REASONS[17],
   }),
-  ...answers(
-    "ThreadBodyPane | ThreadBodyContent | early return | if (pane.carded === true) return …",
-    { reason: REASONS[17] }
-  ),
+  ...answers("ThreadBodyPane | ThreadBodyContent | conditional | !(pane.carded === true) ? …", {
+    reason: REASONS[17],
+  }),
   ...answers(
     "DocumentPane | ThreadBodyContent | conditional | if (blockId === undefined || failed || (anchoredThread !== undefined && blockFound === false))",
     { reason: REASONS[10] }
@@ -567,7 +566,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "cards") return …', { reason: REASONS[13] }),
-  ...answers('InboxBody | - | form | (mode === "cards") ? …', { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | if (keysOnShownRow) return …", { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "list" || mode === "cards") ? …', {
     reason: REASONS[13],
   }),

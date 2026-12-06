@@ -9,7 +9,7 @@ import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { AskCard } from "../inbox/AskCard";
-import { AskMoreMenu, KindMark } from "../inbox/AskFrameHead";
+import { AskMoreMenu, KindMark, sessionHandles } from "../inbox/AskFrameHead";
 import { useControlName } from "../inbox/useControlName";
 import { blockFragment } from "../refs/block-reference";
 import {
@@ -225,7 +225,6 @@ export function AskBlockCard({
  */
 function BlockAskMore({ ask, owner }: { ask: Ask; owner: DocumentOwner | undefined }): ReactNode {
   const { name, reads } = useControlName(ask, undefined);
-  const author = ask.author.kind === "session" ? ask.author : undefined;
   return (
     <>
       {reads}
@@ -235,15 +234,7 @@ function BlockAskMore({ ask, owner }: { ask: Ask; owner: DocumentOwner | undefin
         namesQuestion
         openPage={undefined}
         reference={itemRoute("ask", ask, owner)}
-        sessionAuthor={
-          author === undefined
-            ? undefined
-            : {
-                id: author.id,
-                title: author.origin?.session_title?.trim() || undefined,
-                tmux: author.origin?.tmux ?? undefined,
-              }
-        }
+        sessionAuthor={sessionHandles(ask.author)}
       />
     </>
   );

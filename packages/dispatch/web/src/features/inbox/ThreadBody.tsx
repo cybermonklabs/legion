@@ -40,7 +40,6 @@ import {
   quoteBodyText,
   textMutedOnCanvas,
   textPrimaryOnSurfaceMuted,
-  unreadDotBg,
 } from "../../theme/classes";
 import {
   dangerText,
@@ -79,6 +78,7 @@ import { AskCard } from "./AskCard";
 import { DismissControl } from "./DismissControl";
 import { threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
+import { UnreadMark } from "./ThreadTitle";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
  *  marks a corrected post carries are read into it rather than from the row. */
@@ -156,13 +156,7 @@ function ThreadTurnView({
         className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${textMutedOnSurfaceMuted}`}
       >
         <AskAvatar actor={turn.author} tone="main" />
-        {unread ? (
-          <span
-            aria-label="Unread"
-            className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-            role="img"
-          />
-        ) : null}
+        {unread ? <UnreadMark /> : null}
         <span className="min-w-0" data-reply-byline="">
           <AgentName actor={turn.author} inline markAfterName />
           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
@@ -574,10 +568,14 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const read = useQuery(askThreadQuery(thread.thread_id));
-  // The issue's status, which the head's issue unit draws and the row does not carry: the read
-  // the issue's other threads here already hold (`CommentThreadBody`, `MessageThreadBody`).
-  const status = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined }).data
-    ?.status;
+  // The issue's status, which the head's issue unit draws: the one the row carries, else the
+  // read the issue's other threads here already hold (`CommentThreadBody`, `MessageThreadBody`)
+  // for a row from a server that writes none.
+  const rowStatus = thread.issue?.status;
+  const readStatus = useQuery({
+    ...issueQuery(issueKey),
+    enabled: issueKey !== undefined && rowStatus === undefined,
+  }).data?.status;
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -591,10 +589,14 @@ function AskThreadBody({
           Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
       <AskCard
         ask={read.data.ask}
-        // The head names the issue, its status and its priority from this row and the issue's
-        // read, which the ask's own read does not carry (`AskCardHead.issue`, `.priority`).
+        // The head names the issue, its status and its priority from this row (or the issue's
+        // read, for a status the row lacks), which the ask's own read does not carry
+        // (`AskCardHead.issue`, `.priority`).
         head={{
-          issue: thread.issue === undefined ? undefined : { ...thread.issue, status },
+          issue:
+            thread.issue === undefined
+              ? undefined
+              : { ...thread.issue, status: rowStatus ?? readStatus },
           issueLine: true,
           openPage: thread.ref,
           priority: {

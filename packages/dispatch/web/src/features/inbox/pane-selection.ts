@@ -41,7 +41,7 @@ type AddressReading = "answered" | "listed" | "unlisted";
  *  row. */
 const EMPTY_SELECTOR = `[${EMPTY_ATTRIBUTE}]`;
 
-/** The reading view below 1280 px, marked with the row it shows (`ReadingView`). */
+/** The reading view below the split width, marked with the row it shows (`PhoneReadingView`). */
 const READING_VIEW_SELECTOR = "[data-inbox-reading-row]";
 
 /** Where a hand-off sends the reader: a row, by its `rowId`, or null for the list's empty

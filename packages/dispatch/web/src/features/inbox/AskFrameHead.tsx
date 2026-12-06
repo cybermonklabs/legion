@@ -17,7 +17,7 @@ import {
   pagePaperBg,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
-import { ASK_CARD_WORDS, ASK_KIND_WORDS } from "../ask-body/ask-body-words";
+import { ASK_CARD_WORDS, ASK_KIND_WORDS, ASK_SNOOZE_WORDS } from "../ask-body/ask-body-words";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { StatusIcon } from "../issue/StatusIcon";
@@ -32,6 +32,7 @@ import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency, URGENCY_LABELS } from "./ask-urgency";
+import { TYPE_GLYPHS } from "./RowMarks";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
@@ -102,12 +103,6 @@ export interface AskCardHead {
 
 export type AskKind = "approval" | "decision" | "question";
 
-const KIND_GLYPHS: Record<AskKind, string> = { approval: "✓", decision: "◆", question: "?" };
-
-/** The words of a snooze where a phone's head holds Snooze's clock alone (the design's Part 2,
- *  9.2 row 3): "Snoozed: back in 13 hours", "Snoozed until you clear it". */
-const SNOOZED_WORDS = { back: "Snoozed: back", cleared: "Snoozed until you clear it" } as const;
-
 /** Which of the three kinds the card is: an approval request, a question asked in a document's
  *  decision block, or a question. */
 export function askKind(ask: OwnedAsk): AskKind {
@@ -123,7 +118,7 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
       className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
       data-ask-glyph=""
     >
-      {KIND_GLYPHS[kind]}
+      {TYPE_GLYPHS[kind]}
     </span>
   );
 }
@@ -232,8 +227,8 @@ export function IssueUnit({
 }: {
   className?: string;
   issueKey: string;
-  /** The phone strip's form: the key gives way with an ellipsis, and the title is cut on one
-   *  line rather than clamped. */
+  /** The phone strip's form: the key stays whole, and the title goes through `StripText`, cut
+   *  on one line rather than clamped. */
   onStrip?: boolean;
   status?: string | undefined;
   title: string;
@@ -272,6 +267,19 @@ export function IssueUnit({
       )}
     </Link>
   );
+}
+
+/** The copy handles `AskMoreMenu` draws for a question a session asked: the session's id, the
+ *  title it gave itself and its tmux target. A person's question has none. */
+export function sessionHandles(
+  author: Ask["author"]
+): { id: string; title?: string; tmux?: string } | undefined {
+  if (author.kind !== "session") return undefined;
+  return {
+    id: author.id,
+    title: author.origin?.session_title?.trim() || undefined,
+    tmux: author.origin?.tmux ?? undefined,
+  };
 }
 
 /** The "⋯" menu: Assign to me where the head's line has no room for it, Open page, and the copy
@@ -473,15 +481,7 @@ export function AskFrameHead({
           priority_from: priorityFacts.priority_from ?? null,
           resolved_priority: (priorityFacts.resolved_priority ?? null) as IssuePriority | null,
         });
-  const author = ask.author.kind === "session" ? ask.author : undefined;
-  const sessionAuthor =
-    author === undefined
-      ? undefined
-      : {
-          id: author.id,
-          title: author.origin?.session_title?.trim() || undefined,
-          tmux: author.origin?.tmux ?? undefined,
-        };
+  const sessionAuthor = sessionHandles(ask.author);
   // Snooze is named after the question it defers, as every control of a row is and as the
   // reading column's own head names it (`useControlName`): two asks on one issue are two
   // questions, and a control named after the issue alone says the same thing twice.
@@ -621,10 +621,10 @@ export function AskFrameHead({
           data-ask-snoozed=""
         >
           {isIndefinite(snoozedUntil) ? (
-            SNOOZED_WORDS.cleared
+            ASK_SNOOZE_WORDS.until_cleared
           ) : (
             <>
-              {`${SNOOZED_WORDS.back} `}
+              {`${ASK_SNOOZE_WORDS.snoozed_back} `}
               <Timestamp at={snoozedUntil} />
             </>
           )}

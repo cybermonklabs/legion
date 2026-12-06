@@ -32,6 +32,10 @@ import { useAskAnswerForm } from "./useAskAnswerForm";
 
 export type { AskCardHead } from "./AskFrameHead";
 
+/** The card's frame: the whole width of its column, its border and its ground. A thread's card
+ *  in the reading column stands in the same frame (`ThreadPane`'s `ThreadPaneCard`). */
+export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`;
+
 export interface AskCardProps {
   artifactSlug?: string;
   ask: OwnedAsk;
@@ -362,19 +366,6 @@ export function AskCard({
     />
   );
 
-  // A settled ask's record, then its references and its thread under it. Inside its decision
-  // block the block's frame stands around them.
-  if (completed !== null && inBlock) {
-    return (
-      <>
-        {questionReads}
-        {body}
-        {referencedByNode}
-        {threadNode}
-      </>
-    );
-  }
-
   // The card draws its thread in one place in both thread orders: the body hands the box to the
   // thread (`threadWithBox`), and a pick of order moves the box and the fold between the
   // thread's own ends (`AskThread`'s three slots), never the thread past the answer. So a pick
@@ -398,10 +389,15 @@ export function AskCard({
       </>
     );
 
+  // A settled ask's record, then its references and its thread under it. Inside its decision
+  // block the block's frame stands around them.
+  if (completed !== null && inBlock) return content;
+
+  const label = `${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`;
   if (inBlock) {
     return (
       <article
-        aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
+        aria-label={label}
         className="relative mt-3"
         data-ask-card={displayedAsk.id}
         data-testid={`ask-${displayedAsk.id}`}
@@ -417,8 +413,8 @@ export function AskCard({
   // takes away Part 5's rule 8 for the card). The columns' own widths are dispatch://INFRA-6938's.
   return (
     <article
-      aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-      className={`relative w-full rounded-lg border ${dsCardFrame}`}
+      aria-label={label}
+      className={ASK_CARD_FRAME}
       // The one handle on a card as a whole, carrying the question the card draws: a page-level
       // key that must not fire while the reader is answering an ask (the issue page's priority
       // digits, beside this card's own options) matches the bare attribute, and the Inbox's

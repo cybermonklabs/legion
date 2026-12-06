@@ -27,8 +27,9 @@ import type { InboxRowType } from "./list-row";
  *  mark is the row's own to wear. */
 export const InboxGroupedByContext = createContext<InboxGroupBy>("none");
 
-/** One character per kind, in place of the word the row used to spend a badge on. */
-const TYPE_GLYPHS: Record<InboxRowType, string> = {
+/** One character per kind, in place of the word the row used to spend a badge on. The ask
+ *  card's head draws its kind with the same glyph (`AskFrameHead`'s `KindMark`). */
+export const TYPE_GLYPHS: Record<InboxRowType, string> = {
   agent: "✦",
   approval: "✓",
   decision: "◆",

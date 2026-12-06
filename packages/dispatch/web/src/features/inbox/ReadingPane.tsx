@@ -601,7 +601,9 @@ function ApprovalDocument({
             setAsked({ artifactId: drawn.artifact.id, askId: ask.id, version: picked })
           }
           shown={drawn.version}
-          versions={versionsNewestFirst(drawn.artifact.versions)}
+          versions={
+            drawn.artifact === artifact ? versions : versionsNewestFirst(drawn.artifact.versions)
+          }
         />
       )}
       {drawn === undefined ? null : (
@@ -805,14 +807,7 @@ function ApprovalBody({
             />
           </FloorHeld>
         }
-        head={{
-          assigns: true,
-          issueLine: true,
-          openPage: openPagePath(ask, undefined),
-          snoozes: true,
-          unassigned: isUnassigned({ ask, kind: "ask" }),
-          viewer,
-        }}
+        head={columnHead({ ask, onAnswered, viewer })}
         initialThread={{ ask, ...ask.thread }}
         key={ask.id}
         onAnswered={onAnswered}

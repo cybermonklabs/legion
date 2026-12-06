@@ -131,7 +131,7 @@ import {
   useAskAssign,
 } from "./AssignToMe";
 import { formatAskAge } from "./ask-age";
-import { inAskCardHead, outsideAskCard } from "./ask-card";
+import { ASK_CARD, inAskCardHead, outsideAskCard } from "./ask-card";
 import { askOrdinals } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
@@ -624,10 +624,11 @@ function AskShortRow({
             refusal={
               answer.error === null
                 ? undefined
-                : answerFailure(
-                    { error: answer.error, method: answer.method },
-                    ask.kind === "approval"
-                  ).message
+                : answerFailure({
+                    approval: ask.kind === "approval",
+                    error: answer.error,
+                    method: answer.method,
+                  }).message
             }
           />
           <RowWriteNote
@@ -1098,6 +1099,28 @@ export type InboxHeader =
       readonly onClose: () => void;
     };
 
+/** Done's own **Show more**, under its rows (the panels design, 6.7). */
+const SHOW_MORE_BUTTON = `min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`;
+
+/** A read of Done that failed, which says which, with its Retry, over the other read's rows
+ *  (the panels design, 8). */
+function DoneReadFailed({
+  onRetry,
+  which,
+}: {
+  onRetry: () => void;
+  which: "answers" | "dismissed";
+}): ReactNode {
+  return (
+    <p className={`text-sm ${dangerText}`} data-inbox-done-failed={which} role="alert">
+      {`${DONE_WORDS.failed[which]} `}
+      <button className={`font-medium ${linkText}`} onClick={onRetry} type="button">
+        {DONE_WORDS.retry}
+      </button>
+    </p>
+  );
+}
+
 /** The Inbox page's header line, which an Inbox given none draws. */
 const PAGE_HEADER: InboxHeader = { kind: "page" };
 
@@ -1264,7 +1287,6 @@ function InboxBody({
   // list below is a client-side partition of it, so an answered row leaves every surface at once.
   const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
-  const threadCache = useQueryClient();
   // In the drawer the list's one response seeds every ask's thread: there a card the reader
   // opens draws from that seed and asks for nothing the list already answered
   // (`seedAskThreads`). Only there, because only there did every row draw a card of its own
@@ -1275,8 +1297,8 @@ function InboxBody({
   // layout lane, so the seed is in the cache before the commit that draws a card can read it.
   useLayoutEffect(() => {
     if (pane) return;
-    seedAskThreads(threadCache, inbox.data, inbox.dataUpdatedAt);
-  }, [inbox.data, inbox.dataUpdatedAt, pane, threadCache]);
+    seedAskThreads(queryClient, inbox.data, inbox.dataUpdatedAt);
+  }, [inbox.data, inbox.dataUpdatedAt, pane, queryClient]);
   /** Which of the reader's two lists is showing: their Inbox, or Done, what they have dismissed
    *  out of it and every ask they answered or replied to (the panels design, 6). A thread stays in
    *  the Inbox, read or not, until it is dismissed. */
@@ -1390,6 +1412,12 @@ function InboxBody({
     changeFilter(
       showDone ? { ...filter, show: undefined } : { ...filter, section: undefined, show: "done" }
     );
+  // **Done**, where "Answered by you" stood (the panels design, 6.2): from 1280 px the header
+  // line ends in it; at the middle widths the page draws no header line at all, so the head draws
+  // it beside the bar, on the head's one row (`tightPage`, spec R2 v12, c-fixes row 27); on a
+  // phone it is the first row of the options sheet (`ControlRow`'s `phone.lead`); and in the
+  // drawer it stands between the search box and Close (`headerLineOf`).
+  const doneControl = <DoneControl done={showDone} onPress={toggleDone} />;
   // The header line: the title, the search box and what ends the line - the page's **Done**, or
   // the drawer's **Done** and its close button - in one line that never wraps, the box filling
   // the room between and the others keeping their width. The search box is centred on the line.
@@ -1431,7 +1459,7 @@ function InboxBody({
           ref={placeSearchBox}
           value={filter.q ?? ""}
         />
-        <DoneControl done={showDone} onPress={toggleDone} />
+        {doneControl}
         {header.kind === "page" ? null : (
           <button
             className={`min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
@@ -1651,23 +1679,42 @@ function InboxBody({
     () => answerPages?.flatMap((page) => page.rows ?? []) ?? [],
     [answerPages]
   );
+  // What "In Inbox" looks up, by ask: the Inbox read's own row, else the first ask thread of the
+  // Inbox's thread rows - each built once per read rather than searched for every row of Done.
+  const listedAsks = useMemo(() => {
+    const byId = new Map<string, InboxRow>();
+    for (const ask of adoptedInbox ?? []) if (!byId.has(ask.id)) byId.set(ask.id, ask);
+    return byId;
+  }, [adoptedInbox]);
+  const listedAskThreads = useMemo(() => {
+    const byId = new Map<string, MyReplyRow>();
+    for (const thread of inboxThreads.data?.rows ?? []) {
+      if (thread.kind === "ask" && !byId.has(thread.thread_id)) byId.set(thread.thread_id, thread);
+    }
+    return byId;
+  }, [inboxThreads.data]);
+  const moreAnswers = answersRead.hasNextPage;
+  const moreDismissed = threads.showMore !== undefined;
   // Done's rows (`done.ts`): every dismissed thread and every answered ask, each thread once,
-  // newest handled first, with each row's handled word and each ask's record.
-  const done: DoneList | undefined = showDone
-    ? doneList({
-        answers: answerRows,
-        dismissed: threads.rows.flatMap((row) => (row.kind === "thread" ? [row.thread] : [])),
-        listedOf: (askId) => {
-          const ask = (adoptedInbox ?? []).find((listed) => listed.id === askId);
-          if (ask !== undefined) return { ask, kind: "ask" };
-          const thread = (inboxThreads.data?.rows ?? []).find(
-            (listed) => listed.kind === "ask" && listed.thread_id === askId
-          );
-          return thread === undefined ? undefined : { kind: "thread", thread };
-        },
-        more: { answers: answersRead.hasNextPage, dismissed: threads.showMore !== undefined },
-      })
-    : undefined;
+  // newest handled first, with each row's handled word and each ask's record. Worked out again
+  // only when what it is worked out from changes.
+  const done: DoneList | undefined = useMemo(
+    () =>
+      showDone
+        ? doneList({
+            answers: answerRows,
+            dismissed: threads.rows.flatMap((row) => (row.kind === "thread" ? [row.thread] : [])),
+            listedOf: (askId) => {
+              const ask = listedAsks.get(askId);
+              if (ask !== undefined) return { ask, kind: "ask" };
+              const thread = listedAskThreads.get(askId);
+              return thread === undefined ? undefined : { kind: "thread", thread };
+            },
+            more: { answers: moreAnswers, dismissed: moreDismissed },
+          })
+        : undefined,
+    [answerRows, listedAskThreads, listedAsks, moreAnswers, moreDismissed, showDone, threads.rows]
+  );
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = done?.rows ?? [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -2294,24 +2341,36 @@ function InboxBody({
             `[data-ask-card="${CSS.escape(paneSelection.id)}"]`
           ) ?? null)
       : focusedRow();
+  /** The hand's own question's card: the hand itself in the column, else the first card in the
+   *  row. */
+  const cardOf = (hand: HTMLElement): HTMLElement | null =>
+    hand.matches(ASK_CARD) ? hand : hand.querySelector<HTMLElement>(ASK_CARD);
   /** Every control `selector` names in the hand's own question, in the order it draws them, and
    *  none of another question's: the card of a question written as a decision block holds the
    *  whole live document under its own options (`AskBody`'s document panel), and every other
    *  open block of that document hosts a card of its own in there, whose options and answer box
    *  are that block's. In the list the hand is the row, whose own card is the first one in it. */
   const cardControls = (hand: HTMLElement, selector: string): HTMLElement[] => {
-    const card = hand.matches("[data-ask-card]")
-      ? hand
-      : hand.querySelector<HTMLElement>("[data-ask-card]");
+    const card = cardOf(hand);
     return [...hand.querySelectorAll<HTMLElement>(selector)].filter(
-      (found) => card === null || found.closest("[data-ask-card]") === card
+      (found) => card === null || found.closest(ASK_CARD) === card
     );
   };
   const answerHandControls = (selector: string): HTMLElement[] => {
     const hand = answerHand();
     return hand === null ? [] : cardControls(hand, selector);
   };
-  const inAnswerHand = (selector: string) => answerHandControls(selector)[0] ?? null;
+  /** The first control `selector` names in the hand's own question (`cardControls`), found
+   *  without gathering the rest: the shortcuts' `when`s ask it on every key press. */
+  const inAnswerHand = (selector: string): HTMLElement | null => {
+    const hand = answerHand();
+    if (hand === null) return null;
+    const card = cardOf(hand);
+    for (const found of hand.querySelectorAll<HTMLElement>(selector)) {
+      if (card === null || found.closest(ASK_CARD) === card) return found;
+    }
+    return null;
+  };
   // The bar is reached through its own ref, which holds wherever the header draws it.
   const bulkPicker = () => bulkBarRef.current?.querySelector<HTMLElement>(BULK_PICKER_SELECTOR);
   // Which row `h` was pressed on, so Escape from the bulk picker - which sits above the bands and
@@ -2385,21 +2444,23 @@ function InboxBody({
       // inside an ask card for the same reason (`outsideAskCard`). Below the split width the row
       // is hidden with the list once its view is open, and the view's scroller, where the pick
       // left the focus, stands in for it: the strip's Back beside it keeps its own Enter.
-      when: () =>
-        mode === "list"
-          ? focusedRow() !== null
-          : mode === "cards"
-            ? focusedRow() !== null && handRow()?.kind === "ask"
-            : keysOnShownRow
-              ? (focusedRow() !== null ||
-                  document.activeElement === document.body ||
-                  document.activeElement === paneScroller()) &&
-                inAnswerHand("[data-ask-answer]") !== null
-              : inAnswerHand("[data-ask-answer]") !== null,
+      when: () => {
+        if (mode === "list") return focusedRow() !== null;
+        if (mode === "cards") return focusedRow() !== null && handRow()?.kind === "ask";
+        if (keysOnShownRow) {
+          return (
+            (focusedRow() !== null ||
+              document.activeElement === document.body ||
+              document.activeElement === paneScroller()) &&
+            inAnswerHand("[data-ask-answer]") !== null
+          );
+        }
+        return inAnswerHand("[data-ask-answer]") !== null;
+      },
     },
     {
-      // Ticks the option where it stands; the focus stays where it was. Below 1280 px with no
-      // row open the focused row draws no options, so the key opens the row's reading view in
+      // Ticks the option where it stands; the focus stays where it was. Below the split width with
+      // no row open the focused row draws no options, so the key opens the row's reading view in
       // the list's place at that option (`openFocused`), which moves the reader. A closed row of
       // the drawer draws none either, and the key opens it in place (`inDrawerCard`).
       effect: mode === "list" ? "moves the reader" : "moves nothing",
@@ -2857,15 +2918,15 @@ function InboxBody({
    *  parked on it, and the write that takes it away would never land. */
   const leavingNow = (id: string): boolean =>
     dismissedHere(id) || snoozing.has(id) || bulkSnoozing.has(id) || snoozedHere.current.has(id);
-  // Below 1280 px with a row open, the page draws that row's reading view in the list's place and
-  // hides the list (`page`'s `readingView`), and a focus put in the hidden list falls to the
-  // page's body. So there the hand-off reads the open row alone, as the pane selection names it
-  // rather than as the page draws it: the commit that takes the open row off the list draws the
+  // Below the split width with a row open, the page draws that row's reading view in the list's
+  // place and hides the list (`page`'s `readingView`), and a focus put in the hidden list falls to
+  // the page's body. So there the hand-off reads the open row alone, as the pane selection names
+  // it rather than as the page draws it: the commit that takes the open row off the list draws the
   // list for that one commit, before the selection is handed on to the next row, whose view hides
   // the list again in the commit after it. The open row is the one row; the view draws no mark of
-  // its own (`ReadingView`, `PhoneReadingView`: `x` marks the row there), so that row has no mark
-  // to land on; the view itself is that row for where the focus stands (`MarkedList`'s `row`),
-  // since it carries no row marker; and the view's scroller is the list's own stop. The open row
+  // its own (`PhoneReadingView`: `x` marks the row there), so that row has no mark to land on; the
+  // view itself is that row for where the focus stands (`MarkedList`'s `row`), since it carries no
+  // row marker; and the view's scroller is the list's own stop. The open row
   // is named as leaving only where a press of the reader's names it, as every row is
   // (`leavingNow`), and that name stands until the selection is handed on from it
   // (`openRowTaken`), so a landing the bar's press owes waits for the next row's view and lands on
@@ -2959,7 +3020,8 @@ function InboxBody({
   // The bar's Snooze hands the reader on once its write settles (`paneSelection`'s
   // `settleBarSnooze`), read on the layout lane after every commit. Declared here, after the
   // reading view's landing (`useReadingViewLanding`) and the column's own hand-off, because in
-  // the short-row list below 1280 px and in the drawer the landing reads where the focus stands.
+  // the short-row list below the split width and in the drawer the landing reads where the focus
+  // stands.
   // The bar's hand-off below can then take the target if the bar went with a leaving row's focus.
   useLayoutEffect(paneSelection.settleBarSnooze);
   // An earlier Dismiss refusal does not decide the landing of a later Snooze.
@@ -3146,8 +3208,8 @@ function InboxBody({
   // search text, with every other narrowing, the order, the banding and the view at their
   // defaults. On the page the move pushes a history entry, as following a link does, so Back
   // gives the agent's asks back. The entry it pushes keeps whether the column picked the row by
-  // itself, but it is no row's opening (`inboxOverList`): a row opened below 1280 px, the window
-  // widened and the filter cleared, the view's Inbox control still leaves in one step. A host
+  // itself, but it is no row's opening (`inboxOverList`): a row opened below the split width, the
+  // window widened and the filter cleared, the strip's Back still leaves in one step. A host
   // that owns the filter (the drawer) is told of the move instead, as it is of every other
   // chip's removal.
   const clearAgent = () => {
@@ -3714,12 +3776,6 @@ function InboxBody({
     </SelectionBar>
   );
 
-  // **Done**, where "Answered by you" stood (the panels design, 6.2): from 1280 px the header
-  // line ends in it; at the middle widths the page draws no header line at all, so the head draws
-  // it beside the bar, on the head's one row (`tightPage`, spec R2 v12, c-fixes row 27); on a
-  // phone it is the first row of the options sheet (`ControlRow`'s `phone.lead`); and in the
-  // drawer it stands between the search box and Close (`headerLineOf`).
-  const doneControl = <DoneControl done={showDone} onPress={toggleDone} />;
   // Everything above the list under the header line, the same whether or not any band has a row,
   // and a sibling of the scrolling list rather than an item in it: the controls stay put while
   // the rows move.
@@ -3860,24 +3916,10 @@ function InboxBody({
       {/* In Done, a read that failed says which, with Retry, over the other read's rows (the
           panels design, 8). */}
       {showDone && threads.failed ? (
-        <p className={`text-sm ${dangerText}`} data-inbox-done-failed="dismissed" role="alert">
-          {`${DONE_WORDS.failed.dismissed} `}
-          <button className={`font-medium ${linkText}`} onClick={threads.retry} type="button">
-            {DONE_WORDS.retry}
-          </button>
-        </p>
+        <DoneReadFailed onRetry={threads.retry} which="dismissed" />
       ) : null}
       {showDone && answersRead.isError ? (
-        <p className={`text-sm ${dangerText}`} data-inbox-done-failed="answers" role="alert">
-          {`${DONE_WORDS.failed.answers} `}
-          <button
-            className={`font-medium ${linkText}`}
-            onClick={() => void answersRead.refetch()}
-            type="button"
-          >
-            {DONE_WORDS.retry}
-          </button>
-        </p>
+        <DoneReadFailed onRetry={() => void answersRead.refetch()} which="answers" />
       ) : null}
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
           line as it appears; empty, it takes no room. */}
@@ -4309,7 +4351,7 @@ function InboxBody({
             (`heldPress`). It names the read's own page. */}
           {done?.behind === "dismissed" && threads.showMore !== undefined ? (
             <button
-              className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+              className={SHOW_MORE_BUTTON}
               data-inbox-show-more="dismissed"
               {...heldPress(threads.showingMore, threads.showMore)}
               type="button"
@@ -4318,7 +4360,7 @@ function InboxBody({
             </button>
           ) : done?.behind === "answers" ? (
             <button
-              className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+              className={SHOW_MORE_BUTTON}
               data-inbox-show-more="answers"
               {...heldPress(answersRead.isFetchingNextPage, () => void answersRead.fetchNextPage())}
               type="button"

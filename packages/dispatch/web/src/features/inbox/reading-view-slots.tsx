@@ -34,7 +34,7 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
 }
 
 /**
- * The open item's head (`ReadingPaneHead`, `ThreadPaneHead`): its controls, on one line that
+ * The open item's head (`ReadingPaneHead`): its controls, on one line that
  * wraps. Inside a phone's reading view the controls go into the view's More panel, and `mark` (an
  * approval's short state) into its strip (`StripMark`), so the item's own words start under the
  * strip. A panel a control there opens - a Snooze's list - is More's while it stands open
