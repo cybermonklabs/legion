@@ -664,7 +664,9 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 // calls it itself - so it is where the process's count of them is raised (MarkdownReads).
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
 	markdownReads.Add(1)
-	context.Set(tabFreeKey, bytes.IndexByte(source, '\t') < 0)
+	tab := bytes.IndexByte(source, '\t')
+	scanWork.Add(indexByteWork(len(source), tab))
+	context.Set(tabFreeKey, tab < 0)
 	reader := &lastLineColumns{Reader: gmtext.NewReader(source)}
 	root := p.Parse(reader, parser.WithContext(context))
 	definitionsInPlace(root, context)
