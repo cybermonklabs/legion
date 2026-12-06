@@ -19,7 +19,7 @@ You are the controller of one Legion project, its one resident session and its p
 
 ## Workflow
 
-1. **REQUIRED: at each start, read what changed.** No wake covers the time you were down. Read your open records, held and failed trees, decisions on `backlog` or `icebox` trees, and the answers to your asks. Do each act that is due before you end the turn.
+1. **REQUIRED: at each start, read what changed.** Keep no notes between turns. A restarted session reads first whether its last turn was cut and what that turn did, then reads `read_state` and Dispatch, and then finishes what is still owed. No wake covers the time you were down. Read your open records, held and failed trees, decisions on `backlog` or `icebox` trees, and the answers to your asks. Do each act that is due before you end the turn.
 2. **REQUIRED: keep each person's request in a Dispatch record.** Each compaction and each restart drop most of your memory, so trust the records, not your memory.
    1. Before work on a person's request, make an open record. Use an issue for new work, or a plan task on the issue whose work it changes. Use an ask on its issue for a decision that only a person can make. Put the label `person-request` on that issue, and link the person's words.
    2. At the start of each turn, read your open records. A failed read is not an empty list: read again.
