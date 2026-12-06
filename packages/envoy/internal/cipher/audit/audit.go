@@ -16,6 +16,11 @@
 // redacted before Row serializes it, and a stored row's detail is projected by its kind
 // (ProjectDetail). AirlockCall is the airlock's per-call log line, which is no row.
 //
+// Projection is the versioned, lossless window serializer for one immutable audit
+// row. It shares this package's field rules and regexp, replays bounded structural
+// spans instead of buffering an unbounded value, and keeps its continuation private.
+// ValidateProjectionJSON checks reconstructed archive bytes without retaining tokens.
+//
 // The package holds no SQL and imports no database driver, no store and no model SDK.
 package audit
 
