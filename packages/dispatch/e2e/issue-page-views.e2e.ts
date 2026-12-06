@@ -229,7 +229,7 @@ import {
 } from "./issue-page";
 import { focusedNodeId, pickPreset } from "./issue-page-i";
 import { threadsView } from "./issue-page-threads";
-import { TYPEFACE } from "./issue-page-typeface";
+import { TYPEFACE, typefaceStatuses } from "./issue-page-typeface";
 import {
   ACTS_SIZES,
   boxFailures,
@@ -5938,13 +5938,16 @@ async function typefaceLoad(
   const heldUpTo = hold.holding ? hold.release.cap : 0;
   hold.dropPending();
   await page.goto(presetPath(seed.key, view), { waitUntil: "commit" });
-  // The typeface arrives only once the route lets its file go, at `heldUpTo` at the latest.
+  // The typeface arrives only once the route lets its file go, at `heldUpTo` at the latest. The
+  // wait reads the face's own status: `document.fonts.check` answers true in a document whose
+  // stylesheet has not declared the face yet, as right after the commit, which ended a held load
+  // before its file went on (each view after the first, in a builds Job at bf13ade1).
   await expect
-    .poll(() => page.evaluate((family) => document.fonts.check(`1em "${family}"`), TYPEFACE), {
-      message: `${where}: document.fonts.check('1em "${TYPEFACE}"') never answered true once the file was let through`,
+    .poll(() => typefaceStatuses(page), {
+      message: `${where}: the ${TYPEFACE} face did not stand loaded once its file was let through`,
       timeout: heldUpTo + TYPEFACE_AFTER_HOLD_MS,
     })
-    .toBe(true);
+    .toEqual(["loaded"]);
   // With the file through, the page draws the view row's controls and the view's rows (a page
   // that waits for the typeface only now), and the outline draws the rest of its rows: the row
   // waits for those frames, not for a quiet page, since it reads frames and no load's cost.
