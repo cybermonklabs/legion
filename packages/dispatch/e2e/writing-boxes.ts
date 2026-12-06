@@ -7,6 +7,7 @@ import {
 } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import type { MessageDeliveryMode } from "../web/src/api/types";
 import { BOX_PICKER_LINES, CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { type FakeSession, getBusEvents, getSentMessages, setLiveSessions } from "./agents";
@@ -45,11 +46,10 @@ import { sessionIds } from "./session-ids";
  *
  * A box whose write delivers is held to its delivery as well (the check that delivery is
  * unchanged): the party picked in it reaches the write, and the fake Envoy listener
- * takes one frame for that party, carrying the body the box held, once the box's own send control
- * is pressed (`expectDeliveryClaim`). The driver of each box hands that control in. An answer's
- * delivery is the outbox's alone, so a box that answers is held to the copies the fake listener
- * read off its stack's bus instead (`BUS_WRITES`, `expectBusSend`), and its test runs in the one
- * project whose stack has a bus (`BUS_BOXES`).
+ * takes one frame per distinct session mentioned, carrying the whole body of the write once the
+ * box's own send control is pressed (`expectDeliveryClaim`). An answer's delivery is the outbox's
+ * alone, so its test checks the copies the fake listener read off its stack's bus instead
+ * (`BUS_WRITES`, `expectBusSend`) and runs in the one project whose stack has a bus (`BUS_BOXES`).
  *
  * The rows the picker finds are the world's own, and the query that finds them (`QUERY`) is a
  * word no party, person or component holds: so every box lists the same rows behind each door
@@ -117,8 +117,11 @@ export interface BoxWorld {
   readonly ask: string;
 }
 
-/** What a caller may set of the world `seedWritingBoxes` seeds: who asked its open ask. */
-export type BoxWorldOptions = { readonly askedBy?: string };
+/** What a caller adds to the shared world: another asker or more live sessions. */
+export type BoxWorldOptions = {
+  readonly askedBy?: string;
+  readonly extraSessions?: readonly FakeSession[];
+};
 
 /**
  * The world: the host every box writes on, the three nodes the one query finds (an issue, its
@@ -151,6 +154,7 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
       session_id: `release-coordinator-${index}`,
       title: `Release coordinator ${String(index).padStart(2, "0")}`,
     })),
+    ...(options.extraSessions ?? []),
   ]);
   // The session's own post on the host: it puts its Agents row in the open list, and it names
   // nothing the query finds.
@@ -371,6 +375,12 @@ const DELIVERED_WORDS = " can you take a look?";
 /** Presses a box's own send control: the button the box draws, which its driver names. */
 export type SendBox = () => Promise<void>;
 
+/** Recipients the box adds to the comment's mentions, and the mode its control shows. */
+export interface CommentRecipients {
+  readonly sessionIds: readonly string[];
+  readonly mode: MessageDeliveryMode;
+}
+
 /** The mode a plain write delivers in to the world's session: Send, since the session
  *  advertises it (`delivery.ts`'s `plainDelivery`, and the server's own default for a write that
  *  names none, `comment_create.go`). */
@@ -393,7 +403,7 @@ async function framesSince(
 }
 
 /** The rows of the list the running test's driver has held: a row whose write delivers once its
- *  send made its one frame (`expectSend`), every other row once its box was seen to tell nobody
+ *  send made its expected frames (`expectSend`), every other row once its box was seen to tell nobody
  *  (`expectDeliveryClaim`) or, for a box that draws no party list, once its driver read what its
  *  write does (`heldRow`). Each box's test compares them with that box's covered rows of the list
  *  once its driver is done, so a row the list gains that no driver holds fails, and so does a
@@ -430,22 +440,59 @@ function commentOfFrame(sent: Record<string, unknown> | undefined): string {
   return id;
 }
 
-/** Sends a delivering box's write with `send`, its own control, and holds the send to exactly one
- *  frame: for the session picked, carrying `body`, in `PLAIN_MODE`. The first poll waits for that
- *  frame. The server sends after it has answered the write, so the comment the frame names is
- *  then read until its one delivery has settled as `sent` (`CommentDelivery.State`), and only
- *  then are the frames read once more: a duplicate that lands after the first frame fails too,
- *  which a poll that passes the moment one frame is there would let through. */
+/** Sends a delivering box's write and holds its frame for the picked session to `body` and
+ *  `PLAIN_MODE`. If the box adds recipients, each distinct session instead gets the stored
+ *  comment's body and the mode shown by the composer. The frames are read again once the
+ *  deliveries settle as `sent`, so a duplicate that lands after the first poll fails too. */
 export async function expectSend(
   box: DispatchWritingBox,
   write: DispatchWriting,
   body: string,
-  send: SendBox
+  send: SendBox,
+  recipients?: CommentRecipients
 ): Promise<void> {
   const one = [{ message: body, mode: PLAIN_MODE, target_session: SESSION.session_id }];
   const message = `${box} writing ${write}: the frames its send made`;
   const before = (await getSentMessages()).length;
   await send();
+  if (recipients !== undefined) {
+    const sessions = [...new Set([SESSION.session_id, ...recipients.sessionIds])];
+    const bySession = (a: { target_session: unknown }, b: { target_session: unknown }) =>
+      String(a.target_session).localeCompare(String(b.target_session));
+    await expect
+      .poll(async () => (await getSentMessages()).length, { message })
+      .toBeGreaterThan(before);
+    const comment = commentOfFrame((await getSentMessages())[before]);
+    const stored = (await getComment(comment)).comment;
+    expect(stored.body).toContain(body);
+    const expected = sessions
+      .map((session) => ({
+        message: stored.body,
+        mode: recipients.mode,
+        target_session: session,
+      }))
+      .sort(bySession);
+    await expect
+      .poll(async () => (await framesSince(before)).sort(bySession), { message })
+      .toEqual(expected);
+    await expect
+      .poll(
+        async () =>
+          ((await getComment(comment)).comment.deliveries ?? [])
+            .map((sent) => ({ state: sent.state, target_session: sent.session_id }))
+            .sort(bySession),
+        { message: `${box} writing ${write}: how comment ${comment}'s deliveries settled` }
+      )
+      .toEqual(
+        sessions.map((session) => ({ state: "sent", target_session: session })).sort(bySession)
+      );
+    expect(
+      (await framesSince(before)).sort(bySession),
+      `${message}, read again once its deliveries settled`
+    ).toEqual(expected);
+    held.add(`${box}/${write}`);
+    return;
+  }
   await expect.poll(() => framesSince(before), { message }).toEqual(one);
   const comment = commentOfFrame((await getSentMessages())[before]);
   const settled = async () =>
@@ -548,9 +595,8 @@ async function expectBusSend(
 
 /** What a box does with a picked party, which is its row's own `delivers`. A box that does not
  *  deliver lists nobody under the field. A box that delivers lists the party there, and its own
- *  send then reaches that party: the fake Envoy listener takes one frame, for the session picked,
- *  carrying the body the box held (a comment's frame carries its body as `message`), in the mode
- *  the composer's own rule gives for the session's capabilities (`PLAIN_MODE`). The claim is
+ *  send then reaches that party, plus any recipients the box adds to the comment. `expectSend`
+ *  checks the listener's frames for those sessions, the whole body and the mode. The claim is
  *  driven rather than read, because a row that promises a delivery no reader of the write makes
  *  is exactly what misleads the writer: the suggestion Replacement box said a picked party was
  *  told while neither reader of a comment reads `suggestion.replace_with`. So a delivering row
@@ -567,7 +613,8 @@ export async function expectDeliveryClaim(
   field: Locator,
   box: DispatchWritingBox,
   write: DispatchWriting,
-  send?: SendBox
+  send?: SendBox,
+  recipients?: CommentRecipients
 ): Promise<void> {
   const delivers = dispatchWritingBox(box, write).delivers;
   const sends = delivers ? send : null;
@@ -592,7 +639,9 @@ export async function expectDeliveryClaim(
   // Sends `body` with `sender` and holds it where its write goes: to the bus for a `BUS_WRITES`
   // write, against what its list says (`delivers`), else to the listener's sends.
   const sendAndHold = (body: string, sender: SendBox): Promise<void> =>
-    bus ? expectBusSend(box, write, body, sender, delivers) : expectSend(box, write, body, sender);
+    bus
+      ? expectBusSend(box, write, body, sender, delivers)
+      : expectSend(box, write, body, sender, recipients);
   const page = field.page();
   await keyboardOnly(field);
   await field.fill("");

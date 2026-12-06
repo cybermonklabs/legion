@@ -54,24 +54,18 @@ function questionAsk(id: string, createdAt: string, author: Actor): CensusAsk {
 
 const reader = sessionAuthor("session-reader", "devbox", "Implement a change");
 
-/** TEST-1 holds the approval round: the request, the decision block of the document it names, and
- * one session's standalone question. */
 const issueOneAsks: CensusAsk[] = [
   approvalAsk(2, 2),
   blockAsk("q1"),
   questionAsk("question-a", recordedAt(5), sessionAuthor("session-writer", "agent-box", "Spec")),
 ];
-/** The request's two arrivals with no human turn: the round the census flags. */
 const issueOneEvents = [opened(1, 1), edited(2, 2, 1, { version: 1 }), handedBack(3, 2)];
-/** TEST-2 carries no approval ask: a coded question, an excluded session's, and one opened before
- * the window. */
 const issueTwoAsks: CensusAsk[] = [
   questionAsk("question-b", recordedAt(7), reader),
   questionAsk("question-old", recordedAt(8), sessionAuthor(EXCLUDED_SESSION, "devbox", "Old")),
   questionAsk("question-before", "2026-10-01T09:30:00.000Z", reader),
 ];
 
-/** A stub Dispatch serving the fixture above, as the URL a run reads it at. */
 function stubDispatch(): string {
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -112,7 +106,6 @@ async function spawnCensus(
   return { stdout, stderr, exitCode };
 }
 
-/** One run over the fixture above, with the codes of `CODES_CSV`. */
 async function census(flags: readonly string[]): Promise<{
   stdout: string;
   stderr: string;
@@ -203,8 +196,6 @@ describe("ask census --json", () => {
     expect(report.droppedAsks).toBe(sessions.dropped);
     expect(report.sessions).toEqual(sessions.sessions);
 
-    // The same run without --json prints those very numbers, so a count that moves in one mode
-    // and not the other fails here.
     const text = await census([]);
     expect(text.exitCode).toBe(0);
     const printed = tableRows(text.stdout);

@@ -360,10 +360,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
 	// After the git identity, which replaces spec.Env rather than merging into it: the reviewer's
-	// git and the refusal cooldowns are merged into whatever map the launch holds by then. The
-	// stall limits are merged after the fork, onto every launch (SpawnSpec).
+	// git is merged into whatever map the launch holds by then. The stall limits are merged after
+	// the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
-	passthrough(spec.Env, refusalCooldownVariables...)
 	return spec, nil
 }
 
@@ -573,25 +572,6 @@ var stallLimitVariables = []string{
 	"LEGION_STALL_WAITING_MS",
 }
 
-// refusalCooldownVariables are the two numbers a Legion role's model fallback runs on
-// (INFRA-956 R1), in name order: the longest the session stays on the weaker model after a
-// provider's content filter refused a turn, and how long the first such wait is. They ride the
-// same seam as the stall limits, which SpawnSpec merges after the fork, and reach a worker's
-// launch from workerSpawnSpec, which is why they are a list of their own: these are no stall
-// limit, and a list whose name said so would lie. A worker told neither runs on the defaults its
-// plugin holds (packages/pi-shared/src/fallback-cooldown.ts); a live proof sets both to a few
-// seconds.
-//
-// They reach the daemon's own controller as well (controllerSpawnSpec). The controller is a
-// Legion role whose session the same model fallback serves — one chain, one cooldown machine, in
-// the plugin every Oh My Pi role loads (packages/pi-legion/extensions/legion.ts) — so a
-// deployment that shortens the wait for its workers and not for its controller would leave the
-// controller on the weaker model for the default hour.
-var refusalCooldownVariables = []string{
-	"LEGION_REFUSAL_COOLDOWN_MAX_MS",
-	"LEGION_REFUSAL_COOLDOWN_MS",
-}
-
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
 // with Contract already api.DaemonAPIVersion, iff the launch runs on Oh My Pi, the runtime is
 // Kubernetes, c has registered a session, and its recorded contract differs from this daemon's —
@@ -638,10 +618,8 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // told no variant instructions whatever the modes are: an experiment's unit is a tree or an
 // issue of one, and the controller runs in neither.
 //
-// Of the passthrough variables it carries the two refusal cooldowns itself: the model fallback
-// those two bound serves every Legion role, the controller's session among them
-// (refusalCooldownVariables). The stall limits reach it from SpawnSpec, after the fork, as they
-// reach a worker's launch (stallLimitVariables).
+// The stall limits reach it from SpawnSpec, after the fork, as they reach a worker's launch
+// (stallLimitVariables).
 func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	if s.prompts == nil {
 		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
@@ -657,10 +635,8 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	if len(s.watchedWorkflows) > 0 {
 		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(s.watchedWorkflows))
 	}
-	env := map[string]string{}
-	passthrough(env, refusalCooldownVariables...)
 	return runtime.SpawnSpec{
-		Env:     env,
+		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            paths,
@@ -779,12 +755,13 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 			"the turns, tool calls and subagents of your earlier work are gone, and only what you pushed and committed survives. " + readFirst
 	}
 	if c.AgentResumeGeneration != 0 && c.AgentResumeGeneration == c.Generation {
+		branch := c.Pending.BranchOf(c.Issue)
 		fragment += fmt.Sprintf(" This launch has Oh My Pi resume the session %q by its id itself. The pod's launcher is older than this release and did not read "+
 			"when that session was last written, so its word that your workspace was not recreated was not checked: your workspace may have been recreated "+
 			"since the session last ran. If it was, it holds what was pushed to %s (the repository's default branch if nothing was), and anything you had not "+
 			"pushed is gone. Before you continue, check the workspace against what you remember doing, and read the last handoff recorded on %s again with "+
 			"`dispatch handoff-read --issue %s --phase <word>`; Dispatch keeps it, whatever the workspace holds.",
-			c.Session, claim.IssueBranch(c.Issue), c.Issue, c.Issue)
+			c.Session, branch, c.Issue, c.Issue)
 	}
 	if repo.IsZero() {
 		return fragment

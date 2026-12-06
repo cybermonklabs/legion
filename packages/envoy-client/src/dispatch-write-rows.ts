@@ -270,6 +270,25 @@ export const WRITE_ROWS = {
     ...ask,
     resolution: z.looseObject({ reason: z.string() }).optional(),
   }),
+  /** An answer as `answerCommand` reads it: the ask's state, and the answer Dispatch recorded,
+   *  which it prints - whose it is, the session or token that made it (`act`, whose members
+   *  `actorActText` reads behind guards of its own), the labels it chose and its text. The route
+   *  answers `selected` as `null` where it chose none, and `answer` as null on an ask with none,
+   *  which the command refuses. */
+  answerAsk: z.looseObject({
+    ...ask,
+    state: z.string(),
+    answer: z
+      .looseObject({
+        user: z.string(),
+        selected: z.array(z.string()).nullable(),
+        text: z.string().nullable(),
+        act: z
+          .looseObject({ session: z.string().optional(), token_name: z.string().optional() })
+          .optional(),
+      })
+      .nullable(),
+  }),
   createProject: z.looseObject({
     key: z.string(),
     name: z.string(),

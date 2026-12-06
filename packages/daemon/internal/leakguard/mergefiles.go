@@ -87,7 +87,7 @@ func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []str
 			field, ended := bytes.CutSuffix(field, []byte{0})
 			switch {
 			case !ended || len(field) == 0:
-				return rawShape(merge)
+				return rawShape("merge", merge)
 			case !head && field[0] != ':':
 				if string(field) != merge {
 					return fmt.Errorf("git diff-tree of merge %s headed a diff with another commit", short(merge))
@@ -97,7 +97,7 @@ func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []str
 			case !head:
 				var ok bool
 				if theirs, ours, status, ok = rawMeta(string(field)); !ok || diffs == 0 {
-					return rawShape(merge)
+					return rawShape("merge", merge)
 				}
 				head = true
 				return nil
@@ -134,7 +134,7 @@ func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []str
 	case err != nil:
 		return err
 	case head:
-		return rawShape(merge)
+		return rawShape("merge", merge)
 	case diffs != len(parents):
 		return fmt.Errorf("git diff-tree of merge %s answered %d diffs for its %d parents", short(merge), diffs, len(parents))
 	}

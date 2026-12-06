@@ -191,9 +191,6 @@ run_label
 check "fails the step" "$(is "$status" 1)"
 check "says what it reads" "$(contains "$out" 'large-pr-lanes.sh label reads a pull_request event')"
 
-# reads_of <run> <answer>...: the answers of successive reads of that run's jobs, each a list of
-# rows name|status|conclusion|attempt separated by `;`, written as the JSON GitHub answers.
-# reads <answer>...: the same for this run, 41.
 reads_of() {
   local run=$1 n=0 answer row name status conclusion attempt
   shift
@@ -219,8 +216,6 @@ many_jobs() {
   local i
   for ((i = 1; i <= $1; i++)); do printf 'approval / job %s|completed|success|1;' "$i"; done
 }
-# head_runs <run>[=<path>]...: the runs at the head, as the runs route lists them; a run's path
-# is large-pr-lanes.yaml's unless one is given.
 head_runs() {
   local spec
   for spec in "$@"; do
@@ -489,7 +484,6 @@ check "and the order to re-run in: the run it followed, then this one" \
   "$(contains "$out" "whose ci-ok failed: gh run rerun 40 --failed; gh run rerun 41 --failed (this run)")"
 
 echo "case: the caller is skipped, and the run it follows followed a run that failed"
-# 37 ran the suites and failed; 38 followed 37 and was still open when this run chose it.
 reset
 head_runs 37 38
 reads_of 37 "ci-ok|completed|failure|1"

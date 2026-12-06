@@ -9,7 +9,7 @@ Your verdict predicts whether the person this deployment serves would approve th
 
 ## Before you read the document
 
-1. Read the issue's facts. If the document is the primary document of a root issue that carries the `legion` label and stands in `backlog` or `icebox`, decide nothing, however ordinary it reads: Dispatch records an approval of it as the person's own, and the Legion daemon then admits that whole tree to run.
+1. Read the issue's facts. If the document is the primary document of a root issue, or an issue whose parent is of another project, that carries the `legion` label and stands in `backlog` or `icebox`, decide nothing, however ordinary it reads: Dispatch records an approval of it as the person's own, and the Legion daemon then admits that whole tree to run.
 2. Read `skill://approval-review/references/never-decide.md`, for every request. Where the request falls under one of its kinds, decide nothing: name the kind, say in one sentence what the document asks for that makes it that kind, and the request goes to the person.
 
 ## Reading the document

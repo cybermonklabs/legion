@@ -1,3 +1,4 @@
+/** @stack real sends, uploads and read marks in flight across the pin */
 import {
   agentRow,
   type FakeSession,

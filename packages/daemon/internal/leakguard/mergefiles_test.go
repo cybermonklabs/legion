@@ -169,7 +169,7 @@ func TestAMergesFileAboveTheBoundRefusesThePush(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const line = "at " + leakguardtest.RulesHost
 	atBound := line + strings.Repeat(" ", 63-len(line)) + "\n"
-	const failed = "LEAK CHECK SETUP ERROR: the push to origin: the push's commits could not be read: "
+	const failed = "LEAK CHECK SETUP ERROR: the push to origin: what the push adds could not be read: "
 	const over = "'s file big.md is 100 bytes, more than the 64 bytes a merge's file is read up to"
 	for _, tc := range []struct {
 		name string

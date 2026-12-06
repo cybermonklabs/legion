@@ -10,13 +10,14 @@ import (
 	"strings"
 )
 
-// fileLines hands emit the paths and the lines one commit of at most one parent adds, each line as
-// a record of the file it is added to and of its line in that file, read from the commit's blobs.
-// The files are the entries of diff-tree's raw listing against the parent, a root commit's against
-// the tree that holds nothing, read one field at a time (eachField), so that a commit that renames
-// thousands of files holds one entry at a time:
+// fileLines hands emit the paths and the lines one commit of at most one parent adds, or one tree
+// holds (kind, "commit" or "tree"), each line as a record of the file it is added to and of its
+// line in that file, read from its blobs: a tree is read as a root commit's files are. The files
+// are the entries of diff-tree's raw listing against the parent, a root commit's and a tree's
+// against the tree that holds nothing, read one field at a time (eachField), so that a commit that
+// renames thousands of files holds one entry at a time:
 //
-//	git diff-tree -r -M --no-commit-id [--root] --raw -z <commit>
+//	git diff-tree -r -M --no-commit-id --raw -z [<empty tree>] <commit>
 //
 // An entry that adds or renames a file, of whatever mode, hands emit its path first, as a record of
 // its own: a path the destination would hold that it does not hold already. A line the commit adds
@@ -40,17 +41,19 @@ import (
 // pass lines unread. The commit's file is read whole, and the file it is compared with a line at a
 // time, passed over once it has shown every line of the commit's, and never asked of cat-file where
 // the commit's file has no line to take. A listing of another shape fails the read (rawShape).
-func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, emit func(Record) error) error {
-	args := []string{"diff-tree", "-r", "-M", "--no-commit-id"}
+// Each failure names the commit or the tree by its kind.
+func (g *Guard) fileLines(ctx context.Context, dir, kind, commit string, parents int, emit func(Record) error) error {
+	args := []string{"diff-tree", "-r", "-M", "--no-commit-id", "--raw", "-z"}
 	// parent is the commit's parent, which has the files the commit's are compared with.
 	var parent string
 	if parents == 0 {
-		// A root commit's listing is otherwise empty.
-		args = append(args, "--root")
+		// A root commit, which has no parent, and a tree are listed against the tree that holds
+		// nothing, so that each file they hold is listed as added.
+		args = append(args, emptyTree(commit))
 	} else {
 		parent = commit + "^"
 	}
-	files := fileReader{g: g, ctx: ctx, dir: dir, kind: "commit", commit: commit, emit: emit}
+	files := fileReader{g: g, ctx: ctx, dir: dir, kind: kind, commit: commit, emit: emit}
 	// entry is the listing's entry being read, status its letter, and paths how many of its paths
 	// are still to come.
 	var entry rawEntry
@@ -61,11 +64,11 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 			field, ended := bytes.CutSuffix(field, []byte{0})
 			switch {
 			case !ended:
-				return rawShape(commit)
+				return rawShape(kind, commit)
 			case paths == 0:
 				var ok bool
 				if entry, status, ok = rawHead(string(field), parent); !ok {
-					return rawShape(commit)
+					return rawShape(kind, commit)
 				}
 				paths = 1
 				if status == 'R' || status == 'C' {
@@ -73,7 +76,7 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 				}
 				return nil
 			case len(field) == 0:
-				return rawShape(commit)
+				return rawShape(kind, commit)
 			}
 			paths--
 			// named is whether field is the path a file is added or renamed to.
@@ -100,10 +103,10 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 			return files.read(entry)
 		})
 		if err == nil && paths > 0 {
-			err = rawShape(commit)
+			err = rawShape(kind, commit)
 		}
 		return err
-	}, append(args, "--raw", "-z", commit)...)
+	}, append(args, commit)...)
 	return files.end(err)
 }
 
@@ -192,10 +195,11 @@ func blobMode(mode string) (blob, ok bool) {
 	return kind == 0o100000 || kind == 0o120000, err == nil
 }
 
-// rawShape is the failure of a listing of commit's files that holds an entry of a shape diff-tree
-// does not write: a listing misread would be of other files than the commit's.
-func rawShape(commit string) error {
-	return fmt.Errorf("git diff-tree of commit %s wrote an entry of a shape it does not write", short(commit))
+// rawShape is the failure of a listing of the files of commit, a commit, a tree or a merge (kind),
+// that holds an entry of a shape diff-tree does not write: a listing misread would be of other
+// files than the commit's.
+func rawShape(kind, commit string) error {
+	return fmt.Errorf("git diff-tree of %s %s wrote an entry of a shape it does not write", kind, short(commit))
 }
 
 // pathRecord is the record of a path the destination would hold that it does not hold already
@@ -204,10 +208,10 @@ func pathRecord(path string) Record {
 	return Record{Label: path, Text: path, Path: path}
 }
 
-// fileReader reads the files of one commit, commit, of kind "commit" or "merge", which a failure
-// names it by (Guard.fileLines, Guard.mergeLines), and hands emit their lines. The files are read
-// through one cat-file --batch, batch, started at the first file read, and the entries held back
-// wait in held, in the order they are read, until the read ends (fileReader.end).
+// fileReader reads the files of one commit, commit, of kind "commit", "tree" or "merge", which a
+// failure names it by (Guard.fileLines, Guard.mergeLines), and hands emit their lines. The files
+// are read through one cat-file --batch, batch, started at the first file read, and the entries
+// held back wait in held, in the order they are read, until the read ends (fileReader.end).
 type fileReader struct {
 	g            *Guard
 	ctx          context.Context
@@ -368,7 +372,7 @@ func (r *fileReader) heldLines() error {
 	}
 	if len(paths) > 0 {
 		var err error
-		if ours, err = r.g.binaries(r.ctx, r.dir, r.commit, emptyTree(r.commit), r.commit, paths); err != nil {
+		if ours, err = r.g.binaries(r.ctx, r.dir, r.kind, r.commit, emptyTree(r.commit), r.commit, paths); err != nil {
 			return err
 		}
 	}
@@ -400,7 +404,7 @@ func (r *fileReader) heldLines() error {
 		for _, file := range asked[parent] {
 			paths = append(paths, file.path)
 		}
-		binary, err := r.g.binaries(r.ctx, r.dir, r.commit, emptyTree(r.commit), parent, paths)
+		binary, err := r.g.binaries(r.ctx, r.dir, r.kind, r.commit, emptyTree(r.commit), parent, paths)
 		if err != nil {
 			return err
 		}
@@ -429,7 +433,7 @@ func emptyTree(commit string) string {
 // binaries is which of paths git's own diff calls binary in to, commit or its parent, against the
 // tree that holds nothing, so that git decides each blob of to on its own, from its content, its
 // diff attribute and its driver's config, and reads no blob of another commit, which a partial
-// clone can lack:
+// clone can lack. commit is a commit, a tree or a merge (kind), which a failure names it by:
 //
 //	GIT_GLOB_PATHSPECS=0 GIT_NOGLOB_PATHSPECS=0 GIT_ICASE_PATHSPECS=0 \
 //	git -c core.bigFileThreshold=<blobBound> --literal-pathspecs \
@@ -438,7 +442,7 @@ func emptyTree(commit string) string {
 // Each field, "<added>\t<deleted>\t<path>\0", is cut at its first two tabs, a path can hold one,
 // and "-" for both counts is binary. A call takes at most numstatBound bytes of paths. A path git
 // calls text, or prints nothing for, is read as text. Another shape, or git's failure, fails.
-func (g *Guard) binaries(ctx context.Context, dir, commit, from, to string, paths []string) (map[string]bool, error) {
+func (g *Guard) binaries(ctx context.Context, dir, kind, commit, from, to string, paths []string) (map[string]bool, error) {
 	// The threshold goes on these calls alone: on any other, git would call a text file above the
 	// bound binary from its size, and the guard would skip it. Here each file's head holds a zero
 	// byte, so where no driver decides, its size gives the answer its content would, unloaded.
@@ -468,7 +472,7 @@ func (g *Guard) binaries(ctx context.Context, dir, commit, from, to string, path
 				case counted(added) && counted(deleted):
 					return nil
 				}
-				shape = fmt.Errorf("git diff-tree --numstat of commit %s wrote a field of a shape it does not write", short(commit))
+				shape = fmt.Errorf("git diff-tree --numstat of %s %s wrote a field of a shape it does not write", kind, short(commit))
 				return shape
 			})
 		}, append([]string{"-c", threshold, "--literal-pathspecs", "diff-tree", "-r", "-z", "--numstat", "--no-renames", from, to, "--"}, paths[:n]...)...)
@@ -477,7 +481,7 @@ func (g *Guard) binaries(ctx context.Context, dir, commit, from, to string, path
 		case shape != nil && errors.Is(err, shape):
 			return nil, err
 		default:
-			return nil, fmt.Errorf("git diff-tree --numstat of commit %s: %w", short(commit), err)
+			return nil, fmt.Errorf("git diff-tree --numstat of %s %s: %w", kind, short(commit), err)
 		}
 		paths = paths[n:]
 	}

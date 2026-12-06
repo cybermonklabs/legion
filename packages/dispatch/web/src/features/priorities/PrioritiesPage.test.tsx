@@ -22,7 +22,9 @@ import {
   useNavigationType,
 } from "react-router-dom";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
+import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { precedes } from "../../__tests__/document-order";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
@@ -35,7 +37,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
-import { CONTROL, controlIn } from "../../components/control-names";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -739,8 +740,10 @@ function emptyNewPriority(): HTMLElement {
 
 /** The New priority the priorities table's control row draws. */
 function tableNewPriority(): HTMLElement {
-  const row = controlIn(screen.getByRole("region", { name: "Priorities" }), CONTROL.controlRow);
-  if (row === null) throw new Error("the priorities table draws no control row");
+  const row = controlBar(
+    "the priorities table",
+    screen.getByRole("region", { name: "Priorities" })
+  );
   return within(row).getByRole("button", { name: "New priority" });
 }
 
@@ -780,6 +783,33 @@ async function landFirst(
   await screen.findByRole("row", { name: "#1 First" });
 }
 
+test("when More holds New priority, it takes focus after the first Add and after Cancel", async () => {
+  const restoreLayout = layOutBar({ width: 390 });
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const held = Promise.withResolvers<Priority>();
+  view.create.mockImplementationOnce(() => held.promise);
+  try {
+    await screen.findByText(EMPTY_SAID);
+    await addFromEmptyPage(user, "First");
+    await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+    await landFirst(view, held);
+
+    const bar = within(controlBar("the priorities table"));
+    const more = bar.getByRole("button", { name: "More" });
+    expect(more).toHaveFocus();
+    expect(bar.queryByRole("button", { name: "New priority" })).toBeNull();
+    await user.click(more);
+    await user.click(screen.getByRole("menuitem", { name: "New priority" }));
+    const form = screen.getByRole("form", { name: "New priority" });
+    await user.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(form).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
+  } finally {
+    restoreLayout();
+  }
+});
+
 // Rule case 4. Add priority lands the focus on the empty state's New priority, and the read that
 // brings the first priority takes that state away with the button as the table takes its place.
 // The page then hands the focus to the New priority the table's control row draws, since a share
@@ -801,9 +831,7 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   );
   await screen.findByRole("row", { name: "#1 First" });
   expect(screen.queryByText("No priority has been written yet.")).toBeNull();
-  const row = controlIn(screen.getByRole("region", { name: "Priorities" }), CONTROL.controlRow);
-  if (row === null) throw new Error("the priorities table draws no control row");
-  expect(document.activeElement).toBe(within(row).getByRole("button", { name: "New priority" }));
+  expect(document.activeElement).toBe(tableNewPriority());
 });
 
 // Rule cases 5 and 7. Dispatch's refusal of the first priority keeps the empty state, so the
@@ -1435,11 +1463,28 @@ test("opening a row shows its description and no work: the work is on the priori
   ).toBe("/priorities/legion-first");
 });
 
-test("a person who may write adds a priority", async () => {
+// R8: New priority is an action of the priorities table's control bar, drawn by the bar
+// (`data-control="bar-action"`) rather than a control the page draws into it, and the form it
+// opens stands under the bar, outside it, above the table. The bar's search box names what it
+// searches in the words of its name.
+test("a person who may write adds a priority from the bar's New priority, whose form stands under the bar", async () => {
   const user = userEvent.setup();
   const { create } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  await user.click(screen.getByRole("button", { name: "New priority" }));
+  const bar = controlBar(
+    "the priorities table",
+    screen.getByRole("region", { name: "Priorities" })
+  );
+  expect(within(bar).getByRole("searchbox", { name: "Search priorities" })).toHaveAttribute(
+    "placeholder",
+    "Search priorities"
+  );
+  const action = within(bar).getByRole("button", { name: "New priority" });
+  expect(action).toHaveAttribute("data-control", "bar-action");
+  await user.click(action);
+  const form = screen.getByRole("form", { name: "New priority" });
+  expect(bar.contains(form)).toBe(false);
+  expect(precedes(bar, form)).toBe(true);
   await user.type(
     screen.getByRole("textbox", { name: "Title of the new priority" }),
     "Spend ruthlessly"
@@ -1447,6 +1492,9 @@ test("a person who may write adds a priority", async () => {
   await user.click(screen.getByRole("button", { name: "Add priority" }));
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
   expect(create.mock.calls[0]?.[0]).toEqual({ title: "Spend ruthlessly" });
+  // The form closes as the write goes out, and the action stays in the bar.
+  expect(screen.queryByRole("form", { name: "New priority" })).toBeNull();
+  expect(action).toHaveFocus();
 });
 
 // Dispatch refuses a priority title longer than an issue title may be, so the New priority form

@@ -164,11 +164,8 @@ jobs() {
 # front of this one. tip_refused: GitHub refuses the read of the branch's tip.
 behind() { echo other456 > "$work/tip"; }
 tip_refused() { rm -f "$work/tip"; }
-# tips <sha>...: main's tip at each of the report step's reads, one per read, the last for every
-# read after it.
 tips() { printf '%s\n' "$@" > "$work/tips"; }
 
-# calls <pattern>: how many of the run's GitHub calls carried the pattern.
 calls() {
   if [ ! -e "$work/calls" ]; then echo 0; return; fi
   grep -c -- "$1" "$work/calls" || true
@@ -196,10 +193,6 @@ run_report() {
   set -e
 }
 
-# verdict <typecheck result>: sets verdict_status to the exit status of ci-ok.sh, the ci-ok job's
-# verdict at the end of a run, over this case's results: `changes` as $selects, lint and
-# envoy-client succeeded, and typecheck at the result given. The classes are the ones the ci-ok
-# job reads, off the case's ci.yaml.
 verdict() {
   local needs classes
   needs=$(jq -nc --argjson changes "$selects" --arg typecheck "$1" \
@@ -271,8 +264,6 @@ check "leaves the verdict to the ci-ok job, which holds it until the group is th
 check "makes one GitHub call, the read of the tip" "$(is "$(calls .)" 1)"
 check "reads no job list" "$(is "$(calls 'actions/runs/41/jobs')" 0)"
 check "reads no check runs for a runner shutdown" "$(is "$(calls 'check-runs')" 0)"
-# What the group still gets: the ci-ok job's verdict at the end of the run, ci-ok.sh over every
-# job's result, fails it on the same failure, and passes the same run with that job green.
 verdict failure
 check "the ci-ok job's verdict at the end of the run still fails the group" \
   "$(is "$verdict_status" 1)"
@@ -332,7 +323,6 @@ check "posts nothing" "$(is "$(posted)" 0)"
 check "reads the release branch's tip" "$(is "$(calls 'repos/o/r/git/ref/heads/release')" 1)"
 check "and not main's" "$(is "$(calls 'repos/o/r/git/ref/heads/main')" 0)"
 check "names that branch" "$(contains "$out" 'is not other789, the tip of refs/heads/release')"
-# Control: with the release branch at the group's base, the group is that queue's front.
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
 echo base123 > "$work/tip-release"
 base_ref=refs/heads/release run_report "$selects" merge_group failure
@@ -602,10 +592,6 @@ check "exits 0" "$(is "$status" 0)"
 check "posts one check run" "$(is "$(posted)" 1)"
 check "with the neutral conclusion" "$(is "$(field .conclusion)" neutral)"
 
-# The hold reads refs with `git ls-remote`, so a stand-in git answers it: each line of the
-# remote file is one read's answer, `<main's tip> <the group branch's sha>` (`-` for a ref the
-# answer leaves out), and its last line answers every read after it. With no remote file, the
-# read is refused as a network failure is. Every call is logged with gh's.
 cat > "$work/bin/git" <<GIT
 #!/usr/bin/env bash
 set -euo pipefail
@@ -643,14 +629,11 @@ run_hold() {
   set -e
 }
 
-# remote <main>:<group>...: the answer of each read, in order; the last answers every read after.
-# The run was created now, unless the case then calls `aged`.
 remote() {
   printf '%s\n' "${@//:/ }" > "$work/remote"
   rm -f "$work/calls"
   date -u +%FT%TZ > "$work/created"
 }
-# aged <seconds>: the run was created that long ago. created_refused: GitHub refuses that read.
 aged() { date -u -d "-$1 seconds" +%FT%TZ > "$work/created"; }
 created_refused() { rm -f "$work/created"; }
 reads() { calls 'git ls-remote https://github.com/o/r.git refs/heads/main refs/heads/gh-readonly-queue/main/pr-1-base123'; }
@@ -689,7 +672,6 @@ check "ends on the line that says the group is the front" \
   "$(contains "$(tail -n 1 <<<"$out")" "$front_line")"
 check "posts no check run of its own: the job's own check run is the verdict" "$(is "$(posted)" 0)"
 check "warns of nothing" "$(is "$(contains "$out" '::warning::')" false)"
-# Control: the same hold for a group that is the front already lets the verdict go up at once.
 remote base123:abc123
 run_hold
 check "lets the verdict of the front group go up at the first read (control)" "$(is "$(reads)" 1)"
@@ -733,13 +715,10 @@ check "exits 0 after one read" "$(is "$status $(reads)" '0 1')"
 check "never says the group is the front" "$(is "$(contains "$out" "$front_line")" false)"
 check "warns that the deadline, not the front, ended it" \
   "$(contains "$out" '^::warning::This group still stands behind the front of the queue after [0-9]* s, at its deadline ')"
-# Control: the same hold of a run created now holds on to its next read, where main is its base.
 remote other456:abc123 base123:abc123
 run_hold 3600
 check "a young run's hold waits past that first read, to the front (control)" \
   "$(is "$(reads) $(contains "$out" "$front_line")" '2 true')"
-# A run whose creation GitHub will not give: the hold counts from its own start, less the longest
-# run. With the longest run as long as the age, that deadline is now.
 remote other456:abc123
 created_refused
 run_s=3600 run_hold 3600
@@ -768,7 +747,6 @@ for group in g1:base123 g2:g1head g3:g2head; do
   early=$((early + $(posted)))
 done
 check "no group's failing job posts while f builds" "$(is "$early" 0)"
-# held <out>: whether the hold ended at its front or on its gone branch, and nowhere else.
 held() { [ "$(contains "$1" "$front_line")" = true ] || [ "$(contains "$1" "$gone_line")" = true ]; }
 remote f000:g1head f000:g1head f000:g1head base123:g1head
 head_sha=g1head base_sha=base123 run_hold
