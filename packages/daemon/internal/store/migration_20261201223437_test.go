@@ -445,8 +445,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	// The store holds every migration, and seeded runs the ways back of those above this one first,
 	// newest shipped first, as a rollback past them runs them: the two of the release that runs the
 	// steps a plan joins with + together (runTheJoinsWaysBack), then 20261204085751_cap_prompt's,
-	// whose release ships before theirs and after every other, then the stacked merge snapshots',
-	// then those from the tree run's down to the task copies', then the merged new work's
+	// whose release ships before theirs, then 20261205174728_release_cyber_policy_holds', which
+	// main shipped before both (runTheReleaseHoldsWayBack), then the stacked merge snapshots', then
+	// those from the tree run's down to the task copies', then the merged new work's
 	// (docs/rollbacks/20261204085751_cap_prompt.md). This test compares the store only with itself
 	// before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
@@ -456,8 +457,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		conn := openWayBackConn(t, store)
 		runTheJoinsWaysBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, capPromptVersion, capPromptRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs after the joins' and before the stacked merge snapshots': %v", capPromptRelease, err)
+			t.Fatalf("run the way back of %s, which runs after the joins' and before the release holds': %v", capPromptRelease, err)
 		}
+		runTheReleaseHoldsWayBack(t, conn)
 		runTheStackedMergeSnapshotsWayBack(t, conn)
 		runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {

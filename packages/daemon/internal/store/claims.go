@@ -52,13 +52,10 @@ var _ supervise.Store = (*Store)(nil)
 // Where a task of a next change written before the generation's start at the branch ran starts
 // the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
 // start_at, null for every other task: a restart between the queue and the send still starts the
-// working copy first, and one after the start neither moves it again nor loses what moved. The two
-// cause columns are read beside held_for, which says whether a `provider_error` either of them
-// holds stands for `cyber_policy` (supervise.DecodeCause); upsertClaim writes the three together
-// (storedCause, heldFor).
+// working copy first, and one after the start neither moves it again nor loses what moved.
 const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
-	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.held_for, c.leak_check_cause,
+	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
 	c.boot_token_hash, c.capability_hash, c.uncertain_streak, c.last_start_row, c.serving_generation,
 	c.given_entry, c.served_entry, c.handshake_entry, c.handshake_generation, c.handshake_queued_at,
@@ -587,13 +584,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		handshake_entry, handshake_generation, handshake_queued_at, handshake_confirmed_at,
 		update_repository, update_repository_round,
 		working_repository, working_repository_incarnation,
-		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run, held_for,
+		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run,
 		review_launch_head, review_launch_generation,
 		start_phase, start_generation, session_agent,
 		retired_at_write_mark, stopped_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
-		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75,
+		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end)
 		on conflict (token) do update set project = excluded.project, tree = excluded.tree,
@@ -654,7 +651,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		failure_cause = excluded.failure_cause,
 		failed_at = excluded.failed_at,
 		pending_cause = excluded.pending_cause,
-		held_for = excluded.held_for,
 		leak_check_cause = excluded.leak_check_cause,
 		ended_work = excluded.ended_work,
 		session_run = excluded.session_run,
@@ -702,13 +698,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt, c.UpdateTaskedAt, c.UpdateSignalledAt,
 		c.UpdateHead, c.UpdateToldAt,
 		c.UpdateLeftRound, c.ProviderErrorRun, c.ServingCheckLook.Look, instant(c.ServingCheckLook.OpenedAt), int64(c.ServingRetroRun), c.DeathCharged,
-		c.PodEnd, storedCause(c.FailureCause), instant(c.FailedAt), storedCause(c.PendingCause), c.LeakCheckCause, endedWork,
+		c.PodEnd, string(c.FailureCause), instant(c.FailedAt), string(c.PendingCause), c.LeakCheckCause, endedWork,
 		c.Handshake.Entry, int64(c.Handshake.Generation), instant(c.Handshake.QueuedAt), instant(c.Handshake.ConfirmedAt),
 		repository, repositoryRound,
 		working, workingIncarnation,
 		instant(c.LastDeathAt), instant(c.LastStartFailureAt),
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
-		heldFor(c),
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
 		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent),
 	)
@@ -1195,7 +1190,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	var (
 		c                           supervise.Claim
 		token, role, state, by      string
-		cause, pendingCause, held   string
+		cause, pendingCause         string
 		failedAt                    *time.Time
 		generation, treeEpoch       int64
 		agentResumeGeneration       int64
@@ -1256,7 +1251,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
-		&state, &c.Failure, &c.PodEnd, &cause, &failedAt, &pendingCause, &held, &c.LeakCheckCause,
+		&state, &c.Failure, &c.PodEnd, &cause, &failedAt, &pendingCause, &c.LeakCheckCause,
 		&c.Budgets.LaunchFailures, &c.Budgets.Deaths, &c.Budgets.PromptFailures,
 		&c.Budgets.PromptRetires, &c.BootTokenHash, &c.CapabilityHash, &c.UncertainStreak,
 		&c.LastStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry,
@@ -1290,7 +1285,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		c.DeliveredRows = nil
 	}
 	c.Token, c.Role, c.State, c.SuspendedBy = claim.Token(token), claim.Role(role), supervise.ClaimState(state), supervise.SuspendSource(by)
-	c.FailureCause, c.PendingCause = supervise.DecodeCause(cause, held), supervise.DecodeCause(pendingCause, held)
+	c.FailureCause, c.PendingCause = supervise.FailureCause(cause), supervise.FailureCause(pendingCause)
 	c.FailedAt = orZero(failedAt)
 	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)
 	c.AgentResumeGeneration = uint64(agentResumeGeneration)
@@ -1592,31 +1587,4 @@ func causeDigest(cause string, at time.Time) []byte {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(cause))
 	return h.Sum(nil)
-}
-
-// storedCause is cause as claims.failure_cause and claims.pending_cause hold it: `provider_error`
-// for `cyber_policy`, which the release before migration 20261125223008_claim_held_for knows no
-// word for, and every other cause as it is. That release serves the two columns as they stand, and
-// every plugin from before the cyber-policy contract entry refuses the whole state body for a word
-// it does not know; `provider_error` is the word that release chose for the same refusal.
-// claims.held_for keeps what the column does not (heldFor), and supervise.DecodeCause reads the
-// two back.
-func storedCause(cause supervise.FailureCause) string {
-	if cause == supervise.CauseCyberPolicy {
-		return string(supervise.CauseProviderError)
-	}
-	return string(cause)
-}
-
-// heldFor is claims.held_for for c: `cyber_policy` where its FailureCause or its PendingCause is
-// `cyber_policy`, else "". The two causes share the one word, so a claim whose one cause is
-// `cyber_policy` and whose other is `provider_error` would read back with both `cyber_policy`
-// (supervise.DecodeCause). No path makes that pair: supervise's fail, the one writer of
-// FailureCause, clears PendingCause in the same write, and PendingCause takes only died,
-// stale_plugin and never_registered (supervise's relaunchAfterFailure).
-func heldFor(c supervise.Claim) string {
-	if c.FailureCause == supervise.CauseCyberPolicy || c.PendingCause == supervise.CauseCyberPolicy {
-		return string(supervise.CauseCyberPolicy)
-	}
-	return ""
 }
