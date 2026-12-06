@@ -4,8 +4,8 @@
     "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
     "source": "tests/models/merge-window/merge_window_checks.qnt",
     "status": "violation",
-    "description": "Created by Quint on Mon Nov 30 2026 11:47:51 GMT+0000 (Coordinated Universal Time)",
-    "timestamp": 1796039271974
+    "description": "Created by Quint on Sun Dec 06 2026 05:54:58 GMT+0000 (Coordinated Universal Time)",
+    "timestamp": 1796536498071
   },
   "vars": [
     "mbt::actionTaken",
@@ -21,7 +21,8 @@
       "mbt::actionTaken": "init",
       "mbt::nondetPicks": {
         "delivered": { "tag": "None", "value": { "#tup": [] } },
-        "n": { "tag": "None", "value": { "#tup": [] } }
+        "n": { "tag": "None", "value": { "#tup": [] } },
+        "order": { "tag": "Some", "value": "priority-first" }
       },
       "merge_window_full::W::state": {
         "badEntry": false,
@@ -30,10 +31,12 @@
         "counts": {
           "#map": [
             ["approve", { "#bigint": "0" }],
+            ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
             ["close", { "#bigint": "0" }],
             ["complete", { "#bigint": "0" }],
             ["dismiss", { "#bigint": "0" }],
+            ["gap", { "#bigint": "0" }],
             ["group-failed", { "#bigint": "0" }],
             ["group-timed-out", { "#bigint": "0" }],
             ["issue", { "#bigint": "0" }],
@@ -61,6 +64,7 @@
               { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
             ]
           },
+          "everRead": true,
           "mergeAfter": { "#set": [] },
           "ordersKnown": true,
           "prs": {
@@ -183,6 +187,9 @@
               ]
             ]
           },
+          "queueCap": { "#bigint": "0" },
+          "rankOrder": "priority-first",
+          "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
         "freed": false,
@@ -210,6 +217,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -332,6 +340,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "1" },
@@ -344,10 +355,16 @@
                         {
                           "holders": { "#set": [] },
                           "kind": "free",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "1" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -371,6 +388,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -493,6 +511,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "2" },
@@ -505,10 +526,16 @@
                         {
                           "holders": { "#set": [] },
                           "kind": "free",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "2" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -532,6 +559,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -654,6 +682,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "3" },
@@ -666,10 +697,16 @@
                         {
                           "holders": { "#set": [] },
                           "kind": "free",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "3" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -693,6 +730,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -815,6 +853,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "4" },
@@ -827,10 +868,16 @@
                         {
                           "holders": { "#set": [{ "#bigint": "2" }] },
                           "kind": "held",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "4" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -854,6 +901,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -976,6 +1024,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "5" },
@@ -998,6 +1049,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -1120,6 +1172,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "6" },
@@ -1142,6 +1197,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -1264,6 +1320,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "7" },
@@ -1286,6 +1345,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -1408,6 +1468,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "8" },
@@ -1431,6 +1494,7 @@
               { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
             ]
           },
+          "everRead": true,
           "mergeAfter": { "#set": [] },
           "ordersKnown": true,
           "prs": {
@@ -1553,9 +1617,13 @@
               ]
             ]
           },
+          "queueCap": { "#bigint": "0" },
+          "rankOrder": "priority-first",
+          "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
         "stackLanded": false,
+        "tailPending": false,
         "wasHeld": { "#set": [] }
       },
       "transitions": { "#bigint": "0" }
@@ -1565,7 +1633,8 @@
       "mbt::actionTaken": "lostEnqueueStep",
       "mbt::nondetPicks": {
         "delivered": { "tag": "Some", "value": false },
-        "n": { "tag": "Some", "value": { "#bigint": "1" } }
+        "n": { "tag": "Some", "value": { "#bigint": "1" } },
+        "order": { "tag": "None", "value": { "#tup": [] } }
       },
       "merge_window_full::W::state": {
         "badEntry": false,
@@ -1574,10 +1643,12 @@
         "counts": {
           "#map": [
             ["approve", { "#bigint": "0" }],
+            ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
             ["close", { "#bigint": "0" }],
             ["complete", { "#bigint": "0" }],
             ["dismiss", { "#bigint": "0" }],
+            ["gap", { "#bigint": "0" }],
             ["group-failed", { "#bigint": "0" }],
             ["group-timed-out", { "#bigint": "0" }],
             ["issue", { "#bigint": "0" }],
@@ -1605,6 +1676,7 @@
               { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
             ]
           },
+          "everRead": true,
           "mergeAfter": { "#set": [] },
           "ordersKnown": true,
           "prs": {
@@ -1727,6 +1799,9 @@
               ]
             ]
           },
+          "queueCap": { "#bigint": "0" },
+          "rankOrder": "priority-first",
+          "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
         "freed": false,
@@ -1754,6 +1829,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -1876,6 +1952,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "1" },
@@ -1888,10 +1967,16 @@
                         {
                           "holders": { "#set": [] },
                           "kind": "free",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "1" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -1915,6 +2000,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -2037,6 +2123,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "2" },
@@ -2049,10 +2138,16 @@
                         {
                           "holders": { "#set": [] },
                           "kind": "free",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "2" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -2076,6 +2171,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -2198,6 +2294,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "3" },
@@ -2210,10 +2309,16 @@
                         {
                           "holders": { "#set": [] },
                           "kind": "free",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "3" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -2237,6 +2342,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -2359,6 +2465,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "4" },
@@ -2371,10 +2480,16 @@
                         {
                           "holders": { "#set": [{ "#bigint": "2" }] },
                           "kind": "held",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "4" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -2398,6 +2513,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -2520,6 +2636,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "5" },
@@ -2542,6 +2661,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -2664,6 +2784,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "6" },
@@ -2686,6 +2809,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -2808,6 +2932,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "7" },
@@ -2830,6 +2957,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -2952,6 +3080,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "8" },
@@ -2975,6 +3106,7 @@
               { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
             ]
           },
+          "everRead": true,
           "mergeAfter": { "#set": [] },
           "ordersKnown": true,
           "prs": {
@@ -3097,9 +3229,13 @@
               ]
             ]
           },
+          "queueCap": { "#bigint": "0" },
+          "rankOrder": "priority-first",
+          "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
         "stackLanded": false,
+        "tailPending": false,
         "wasHeld": { "#set": [] }
       },
       "transitions": { "#bigint": "1" }
@@ -3109,7 +3245,8 @@
       "mbt::actionTaken": "lostEnqueueStep",
       "mbt::nondetPicks": {
         "delivered": { "tag": "Some", "value": true },
-        "n": { "tag": "Some", "value": { "#bigint": "2" } }
+        "n": { "tag": "Some", "value": { "#bigint": "2" } },
+        "order": { "tag": "None", "value": { "#tup": [] } }
       },
       "merge_window_full::W::state": {
         "badEntry": false,
@@ -3118,10 +3255,12 @@
         "counts": {
           "#map": [
             ["approve", { "#bigint": "0" }],
+            ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
             ["close", { "#bigint": "0" }],
             ["complete", { "#bigint": "0" }],
             ["dismiss", { "#bigint": "0" }],
+            ["gap", { "#bigint": "0" }],
             ["group-failed", { "#bigint": "0" }],
             ["group-timed-out", { "#bigint": "0" }],
             ["issue", { "#bigint": "0" }],
@@ -3149,6 +3288,7 @@
               { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
             ]
           },
+          "everRead": true,
           "mergeAfter": { "#set": [] },
           "ordersKnown": true,
           "prs": {
@@ -3271,6 +3411,9 @@
               ]
             ]
           },
+          "queueCap": { "#bigint": "0" },
+          "rankOrder": "priority-first",
+          "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
         "freed": false,
@@ -3298,6 +3441,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -3420,6 +3564,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "1" },
@@ -3432,10 +3579,16 @@
                         {
                           "holders": { "#set": [] },
                           "kind": "free",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "1" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -3459,6 +3612,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -3581,6 +3735,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "2" },
@@ -3593,10 +3750,16 @@
                         {
                           "holders": { "#set": [] },
                           "kind": "free",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "2" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -3620,6 +3783,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -3742,6 +3906,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "3" },
@@ -3754,10 +3921,16 @@
                         {
                           "holders": { "#set": [] },
                           "kind": "free",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "3" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -3781,6 +3954,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -3903,6 +4077,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "4" },
@@ -3915,10 +4092,16 @@
                         {
                           "holders": { "#set": [{ "#bigint": "2" }] },
                           "kind": "held",
+                          "lowerLayer": { "#bigint": "0" },
                           "number": { "#bigint": "4" },
                           "orderHolders": { "#set": [] },
                           "unenforced": { "#set": [] },
-                          "unread": { "#set": [] }
+                          "unread": { "#set": [] },
+                          "wait": {
+                            "above": { "#bigint": "0" },
+                            "cap": { "#bigint": "0" },
+                            "length": { "#bigint": "0" }
+                          }
                         }
                       ]
                     ]
@@ -3942,6 +4125,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -4064,6 +4248,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "5" },
@@ -4086,6 +4273,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -4208,6 +4396,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "6" },
@@ -4230,6 +4421,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -4352,6 +4544,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "7" },
@@ -4374,6 +4569,7 @@
                       { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
                     ]
                   },
+                  "everRead": true,
                   "mergeAfter": { "#set": [] },
                   "ordersKnown": true,
                   "prs": {
@@ -4496,6 +4692,9 @@
                       ]
                     ]
                   },
+                  "queueCap": { "#bigint": "0" },
+                  "rankOrder": "priority-first",
+                  "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
                 "head": { "#bigint": "8" },
@@ -4519,6 +4718,7 @@
               { "#tup": [{ "#bigint": "4" }, { "#bigint": "2" }] }
             ]
           },
+          "everRead": true,
           "mergeAfter": { "#set": [] },
           "ordersKnown": true,
           "prs": {
@@ -4641,9 +4841,13 @@
               ]
             ]
           },
+          "queueCap": { "#bigint": "0" },
+          "rankOrder": "priority-first",
+          "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
         "stackLanded": false,
+        "tailPending": false,
         "wasHeld": { "#set": [] }
       },
       "transitions": { "#bigint": "2" }

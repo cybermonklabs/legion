@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/rank.go
++++ b/packages/envoy/internal/dispatch/mergewindow/rank.go
+@@ -28,6 +28,12 @@
+ 	case !a.HasIssue:
+ 		return Below
+ 	}
++	if a.Project == b.Project && a.BoardRank != b.BoardRank {
++		if a.BoardRank < b.BoardRank {
++			return Above
++		}
++		return Below
++	}
+ 	if pa, pb := priorityOf(a), priorityOf(b); pa != pb {
+ 		if pa < pb {
+ 			return Above

@@ -41,7 +41,8 @@ module merge_window_deep {
   action ejectAny = { nondet index = W::state.queue.indices().oneOf() nondet result = Set("failed", "timed-out").oneOf() eject(index, result) }
   action queueResult = any { landAny, ejectAny }
 
-  action init = all { W::init, transitions' = 0 }
+  // The full environment starts under either rank setting (R19), which no event changes.
+  action init = all { W::settingsInit, transitions' = 0 }
   action step = all {
     any { W::environment, W::evaluate, W::reconcile, W::enterAny, queueResult, W::removeTail, W::stutter },
     transitions' = if (transitions < 3) transitions + 1 else 3,
@@ -156,7 +157,13 @@ module merge_window_deep {
     f.prs.keys() == W::PRS, W::PRS.forall(n => prTyped(n, f.prs.get(n))),
     f.conflicts.subseteq(PAIRS), f.unreadConflicts.subseteq(PAIRS),
     f.mergeAfter.subseteq(ORDER_PAIRS), f.complete.subseteq(W::ORDER_ISSUES), f.completionUnread.subseteq(W::ORDER_ISSUES),
-    f.queueCap == 0 or W::CAPS.contains(f.queueCap), W::READ_AGES.contains(f.readAge),
+    f.queueCap == 0 or W::CAPS.contains(f.queueCap), W::READ_AGES.contains(f.readAge), W::RANK_ORDERS.contains(f.rankOrder),
+  }
+  // Lemma: the rank setting is one fact the environment fixed at the start (R19), so GitHub's facts, Dispatch's
+  // records and every present post carry the same setting.
+  pure def settingFixed(s: W::State): bool = and {
+    s.recorded.rankOrder == s.facts.rankOrder,
+    W::HEADS.forall(h => s.posted.get(h).present implies s.posted.get(h).facts.rankOrder == s.facts.rankOrder),
   }
   pure def absentPost(h: int): W::Posted = { present: false, head: h, facts: W::initialFacts, verdict: W::absentVerdict }
   // Lemma: the posts are those of one evaluator pass: every post is what `postAll` makes of that pass's facts, the
@@ -188,7 +195,7 @@ module merge_window_deep {
   }
   // Every lemma but the posts', which `inductiveInit` makes true by building the posts with `postAll`.
   pure def typedState(s: W::State, t: int): bool = and {
-    factsTyped(s.facts), factsTyped(s.recorded), queueConsistent(s), bookkeepingTyped(s, t),
+    factsTyped(s.facts), factsTyped(s.recorded), queueConsistent(s), bookkeepingTyped(s, t), settingFixed(s),
     not(s.badEntry), not(s.badWindowExit),
   }
   pure def strengthened(s: W::State, t: int): bool = and { typedState(s, t), postsOfOnePass(s.posted) }
@@ -220,14 +227,15 @@ module merge_window_deep {
     } else posted.get(h) == absentPost(h)),
   }
   pure def holdersSound(s: W::State, t: int): bool = and {
-    factsTyped(s.facts), factsTyped(s.recorded), queueConsistent(s), bookkeepingTyped(s, t), not(s.badWindowExit),
-    postsSound(s.posted),
+    factsTyped(s.facts), factsTyped(s.recorded), queueConsistent(s), bookkeepingTyped(s, t), settingFixed(s),
+    not(s.badWindowExit), postsSound(s.posted),
   }
   val holdersInvariant = holdersSound(W::state, transitions)
 
   // Apalache's start for the step check: any state of these types that satisfies the inductive invariant. Each
   // field is chosen from a set that Apalache picks from without listing it (maps, subsets, integers), keyed by
-  // the copy of the facts (0 GitHub's, 1 Dispatch's, 2 the posts') and the request.
+  // the copy of the facts (0 GitHub's, 1 Dispatch's, 2 the posts') and the request; the rank setting is one for every
+  // copy (settingFixed).
   pure val COPIES = Set(0, 1, 2)
   pure val KEYS = tuples(COPIES, W::PRS)
   pure def mkFacts(k: int, heads: (int, int) -> int, factsHead: (int, int) -> int, queued: (int, int) -> bool,
@@ -238,7 +246,8 @@ module merge_window_deep {
       unread: (int, int) -> Set[str], baseRef: (int, int) -> str, stack: (int, int) -> int,
       stackKnown: (int, int) -> bool, conflicts: int -> Set[(int, int)], unreadConflicts: int -> Set[(int, int)],
       base: int -> int, mergeAfter: int -> Set[(str, str)], ordersKnown: int -> bool, complete: int -> Set[str],
-      completionUnread: int -> Set[str], queueCap: int -> int, readAge: int -> int, everRead: int -> bool): W::Facts = {
+      completionUnread: int -> Set[str], queueCap: int -> int, readAge: int -> int, everRead: int -> bool,
+      rankOrder: str): W::Facts = {
     prs: W::PRS.mapBy(n => { ...W::initialPR(n),
       head: heads.get((k, n)), factsHead: factsHead.get((k, n)), queued: queued.get((k, n)), status: status.get((k, n)),
       approvals: approvals.get((k, n)), carriedFrom: carried.get((k, n)), failedChecks: failed.get((k, n)),
@@ -252,7 +261,7 @@ module merge_window_deep {
     conflicts: conflicts.get(k), unreadConflicts: unreadConflicts.get(k), base: base.get(k),
     mergeAfter: mergeAfter.get(k), ordersKnown: ordersKnown.get(k), complete: complete.get(k),
     completionUnread: completionUnread.get(k), queueCap: queueCap.get(k), readAge: readAge.get(k),
-    everRead: everRead.get(k),
+    everRead: everRead.get(k), rankOrder: rankOrder,
   }
   pure val QUEUES = Set(List()).union(W::PRS.map(a => List(a)))
     .union(tuples(W::PRS, W::PRS).filter(t => t._1 != t._2).map(t => List(t._1, t._2)))
@@ -287,6 +296,7 @@ module merge_window_deep {
     nondet queueCap = COPIES.setOfMaps(W::CAPS.union(Set(0))).oneOf()
     nondet readAge = COPIES.setOfMaps(W::READ_AGES).oneOf()
     nondet everRead = COPIES.setOfMaps(Set(true, false)).oneOf()
+    nondet rankOrder = W::RANK_ORDERS.oneOf()
     nondet queue = QUEUES.oneOf()
     nondet counts = W::EVENTS.setOfMaps(0.to(W::READ_GAP + 1)).oneOf()
     nondet pending = Set(W::PRS, Set()).oneOf()
@@ -303,13 +313,16 @@ module merge_window_deep {
     nondet t = 0.to(3).oneOf()
     val f0 = mkFacts(0, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
-      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead)
+      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead,
+      rankOrder)
     val f1 = mkFacts(1, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
-      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead)
+      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead,
+      rankOrder)
     val f2 = mkFacts(2, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
-      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead)
+      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead,
+      rankOrder)
     val s: W::State = {
       facts: f0, recorded: f1, posted: W::postAll(f2), queue: queue, groups: List(),
       pending: pending, ownPush: ownPush, counts: counts,
@@ -323,7 +336,7 @@ module merge_window_deep {
   }
 
   // Apalache's start for the holders invariant: any typed state with posts whose verdicts are chosen freely and
-  // kept only when sound against their own facts (copy h + 1 of the facts for head h).
+  // kept only when sound against their own facts (copy h + 1 of the facts for head h), under one rank setting.
   pure val KINDS = Set("free", "held", "not-judged", "queued", "waits-for-cap", "waits-for-layer", "gives-way")
   pure val REASONS = Set("", "rank", "issue", "state", "conflict", "stack", "order", "repository")
   // The waits a verdict can name: the queue's length and how many wait above, each at most the instance's requests,
@@ -363,6 +376,7 @@ module merge_window_deep {
     nondet queueCap = ALL_COPIES.setOfMaps(W::CAPS.union(Set(0))).oneOf()
     nondet readAge = ALL_COPIES.setOfMaps(W::READ_AGES).oneOf()
     nondet everRead = ALL_COPIES.setOfMaps(Set(true, false)).oneOf()
+    nondet rankOrder = W::RANK_ORDERS.oneOf()
     nondet present = W::HEADS.setOfMaps(Set(true, false)).oneOf()
     nondet passes = W::HEADS.setOfMaps(Set(true, false)).oneOf()
     nondet kind = MEMBER_KEYS.setOfMaps(KINDS).oneOf()
@@ -390,7 +404,7 @@ module merge_window_deep {
     val facts = W::HEADS.union(Set(0, -1)).mapBy(k => mkFacts(if (k == -1) 1 else if (k == 0) 0 else k + 1, heads,
       factsHead, queued, status, approvals, carried, failed, checksHead, known, rankUnread, hasIssue, issueKey,
       project, priority, board, unread, baseRef, stack, stackKnown, conflicts, unreadConflicts, base,
-      mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead))
+      mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead, rankOrder))
     val posted = W::HEADS.mapBy(h => if (present.get(h)) {
       present: true, head: h, facts: facts.get(h),
       verdict: {

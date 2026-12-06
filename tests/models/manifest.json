@@ -2493,8 +2493,8 @@
           "violates": "orderHolderEventuallyReleased"
         },
         {
-          "name": "code-board-rank-across-projects",
-          "patch": "tests/models/merge-window/faults/code-board-rank-across-projects.patch",
+          "name": "code-board-rank-before-priority",
+          "patch": "tests/models/merge-window/faults/code-board-rank-before-priority.patch",
           "violates": "verdictAgreesWithTheModel"
         },
         {

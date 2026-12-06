@@ -4,7 +4,8 @@ module race_bounds {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)).* from "./merge_window"
   var depth: int
 
-  action boundedInit = all { init, depth' = 0 }
+  // The full model's start under either rank setting (R19), which no event changes.
+  action boundedInit = all { settingsInit, depth' = 0 }
   action boundedStep(limit: int): bool = any {
     all { depth < limit, step, depth' = depth + 1 },
     all { depth == limit, state' = state, depth' = depth },

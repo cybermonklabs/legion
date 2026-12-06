@@ -25,6 +25,18 @@ module merge_window {
   pure val READ_AGES = 0.to(READ_GAP + 1)
   // The one repository's default branch, which is every stack's trunk here (README, "Stacks").
   pure val TRUNK = "main"
+  // The window's spec at version 37, R19 (INFRA-6534, #r-one-rank), and the model's spec at version 31, R2: one
+  // setting of the deployment ranks the issues of every project, by resolved priority, then the issue's own board
+  // rank in one order across projects (PRIORITY_FIRST, R1, the default), or by board rank alone (BOARD_ALONE). The
+  // environment fixes it at the start (settingsInit), and no event changes it.
+  pure val PRIORITY_FIRST = "priority-first"
+  pure val BOARD_ALONE = "board-alone"
+  pure val RANK_ORDERS = Set(PRIORITY_FIRST, BOARD_ALONE)
+  // No setting of R19: priority first, then board rank within one project only, two projects' issues of one priority
+  // equal. It is the rule before R1 at version 37, which the window's code keeps (`CompareRank`, mergewindow/rank.go)
+  // until INFRA-6648's change. No start and no event sets it; the Go verdict replay reads it alone, to leave out each
+  // state whose verdicts it changes (Verification v24, c-conformance; tiesChangeVerdicts).
+  pure val PER_PROJECT = "per-project"
 
   type DeliveryRank = { known: bool, unread: str, hasIssue: bool, issueKey: str, project: str, priority: int, boardRank: str }
   // checksHead 0 is the code's ChecksHead "": no checks fact. unread holds "reviews" and "checks" (plan-window:96).
@@ -44,10 +56,11 @@ module merge_window {
   // R26 and R8, Dispatch's own records: queueCap is the repository's queue cap (0 for none); readAge counts the read
   // gaps since its last complete read (READ_AGES); everRead is false for a repository the window never read
   // completely, whose age counts from when the window began to watch it.
+  // R19: rankOrder is the deployment's rank setting, one of RANK_ORDERS, fixed at the start.
   type Facts = {
     prs: int -> PullRequest, conflicts: Set[(int, int)], unreadConflicts: Set[(int, int)], base: int,
     mergeAfter: Set[(str, str)], ordersKnown: bool, complete: Set[str], completionUnread: Set[str],
-    queueCap: int, readAge: int, everRead: bool,
+    queueCap: int, readAge: int, everRead: bool, rankOrder: str,
   }
   // A pull request's landing run: the layers its merge lands, bottom first; every layer the walk
   // reached, a broken walk's included; and whether the walk broke.
@@ -89,13 +102,20 @@ module merge_window {
   pure val noIssue = { ...noPriority, hasIssue: false, issueKey: "", project: "", boardRank: "" }
   // These finite strings retain the production byte order, including B before a.
   pure val BOARD = Map("" -> 0, "B" -> 1, "U" -> 2, "V" -> 3, "a" -> 4)
-  pure def compareRank(a: DeliveryRank, b: DeliveryRank): int =
+  // How rank a stands against rank b under the rank setting order: -1 above, 1 below, 0 equal. The window's spec at
+  // version 37: a pull request with no issue ranks lowest under every setting (R1). PRIORITY_FIRST (R1): the issue's
+  // resolved priority, P0 above P1 above P2 above P3 above none (5), then its own board rank, one order across all
+  // projects, so two issues of one priority and one board place rank equal, whatever their projects. BOARD_ALONE
+  // (R19): the issue's own board rank alone, in the same one order. PER_PROJECT, the window's code's order and no
+  // setting: priority first, then board rank within one project, and two projects' issues of one priority equal.
+  // Known is not read here: a rank not read has no order, so callers ask known first (counts, ranksAbove).
+  pure def compareRankIn(order: str, a: DeliveryRank, b: DeliveryRank): int =
     if (not(a.hasIssue) and not(b.hasIssue)) 0
     else if (not(a.hasIssue)) 1
     else if (not(b.hasIssue)) -1
-    else if (a.priority < b.priority) -1
-    else if (a.priority > b.priority) 1
-    else if (a.project != b.project) 0
+    else if (order != BOARD_ALONE and a.priority < b.priority) -1
+    else if (order != BOARD_ALONE and a.priority > b.priority) 1
+    else if (order == PER_PROJECT and a.project != b.project) 0
     else if (BOARD.get(a.boardRank) < BOARD.get(b.boardRank)) -1
     else if (BOARD.get(a.boardRank) > BOARD.get(b.boardRank)) 1
     else 0
@@ -214,7 +234,7 @@ module merge_window {
   pure val initialFacts: Facts = {
     prs: PRS.mapBy(initialPR), conflicts: Set((2, 1), (4, 1), (4, 2), (3, 2)), unreadConflicts: Set(), base: 0,
     mergeAfter: Set(), ordersKnown: true, complete: Set(), completionUnread: Set(),
-    queueCap: 0, readAge: 0, everRead: true,
+    queueCap: 0, readAge: 0, everRead: true, rankOrder: PRIORITY_FIRST,
   }
   // The conflict worker's possible answers at a new base: the initial edges, none, or every pair of distinct heads.
   // A commit never conflicts with itself: git's merge-tree of two identical commits finds no conflict.
@@ -280,14 +300,15 @@ module merge_window {
     if (f.completionUnread.contains(x)) pess else not(f.complete.contains(x))
   // The ranks that the pairs r give issue k.
   pure def recvOf(r: Set[(str, DeliveryRank)], k: str): Set[DeliveryRank] = r.filter(e => e._1 == k).map(e => e._2)
-  // Contract step 4: discard only a known rank strictly dominated by another known member. Equal ranks and
-  // equal-priority ranks from different project boards remain separate; an unread rank is never pruned.
-  pure def maximalRanks(rs: Set[DeliveryRank]): Set[DeliveryRank] =
-    rs.filter(r => not(rs.exists(q => r.known and q.known and compareRank(q, r) == -1)))
+  // Contract step 4: discard only a known rank strictly dominated by another known member, under the rank setting
+  // order. Equal ranks, such as two projects' issues of one priority at one board place, remain separate; an unread
+  // rank is never pruned.
+  pure def maximalRanks(order: str, rs: Set[DeliveryRank]): Set[DeliveryRank] =
+    rs.filter(r => not(rs.exists(q => r.known and q.known and compareRankIn(order, q, r) == -1)))
   // x's effective ranks when issues receive r: the maximal own and received ranks of x and each upper layer
   // that lends to it (R7: a lower layer takes a lending upper layer's effective rank).
   pure def effFrom(f: Facts, lenders: int -> Set[int], r: Set[(str, DeliveryRank)], x: int): Set[DeliveryRank] =
-    maximalRanks(Set(x).union(lenders.get(x))
+    maximalRanks(f.rankOrder, Set(x).union(lenders.get(x))
       .map(v => Set(f.prs.get(v).rank).union(recvOf(r, readIssueOf(f.prs.get(v))))).flatten())
   // A request lends through its check while it is ready; in the pessimistic computation a request whose readiness
   // a fact it could not read decides counts as ready too (contract step 6).
@@ -318,10 +339,25 @@ module merge_window {
   // recv, contract step 4, as (issue, rank) pairs: the least fixpoint of orderRound, which ORDER_ROUNDS rounds reach.
   pure def orderRecv(f: Facts, cs: int -> Chain, lenders: int -> Set[int], pess: bool): Set[(str, DeliveryRank)] =
     ORDER_ROUNDS.fold(Set(), (r, _) => orderRound(f, cs, lenders, pess, r))
+  // Ranks a and b are known and order alike against every rank under the setting order: they rank equal, and under
+  // PER_PROJECT, whose equal ranks of two projects' issues order apart against a third, they are of one project.
+  pure def interchangeable(order: str, a: DeliveryRank, b: DeliveryRank): bool = and {
+    a.known, b.known, compareRankIn(order, a, b) == 0,
+    order != PER_PROJECT or a.project == b.project or not(a.hasIssue),
+  }
+  // Rank sets xs and ys order alike: the same unread ranks, and each known rank of one is interchangeable with a known
+  // rank of the other, so no comparison of the rule tells them apart.
+  pure def orderAlike(order: str, xs: Set[DeliveryRank], ys: Set[DeliveryRank]): bool = and {
+    xs.filter(r => not(r.known)) == ys.filter(r => not(r.known)),
+    xs.forall(r => not(r.known) or ys.exists(q => interchangeable(order, r, q))),
+    ys.forall(q => not(q.known) or xs.exists(r => interchangeable(order, q, r))),
+  }
   // Each pull request's effective ranks (contract steps 4 to 6): its native effective rank and the ranks its issue and
   // its lending upper layers' issues receive, normalized before the optimistic/pessimistic comparison.
   // Only a difference in these maximal sets adds an unread "order" rank; a lower dominated lender does not
-  // invent uncertainty. Equal-priority ranks from separate project boards stay incomparable. ownOnly reads
+  // invent uncertainty, and neither does a lender of an equal rank: under one board order (R1 of the window's spec at
+  // version 37) the two sets are compared by how they order (orderAlike), so a lent rank equal to the request's own
+  // changes no comparison and leaves no fact unread. Equal ranks of separate issues stay separate. ownOnly reads
   // no native inheritance (perLayerRank, noInheritance); noOrder reads no order inheritance (noOrderInheritance).
   pure def effectiveRanksWith(f: Facts, cs: int -> Chain, ownOnly: bool, noOrder: bool): int -> Set[DeliveryRank] = {
     val lenders = PRS.mapBy(x => if (ownOnly) Set() else lendersOf(f, cs, x))
@@ -331,7 +367,7 @@ module merge_window {
       val high = orderRecv(f, cs, lenders, true)
       PRS.mapBy(x => {
         val ranks = effFrom(f, lenders, low, x)
-        if (ranks == effFrom(f, lenders, high, x)) ranks
+        if (orderAlike(f.rankOrder, ranks, effFrom(f, lenders, high, x))) ranks
         else ranks.union(Set({ ...f.prs.get(x).rank, known: false, unread: "order" }))
       })
     }
@@ -412,21 +448,21 @@ module merge_window {
   // The ranks n's run is judged at: the maximal ranks of every ready layer, inherited ones included, because
   // a stack merge lands the whole run at once at the rank it enters (R7). None when no layer is ready.
   pure def runRanksIn(f: Facts, cx: Ctx, n: int): Set[DeliveryRank] =
-    maximalRanks(layersOf(cx.cs.get(n).layers).filter(x => ready(f.prs.get(x))).map(x => cx.er.get(x)).flatten())
+    maximalRanks(f.rankOrder, layersOf(cx.cs.get(n).layers).filter(x => ready(f.prs.get(x))).map(x => cx.er.get(x)).flatten())
   pure def runRanksWith(f: Facts, cs: int -> Chain, n: int, ownOnly: bool): Set[DeliveryRank] =
     runRanksIn(f, ctxFrom(f, cs, { ...SOUND, noInheritance: ownOnly }), n)
   // Q counts against a change compared at rank r: it ranks above r, or either rank was not read.
-  pure def counts(q: DeliveryRank, r: DeliveryRank): bool =
-    not(q.known) or not(r.known) or compareRank(q, r) == -1
+  pure def counts(order: str, q: DeliveryRank, r: DeliveryRank): bool =
+    not(q.known) or not(r.known) or compareRankIn(order, q, r) == -1
   // Q, with ranks qs, counts against a change compared at ranks rs: one rank of Q counts against
   // every rank of rs.
-  pure def countsAgainst(qs: Set[DeliveryRank], rs: Set[DeliveryRank]): bool =
-    qs.exists(s => rs.forall(r => counts(s, r)))
+  pure def countsAgainst(order: str, qs: Set[DeliveryRank], rs: Set[DeliveryRank]): bool =
+    qs.exists(s => rs.forall(r => counts(order, s, r)))
   // Q, with ranks qs, holds against ranks rs: every rank of rs was read, and one rank of Q that was read
   // ranks strictly above every rank of rs. A holder is compared with every rank the change is judged at,
   // never with one picked from them by number or by map order.
-  pure def ranksAbove(qs: Set[DeliveryRank], rs: Set[DeliveryRank]): bool =
-    rs.forall(r => r.known) and qs.exists(s => s.known and rs.forall(r => compareRank(s, r) == -1))
+  pure def ranksAbove(order: str, qs: Set[DeliveryRank], rs: Set[DeliveryRank]): bool =
+    rs.forall(r => r.known) and qs.exists(s => s.known and rs.forall(r => compareRankIn(order, s, r) == -1))
   // The unread facts of the ranks rs.
   pure def unreadRanks(rs: Set[DeliveryRank]): Set[str] = rs.filter(r => not(r.known)).map(r => r.unread)
   // R8 (spec b-r-unknown): a pull request's own unread facts, its delivery rank (its issue link or rank read failed)
@@ -457,19 +493,19 @@ module merge_window {
       val other = f.prs.get(e._2)
       and { e._2 != n, other.head != p.head, other.head != x.head, not(oneStack(f, cx.cs, n, e._2)),
         not(excluded.contains(e._2)), holds(other) or unreadHolder(other),
-        countsAgainst(cx.er.get(e._2), at.get(e._1)) or (queueHold and other.queued) }
+        countsAgainst(f.rankOrder, cx.er.get(e._2), at.get(e._1)) or (queueHold and other.queued) }
     })
     val held = asked.filter(e => {
       val x = f.prs.get(e._1)
       val other = f.prs.get(e._2)
-      and { or { queueHold and queueHolds(other), holds(other) and ranksAbove(cx.er.get(e._2), at.get(e._1)) },
+      and { or { queueHold and queueHolds(other), holds(other) and ranksAbove(f.rankOrder, cx.er.get(e._2), at.get(e._1)) },
         f.conflicts.contains((x.head, other.head)), not(f.unreadConflicts.contains((x.head, other.head))) }
     })
     val unread = asked.exclude(held).map(e => {
       val x = f.prs.get(e._1)
       val other = f.prs.get(e._2)
       val pair = (x.head, other.head)
-      val byRank = countsAgainst(cx.er.get(e._2), at.get(e._1))
+      val byRank = countsAgainst(f.rankOrder, cx.er.get(e._2), at.get(e._1))
       if (f.unreadConflicts.contains(pair)) Set(if (unreadHolder(other)) "state" else "conflict")
       else if (not(f.conflicts.contains(pair))) Set()
       else (if (byRank) unreadRanks(at.get(e._1)).union(unreadRanks(cx.er.get(e._2))) else Set())
@@ -526,17 +562,17 @@ module merge_window {
   // ranks the head is judged at. A rank not read is above none and below none.
   pure def topsIn(f: Facts, cx: Ctx, h: int): Set[int] = {
     val readyAt = subjectsAt(f, h).filter(n => ready(f.prs.get(n)))
-    readyAt.filter(m => not(readyAt.exists(o => ranksAbove(cx.er.get(o), cx.er.get(m)))))
+    readyAt.filter(m => not(readyAt.exists(o => ranksAbove(f.rankOrder, cx.er.get(o), cx.er.get(m)))))
   }
   pure def topsAt(f: Facts, h: int): Set[int] = topsIn(f, ctxOf(f), h)
   pure def verdictScore(v: PullRequestVerdict): int = if (v.kind == "held") 2 else if (v.kind == "not-judged") 1 else 0
   // The window's spec, R6 (version 15): a head that several pull requests share is judged once, at the
   // rank of the highest-ranked ready pull request at it; it is held only by a ready pull request ranked above
   // that one, and every pull request at the head shows that verdict. When none at the head is ready, each keeps
-  // its own verdict and the head fails when one is held or Not judged. With tied top requests (equal rank across
-  // projects) the head is judged at each: it is held only when every top request is held, which the decided
-  // property "the top ready pull request reaches the queue" (topReachesQueue) requires. perMember is the rule
-  // before that decision, kept as the control that must deadlock (faults/shared-head-per-member.patch).
+  // its own verdict and the head fails when one is held or Not judged. With tied top requests (equal rank: one
+  // priority and one board place) the head is judged at each: it is held only when every top request is held, which
+  // the decided property "the top ready pull request reaches the queue" (topReachesQueue) requires. perMember is the
+  // rule before that decision, kept as the control that must deadlock (faults/shared-head-per-member.patch).
   // R7 (version 19): each subject's own verdict already holds nothing by a stack mate of another pull request
   // at h (judgeIn), so neither does the verdict the head shares. R18: one order part serves every request at h. It
   // joins each nonqueued member's verdict after the conflict verdicts are shared. A queued member preserves the
@@ -586,8 +622,8 @@ module merge_window {
   // The effective ranks head h takes places at: the run ranks of its ready requests (R6 judges a shared head at its
   // top ready request, R7 a run at its highest ready layer), or, with none ready, each request's effective ranks.
   pure def capRanksAt(f: Facts, cx: Ctx, h: int): Set[DeliveryRank] =
-    if (capReadyAt(f, h)) maximalRanks(subjectsAt(f, h).filter(n => ready(f.prs.get(n))).map(n => runRanksIn(f, cx, n)).flatten())
-    else maximalRanks(subjectsAt(f, h).map(n => cx.er.get(n)).flatten())
+    if (capReadyAt(f, h)) maximalRanks(f.rankOrder, subjectsAt(f, h).filter(n => ready(f.prs.get(n))).map(n => runRanksIn(f, cx, n)).flatten())
+    else maximalRanks(f.rankOrder, subjectsAt(f, h).map(n => cx.er.get(n)).flatten())
   // The rank facts the cap could not read at head h: the rank or the issue link of a source of its effective ranks, as
   // the code sets aside a candidate with a source whose Rank is not Known (queuecap.go, admit). An unread order
   // completion is not among them: the order part of a head judges it before the cap (withOrder), and the rank it leaves
@@ -603,8 +639,8 @@ module merge_window {
   pure def headNumber(f: Facts, h: int): int = subjectsAt(f, h).fold(100, (m, n) => if (n < m) n else m)
   // Head a takes its places before head b at the ranks given: a's ranks are above b's. capLowestFirst, a planted
   // fault, gives places to the lowest ranks first.
-  pure def capBefore(ranks: int -> Set[DeliveryRank], faults: Faults, a: int, b: int): bool =
-    if (faults.capLowestFirst) ranksAbove(ranks.get(b), ranks.get(a)) else ranksAbove(ranks.get(a), ranks.get(b))
+  pure def capBefore(order: str, ranks: int -> Set[DeliveryRank], faults: Faults, a: int, b: int): bool =
+    if (faults.capLowestFirst) ranksAbove(order, ranks.get(b), ranks.get(a)) else ranksAbove(order, ranks.get(a), ranks.get(b))
   // The places the heads hs take: one for each subject at them.
   pure def capPlaces(f: Facts, hs: Set[int]): int = hs.map(x => subjectsAt(f, x)).flatten().size()
   // The order the cap gives the heads hs places: ready heads first; among them, each head before every head whose
@@ -613,7 +649,7 @@ module merge_window {
     hs.fold({ left: hs, order: List() }, (acc, _) => {
       val readyLeft = acc.left.filter(h => capReadyAt(f, h))
       val pool = if (readyLeft.size() > 0) readyLeft else acc.left
-      val firsts = pool.filter(h => not(pool.exists(o => capBefore(ranks, faults, o, h))))
+      val firsts = pool.filter(h => not(pool.exists(o => capBefore(f.rankOrder, ranks, faults, o, h))))
       val pick = firsts.fold(0, (best, h) => if (best == 0 or headNumber(f, h) < headNumber(f, best)) h else best)
       { left: acc.left.exclude(Set(pick)), order: acc.order.append(pick) }
     }).order
@@ -681,6 +717,15 @@ module merge_window {
     if (f.queueCap == 0 or faults.noCap or wholeRepoKind(f, faults) != "") heads else capIn(f, cx, heads, faults)
   }
   pure def verdictsOf(f: Facts): int -> HeadVerdict = verdictsIn(f, ctxOf(f), SOUND)
+  // Whether the verdicts of facts f change when two projects' issues of one priority rank equal (PER_PROJECT, the
+  // window's code's order until INFRA-6648's change to CompareRank). Verification v24, c-conformance: the Go verdict
+  // replay leaves out each post on such facts, and counts them; testdata/model_scenarios.qnt records this for the
+  // facts each evaluation posts.
+  pure def tiesChangeVerdicts(f: Facts): bool = {
+    val ties = verdictsOf({ ...f, rankOrder: PER_PROJECT })
+    val v = verdictsOf(f)
+    HEADS.exists(h => subjectsAt(f, h).size() > 0 and v.get(h) != ties.get(h))
+  }
   pure def evaluateHeadWith(f: Facts, h: int, faults: Faults): HeadVerdict = verdictsIn(f, ctxWith(f, faults), faults).get(h)
   pure def evaluateHead(f: Facts, h: int): HeadVerdict = evaluateHeadWith(f, h, SOUND)
   // A post for a head with no subject is never read (every reader asks `present` first), so it is kept in one
@@ -758,7 +803,10 @@ module merge_window {
     entered: false, wasHeld: Set(), freed: false, landed: Set(), stackLanded: false,
     badEntry: false, badOrderEntry: false, raceEntry: false, badWindowExit: false, lastExit: emptyExit, tailPending: false,
   }
+  // The model's start under the default rank setting, PRIORITY_FIRST.
   action init = all { state' = startState(initialFacts, List()) }
+  // The model's start under either rank setting of R19, which the environment fixes here and no event changes.
+  action settingsInit = { nondet order = RANK_ORDERS.oneOf() state' = startState({ ...initialFacts, rankOrder: order }, List()) }
   action inspect(condition: bool): bool = all { assert(condition), state' = state }
 
   // A `pr.<n>.review` envelope (plan-window:282) carries the review at GitHub's head.
@@ -912,16 +960,24 @@ module merge_window {
     val r = { ...state.recorded, readAge: state.recorded.readAge + 1 }
     state' = { ...record(touched(state, "gap"), f, r, true), tailPending: state.tailPending and not(givesWay(f)) },
   }
+  // The facts an evaluation of state s judges and posts: Dispatch's records. A pass asks every needed conflict
+  // question again (plan-window:409): an answer that failed in the last pass is read again now; one that failed since
+  // that pass is this pass's failure, and asked again next.
+  pure def evaluationFacts(s: State): Facts = {
+    val asked = HEADS.map(h => s.posted.get(h).facts.unreadConflicts).flatten()
+    { ...s.recorded, unreadConflicts: s.recorded.unreadConflicts.exclude(asked) }
+  }
+  // Whether the posts an evaluation of state s writes change when two projects' issues of one priority rank equal
+  // (tiesChangeVerdicts), for the Go verdict replay (testdata/model_scenarios.qnt): false where s owes no evaluation,
+  // and where it ranks by board rank alone, whose states the replay leaves out whatever this says.
+  pure def evaluationTiesChange(s: State): bool =
+    s.pending.size() > 0 and s.recorded.rankOrder == PRIORITY_FIRST and tiesChangeVerdicts(evaluationFacts(s))
 
   // Only this call site is changed by planted faults. The properties never read its altered input.
   action evaluate = evaluateWith(SOUND)
   action evaluateWith(faults: Faults): bool = all {
     state.pending.size() > 0, not(faults.ownPushOnly) or state.ownPush.size() > 0,
-    // A pass asks every needed conflict question again (plan-window:409). An answer that failed in the last
-    // pass is read again now; one that failed since that pass is this pass's failure, and asked again next.
-    val asked = HEADS.map(h => state.posted.get(h).facts.unreadConflicts).flatten()
-    val markers = state.recorded.unreadConflicts.exclude(asked)
-    val f = { ...state.recorded, unreadConflicts: markers }
+    val f = evaluationFacts(state)
     val input = { ...f,
       prs: PRS.mapBy(n => {
         val p = f.prs.get(n)
@@ -949,9 +1005,9 @@ module merge_window {
     val s = if (faults.dequeue) dropQueued(state, PRS, "window", "window") else { ...state, lastExit: emptyExit }
     state' = {
       ...s, posted: posted,
-      facts: { ...s.facts, unreadConflicts: markers },
+      facts: { ...s.facts, unreadConflicts: f.unreadConflicts },
       recorded: { ...f, prs: dequeued(f.prs, s.lastExit.members) },
-      pending: if (markers.size() > 0) PRS else Set(), ownPush: Set(),
+      pending: if (f.unreadConflicts.size() > 0) PRS else Set(), ownPush: Set(),
       // Once a held member is freed, the witness someFreed holds for good and the held members are no longer
       // needed, so they are dropped: a behavior's past holds no longer tell apart states that are otherwise equal.
       wasHeld: if (freed) Set() else state.wasHeld.union(held), freed: freed,
@@ -1205,10 +1261,10 @@ module merge_window {
     if (tops.size() > 0) tops else Set(n)
   }
   // q ranks strictly above ranks rs by effective rank: one of q's ranks ranks above every rank of rs.
-  pure def rankedAboveAll(cx: Ctx, q: int, rs: Set[DeliveryRank]): bool =
-    cx.er.get(q).exists(s => rs.forall(r => compareRank(s, r) == -1))
+  pure def rankedAboveAll(order: str, cx: Ctx, q: int, rs: Set[DeliveryRank]): bool =
+    cx.er.get(q).exists(s => rs.forall(r => compareRankIn(order, s, r) == -1))
   // q ranks strictly above n by effective rank.
-  pure def rankedAbove(cx: Ctx, q: int, n: int): bool = rankedAboveAll(cx, q, cx.er.get(n))
+  pure def rankedAbove(order: str, cx: Ctx, q: int, n: int): bool = rankedAboveAll(order, cx, q, cx.er.get(n))
   // q is an entry already in the merge queue, as the facts are: R25's holder, of any rank, for its stay.
   pure def inQueue(f: Facts, q: int): bool = f.prs.get(q).queued
   // Holder q of member n at head h is an entry already in the merge queue (R25), or ranks strictly above, by
@@ -1217,7 +1273,7 @@ module merge_window {
   // run (R7).
   pure def holderHigherIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool = or {
     inQueue(f, q),
-    judgedFor(f, cx, h, n).exists(m => judgedRankSets(f, cx, m).exists(rs => rankedAboveAll(cx, q, rs))),
+    judgedFor(f, cx, h, n).exists(m => judgedRankSets(f, cx, m).exists(rs => rankedAboveAll(f.rankOrder, cx, q, rs))),
   }
   pure def holderHigher(f: Facts, h: int, n: int, q: int): bool = holderHigherIn(f, ctxOf(f), h, n, q)
   // Holder q of member n at head h receives the conflict from a layer that the merge of a pull request the
@@ -1237,7 +1293,7 @@ module merge_window {
   // request that holds others ranks strictly above it by effective rank. A ready pull request on another
   // trunk holds nobody and gets no verdict, so it is on neither side of this.
   pure def isTop(f: Facts, cx: Ctx, n: int): bool =
-    holds(f.prs.get(n)) and PRS.forall(q => not(holds(f.prs.get(q))) or not(rankedAbove(cx, q, n)))
+    holds(f.prs.get(n)) and PRS.forall(q => not(holds(f.prs.get(q))) or not(rankedAbove(f.rankOrder, cx, q, n)))
   pure def topIn(f: Facts, n: int): bool = isTop(f, ctxOf(f), n)
   val holdersHigher = {
     val cx = ctxOf(state.facts)
@@ -1361,10 +1417,10 @@ module merge_window {
   // head above x alone goes before x and may let g go before both.
   pure def capAhead(f: Facts, ranks: int -> Set[DeliveryRank], cands: Set[int], x: int, g: int): bool =
     if (capReadyAt(f, x) != capReadyAt(f, g)) capReadyAt(f, x)
-    else ranksAbove(ranks.get(x), ranks.get(g)) or and {
-      not(ranksAbove(ranks.get(g), ranks.get(x))), headNumber(f, x) < headNumber(f, g),
-      cands.forall(y => and { capReadyAt(f, y) == capReadyAt(f, x), ranksAbove(ranks.get(y), ranks.get(x)) }
-        implies ranksAbove(ranks.get(y), ranks.get(g))),
+    else ranksAbove(f.rankOrder, ranks.get(x), ranks.get(g)) or and {
+      not(ranksAbove(f.rankOrder, ranks.get(g), ranks.get(x))), headNumber(f, x) < headNumber(f, g),
+      cands.forall(y => and { capReadyAt(f, y) == capReadyAt(f, x), ranksAbove(f.rankOrder, ranks.get(y), ranks.get(x)) }
+        implies ranksAbove(f.rankOrder, ranks.get(y), ranks.get(g))),
     }
   // R26, outside a give-way: free places go by effective rank, then the earliest ready, then the number, and the
   // first head that does not fit stops every head after it (the architect's decision, (b)). So no request is freed by

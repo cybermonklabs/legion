@@ -8,7 +8,8 @@ module merge_window_full {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "./merge_window"
 
   var transitions: int
-  action init = all { W::init, transitions' = 0 }
+  // The full model's start under either rank setting (R19), which no event changes.
+  action init = all { W::settingsInit, transitions' = 0 }
   action step = all { W::step, transitions' = if (transitions < 3) transitions + 1 else 3 }
   // Directed replay source for the saved lost-enqueue regression, independent of simulator action/seed changes.
   // Keep the original choices: request 1 enters with its event lost, then request 2 enters with delivery.
@@ -88,8 +89,9 @@ module merge_window_checks {
   // 3's holder. The environment closes 1.
   pure val topReadyFacts = { ...closeHolderFacts, prs: closeHolderFacts.prs.setBy(1, p => { ...p, approvals: Set(1) }) }
   // A two-layer stack: 2 is a layer on 1's branch, both in stack 1. The lower layer 1 is approved
-  // only at an older head, so it is a subject and is not ready, and 3, in another project, does
-  // not count against it. 3 ranks above 2, the run's only ready layer, and 1's change conflicts
+  // only at an older head, so it is a subject and is not ready, and 3, at 1's priority and board place
+  // in another project, ranks equal to it (one board order across projects, R1 of the window's spec at
+  // version 37) and does not count against it. 3 ranks above 2, the run's only ready layer, and 1's change conflicts
   // with 3, so the run that 2's merge lands is held while 1 itself is free: someStackHeld, and the
   // top-layer-only fault, which reads 2's run as 2 alone and lets it enter on a verdict the
   // definitions refuse. The environment closes 3; both layers then enter and land as one:
@@ -97,7 +99,7 @@ module merge_window_checks {
   pure val stackRunFacts = { ...W::initialFacts,
     conflicts: Set((1, 3)),
     prs: W::initialFacts.prs
-      .setBy(1, p => { ...p, stack: 1, rank: { ...p.rank, project: "B", priority: 1, boardRank: "U" } })
+      .setBy(1, p => { ...p, stack: 1, rank: { ...p.rank, project: "B", priority: 1, boardRank: "B" } })
       .setBy(2, p => { ...p, baseRef: "p1", stack: 1, rank: { ...p.rank, project: "A", priority: 1, boardRank: "U" } })
       .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", priority: 1, boardRank: "B" } })
       .setBy(4, p => { ...p, status: "closed" }) }
