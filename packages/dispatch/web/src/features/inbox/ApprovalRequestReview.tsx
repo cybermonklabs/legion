@@ -1,6 +1,7 @@
 import { useQueries } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, AskApproval, AskApprovalDocument } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -8,7 +9,6 @@ import { pageStateText, successText, textMutedOnCanvas } from "../../theme/class
 import { pageMutedText, pageQuietText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { approvalDocuments } from "../doc/form-refusals";
-import { artifactQueryOptions } from "./PaneDocument";
 
 /** The words of the request's documents. */
 export const APPROVAL_REQUEST_WORDS = Object.freeze({

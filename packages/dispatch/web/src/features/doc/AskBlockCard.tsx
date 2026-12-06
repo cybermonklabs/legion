@@ -8,6 +8,7 @@ import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
+import { ASK_KIND_WORDS } from "../ask-body/ask-body-words";
 import { AskCard } from "../inbox/AskCard";
 import { AskMoreMenu, KindMark, sessionHandles } from "../inbox/AskFrameHead";
 import { useControlName } from "../inbox/useControlName";
@@ -101,7 +102,7 @@ export function AskBlockCard({
       ? ask
       : undefined;
   // Whether the footer shows a card naming who asked and how it ended, so the header does not:
-  // that card draws its own header, which carries the provenance and the reference.
+  // that card's byline names who asked and when.
   const carded = hosted || resolvedRow !== undefined;
   return (
     <>
@@ -122,12 +123,13 @@ export function AskBlockCard({
                  closed issue's answered block at 36rem). */
               <span className="inline-flex items-center gap-2">
                 <KindMark kind="decision" />
-                <strong className={`self-baseline ${textPrimaryOnSurface}`}>Decision</strong>
+                <strong className={`self-baseline ${textPrimaryOnSurface}`}>
+                  {ASK_KIND_WORDS.decision}
+                </strong>
               </span>
             }
             more={ask === undefined ? undefined : <BlockAskMore ask={ask} owner={owner} />}
             owner={owner}
-            place="block"
             trailing={
               <>
                 {!carded && answered ? (

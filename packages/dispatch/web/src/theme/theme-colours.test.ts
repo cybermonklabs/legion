@@ -544,7 +544,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "canvasText",
 ];
 
-/** Every export name `classes.ts` keeps exporting: 244, its two interfaces among them. */
+/** Every export name `classes.ts` keeps exporting: 242, its two interfaces among them. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "ColorPair",
   "ContrastCheck",
@@ -687,8 +687,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "askUrgencyHighBorder",
   "askUrgencyMedBorder",
   "askUrgencyLowBorder",
-  "askUrgencyAccent",
-  "askBlockTint",
   "ASK_BLOCK_PILL_BLOCKING_BG",
   "ASK_BLOCK_PILL_HIGH_BG",
   "ASK_BLOCK_PILL_MED_BG",
@@ -918,14 +916,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › askBlockPill.low.text": ["text=slate-700/slate-300"],
   "classes.ts › askBlockPill.med.bg": ["bg=sky-100/sky-900"],
   "classes.ts › askBlockPill.med.text": ["text=sky-800/sky-300"],
-  "classes.ts › askBlockTint.blocking": ["bg=rose-50/rose-950"],
-  "classes.ts › askBlockTint.high": ["bg=amber-50/amber-950"],
-  "classes.ts › askBlockTint.low": ["bg=white/slate-950"],
-  "classes.ts › askBlockTint.med": ["bg=sky-50/sky-950"],
-  "classes.ts › askUrgencyAccent.blocking": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyAccent.high": ["border-l=amber-500/amber-400"],
-  "classes.ts › askUrgencyAccent.low": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyAccent.med": ["border-l=sky-500/sky-400"],
   "classes.ts › askUrgencyBlockingBorder": ["border-l=rose-500/rose-400"],
   "classes.ts › askUrgencyHighBorder": ["border-l=amber-500/amber-400"],
   "classes.ts › askUrgencyLowBorder": ["border-l=slate-400/slate-600"],

@@ -9,6 +9,7 @@ import type { Ask, AskRead } from "../../api/types";
 import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { PAGE_FILLED } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -24,7 +25,6 @@ import {
 import {
   card,
   dangerText,
-  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -83,7 +83,7 @@ const TONES = {
     cancel: `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
     control: pageInkText,
     count: pageQuietText,
-    decline: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
+    decline: PAGE_FILLED,
     dialog: `${pageHairBorder} ${pagePaperBg}`,
     explained: pageMutedText,
     failed: pageFailedText,

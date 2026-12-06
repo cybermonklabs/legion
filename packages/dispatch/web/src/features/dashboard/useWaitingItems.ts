@@ -258,18 +258,6 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   );
 }
 
-/** The issue's open asks, under the key R12 names, so an ask event's refresh of the prefix
- *  `["asks", key]` (`api/event-refresh.ts`) reaches it. Dashboard's own tab reads it: its tiles
- *  and its references name the open asks alone. The count of what waits reads the issue's asks
- *  whole instead (`issueAsksQuery`, which the page already reads) and takes the open ones from
- *  them, so no page sends a read for the count alone (the architect's ruling of 2026-12-04,
- *  dispatch://INFRA-6758/comment/b80ff95e-b8cb-40db-a07c-5b8c98966c66). */
-export const openAsksQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["asks", key, "open"],
-    queryFn: () => api.listIssueAsks(key, "open"),
-  });
-
 /** The comments of the issue's decisions document, which hold the Changes: one document's
  *  comments, never the issue's whole list, read through the issue's route, since the document's
  *  own refuses an issue's document (`400 ARTIFACT_LINKED`). A comment event's refresh of the prefix

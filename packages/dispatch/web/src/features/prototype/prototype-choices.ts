@@ -39,17 +39,40 @@ export const PROTOTYPE_CHOICE_WORDS: {
 
 const listeners = new Set<() => void>();
 
+/** Each choice as it was last read, kept while anything listens: in this tab only `choose`
+ *  writes a choice, and it notifies, and another tab's write arrives as the window's `storage`
+ *  event, which notifies too, so a value read stands until the next notice. With nothing
+ *  listening no event is heard, so nothing is kept: the first listener starts afresh. */
+const readValues = new Map<PrototypeChoiceName, string>();
+
 function notify(): void {
+  readValues.clear();
   for (const listener of listeners) listener();
 }
 
 function subscribe(listener: () => void): () => void {
-  if (listeners.size === 0) window.addEventListener("storage", notify);
+  if (listeners.size === 0) {
+    readValues.clear();
+    window.addEventListener("storage", notify);
+  }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) window.removeEventListener("storage", notify);
   };
+}
+
+/** `readPrototypeChoice`, read from storage once between two notices while anything listens:
+ *  React reads it on every render of every surface that draws a choice, a status icon on each
+ *  row among them. */
+function snapshotOf<N extends PrototypeChoiceName>(name: N): PrototypeChoice<N> {
+  if (listeners.size === 0) return readPrototypeChoice(name);
+  let value = readValues.get(name);
+  if (value === undefined) {
+    value = readPrototypeChoice(name);
+    readValues.set(name, value);
+  }
+  return value as PrototypeChoice<N>;
 }
 
 /** Where this browser keeps one choice. */
@@ -64,7 +87,7 @@ export function readPrototypeChoice<N extends PrototypeChoiceName>(name: N): Pro
   try {
     stored = window.localStorage.getItem(prototypeChoiceKey(name));
   } catch {
-    stored = null;
+    // Unreadable storage reads as unset.
   }
   return (stored !== null && values.includes(stored) ? stored : values[0]) as PrototypeChoice<N>;
 }
@@ -74,7 +97,7 @@ export function readPrototypeChoice<N extends PrototypeChoiceName>(name: N): Pro
 export function usePrototypeChoice<N extends PrototypeChoiceName>(
   name: N
 ): [PrototypeChoice<N>, (next: PrototypeChoice<N>) => void] {
-  const value = useSyncExternalStore(subscribe, () => readPrototypeChoice(name));
+  const value = useSyncExternalStore(subscribe, () => snapshotOf(name));
   const choose = useCallback(
     (next: PrototypeChoice<N>) => {
       try {

@@ -237,6 +237,9 @@ const READER_SCROLL_MS = 500;
  *  press, which drags the scrollbar or the rows under a finger until it ends. */
 const READER_SCROLL_ACTS = ["keydown", "pointercancel", "pointerdown", "pointerup", "wheel"];
 
+/** What the reader can see of a box: its four edges, as `getBoundingClientRect` reads them. */
+type ViewRect = Pick<DOMRect, "bottom" | "left" | "right" | "top">;
+
 // An O(1) hit test for the row nearest the centre of the list's own visible portion, rather than
 // a getBoundingClientRect scan over every row (hundreds of forced layout reads per update on a
 // long list). The probe point is derived from the list's bounding rect - not
@@ -254,7 +257,7 @@ const READER_SCROLL_ACTS = ["keydown", "pointercancel", "pointerdown", "pointeru
 function rowAtCenter(
   root: HTMLElement,
   selector: string,
-  box: Pick<DOMRect, "bottom" | "left" | "right" | "top"> | null
+  box: ViewRect | null
 ): HTMLElement | null {
   const rect = root.getBoundingClientRect();
   const visibleLeft = Math.max(rect.left, box?.left ?? 0);
@@ -314,21 +317,20 @@ function heldInPlace(element: Element): boolean {
  *  wheel that takes the focused history out of Details' view"). The probe steps past such a box
  *  to the first one that starts in the view, and keeps nothing where none does, which gives the
  *  box its own scroll anchoring back (`keepHeld`). */
-function seenAtTopOfView(
-  root: HTMLElement,
-  box: Pick<DOMRect, "bottom" | "left" | "right" | "top">
-): HTMLElement | null {
+function seenAtTopOfView(root: HTMLElement, box: ViewRect): HTMLElement | null {
   const rect = root.getBoundingClientRect();
   const x = (Math.max(rect.left, box.left) + Math.min(rect.right, box.right)) / 2;
   const page = document.documentElement;
   for (let step = 0; step <= probeSteps; step += 1) {
     const found = document.elementFromPoint(x, box.top + 1 + step * probeStepPx);
+    // The rect test first: it rejects the common miss, a box whose top is above the view, with
+    // one layout read, where `heldInPlace` reads the style of every ancestor.
     if (
       found instanceof HTMLElement &&
       found !== page &&
       found !== document.body &&
-      !heldInPlace(found) &&
-      found.getBoundingClientRect().top >= box.top - 1
+      found.getBoundingClientRect().top >= box.top - 1 &&
+      !heldInPlace(found)
     ) {
       return found;
     }
@@ -790,7 +792,7 @@ export class ViewportAnchor extends Component<
    *  page is the box, the band the page places content in - the window less its
    *  `scroll-padding`, which keeps the band that stays at the top of the screen clear of
    *  whatever a scroll brings into view (`placingPort`). Null where there is no such box. */
-  private boxView(): Pick<DOMRect, "bottom" | "left" | "right" | "top"> | null {
+  private boxView(): ViewRect | null {
     const named = this.scrollerElement();
     if (named !== null) return named.getBoundingClientRect();
     if (!this.ownsBox) return null;
@@ -1054,7 +1056,7 @@ export class ViewportAnchor extends Component<
     const box = this.boxView();
     if (box === null) return null;
     const row = this.keptOnlyInView(via) ? this.rowToKeep(named, box) : named;
-    if (row === null) return this.pagePlace();
+    if (row === null) return this.pagePlace(box);
     let inner: HeldPlace["inner"] = null;
     if (within !== null && keptIn(within, row, host)) {
       const at = within.getBoundingClientRect();
@@ -1091,15 +1093,18 @@ export class ViewportAnchor extends Component<
    * Nothing is kept while the page stands at its top: nothing lies above the view to move what is
    * in it, and a reader at the top is looking for what lands, as `centerRow` states for a row.
    * Nothing is kept for any other host either: there the browser keeps anchoring the box itself.
+   * `known` is the box's view where the caller read it already, in the same pass.
    */
-  private pagePlace(): HeldPlace | null {
+  private pagePlace(known?: ViewRect): HeldPlace | null {
     const root = this.root;
     // Read before any box: an anchor whose box is not the page keeps no place of this kind, and
     // a scroll alone measures nothing for it (`project/IssuesTable.test.tsx`, "a scroll alone
     // does no layout reads for the table's own box").
     if (!this.pageIsBox() || root === null) return null;
-    const box = this.boxView();
-    if (box === null || this.boxOffset() <= 0) return null;
+    const box = known ?? this.boxView();
+    if (box === null) return null;
+    const offset = this.boxOffset();
+    if (offset <= 0) return null;
     const seen = this.placeTheReaderSees(root, box);
     if (seen === null) return null;
     return {
@@ -1107,7 +1112,7 @@ export class ViewportAnchor extends Component<
       hostRow: null,
       id: "",
       inner: null,
-      offset: this.boxOffset(),
+      offset,
       page: seen,
       top: seen.getBoundingClientRect().top,
     };
@@ -1121,10 +1126,7 @@ export class ViewportAnchor extends Component<
    *  (`seenAtTopOfView`). An element whose top lies above the view, the page's own body among
    *  them, keeps no place of its own: its top says nothing about where the content under it
    *  stands. */
-  private placeTheReaderSees(
-    root: HTMLElement,
-    box: Pick<DOMRect, "bottom" | "left" | "right" | "top">
-  ): HTMLElement | null {
+  private placeTheReaderSees(root: HTMLElement, box: ViewRect): HTMLElement | null {
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && this.focusHoldsList()) {
       const { top } = focused.getBoundingClientRect();

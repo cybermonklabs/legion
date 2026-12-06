@@ -96,6 +96,9 @@ const EXCERPT_RUNES = 480;
  * holding no space is cut at the cap, since there is no whole word to end on.
  */
 export function excerptWords(name: string): string {
+  // A string's UTF-16 length is never under its count of runes, so one shorter than the cap in
+  // units is shorter in runes too, and whole.
+  if (name.length < EXCERPT_RUNES) return name;
   const runes = [...name];
   if (runes.length < EXCERPT_RUNES) return name;
   const cut = runes.slice(0, EXCERPT_RUNES).join("");

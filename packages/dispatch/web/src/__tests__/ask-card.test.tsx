@@ -403,7 +403,7 @@ test("AskCard exposes medium urgency to screen readers without an inline label",
   }
 });
 
-test("AskCard renders a blocking urgency notch", () => {
+test("AskCard names a blocking urgency in its head", () => {
   const input = ask({ urgency: "blocking" });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
@@ -2670,7 +2670,7 @@ test("AskCard surfaces a retryable error when asking back fails", async () => {
   }
 });
 
-test("a resolved ask keeps its question and options, carries a resolution badge, and still takes a reply", async () => {
+test("a resolved ask keeps its question and options, names how it closed once in its head with no badge, and still takes a reply", async () => {
   const input = {
     ...ask({
       options: [{ label: "Ship" }, { label: "Hold" }],

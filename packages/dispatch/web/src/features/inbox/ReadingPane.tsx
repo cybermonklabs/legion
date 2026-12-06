@@ -12,7 +12,7 @@ import {
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { artifactQueryOptions, whoAmIQuery } from "../../api/queries";
 import type {
   Artifact,
   AskApproval,
@@ -44,12 +44,7 @@ import { isDecisionAsk } from "./ask-decision";
 import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 import { DoneAskPane, DoneContext } from "./DonePane";
 import { type InboxListRow, rowId } from "./list-row";
-import {
-  artifactQueryOptions,
-  DocumentPane,
-  PaneFrame,
-  useSettledOnDocument,
-} from "./PaneDocument";
+import { DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { HeadReviewsContext, openPagePath, ReadingPaneHead } from "./ReadingPaneHead";
 import { isUnassigned } from "./sections";

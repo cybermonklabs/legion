@@ -361,7 +361,7 @@ function Excerpt({
  *  zero is a fact, not an affordance: it renders as plain text, since opening it would only say
  *  nothing references the node. `controls` names the panel the host renders when expanded.
  *
- *  It reads "Referenced by N", with no brackets, and it is a quiet control of the design
+ *  It reads "Referenced by (N)", the count in brackets, and it is a quiet control of the design
  *  language - one control height, in the ink - not a link (CR-6 of
  *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22).
  *

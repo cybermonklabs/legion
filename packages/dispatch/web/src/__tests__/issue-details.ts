@@ -2,13 +2,6 @@ import { expect } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
-import { userPreferenceStorageKey } from "../features/shell/userPreference";
-
-/** Where alice's browser kept today's issue header's Details open (`issue.details`). A row that
- *  opened Details removed it when it ended; the sidebar that took Details' place holds whether
- *  it is open in the page's own state, so nothing is stored for it. */
-export const ALICE_DETAILS_KEY = userPreferenceStorageKey("alice", "issue.details");
-
 /**
  * The issue page's sidebar, where every property today's header kept behind Details now stands
  * (dispatch://INFRA-6758; the design's Part 2, 11.2). Nothing is behind a Details panel: the

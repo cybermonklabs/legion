@@ -56,7 +56,23 @@ export const FIELD_CHOICE = `${ROW} grid grid-cols-[20px_minmax(0,1fr)_auto] ite
 export const FIELD_NOTE = "grid grid-cols-[20px_minmax(0,1fr)] gap-x-2 px-3 py-1 text-sm";
 
 /** The words a row says while its field holds nothing: any value goes. */
-export const FIELD_ANY = "Any";
+const FIELD_ANY = "Any";
+
+/** A line under a field's choices (`FIELD_NOTE`): an empty mark track, then its words. */
+export function FieldNote({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className: string;
+}): ReactNode {
+  return (
+    <p className={`${FIELD_NOTE} ${className}`}>
+      <span />
+      {children}
+    </p>
+  );
+}
 
 /**
  * A field row's face: the label on its track (12 px, Part 3's field label), the value on its own
@@ -135,7 +151,7 @@ export function FieldValue({
  * before it (`rule`). A label and a heading share the meta size: the heading is told apart by its
  * weight, its own line and the rule over it.
  */
-export function FieldHeading({
+function FieldHeading({
   children,
   id,
   rule,
@@ -241,28 +257,29 @@ export function FieldFoot({
   );
 }
 
-/** What the arrows walk in a field list: its rows, the search line of an open field and its
- *  choices, in the order the list draws them. */
-const WALKED = "[data-field-row], [data-field-walk]";
+/** What the arrows walk in a field list: its rows, in the order the list draws them. */
+const WALKED = "[data-field-row]";
+
+/** How far each key the list walks steps: one row down or up, or to its first or last row. */
+const WALK_STEPS: Readonly<Record<string, number | "first" | "last">> = {
+  ArrowDown: 1,
+  ArrowUp: -1,
+  End: "last",
+  Home: "first",
+};
 
 /**
- * The list's Up and Down (the panels design, 7): from a row or a choice to the next or the one
- * before it, and Home and End to the first and the last, all through the rows of the list the
- * key was pressed in (`root`). A key pressed in a text box is the box's own but for Up and Down,
- * which leave it, and a choice's own list walks its own choices (`MultiSelect`, `DisplayFields`).
+ * The list's Up and Down (the panels design, 7): from a row to the next or the one before it,
+ * and Home and End to the first and the last, all through the rows of the list the key was
+ * pressed in (`root`). A key pressed anywhere but on a row is left to what holds it: an open
+ * field's choices walk their own list (`MultiSelect`, `DisplayFields`).
  */
 export function walkFieldList(event: KeyboardEvent<HTMLElement>, root: HTMLElement | null): void {
   if (root === null || event.defaultPrevented) return;
   const { key, target } = event;
-  if (!(target instanceof HTMLElement) || !target.matches(WALKED)) return;
-  const steps: Record<string, number | "first" | "last"> = {
-    ArrowDown: 1,
-    ArrowUp: -1,
-    End: "last",
-    Home: "first",
-  };
-  const step = steps[key];
+  const step = WALK_STEPS[key];
   if (step === undefined) return;
+  if (!(target instanceof HTMLElement) || !target.matches(WALKED)) return;
   const rows = Array.from(root.querySelectorAll<HTMLElement>(WALKED)).filter(
     (row) => !row.closest("[hidden]")
   );

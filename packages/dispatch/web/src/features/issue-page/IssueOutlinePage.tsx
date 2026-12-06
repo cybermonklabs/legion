@@ -19,7 +19,7 @@ import { SIDEBAR_GROUPS, SidebarFold } from "../issue/IssueSidebar";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
-import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { SIDEBAR_BESIDE_BODY_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
@@ -78,7 +78,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // and below they are always drawn, and the key does nothing.
   const [sidebarBox, setSidebarBox] = useState<HTMLElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const besideTheBody = useMediaQuery(READING_PANE_QUERY);
+  const besideTheBody = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
   const folded = !besideTheBody && !afterTheBody;
   useKeymap("issue", [

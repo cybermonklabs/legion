@@ -1,11 +1,29 @@
 import { spyOn } from "bun:test";
 
 import { api } from "../api/client";
-import type { IssueDetails } from "../api/types";
+import type { IssueCoverage, IssueDecisions, IssueDetails } from "../api/types";
+
+/** The issue's decisions read with none of them, as a fresh answer for each read. */
+export function noDecisions(): IssueDecisions {
+  return { decisions: [], document: null, open_questions: [] };
+}
+
+/** The coverage read of issue `key` with no requirement and no plan. */
+export function noCoverage(key: string): IssueCoverage {
+  return { gaps: [], has_plan: false, issue: key, requirements: [], spec_artifact_id: "" };
+}
+
+/** The issue's asks with their threads (`listIssueAskThreads`), each ask of `rows` with no
+ *  reply. */
+export function asksWithNoReplies<Row extends object>(
+  rows: readonly Row[]
+): (Row & { thread: { replies: never[] } })[] {
+  return rows.map((row) => ({ ...row, thread: { replies: [] } }));
+}
 
 /**
  * Answers the reads an issue header makes for its count of what waits on the reader - the issue
- * itself, its open asks, its decisions and its coverage
+ * itself, its asks, its decisions and its coverage
  * (`features/dashboard/useWaitingItems.ts`, the design's 11.1 row 6) - with nothing waiting, so
  * the count is 0 and the header draws none of it.
  *
@@ -27,23 +45,11 @@ export function answerWaitingReads(issue?: IssueDetails): () => void {
     spies.push(spyOn(api, "listIssueAsks").mockResolvedValue([]));
   }
   if (!("mock" in api.getIssueDecisions)) {
-    spies.push(
-      spyOn(api, "getIssueDecisions").mockResolvedValue({
-        decisions: [],
-        document: null,
-        open_questions: [],
-      })
-    );
+    spies.push(spyOn(api, "getIssueDecisions").mockResolvedValue(noDecisions()));
   }
   if (!("mock" in api.getIssueCoverage)) {
     spies.push(
-      spyOn(api, "getIssueCoverage").mockResolvedValue({
-        gaps: [],
-        has_plan: false,
-        issue: issue?.key ?? "CORE-1",
-        requirements: [],
-        spec_artifact_id: "",
-      })
+      spyOn(api, "getIssueCoverage").mockResolvedValue(noCoverage(issue?.key ?? "CORE-1"))
     );
   }
   return () => {

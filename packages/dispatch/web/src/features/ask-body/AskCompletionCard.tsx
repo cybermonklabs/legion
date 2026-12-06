@@ -71,11 +71,6 @@ const TONES = {
  *  before and after it is settled (CR-2). */
 const RECORD_QUESTION = "min-w-0 text-sm leading-5";
 
-/** A quiet control of the record - Change answer - as every quiet control of the card is: the
- *  design language's ghost control, in the ink rather than in the link colour (CR-6), starting
- *  its line at the card's content edge (step 9's review, fix 18). */
-const RECORD_CONTROL = dsGhostControlStart;
-
 /** An ask's earlier wordings, under the ask: the card draws it for an open ask, and the record
  *  for a settled one, which names the agent that reworded each as the ask body does
  *  (`agentNames`, `ask-agent.tsx`), draws each wording through the same renderer
@@ -292,6 +287,29 @@ function SettledBlockLink({
   );
 }
 
+/** Who asked a settled ask, under its question, where the card draws no source line above it
+ *  (`AskCompletionCardProps.sourceLine`). */
+function RecordAsker({
+  agentNames,
+  ask,
+  tone,
+}: {
+  agentNames: AgentNames;
+  ask: AskWithTrees;
+  tone: string;
+}): ReactNode {
+  return (
+    <p className={`mt-1 text-xs ${tone}`}>
+      <AskAgent
+        actor={ask.author}
+        agentNames={agentNames}
+        inline
+        unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+      />
+    </p>
+  );
+}
+
 function AnsweredAsk({
   agentNames,
   answers,
@@ -355,14 +373,7 @@ function AnsweredAsk({
           </div>
         )}
         {sourceLine === undefined ? (
-          <p className={`mt-1 text-xs ${tones.quiet}`}>
-            <AskAgent
-              actor={ask.author}
-              agentNames={agentNames}
-              inline
-              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
-            />
-          </p>
+          <RecordAsker agentNames={agentNames} ask={ask} tone={tones.quiet} />
         ) : null}
         {/* What the question was about stands under the question, not over who asked it (the
             design's Part 2, 9.2 orders 4, 5 and 6; step 9's review, fix 3). A settled block
@@ -431,22 +442,19 @@ function AnsweredAsk({
             })}
           </div>
         )}
-        {answer === null ? (
-          <p className={`mt-2 text-xs ${tones.quiet}`}>
-            {`${ASK_RECORD_WORDS.asked} `}
-            <Timestamp at={ask.created_at} />
-          </p>
-        ) : (
-          <p className={`mt-2 text-xs ${tones.quiet}`}>
-            {`${ASK_RECORD_WORDS.asked} `}
-            <Timestamp at={ask.created_at} />
-            {/* The "·" stands in one unbreakable run with the words beside it, so no line of
-                the record starts or ends with one (the design's Part 5, 22.3). */}
-            <span className="whitespace-nowrap">{` · ${ASK_RECORD_WORDS.answered_by} `}</span>
-            <span className="font-semibold">{actorActText(answer.user, answer.act)}</span>{" "}
-            <Timestamp at={answer.at} />
-          </p>
-        )}
+        <p className={`mt-2 text-xs ${tones.quiet}`}>
+          {`${ASK_RECORD_WORDS.asked} `}
+          <Timestamp at={ask.created_at} />
+          {answer === null ? null : (
+            <>
+              {/* The "·" stands in one unbreakable run with the words beside it, so no line of
+                  the record starts or ends with one (the design's Part 5, 22.3). */}
+              <span className="whitespace-nowrap">{` · ${ASK_RECORD_WORDS.answered_by} `}</span>
+              <span className="font-semibold">{actorActText(answer.user, answer.act)}</span>{" "}
+              <Timestamp at={answer.at} />
+            </>
+          )}
+        </p>
         <AskAnswerHistory
           answers={answers}
           askId={ask.id}
@@ -456,9 +464,11 @@ function AnsweredAsk({
         />
         {onChangeAnswer === undefined ? null : (
           // A quiet control in the ink, as Decline to answer and Referenced by N are: no
-          // underline and no link colour on a control that is not a link (CR-6).
+          // underline and no link colour on a control that is not a link (CR-6). It is the
+          // design language's ghost control, starting its line at the card's content edge (step
+          // 9's review, fix 18).
           <button
-            className={`mt-2 ${RECORD_CONTROL} ${tones.ink}`}
+            className={`mt-2 ${dsGhostControlStart} ${tones.ink}`}
             onClick={onChangeAnswer}
             type="button"
           >
@@ -511,14 +521,7 @@ function ResolvedAsk({
           </div>
         )}
         {sourceLine === undefined ? (
-          <p className={`mt-1 text-xs ${tones.quiet}`}>
-            <AskAgent
-              actor={ask.author}
-              agentNames={agentNames}
-              inline
-              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
-            />
-          </p>
+          <RecordAsker agentNames={agentNames} ask={ask} tone={tones.quiet} />
         ) : null}
         {/* What the question was about stands under the question (fix 3, as above), with the
             block ask's own "Open in document" (the triage's item 16). */}
@@ -577,7 +580,10 @@ interface AskCompletionCardProps {
   /** How the record names agents (`ask-agent.tsx`): as every surface of today's pages does,
    *  unless the ask body it stands in says otherwise. */
   agentNames?: AgentNames;
-  /** Every real answer, oldest first, from the ask's thread read. */
+  /** Every real answer, oldest first, from the ask's thread read, which the record draws as the
+   *  earlier answers' fold (`AskAnswerHistory`). Done's card holds every answer of the reader's
+   *  in its own record (the panels design, 6.5) and hands none, so no control stands twice on
+   *  its pane. */
   answers?: AskAnswerWithTrees[];
   /** The request's state, as the open body draws it (`AskBody`'s `approvalState`; the design's
    *  Part 2, 9.6 row 2): the card says "Approved v1", "Changes requested" or "Approved v1 ·
@@ -591,10 +597,6 @@ interface AskCompletionCardProps {
   documentLink?: boolean;
   edits: AskEditWithTrees[];
   frame?: AskFrame;
-  /** Whether the record draws the earlier answers' fold (`AskAnswerHistory`), as it does by
-   *  default. Done's card holds every answer of the reader's in its own record (the panels
-   *  design, 6.5) and passes `false`, so no control stands twice on its pane. */
-  history?: boolean;
   /** The shared thread read mark for the ask (`AskCard`, `useMarkThreadRead`), placed on an
    *  answered record when its answer is the newest write the card shows. */
   markRef?: DwellRef;
@@ -620,7 +622,6 @@ export function AskCompletionCard({
   documentLink = true,
   edits,
   frame = "card",
-  history = true,
   markRef,
   onChangeAnswer,
   palette = "main",
@@ -647,7 +648,7 @@ export function AskCompletionCard({
   return (
     <AnsweredAsk
       agentNames={agentNames}
-      answers={history ? answers : []}
+      answers={answers}
       approvalState={approvalState}
       artifactSlug={artifactSlug}
       ask={{ ...ask, answer: ask.answer }}

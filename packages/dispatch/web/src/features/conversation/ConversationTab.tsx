@@ -63,6 +63,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -1066,9 +1067,10 @@ export function ConversationTab({
   // The issue the conversation is of, for the priority its cards' heads draw (the design's
   // Part 2, 9.2 rows 1 and 2): today's Conversation drew a head with neither Snooze nor the
   // priority (`conversation-1196-today-1440x900.png`, "? Question Low ⋯" with nothing between;
-  // the triage's item 15). The page this tab stands on has already read the issue, so this
-  // reads the cache rather than the server.
-  const issue = useQuery(issueQuery(issueKey));
+  // the triage's item 15). The page this tab stands on has already read the issue, and the read
+  // is kept fresh by events, never by its age (`EVENT_FRESH`), so this reads the cache rather
+  // than the server.
+  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   // The four reads the list is built from, each the issue's whole set: a conversation is listed
   // however old it is, which no window of the event log could promise.
   // The comments are the read the margin already holds for this issue, under the key it owns
@@ -1646,8 +1648,8 @@ export function ConversationTab({
               key={item.id}
               ref={register}
             >
-              {/* The wrapper takes the card's own top margin, which an urgent ask carries for
-                  its notch, so the corner mark sits on the card's edge either way. */}
+              {/* The wrapper takes the card's own top margin, so the corner mark sits on the
+                  card's edge either way. */}
               <div className="relative min-w-0">
                 {item.unread ? (
                   <div className={CORNER_MARK}>

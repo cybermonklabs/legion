@@ -8,7 +8,7 @@
  * placement problem, and the same pane.
  */
 
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -20,8 +20,7 @@ import {
   useState,
 } from "react";
 
-import { api } from "../../api/client";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { artifactQueryOptions, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
@@ -44,13 +43,6 @@ import { ReadingViewSlotsContext } from "./reading-view-slots";
  * holding `j` down a list of thirty questions opens one room, not thirty.
  */
 export const DOCUMENT_SETTLE_MS = 200;
-
-/** The document the column shows, under the document page's own key. */
-export const artifactQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
-    queryKey: ["artifact", artifactId],
-  });
 
 /** Where the section bar stands in the column's own scrolled content, in pixels. */
 interface SectionBar {

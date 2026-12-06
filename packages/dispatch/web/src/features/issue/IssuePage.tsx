@@ -45,7 +45,7 @@ import {
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
-import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { SIDEBAR_BESIDE_BODY_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
 import { VerificationTab } from "../verification/VerificationTab";
@@ -333,7 +333,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // that code lands, and every property moves with it - the approval's state, Approve and
   // Request changes among them (row 26 of INFRA-6758's Verification).
   const marginSidebarComing = useMarginSidebarComing();
-  const desktopLayout = useMediaQuery(READING_PANE_QUERY);
+  const desktopLayout = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
   const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY);
   // Whether the sidebar's groups are folded out of sight: the page folds them to one line under
   // the header from 761 to 1279 px (`SidebarFold`), and the header says a refusal one of their

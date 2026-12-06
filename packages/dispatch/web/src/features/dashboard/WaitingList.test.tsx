@@ -4,12 +4,14 @@ import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { asksWithNoReplies } from "../../__tests__/waiting-reads";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { issueAskThreadsQuery } from "../issue-page/useIssueTree";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import asksOpenBody from "./fixtures/asks-open.json";
@@ -29,12 +31,12 @@ const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
  *  reply: the card is seeded from it and reads no thread of its own, so nothing reaches the
  *  network. */
 function seedAskThreads(client: QueryClient, items: readonly WaitingItem[]): void {
-  const asks = items.flatMap((item) =>
-    item.kind === "question" || item.kind === "approval"
-      ? [{ ...item.ask, thread: { replies: [] } }]
-      : []
+  const asks = asksWithNoReplies(
+    items.flatMap((item) =>
+      item.kind === "question" || item.kind === "approval" ? [item.ask] : []
+    )
   );
-  client.setQueryData(["asks", ISSUE.key, "thread"], asks);
+  client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, asks as never);
 }
 
 /** What the page's focused node is, drawn where a case can read it. */

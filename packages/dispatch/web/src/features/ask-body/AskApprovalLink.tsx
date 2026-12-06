@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { artifactQueryOptions } from "../../api/queries";
 import type { Ask, AskApprovalDocument } from "../../api/types";
 import { approvalDocuments } from "../doc/form-refusals";
 import { documentItemPath } from "../refs/routes";
@@ -67,10 +67,7 @@ function CoveredDocumentLink({
   document: AskApprovalDocument;
   marks: TextMarks | undefined;
 }): ReactNode {
-  const place = useQuery({
-    queryFn: () => api.getArtifact(document.artifact_id),
-    queryKey: ["artifact", document.artifact_id],
-  }).data;
+  const place = useQuery(artifactQueryOptions(document.artifact_id)).data;
   return (
     <DocumentLink
       ask={ask}

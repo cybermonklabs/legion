@@ -205,25 +205,25 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * line inside its rule. `default` is every other host's. `onPage` is a host's inside
  * `NoTooltips`, which draws the outline in that page's colours (`pageApprovalPill`).
  *
- * `control` is a host whose pill is a button: it then takes the design language's one control
- * height, 28 px and 36 px below 768 px, with the 44 px press square every control of that
- * language carries (`ds-control`, Part 3, 15.1). That height is a floor and not a cap: a label
- * the column is too narrow for wraps, as this pill's labels do, and a capped box left those
- * two lines of words across its one-line border at 1440 px (step 9's review, fix 21; the
+ * `control` is the size of a host whose pill is a button: it then takes the design language's
+ * one control height, 28 px and 36 px below 768 px, with the 44 px press square every control
+ * of that language carries (`ds-control`, Part 3, 15.1). That height is a floor and not a cap:
+ * a label the column is too narrow for wraps, as this pill's labels do, and a capped box left
+ * those two lines of words across its one-line border at 1440 px (step 9's review, fix 21; the
  * design's Part 5, 21.2 rule 10). Its padding is `main`'s 4 px (`py-1`), a step of the scale:
  * a label of one line stands in the floor's box, and a wrapped one stands as `main`'s does,
  * where 2 px was no step of the scale (Part 3, 15.1). A pill that only says a state takes no
  * control height. */
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
-  size: "compact" | "default" = "default",
-  onPage = false,
-  control = false
+  size: "compact" | "control" | "default" = "default",
+  onPage = false
 ): string {
-  const height = control
-    ? "ds-control min-h-7 py-1 max-md:min-h-9"
-    : size === "compact"
-      ? "min-h-6 py-0 leading-[18px]"
-      : "py-1";
+  const height =
+    size === "control"
+      ? "ds-control min-h-7 py-1 max-md:min-h-9"
+      : size === "compact"
+        ? "min-h-6 py-0 leading-[18px]"
+        : "py-1";
   return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }
