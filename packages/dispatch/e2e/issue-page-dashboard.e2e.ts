@@ -138,6 +138,7 @@ import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
+import { untilCountSettled } from "./live-socket-watch";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -808,6 +809,9 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
+    // The cold load below counts every request it sends: a count of the issue stored during it
+    // would add the reads its notice sends.
+    await untilCountSettled(seed.key);
     const reads = watchApiRequests(page);
     await gotoIssue(page, presetPath(seed.key, "spec"));
     await expectLoadSettled(reads);

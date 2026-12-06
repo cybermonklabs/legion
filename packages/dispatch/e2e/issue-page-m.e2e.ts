@@ -175,6 +175,7 @@ import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { tabWalk } from "./issue-page-v";
 import { seedLegionState } from "./legion-state-seed";
+import { untilCountSettled } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -6135,6 +6136,9 @@ async function showEveryEntry(
 test("each list of Details shows 20 entries and a control for the next 20", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedLongLists, async (page, seeded) => {
+    // Referenced by's control draws the count the worker stored, and the row reads its number:
+    // a count stored before the seed's last writes were counted would draw a number short of them.
+    await untilCountSettled(seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await openDetails(page);
 
@@ -6177,7 +6181,8 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
     const referenceRows = panel.locator("[data-reference-rows]");
     const counted = new RegExp(`^${PROPERTY_LABELS.referenced_by} \\((\\d+)\\)$`, "u");
     await expect(referencedBy).toHaveText(counted);
-    // The count appears only once the list has been read, so the first count drawn is the final one.
+    // The control draws the count the worker stored, which the row waited for before the load, so
+    // the first count drawn is the final one.
     const listed = Number(counted.exec((await referencedBy.textContent()) ?? "")?.[1]);
     expect(
       listed,

@@ -113,9 +113,9 @@ export type StaleExemption = {
  * It holds four entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command as
  * its own process and a real Dispatch together; and `reset.e2e.ts`'s three rows, whose claims are
  * the reset every row starts from - ending the reset an earlier row gave up on (the comment above
- * `resetDatabaseOnce`, e2e/seed.ts, tells of it), and returning only once the server has
- * registered its backlink count definition again - and the count work's read the rows that count
- * a load wait on after it.
+ * `resetDatabaseOnce`, e2e/seed.ts, tells of it) - and the wait for a stored backlink count that
+ * rows take after it: `untilCountSettled`, which the reset leaves to cover the server's
+ * registration of its count definition, and the count work's read under it.
  */
 export const exemptions: readonly Exemption[] = [
   {
@@ -132,9 +132,10 @@ export const exemptions: readonly Exemption[] = [
   },
   {
     file: "reset.e2e.ts",
-    title: '"a reset returns once the server has registered its backlink count definition again"',
+    title:
+      '"untilCountSettled called at once after a reset returns only once the issue has a stored count"',
     reason:
-      "the claim is `resetDatabase()` itself, that it returns only once the harness's real Dispatch has registered its backlink count definition again in the database the reset emptied: no page shows a definition, the row reads backlink_count_definitions, which the reset deletes and the server's identity timer writes; a bun test has no real Dispatch and no migrated database, and a Go test has neither the harness nor its reset",
+      "the claim is the harness's wait for an issue's stored backlink count (`untilCountSettled`, e2e/live-socket-watch.ts), called at once after `resetDatabase()`, which does not wait for the real Dispatch to register its count definition again: the wait returns only once the issue's count is stored, which the server can do only under a definition it has registered; no page shows a definition, the row reads backlink_count_definitions and issue_backlink_counts, which the reset deletes and the server's identity timer and count worker write; a bun test has no real Dispatch and no migrated database, and a Go test has neither the harness nor its reset",
   },
   {
     file: "reset.e2e.ts",

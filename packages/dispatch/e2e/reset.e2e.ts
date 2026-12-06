@@ -1,11 +1,13 @@
 /** @stack real
  *  The rows stay on the real stack for the reasons their exemptions in e2e/no-browser-rows.ts
- *  give: each one's claim is `resetDatabase()` itself, or the backlink count work's read that rows
- *  wait on after it, on the harness's real Dispatch, the database that server migrated and the psql
- *  session a worker holds. */
+ *  give: each one's claim is `resetDatabase()` itself, or the wait for a stored backlink count
+ *  that rows take after it (`untilCountSettled`) and the count work's read under that wait, on the
+ *  harness's real Dispatch, the database that server migrated and the psql session a worker
+ *  holds. */
 import { once } from "node:events";
 
-import { COUNT_WORK_SQL } from "./corpus-test";
+import { COUNT_WORK_SQL, readStoredCounts } from "./corpus-test";
+import { untilCountSettled } from "./live-socket-watch";
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
 import { dateIssueBack, resetDatabase, sqlLiteral } from "./seed";
 import { expect, test } from "./test";
@@ -186,17 +188,45 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
   }
 });
 
-// The reset returns only once the server holds its backlink count definition again
-// (`untilBacklinkDefinitionRegistered`, e2e/seed.ts). Its delete empties
-// backlink_count_definitions, and the server registers its definition again at its identity
-// timer's next read of the catalog, up to a second later, which is when its mark loop and fill
-// start under it. A row that went on at once would meet a server that counts none of its writes
-// yet. The row's first statement after the reset reads the table.
-test("a reset returns once the server has registered its backlink count definition again", async () => {
+const countedIssue = "RCNT-1";
+
+/** The statements that write an issue nothing references, and then delete the raw mark its insert
+ *  left (backlink_marks), as the reset's own last delete does. */
+const countedIssueStatements = [
+  "insert into projects (key, name, default_assignee) values ('RCNT', 'The counted issue', 'alice')",
+  `insert into issues (key, project_key, number, title, status, priority, created_by, rank)
+    values ('${countedIssue}', 'RCNT', 1, 'The count a reset leaves to the worker', 'todo', 1,
+            '{"kind":"system","id":"e2e-seed"}', 'U')`,
+  "delete from backlink_marks",
+];
+
+// The reset does not wait for the server to register its backlink count definition again
+// (`resetDatabase`, e2e/seed.ts): its delete empties backlink_count_definitions, and the server
+// registers its definition again at its identity timer's next read of the catalog, up to a second
+// later. A row that needs an issue's stored count waits for it with `untilCountSettled`
+// (e2e/live-socket-watch.ts), and a count is stored only under a registered definition, so that
+// wait has to cover the registration. This row calls it at once after a reset, on an issue it
+// writes in one statement with the raw mark of its insert deleted: until the server registers,
+// the count work reads 0 (`COUNT_WORK_SQL`: no mark, no issue mark and no definition to fill), so
+// only the helper's `stored` check holds it. The row reads the stored count and the definitions at
+// once after the helper returns. A helper that returned before the registration finds no count
+// stored and no definition, and fails at both. The variant the row catches, its negative control,
+// is `untilCountSettled` with its `stored` check taken out, polling `COUNT_WORK_SQL` alone until it
+// reads 0: that helper returns at its first poll, before the registration, unless the identity
+// timer's tick falls in the few milliseconds between the reset's delete and that poll.
+test("untilCountSettled called at once after a reset returns only once the issue has a stored count", async () => {
   await resetDatabase();
+  await sql(...countedIssueStatements);
+  await untilCountSettled(countedIssue);
+  const stored = (await readStoredCounts([countedIssue]))[countedIssue];
+  const definitions = await sql("SELECT count(*) FROM backlink_count_definitions");
   expect(
-    await sql("select count(*) from backlink_count_definitions"),
-    "the server's backlink count definition is registered when the reset returns"
+    stored,
+    "untilCountSettled returned with no count of the issue stored: nothing references it, so its count is 0"
+  ).toEqual({ count: 0, stored: true });
+  expect(
+    definitions,
+    "untilCountSettled returned before the server had registered its backlink count definition again"
   ).not.toBe("0");
 });
 
