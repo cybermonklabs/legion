@@ -10,11 +10,16 @@
  *  where the page's own fixed or sticky parts disagree with the entry's `ownFixedParts`. Each
  *  `(route state, scheme)` prints one `A11Y …` line to stdout and attaches the whole axe result,
  *  and `test.afterAll` fails on any exclusion whose exact route state this worker scanned and
- *  which matched nothing there. */
+ *  which matched nothing there.
+ *
+ *  @stack real three of its scanned routes wait on the live document's connected status, which the
+ *  Yjs socket alone gives, and its review states open live writes and server-computed state
+ *  through `openRouteState` */
 import AxeBuilder from "@axe-core/playwright";
 
 import { accessibilityExclusions } from "./accessibility-exclusions";
 import { exclusionKey, judgeAxe, SETTLED, staleExclusions } from "./accessibility-gate";
+import { evaluateWithBoxClip } from "./box-clip";
 import { expectTimeout } from "./expect-timeout";
 import { routeStateCovers, scannedRouteStates } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
@@ -49,11 +54,21 @@ const scannedHere = new Set<string>();
 const matchedHere = new Set<string>();
 
 /** Whether the page draws a fixed or sticky part of its own: inside `#main-content` or inside
- *  its margin column (`#review-margin`), with a non-empty border box, wherever it lies (a sticky
- *  table header below the fold counts). The shell's own parts outside those two - the rail's
+ *  its margin column (`#review-margin`), with a non-empty border box once its own and its
+ *  ancestors' `clip-path` and `clip` cut it (`clipByInsets`, `e2e/box-clip.ts`), wherever it
+ *  lies (a sticky table header below the fold counts, so nothing cuts it to the viewport). A box
+ *  clipped to nothing draws no part: dnd-kit's live region (`DndLiveRegion-<n>`), a fixed 1 px box
+ *  under `clip: rect(0 0 0 0)` that a drag context such as the Inbox's or the agent workspace's
+ *  mounts, speaks to a screen reader alone. The shell's own parts outside those two - the rail's
  *  sticky container, the fixed status corner - are not the page's. */
 function hasOwnFixedParts(page: Page): Promise<boolean> {
-  return page.evaluate(() => {
+  return evaluateWithBoxClip(page, () => {
+    const boxClip = window.__dispatchBoxClip;
+    if (boxClip === undefined) {
+      throw new Error(
+        "the clip walk is not installed: evaluate this read through evaluateWithBoxClip"
+      );
+    }
     const roots = [
       document.getElementById("main-content"),
       document.getElementById("review-margin"),
@@ -63,8 +78,8 @@ function hasOwnFixedParts(page: Page): Promise<boolean> {
         const style = getComputedStyle(element);
         if (style.position !== "fixed" && style.position !== "sticky") continue;
         if (style.display === "none" || style.visibility === "hidden") continue;
-        const rect = element.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) return true;
+        const drawn = boxClip.clipByInsets(element.getBoundingClientRect(), element, null);
+        if (drawn.right > drawn.left && drawn.bottom > drawn.top) return true;
       }
     }
     return false;

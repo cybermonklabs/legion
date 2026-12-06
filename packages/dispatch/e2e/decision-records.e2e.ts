@@ -1,3 +1,4 @@
+/** @stack real Keep and Change are writes, and "out of date" is the server's judgement */
 import {
   createIssue,
   createIssueArtifact,
@@ -190,8 +191,13 @@ test("a decision written as a list keeps its link and its key, and anchors its C
 // block is drawn once, with its own text and nothing else. The reading this row refuses is the
 // one two rounds of this change got wrong: a body handed a text that is not its own draws that
 // whole text in every slot.
-// @pr: The Decisions tab of an answer with no reading draws each block once, with its own text.
-test("a decision whose answer carries no reading is drawn block by block @pr", async ({ page }) => {
+// No `@pr` tag: the pull-request lane's 350 rows are full, and the architect moved this row to the
+// full lane rather than raise INFRA-1407's budget
+// (dispatch://INFRA-7681/comment/3046fcc4-ad91-4205-bf95-8a91acd8498b).
+// The fallback this row reads is the client's own - the server's display trees taken out - and
+// `DecisionsPanel`'s unit rows draw an answer with no reading block by block, so the full lane at
+// the merge queue and the nightly runs it.
+test("a decision whose answer carries no reading is drawn block by block", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",

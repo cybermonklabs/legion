@@ -210,9 +210,57 @@ function elementsHolding(source: ts.SourceFile, text: string): ts.JsxOpeningLike
   return holders;
 }
 
+/** Whether an object literal inside `opening`'s attributes holds `text` and the property
+ *  `"aria-haspopup": "dialog"`: a control bar's action, which a page hands to `ControlRow` as
+ *  props (`main={{ … }}`) and `BarAction` draws as its button with that attribute. */
+function actionObjectMarked(
+  opening: ts.JsxOpeningLikeElement,
+  text: string,
+  source: ts.SourceFile
+): boolean {
+  let marked = false;
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isObjectLiteralExpression(node) &&
+      node.getText(source).includes(text) &&
+      node.properties.some(
+        (property) =>
+          ts.isPropertyAssignment(property) &&
+          ts.isStringLiteral(property.name) &&
+          property.name.text === "aria-haspopup" &&
+          ts.isStringLiteral(property.initializer) &&
+          property.initializer.text === "dialog"
+      )
+    ) {
+      marked = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(opening.attributes);
+  return marked;
+}
+
+/** Whether `opening` is a `ControlRow` whose `trigger` prop holds `text`: a page hands its control
+ *  bar its **Filter** as that slot's props, and the bar draws the slot as a `PanelTrigger`. */
+function rowTriggerHolds(
+  opening: ts.JsxOpeningLikeElement,
+  text: string,
+  source: ts.SourceFile
+): boolean {
+  if (opening.tagName.getText(source) !== "ControlRow") return false;
+  return opening.attributes.properties.some(
+    (property) =>
+      ts.isJsxAttribute(property) &&
+      property.name.getText(source) === "trigger" &&
+      property.getText(source).includes(text)
+  );
+}
+
 /** What is wrong with the mark of `trigger`, a button or a submit: the one element of its file
  *  that holds its text carries `aria-haspopup="dialog"`, or is a `PanelTrigger`, whose own button
- *  carries it. */
+ *  carries it, or hands a control bar a slot that the bar draws marked: its `trigger`, a
+ *  `PanelTrigger`, or an action that holds the text and the mark, which `BarAction` sets on its
+ *  button. */
 function markComplaints(label: string, trigger: DialogTrigger, source: ts.SourceFile): string[] {
   const holders = elementsHolding(source, trigger.text);
   const [element] = holders;
@@ -226,33 +274,81 @@ function markComplaints(label: string, trigger: DialogTrigger, source: ts.Source
   if (tag === "PanelTrigger" || hasLiteralAttribute(element, "aria-haspopup", "dialog", source)) {
     return [];
   }
+  if (rowTriggerHolds(element, trigger.text, source)) {
+    return controlRowTriggerMarked()
+      ? []
+      : [`${label}: components/ControlRow.tsx draws its trigger slot as no PanelTrigger`];
+  }
+  if (actionObjectMarked(element, trigger.text, source)) {
+    return barActionMarked()
+      ? []
+      : [
+          `${label}: its action carries "aria-haspopup": "dialog", which components/BarAction.tsx ` +
+            "sets on no button",
+        ];
+  }
   const line = source.getLineAndCharacterOfPosition(element.getStart(source)).line + 1;
   return [`${label}: its <${tag}> at line ${line} carries no aria-haspopup="dialog"`];
 }
 
-/** Whether `components/PanelTrigger.tsx` draws its button with `aria-haspopup="dialog"`, which is
- *  why a `PanelTrigger` element counts as a marked trigger. */
-function panelTriggerMarked(): boolean {
-  const source = syntaxOf("components/PanelTrigger.tsx");
+/** Whether `file`, a path under `web/src`, draws a JSX element for which `drawn` holds. */
+function drawsElement(
+  file: string,
+  drawn: (opening: ts.JsxOpeningLikeElement, source: ts.SourceFile) => boolean
+): boolean {
+  const source = syntaxOf(file);
   if (source === undefined) return false;
-  let marked = false;
+  let found = false;
   const visit = (node: ts.Node): void => {
     const opening = ts.isJsxElement(node)
       ? node.openingElement
       : ts.isJsxSelfClosingElement(node)
         ? node
         : undefined;
-    if (
-      opening !== undefined &&
-      opening.tagName.getText(source) === "button" &&
-      hasLiteralAttribute(opening, "aria-haspopup", "dialog", source)
-    ) {
-      marked = true;
-    }
+    if (opening !== undefined && drawn(opening, source)) found = true;
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return marked;
+  return found;
+}
+
+/** Whether `components/BarAction.tsx` draws a bar action's button with an `aria-haspopup`
+ *  attribute, which is why an action that carries the mark counts as a marked trigger. */
+function barActionMarked(): boolean {
+  return drawsElement(
+    "components/BarAction.tsx",
+    (opening, source) =>
+      opening.tagName.getText(source) === "button" &&
+      opening.attributes.properties.some(
+        (property) =>
+          ts.isJsxAttribute(property) && property.name.getText(source) === "aria-haspopup"
+      )
+  );
+}
+
+/** Whether `components/ControlRow.tsx` draws its trigger slot as a `PanelTrigger` that spreads the
+ *  slot's props, which is why a `ControlRow`'s `trigger` counts as a marked trigger. */
+function controlRowTriggerMarked(): boolean {
+  return drawsElement(
+    "components/ControlRow.tsx",
+    (opening, source) =>
+      opening.tagName.getText(source) === "PanelTrigger" &&
+      opening.attributes.properties.some(
+        (property) =>
+          ts.isJsxSpreadAttribute(property) && property.expression.getText(source) === "trigger"
+      )
+  );
+}
+
+/** Whether `components/PanelTrigger.tsx` draws its button with `aria-haspopup="dialog"`, which is
+ *  why a `PanelTrigger` element counts as a marked trigger. */
+function panelTriggerMarked(): boolean {
+  return drawsElement(
+    "components/PanelTrigger.tsx",
+    (opening, source) =>
+      opening.tagName.getText(source) === "button" &&
+      hasLiteralAttribute(opening, "aria-haspopup", "dialog", source)
+  );
 }
 
 /** What is wrong with the states' `opens` and with `notReviewedPopups`: each popup file is opened

@@ -21,18 +21,22 @@
  *  `./seed` or `./delivery-seed`: `@playwright/test` - its types and `expect`, which
  *  `waitForRouteSettled` and the states assert with - `node:crypto`'s hash of the architecture
  *  model, `./two-builds-routes`'s route paths, `./board-drag`'s mouse drag, `./delivery-chart`'s
- *  timeline chart helpers, `./live-views`'s locator of the live view in front, and the Inbox's
- *  locators of `./inbox-pane`, which reads `./settled` and `./reading-pane`. A state's writes to
- *  the server go through `ReviewWrites`, which `e2e/review-state-open.ts` implements, so no module
- *  that writes is imported here. */
+ *  timeline chart helpers, `./live-views`'s locator of the live view in front, `./filters`'
+ *  locators of a control bar's controls, which read `web/src/components/control-names.ts`,
+ *  `./settled`'s `settledState`, and the Inbox's locators of `./inbox-pane`, which reads
+ *  `./settled` and `./reading-pane`. A state's writes to the server go through `ReviewWrites`,
+ *  which `e2e/review-state-open.ts` implements, so no module that writes is imported here. */
 import { createHash } from "node:crypto";
 
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
+import { CONTROL } from "../web/src/components/control-names";
 import { mouseDrag } from "./board-drag";
 import { chartReading, clickShape, FAILURE_501 } from "./delivery-chart";
+import { control, controlRow, displayTrigger } from "./filters";
 import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow } from "./inbox-pane";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
+import { settledState } from "./settled";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the review layers' seed makes, which a route's path is built from. */
@@ -383,6 +387,12 @@ const PANE_THREAD_REPLY_FIELD =
 const PANE_AGENT_THREAD_FIELD =
   '[data-testid="inbox-pane"] [data-inbox-agent-composer] textarea[data-picker-field~="references"]';
 
+/** The reading column head's pickers, its Priority and its Snooze (`ReadingPaneHead.tsx`). */
+const PANE_HEAD_PICKER = '[data-testid="inbox-pane"] > header button[aria-haspopup="listbox"]';
+
+/** An open ask card's "Hand this question to", wherever the card stands (`AskHandOn.tsx`). */
+const HAND_ON_PICKER = '[data-ask-hand-on] button[aria-haspopup="listbox"]';
+
 /** The Inbox page's control row (`Inbox.tsx`, `ControlRow`): its search box, its Filter and its
  *  View. The drawer draws another, `project-issues`'s. */
 function inboxControlRow(page: Page): Locator {
@@ -394,9 +404,76 @@ function inboxFilterButton(page: Page): Locator {
   return inboxControlRow(page).locator('button[data-control="panel-trigger"]');
 }
 
-/** The Inbox page's View (`Inbox.tsx`, `DisplayMenu`), carrying `aria-haspopup="dialog"`. */
+/** The View item among More's items, where a control row that sets the narrow display rule
+ *  (`narrowDisplayInMore`: the Inbox's and its drawer's) holds its display menu below 640 px of its
+ *  width (`ControlRow`, `MoreMenu.tsx`). More's panel stands on the page's body
+ *  (`AnchoredPanel`), so the item is found under the menu and not under the row. */
+const MORE_VIEW_ITEM = '[role="menu"][aria-label="More"] button[data-control="display-menu"]';
+
+/** The open menu of a control row's More (`MoreMenu.tsx`), on the page's body. */
+function moreMenu(page: Page): Locator {
+  return page.getByRole("menu", { exact: true, name: "More" });
+}
+
+/** The Inbox page's View (`Inbox.tsx`, `DisplayMenu`), carrying `aria-haspopup="dialog"`: in the
+ *  row's line where the row is 640 px wide or wider, else among its More's items
+ *  (`MORE_VIEW_ITEM`), which `displayTrigger` (`e2e/filters.ts`) opens first. */
 function inboxViewButton(page: Page): Locator {
-  return inboxControlRow(page).locator('button[data-control="display-menu"]');
+  return inboxControlRow(page)
+    .locator('button[data-control="display-menu"]')
+    .or(page.locator(MORE_VIEW_ITEM));
+}
+
+/** The Inbox page's More (`MoreMenu.tsx`, a `PanelTrigger` carrying `aria-haspopup="dialog"`),
+ *  drawn while it holds an item: Mark all read while a row is unread, and the View below 640 px
+ *  of the row's width. */
+function inboxMoreButton(page: Page): Locator {
+  return control(inboxControlRow(page), CONTROL.moreMenu);
+}
+
+/** The Inbox page's New message (`Inbox.tsx`'s main action, `BarAction`), carrying
+ *  `aria-haspopup="dialog"`: its words, or below 640 px of the row's width its glyph alone,
+ *  named by them. */
+function inboxNewMessageButton(page: Page): Locator {
+  return inboxControlRow(page).getByRole("button", { exact: true, name: "New message" });
+}
+
+/** The compose dialog New message opens (`ComposeDialog.tsx`). */
+function composeDialog(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: "New message" });
+}
+
+/** The action `label` of the control row inside `scope`: its button in the row's line, else its
+ *  item among More's items, which this opens first, since below 640 px of the row's width every
+ *  action moves there (`ControlRow`), as `barAction` (`e2e/filters.ts`) finds one page-wide. */
+async function barActionIn(scope: Locator, label: string): Promise<Locator> {
+  const row = controlRow(scope);
+  const button = row.getByRole("button", { exact: true, name: label });
+  const more = control(row, CONTROL.moreMenu);
+  const place = await settledState(`the row's ${label}`, [
+    ["line", button],
+    ["More", more],
+  ]);
+  if (place === "line") return button;
+  await pressTrigger(more);
+  return moreMenu(scope.page()).getByRole("menuitem", { exact: true, name: label });
+}
+
+/** Opens the shortcut list with `?` from a focus outside every field, which would take the key
+ *  as typed text: the Agents page's search field, the live view's message box. */
+async function shortcutsFromNoField(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press("?");
+}
+
+/** The shortcut list as the agent workspace draws it, with its "Agent workspace" section, the
+ *  workspace's keys (`ShortcutHelp.tsx`, `MountedLiveViews.tsx`, `OpenAgentsColumn.tsx`). */
+function workspaceShortcuts(page: Page): Locator {
+  return page
+    .getByRole("dialog", { exact: true, name: "Keyboard shortcuts" })
+    .filter({ has: page.getByRole("region", { exact: true, name: "Agent workspace" }) });
 }
 
 /** Every field of an open Inbox Filter panel (`Inbox.tsx`): the one `MultiSelect`, each named
@@ -547,15 +624,60 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["components/MultiSelect.tsx"],
   },
   {
-    // The row's one View (`DisplayMenu`).
-    covers: ['#main-content [data-control="control-row"] button[data-control="display-menu"]'],
+    // The row's one View (`DisplayMenu`): in the row's line from 640 px of its width, else the
+    // same trigger as an item of its More (`MoreMenu.tsx`).
+    covers: [
+      '#main-content [data-control="control-row"] button[data-control="display-menu"]',
+      MORE_VIEW_ITEM,
+    ],
     name: "view-menu-open",
     open: async (page) => {
-      await pressTrigger(inboxViewButton(page));
+      await pressTrigger(await displayTrigger(page));
     },
     opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
     opens: ["components/PanelTrigger.tsx"],
     trigger: inboxViewButton,
+  },
+  {
+    // The row's one More (`MoreMenu.tsx`): Mark all read while a row is unread, and the View below
+    // 640 px of the row's width.
+    covers: ['#main-content [data-control="control-row"] button[data-control="more-menu"]'],
+    name: "more-open",
+    open: async (page) => {
+      await pressTrigger(inboxMoreButton(page));
+    },
+    opened: moreMenu,
+    opens: ["components/PanelTrigger.tsx", "components/MoreMenu.tsx"],
+    trigger: inboxMoreButton,
+  },
+  {
+    // The row's main action, New message (`Inbox.tsx`, `BarAction`), the one action of the row
+    // that opens a dialog. The dialog's Recipients list is the same as the drawer's, which
+    // `project-issues/drawer-compose-recipients-open` opens.
+    covers: [
+      '#main-content [data-control="control-row"] button[data-control="bar-action"][aria-haspopup="dialog"]',
+    ],
+    name: "compose-open",
+    open: async (page) => {
+      await pressTrigger(inboxNewMessageButton(page));
+    },
+    opened: composeDialog,
+    opens: ["features/inbox/ComposeDialog.tsx"],
+    trigger: inboxNewMessageButton,
+  },
+
+  // --- The reading column's head (`ReadingPaneHead.tsx`) ---
+  {
+    // The head's Priority (`PriorityControl.tsx`) and Snooze (`SnoozeControl.tsx`): each the
+    // one `MultiSelect`, a single pick.
+    covers: [PANE_HEAD_PICKER],
+    name: "pane-head-picker-open",
+    // The Priority of the question the column shows at settle.
+    open: async (page) => {
+      await openMultiSelect(page, page.locator(PANE_HEAD_PICKER).first());
+    },
+    opened: (page) => openedMultiSelectPanel(page, "inbox/pane-head-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
   },
 
   // --- The reading column's ask card (`AskCard.tsx`, `AskBody.tsx`, `AskRecipients.tsx`) ---
@@ -572,6 +694,18 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
         .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
         .first(),
     opens: [],
+  },
+  {
+    // Every open ask card's "Hand this question to" in the reading column (`AskHandOn.tsx`, a
+    // single-pick `MultiSelect`).
+    covers: ['[data-testid="inbox-pane"] [data-ask-hand-on] button[aria-haspopup="listbox"]'],
+    name: "hand-on-open",
+    // On the card the column shows at settle.
+    open: async (page) => {
+      await openMultiSelect(page, inboxPane(page).locator(HAND_ON_PICKER).first());
+    },
+    opened: (page) => openedMultiSelectPanel(page, "inbox/hand-on-open"),
+    opens: ["components/MultiSelect.tsx"],
   },
   {
     // Every session ask card's asker toggle in the reading column is `AskCard.tsx`'s
@@ -993,6 +1127,20 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     trigger: (page) => declineButton(docAskCard(page)),
   },
   {
+    // Every open ask block card's "Hand this question to" inside the document editor
+    // (`AskBlockCard.tsx`, `AskHandOn.tsx`).
+    covers: [
+      `article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card] ${HAND_ON_PICKER}`,
+    ],
+    coversOn: OTHER_DOCUMENT_TABS,
+    name: "doc-hand-on-open",
+    open: async (page) => {
+      await openMultiSelect(page, docAskCard(page).locator(HAND_ON_PICKER));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "issue-spec/doc-hand-on-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
     // The document editor's contenteditable field (`ProofDocument.tsx`, `DocumentRefPicker.tsx`),
     // drawn the same in the Plan and Verification tabs' tab panels.
     covers: [DOCUMENT_EDITOR_FIELD],
@@ -1124,9 +1272,24 @@ function drawerFilterButton(page: Page): Locator {
   );
 }
 
-/** The View of the Inbox drawer's control row (`Inbox.tsx`, `DisplayMenu`). */
+/** The View of the Inbox drawer's control row (`Inbox.tsx`, `DisplayMenu`): among its More's
+ *  items (`MORE_VIEW_ITEM`), since the drawer is at most 28rem wide, narrower than 640 px, or in
+ *  the row's line on a wider drawer. */
 function drawerViewButton(page: Page): Locator {
-  return inboxDrawer(page).locator('button[data-control="display-menu"]');
+  return inboxDrawer(page)
+    .locator('button[data-control="display-menu"]')
+    .or(page.locator(MORE_VIEW_ITEM));
+}
+
+/** The More of the Inbox drawer's control row (`MoreMenu.tsx`, a `PanelTrigger`). */
+function drawerMoreButton(page: Page): Locator {
+  return control(controlRow(inboxDrawer(page)), CONTROL.moreMenu);
+}
+
+/** The New message of the Inbox drawer's control row (`Inbox.tsx`'s main action, `BarAction`),
+ *  its glyph alone, named by its words. */
+function drawerNewMessageButton(page: Page): Locator {
+  return controlRow(inboxDrawer(page)).getByRole("button", { exact: true, name: "New message" });
 }
 
 /** The band toggle `project-issues/drawer-band-folded` folded on each page, by exact name. */
@@ -1296,17 +1459,68 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["components/MultiSelect.tsx"],
   },
   {
-    // The View trigger of the control row inside the Inbox drawer (`Inbox.tsx`, `DisplayMenu`).
-    covers: ['[data-testid="inbox-drawer"] button[data-control="display-menu"]'],
+    // The View of the control row inside the Inbox drawer (`Inbox.tsx`, `DisplayMenu`): an item
+    // of the row's More, or in the row's line on a drawer 640 px wide or wider.
+    covers: ['[data-testid="inbox-drawer"] button[data-control="display-menu"]', MORE_VIEW_ITEM],
     coversOn: "every-route",
     name: "drawer-view-menu-open",
     open: async (page) => {
       await openInboxDrawer(page);
-      await pressTrigger(drawerViewButton(page));
+      await pressTrigger(await displayTrigger(page, "View", inboxDrawer(page)));
     },
     opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
     opens: ["components/PanelTrigger.tsx"],
     trigger: drawerViewButton,
+  },
+  {
+    // The More of the control row inside the Inbox drawer (`MoreMenu.tsx`): its View and Mark all
+    // read.
+    covers: [
+      '[data-testid="inbox-drawer"] [data-control="control-row"] button[data-control="more-menu"]',
+    ],
+    coversOn: "every-route",
+    name: "drawer-more-open",
+    open: async (page) => {
+      await openInboxDrawer(page);
+      await pressTrigger(drawerMoreButton(page));
+    },
+    opened: moreMenu,
+    opens: ["components/PanelTrigger.tsx", "components/MoreMenu.tsx"],
+    trigger: drawerMoreButton,
+  },
+  {
+    // The New message of the control row inside the Inbox drawer (`Inbox.tsx`'s main action,
+    // `BarAction`), the one action of the row that opens a dialog.
+    covers: [
+      '[data-testid="inbox-drawer"] [data-control="control-row"] button[data-control="bar-action"][aria-haspopup="dialog"]',
+    ],
+    coversOn: "every-route",
+    name: "drawer-compose-open",
+    open: async (page) => {
+      await openInboxDrawer(page);
+      await pressTrigger(drawerNewMessageButton(page));
+    },
+    opened: composeDialog,
+    opens: ["features/inbox/ComposeDialog.tsx"],
+    trigger: drawerNewMessageButton,
+  },
+  {
+    // The compose dialog's one Recipients list (`ComposeDialog.tsx`, `AgentRecipientList`, a
+    // `MultiSelect`): the same dialog, drawn fixed over the page, whichever New message opened it,
+    // the Inbox page's or the drawer's.
+    covers: ['[role="dialog"][aria-label="New message"] button[aria-haspopup="listbox"]'],
+    coversOn: "every-route",
+    name: "drawer-compose-recipients-open",
+    open: async (page) => {
+      await openInboxDrawer(page);
+      await pressTrigger(drawerNewMessageButton(page));
+      await openMultiSelect(
+        page,
+        composeDialog(page).getByRole("button", { exact: true, name: "Recipients" })
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/drawer-compose-recipients-open"),
+    opens: ["components/MultiSelect.tsx"],
   },
   {
     // Every band toggle inside the Inbox drawer is the same `DisclosureToggle` (`InboxGroups.tsx`).
@@ -1380,6 +1594,37 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["features/ask-body/DeclineControl.tsx"],
     trigger: (page) =>
       inboxDrawer(page).getByRole("button", { exact: true, name: "Decline to answer" }).first(),
+  },
+  {
+    // Every card's Priority and Snooze in the Inbox drawer (`Inbox.tsx`'s card actions,
+    // `PriorityControl.tsx`, `SnoozeControl.tsx`): each the one `MultiSelect`.
+    covers: [
+      '[data-testid="inbox-drawer"] [data-inbox-card-actions] button[aria-haspopup="listbox"]',
+    ],
+    coversOn: "every-route",
+    name: "drawer-card-picker-open",
+    // The first card's Priority.
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await openMultiSelect(
+        page,
+        drawer.locator('[data-inbox-card-actions] button[aria-haspopup="listbox"]').first()
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/drawer-card-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // Every open ask card's "Hand this question to" in the Inbox drawer (`AskHandOn.tsx`).
+    covers: ['[data-testid="inbox-drawer"] [data-ask-hand-on] button[aria-haspopup="listbox"]'],
+    coversOn: "every-route",
+    name: "drawer-hand-on-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await openMultiSelect(page, drawer.locator(HAND_ON_PICKER).first());
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/drawer-hand-on-open"),
+    opens: ["components/MultiSelect.tsx"],
   },
   {
     // Every session follower's "Unfollow" trigger inside an ask card's Recipients list in the
@@ -2121,6 +2366,22 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["components/MultiSelect.tsx"],
   },
   {
+    // The header's Status, Priority and Assignee (`IssueHeader.tsx`'s `issue-state` row,
+    // `PriorityControl.tsx`, `AssigneeControl.tsx`): each the one `MultiSelect`, a single pick.
+    covers: ['[data-testid="issue-state"] button[aria-haspopup="listbox"]'],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "state-picker-open",
+    // The Status, the row's first.
+    open: async (page) => {
+      await openMultiSelect(
+        page,
+        page.getByTestId("issue-state").locator('button[aria-haspopup="listbox"]').first()
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/state-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
     // The header's "Edit labels" `MultiSelect` (`IssueLabels.tsx`).
     covers: [
       '[data-testid="issue-header"] [data-testid="issue-labels"] button[aria-haspopup="listbox"]',
@@ -2224,6 +2485,17 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) =>
       page.getByTestId("margin-rail").getByRole("button", { exact: true, name: "Show margin" }),
     opens: [],
+  },
+  {
+    // The margin ask card's "Hand this question to" (`AskHandOn.tsx`).
+    covers: ['#review-margin [data-ask-hand-on] button[aria-haspopup="listbox"]'],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "margin-hand-on-open",
+    open: async (page) => {
+      await openMultiSelect(page, marginAskCard(page).locator(HAND_ON_PICKER));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/margin-hand-on-open"),
+    opens: ["components/MultiSelect.tsx"],
   },
   {
     // The margin ask card's "Reaches N" (`AskRecipients.tsx`).
@@ -2433,6 +2705,18 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["features/ask-body/DeclineControl.tsx"],
     trigger: (page) => declineButton(turnAskCard(page)),
   },
+  {
+    // The Conversation list's ask card's "Hand this question to" (`AskHandOn.tsx`).
+    covers: [
+      `${CONVERSATION_TURNS} > li[data-turn^="ask:"] article[data-ask-card] ${HAND_ON_PICKER}`,
+    ],
+    name: "turn-hand-on-open",
+    open: async (page) => {
+      await openMultiSelect(page, turnAskCard(page).locator(HAND_ON_PICKER));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/turn-hand-on-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
 
   // --- Reference pickers of the Conversation list and its composer ---
   {
@@ -2546,6 +2830,16 @@ const issueDashboardStates: readonly [ReviewState, ...ReviewState[]] = [
     trigger: waitingDeclineButton,
   },
   {
+    // The waiting question's "Hand this question to" (`AskHandOn.tsx`).
+    covers: [`${WAITING_QUESTION} ${HAND_ON_PICKER}`],
+    name: "waiting-hand-on-open",
+    open: async (page) => {
+      await openMultiSelect(page, page.locator(WAITING_QUESTION).first().locator(HAND_ON_PICKER));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "issue-dashboard/waiting-hand-on-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
     // The waiting question's answer field (`AskBody.tsx`, `MentionField.tsx`): the one reference
     // field the corpus draws in the waiting list, which holds no decision or thread item.
     covers: [WAITING_ANSWER_FIELD],
@@ -2619,24 +2913,42 @@ function artifactsPlanChip(page: Page): Locator {
     .getByRole("button", { name: /^Approved by plan review v\d+$/ });
 }
 
-/** The Artifacts tab's states: its New document and its approval chips (W2). */
+/** The More of the Artifacts tab's control row (`ArtifactsTab.tsx`, `MoreMenu.tsx`). */
+function artifactsMoreButton(page: Page): Locator {
+  return control(controlRow(page.locator("#issue-artifacts-panel")), CONTROL.moreMenu);
+}
+
+/** The Artifacts tab's states: its New document, its row's More and its approval chips (W2). */
 const issueArtifactsStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: {
-      none: "Opened with New document (`CreateDocument.tsx`), a button that its form replaces and that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.",
+      none: "Opened with New document (`ArtifactsTab.tsx`, `CreateDocument.tsx`), an action of the tab's control row (`BarAction`) that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.",
     },
     name: "new-document-open",
+    // In the row's line, or among its More's items below 640 px of the row's width.
     open: async (page) => {
-      await page
-        .locator("#issue-artifacts-panel")
-        .getByRole("button", { exact: true, name: "New document" })
-        .click();
+      await (await barActionIn(page.locator("#issue-artifacts-panel"), "New document")).click();
     },
     opened: (page) =>
       page
         .locator("#issue-artifacts-panel")
         .getByRole("form", { exact: true, name: "New document" }),
     opens: [],
+  },
+  {
+    // The tab's control row's More (`MoreMenu.tsx`), which holds New document and Upload below
+    // 640 px of the row's width, as the row beside the issue margin is at 1280 px (the opener read
+    // of 2026-12-06).
+    covers: [
+      '#issue-artifacts-panel [data-control="control-row"] button[data-control="more-menu"]',
+    ],
+    name: "more-open",
+    open: async (page) => {
+      await pressTrigger(artifactsMoreButton(page));
+    },
+    opened: moreMenu,
+    opens: ["components/PanelTrigger.tsx", "components/MoreMenu.tsx"],
+    trigger: artifactsMoreButton,
   },
   {
     // Every document row's approval chip (`ArtifactsTab.tsx`, `ApprovalChip.tsx`).
@@ -2871,11 +3183,14 @@ const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 ];
 
-/** Every page whose palette is the generic palette `priority/search-open` hosts (W2, table 1). */
+/** Every page whose palette is the generic palette `priority/search-open` hosts (W2, table 1).
+ *  `agent-workspace`, with no agent open, enables none of the workspace's actions
+ *  (`MountedLiveViews.tsx`, `OpenAgentsColumn.tsx`), so its palette offers the generic rows;
+ *  `agent-live`, whose open view enables some, names its own. */
 const GENERIC_PALETTE_PAGES: readonly string[] = [
   "answers",
   "agent-artifact",
-  "agent-live",
+  "agent-workspace",
   "broadcast",
   "broadcasts",
   "credentials-machine",
@@ -2892,10 +3207,10 @@ const GENERIC_PALETTE_PAGES: readonly string[] = [
 ];
 
 /** Every page whose shortcut list is the generic list `answers/shortcuts-open` hosts (W2,
- *  table 1). */
+ *  table 1). `agent-live` and `agent-workspace` list the workspace's keys in a section of their
+ *  own (`workspaceShortcuts`), so each names its own. */
 const GENERIC_SHORTCUT_PAGES: readonly string[] = [
   "agent-artifact",
-  "agent-live",
   "broadcast",
   "broadcasts",
   "credentials-machine",
@@ -3312,15 +3627,10 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
       none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
     },
     name: "shortcuts-open",
-    // From a focus outside the page's search field, which would take the key as typed text. The
-    // list differs from the generic one `answers/shortcuts-open` hosts by its Agents section, the
-    // page's own keys (`features/agents/keyboard.ts`), which the witness holds.
-    open: async (page) => {
-      await page.evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      });
-      await page.keyboard.press("?");
-    },
+    // From a focus outside the page's search field. The list differs from the generic one
+    // `answers/shortcuts-open` hosts by its Agents section, the page's own keys
+    // (`features/agents/keyboard.ts`), which the witness holds.
+    open: shortcutsFromNoField,
     opened: (page) =>
       page
         .getByRole("dialog", { exact: true, name: "Keyboard shortcuts" })
@@ -3469,11 +3779,12 @@ const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
   },
   {
     covers: {
-      none: 'Opened with "New priority" (`NewPriority.tsx`), a button that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.',
+      none: 'Opened with "New priority" (`NewPriority.tsx`), an action of the table\'s control row (`BarAction`) that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.',
     },
     name: "new-priority-open",
+    // In the row's line, or among its More's items below 640 px of the row's width.
     open: async (page) => {
-      await page.locator("#priorities-order-panel button[data-new-priority]").click();
+      await (await barActionIn(page.locator("#priorities-order-panel"), "New priority")).click();
     },
     opened: (page) =>
       page.locator("#priorities-order-panel").getByRole("form", {
@@ -3739,8 +4050,8 @@ const AGENT_REFERENCES_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message][
 const AGENT_SLASH_COMMANDS_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message][data-picker-field~="slash-commands"]`;
 
 /** The `agent-live` states: the live view's own openers, each drawn by the replay
- *  `ReviewWrites.prepareAgentLive` publishes (W2, W4). Its palette and shortcut list are the
- *  generic ones, `priority/search-open` and `answers/shortcuts-open`. */
+ *  `ReviewWrites.prepareAgentLive` publishes (W2, W4), and its palette and shortcut list, which
+ *  hold the agent workspace's keys that the open view enables. */
 const agentLiveStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // The live view's one question mark under the message box (`MessageBoxHelp.tsx`).
@@ -3805,6 +4116,57 @@ const agentLiveStates: readonly [ReviewState, ...ReviewState[]] = [
         `html:has([role="listbox"][aria-label="Slash commands"]) ${AGENT_SLASH_COMMANDS_FIELD}:focus`
       ),
     opens: ["features/agent-view/AgentThread.tsx"],
+  },
+
+  // --- The palette and the shortcut list as the live view draws them ---
+  {
+    covers: [
+      // The rail's Search button on `agent-live` (`app.tsx`, `RailButton`).
+      RAIL_SEARCH_BUTTON,
+      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
+      // shows rows rather than opening a second popup.
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    name: "search-open",
+    // The palette differs from the generic one `priority/search-open` hosts by the workspace's
+    // actions the open view enables, "Close active pane" and "Focus left pane"
+    // (`MountedLiveViews.tsx`).
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+    trigger: railSearchButton,
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    // From a focus outside the message box. The list differs from the generic one
+    // `answers/shortcuts-open` hosts by its Agent workspace section, which the witness holds.
+    open: shortcutsFromNoField,
+    opened: workspaceShortcuts,
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+];
+
+/** The `agent-workspace` states: its shortcut list. With no agent open the page draws no opener
+ *  of its own at 1280 px: the Open agents column's Collapse and its resize handle open nothing,
+ *  and the column's sheet (`OpenAgentsColumn.tsx`) is drawn only below 1280 px. Its palette is
+ *  the generic one, `priority/search-open`. */
+const agentWorkspaceStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    // From a focus outside every field. The list holds the Agent workspace section as
+    // `agent-live/shortcuts-open`'s does, but with each of its keys muted while no agent is open
+    // (`ShortcutHelp.tsx`), so it is a list of its own.
+    open: shortcutsFromNoField,
+    opened: workspaceShortcuts,
+    opens: ["features/shell/ShortcutHelp.tsx"],
   },
 ];
 
@@ -4231,6 +4593,17 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["features/ask-body/DeclineControl.tsx"],
     trigger: (page) => declineButton(marginAskCard(page)),
   },
+  {
+    // The margin ask card's "Hand this question to" (`AskHandOn.tsx`): the document margin,
+    // another container than the issue margin.
+    covers: [`#review-margin article[data-ask-card] ${HAND_ON_PICKER}`],
+    name: "hand-on-open",
+    open: async (page) => {
+      await openMultiSelect(page, marginAskCard(page).locator(HAND_ON_PICKER));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-document/hand-on-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
 
   // --- The palette and the shortcut list as this page draws them (W2, table 2) ---
   {
@@ -4402,6 +4775,18 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // the registry holds nobody, and a substring match would then find two.
     ready: (page) => [page.getByRole("region", { exact: true, name: "Agents" })],
     states: agentsStates,
+  },
+  {
+    kind: "reviewed",
+    // The scan covers the standalone empty state. Browser workspace checks drive the shared
+    // layout with live conversations in both panes and at the phone width.
+    layers: ["scan"],
+    name: "agent-workspace",
+    ownFixedParts: false,
+    path: () => "/agents/workspace",
+    pattern: "/agents/workspace",
+    ready: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
+    states: agentWorkspaceStates,
   },
   {
     kind: "reviewed",
@@ -5022,7 +5407,7 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
  *  and the `visual-phone` project runs. Derived from the layer each entry carries, as
  *  `shotRoutes` is, so a page joins this set by saying so in its own row.
  *
- *  A phone width is one under 768 px (`packages/dispatch/README.md`, "Projects"), where
+ *  A phone width is one under 768 px (`packages/dispatch/e2e/README.md`, "Projects"), where
  *  the shell hides the sidebar behind the navigation drawer and shows the compact top bar. That
  *  alone changes every page, so the entries that carry `shoot-phone` are those whose own content
  *  the width rearranges rather than only its frame: the Inbox becomes the compact row list with
@@ -5094,6 +5479,9 @@ export const notReviewedPopups: Readonly<Record<string, string>> = {
     "row, which no scanned page draws at 1280 px in the review corpus (the opener read of " +
     '2026-12-04); the chip carries `aria-haspopup="dialog"`, so the opener rows fail on the ' +
     "page that first draws it.",
+  "features/agent-view/OpenAgentsColumn.tsx":
+    "Its dialog is the compact Open agents sheet, drawn only below 1280 px " +
+    "(`COMPACT_VIEWPORT_QUERY`), and the scan's `chromium` project is 1280 px wide.",
   "features/conversation/ConversationTab.tsx":
     "Its dialog is the phone's thread view (`phoneThread`), drawn only below 1280 px.",
   "features/issue-page/IssueAddMenu.tsx":
@@ -5116,6 +5504,7 @@ export const notReviewedPopups: Readonly<Record<string, string>> = {
 const SEARCH_OPEN_STATES: readonly [string, ...string[]] = [
   "inbox/search-open",
   "agents/search-open",
+  "agent-live/search-open",
   "issue-conversation/search-open",
   "project-issues/search-open",
   "priority/search-open",
@@ -5130,6 +5519,8 @@ const SHORTCUTS_OPEN_STATES: readonly [string, ...string[]] = [
   "answers/shortcuts-open",
   "inbox/shortcuts-open",
   "agents/shortcuts-open",
+  "agent-live/shortcuts-open",
+  "agent-workspace/shortcuts-open",
   "issue-conversation/shortcuts-open",
   "issue-spec/shortcuts-open",
   "priorities/shortcuts-open",
@@ -5198,7 +5589,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: ["project-issues/filters-open"],
-    text: 'label="Filters"',
+    text: 'label: "Filters"',
   },
   {
     dialog: "components/PanelTrigger.tsx",
@@ -5214,7 +5605,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: ["project-issues/board-filters-open"],
-    text: "onOpenChange={openFilterPanel}",
+    text: "onOpenChange: openFilterPanel",
   },
   {
     dialog: "components/PanelTrigger.tsx",
@@ -5233,7 +5624,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: ["agents/filter-open"],
-    text: "onOpenChange={setFilterOpen}",
+    text: "onOpenChange: setFilterOpen",
   },
   {
     dialog: "components/PanelTrigger.tsx",
@@ -5241,7 +5632,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: ["delivery/filter-open"],
-    text: "onOpenChange={setPanelOpen}",
+    text: "onOpenChange: setPanelOpen",
   },
   {
     dialog: "components/PanelTrigger.tsx",
@@ -5249,7 +5640,15 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: ["inbox/filter-open", "project-issues/drawer-filter-open"],
-    text: "onOpenChange={setFilterOpen}",
+    text: "onOpenChange: setFilterOpen",
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "components/MoreMenu.tsx",
+    kind: "button",
+    presses: true,
+    states: ["inbox/more-open", "project-issues/drawer-more-open", "issue-artifacts/more-open"],
+    text: "control={CONTROL.moreMenu}",
   },
   {
     dialog: "components/PanelTrigger.tsx",
@@ -5257,7 +5656,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: ["project-issues/search-filter-open"],
-    text: 'label="Filter"',
+    text: "trigger={{ ...narrowing",
   },
   {
     dialog: "components/ContextRing.tsx",
@@ -5423,6 +5822,25 @@ export const dialogTriggers: readonly DialogTrigger[] = [
       "same dialog as the rail's Peek.",
     states: ["project-issues/inbox-drawer-open"],
     text: 'aria-label="Peek at the inbox without leaving this page"',
+  },
+  {
+    dialog: "features/inbox/ComposeDialog.tsx",
+    file: "features/inbox/Inbox.tsx",
+    kind: "button",
+    presses: true,
+    states: ["inbox/compose-open", "project-issues/drawer-compose-open"],
+    text: 'label: "New message"',
+  },
+  {
+    dialog: "features/inbox/ComposeDialog.tsx",
+    file: "features/inbox/Inbox.tsx",
+    kind: "key",
+    presses: false,
+    reason:
+      "No: a key and an option of the palette, no button; the same dialog in the same mount as " +
+      '"New message".',
+    states: ["inbox/compose-open", "project-issues/drawer-compose-open"],
+    text: 'id: "compose"',
   },
   {
     dialog: "features/issue/CreateIssueDialog.tsx",

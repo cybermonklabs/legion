@@ -26,9 +26,12 @@ export const FAILURE_501 = {
 /** One reading of the chart the page made: where a point of a series stands on the page, and
  *  whether the chart has taken the size of its host. Both answers come from ECharts' own
  *  instance, because the chart draws on a canvas and a deploy dot or a failure triangle has no
- *  element to click: the page loads the echarts chunk once, so importing the same URL here hands
- *  back that module, whose `getInstanceByDom` finds the chart. `x` and `at` name the point;
- *  without them it is the series' first data point (a merge dot's x carries a per-PR jitter).
+ *  element to click. The page loads ECharts through one module,
+ *  `features/delivery/echarts-parts.ts`, whose chunk the build names `echarts-parts-<hash>.js`
+ *  and whose exports hold `getInstanceByDom`. The page loads that chunk once, so importing the
+ *  same URL here hands back that module, whose `getInstanceByDom` finds the chart. `x` and `at`
+ *  name the point; without them it is the series' first data point (a merge dot's x carries a
+ *  per-PR jitter).
  *  Null until the chart exists, and `position` is null on its own until the chart has painted
  *  the series, the moments it holds an instance that has drawn nothing included: `Timeline.tsx`
  *  registers the chart with `echarts.init` in its mount effect and pushes the first `setOption`
@@ -52,7 +55,7 @@ export async function chartReading(
     const chunks = performance
       .getEntriesByType("resource")
       .map((resource) => resource.name)
-      .filter((name) => /\/assets\/index-[\w-]+\.js$/.test(name));
+      .filter((name) => /\/assets\/echarts-parts-[\w-]+\.js$/.test(name));
     let chart: Chart | undefined;
     for (const chunk of chunks) {
       // The page's own chunks, found by URL at run time: no specifier is known in advance.

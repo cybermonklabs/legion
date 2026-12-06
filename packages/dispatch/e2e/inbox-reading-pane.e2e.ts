@@ -1,3 +1,5 @@
+/** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
+ *  server's */
 import {
   createAsk,
   createIssue,
@@ -309,8 +311,13 @@ test("a withdrawn question the reader was answering keeps its text in the column
   }
 });
 
-// @pr: An ask answered and refused: the server's No keeps the question in the column with a Retry, rather than losing the answer.
-test("an options-only answer the server refuses keeps its question in the column, with a Retry @pr", async ({
+// An ask answered and refused: the server's No keeps the question in the column with a Retry,
+// rather than losing the answer. No `@pr` tag: the pull-request lane's 350 rows are full, and the
+// architect moved this row to the full lane rather than raise INFRA-1407's budget
+// (dispatch://INFRA-7681/comment/3046fcc4-ad91-4205-bf95-8a91acd8498b). This row's refusal is a
+// `page.route` answer of 400, not the server's own, and the Inbox's unit rows hold the refusal and
+// its Retry, so the full lane at the merge queue and the nightly runs it.
+test("an options-only answer the server refuses keeps its question in the column, with a Retry", async ({
   browser,
 }) => {
   const seed = await seedInbox();
@@ -1158,7 +1165,11 @@ test("an approval whose Verification changed since its request is approved from 
       const moreRight = await more.evaluate((button) => button.getBoundingClientRect().right);
       expect(moreRight, "the strip's More ends past the screen").toBeLessThanOrEqual(width + 0.5);
 
-      const specChip = head.locator('button[aria-haspopup="dialog"]');
+      // The chip is the head's one dialog opener whose words name an approval: Request changes
+      // beside it opens its own dialog too (`ApprovalChip.tsx`).
+      const specChip = head
+        .locator('button[aria-haspopup="dialog"]')
+        .filter({ hasText: /^Approved v\d+$/ });
       await expect(specChip, "More does not show the approved spec's chip").toHaveText(
         "Approved v1"
       );

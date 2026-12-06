@@ -7,6 +7,7 @@ import * as ts from "typescript";
 import {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
   PERSON_PATH,
 } from "../../web/src/features/refs/page-routes";
@@ -22,6 +23,7 @@ const app = readFileSync(appPath, "utf8");
 const pathConstants: Record<string, string> = {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
   PERSON_PATH,
 };
