@@ -160,10 +160,10 @@ func TestATakeOfANextChangesTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.
 // untaken, moves nothing again: it writes the issue's mark again before its adoption, as a send of
 // a start that ran at an earlier send does (startSend), and its text still begins with what moved.
 func TestATasksStartIsMadeOnceAcrossItsTakes(t *testing.T) {
-	var marks int
+	var markedIssues []string
 	h := readyForHold(t, queuedClaim(), adoptsWorkingCopy, withWaits, func(d *Deps) {
-		d.MarkBranchStarted = func(context.Context, Claim, Delivery) error {
-			marks++
+		d.MarkBranchStarted = func(_ context.Context, c Claim, _ Delivery) error {
+			markedIssues = append(markedIssues, c.Issue)
 			return nil
 		}
 	})
@@ -182,12 +182,65 @@ func TestATasksStartIsMadeOnceAcrossItsTakes(t *testing.T) {
 	text := h.mustTake()
 
 	h.wantCalls("StartAtBranch", 1)
-	if marks != 2 {
-		t.Fatalf("the mark was written %d times, want once by each take: the second writes it again for the start the first ran", marks)
+	if len(markedIssues) != 2 {
+		t.Fatalf("the mark was written %d times, want once by each take: the second writes it again for the start the first ran", len(markedIssues))
+	}
+	for i, issue := range markedIssues {
+		if issue != "LEGION-209" {
+			t.Fatalf("mark %d was written for issue %q, want LEGION-209", i+1, issue)
+		}
 	}
 	h.wantCalls("AdoptWorkingCopy", 2)
 	if !strings.HasPrefix(text, startedNote(nextChangeAt, movedTo)) || !strings.HasSuffix(text, "implement the next change") {
 		t.Fatalf("the second take was answered %q, want the task behind what the one start did", text)
+	}
+}
+
+// A turn can begin while the take starts the working copy with the lock let go
+// (prepareWorkingCopy). The take is then refused in-turn, but its start's answer must stay on the
+// delivery (adoptedTooLate), so the next take neither starts again nor loses what moved.
+func TestATakesStartIsKeptWhenItsClaimEntersATurn(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		readMark bool
+	}{
+		{"without the issue's mark", false},
+		{"with the issue's mark", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var marked bool
+			var h *takeHarness
+			h = readyForHold(t, queuedClaim(), adoptsWorkingCopy, func(d *Deps) {
+				if tt.readMark {
+					d.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
+						return marked, nil
+					}
+				}
+				d.MarkBranchStarted = func(context.Context, Claim, Delivery) error {
+					if !marked {
+						marked = true
+						return h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
+					}
+					return nil
+				}
+			})
+			h.rt.ScriptStartAtBranch(movedTo)
+			h.deliver(nextChangeTask())
+
+			h.wantRefused(HoldInTurn)
+
+			stored := h.store.load(h.token).Pending
+			if stored == nil || stored.StartAt.Started == nil || *stored.StartAt.Started != movedTo {
+				t.Errorf("the store holds the delivery as %+v, want the refused take's start answer %+v kept", stored, movedTo)
+			}
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			text := h.mustTake()
+
+			h.wantCalls("StartAtBranch", 1)
+			if text != movedTaskText() {
+				t.Fatalf("the next take was answered %q, want the task behind what the refused take's start did", text)
+			}
+		})
 	}
 }
 
@@ -255,45 +308,85 @@ func TestARefusedStartRefusesTheTakeAndTellsTheArchitectOnce(t *testing.T) {
 // the mark again, and its text begins with what moved. The refusal is logged as the store's
 // failure (takeMarkUnavailableLine), not as the transport's loss.
 func TestAMarkTheStoreDidNotTakeRefusesTheTake(t *testing.T) {
-	failing := true
-	var marks int
-	h := readyForHold(t, queuedClaim(), adoptsWorkingCopy, func(d *Deps) {
-		d.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
-		d.MarkBranchStarted = func(context.Context, Claim, Delivery) error {
-			marks++
-			if failing {
-				return errBoom
+	for _, tt := range []struct {
+		name      string
+		adoptions int
+	}{
+		{"with working copy adoption", 1},
+		{"without working copy adoption", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			failing := true
+			var markedIssues []string
+			h := readyForHold(t, queuedClaim(), func(d *Deps) {
+				if tt.adoptions != 0 {
+					adoptsWorkingCopy(d)
+				}
+				d.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
+				d.MarkBranchStarted = func(_ context.Context, c Claim, _ Delivery) error {
+					markedIssues = append(markedIssues, c.Issue)
+					if failing {
+						return errBoom
+					}
+					return nil
+				}
+			})
+			h.rt.ScriptStartAtBranch(movedTo)
+			h.deliver(nextChangeTask())
+
+			if answer := h.take(); answer.Outcome != TakeOutcomeRefused || answer.Hold != HoldAdoption {
+				t.Fatalf("take = %+v, want refused by %q", answer, HoldAdoption)
 			}
-			return nil
-		}
+			h.wantCalls("StartAtBranch", 1)
+			h.wantCalls("AdoptWorkingCopy", 0)
+			h.wantBudgets(Budgets{})
+			if lines := h.logs.lines("level=WARN", `msg="`+takeMarkUnavailableLine+`"`, errBoom.Error()); len(lines) != 1 {
+				t.Fatalf("logged %v, want one warning that the store could not read or write the mark, carrying %q; the warnings logged:\n%s",
+					lines, errBoom, strings.Join(h.logs.lines("level=WARN"), "\n"))
+			}
+			if stored := h.store.load(h.token).Pending; stored == nil || stored.StartAt.Started == nil || *stored.StartAt.Started != movedTo || stored.taken() {
+				t.Fatalf("the store holds the delivery as %+v, want it untaken with the start's answer written", stored)
+			}
+
+			failing = false
+			h.observe(runtime.Alive)
+			text := h.mustTake()
+
+			h.wantCalls("StartAtBranch", 1)
+			if len(markedIssues) != 2 {
+				t.Fatalf("the mark was written %d times, want once by each take", len(markedIssues))
+			}
+			for i, issue := range markedIssues {
+				if issue != "LEGION-209" {
+					t.Fatalf("mark %d was written for issue %q, want LEGION-209", i+1, issue)
+				}
+			}
+			h.wantCalls("AdoptWorkingCopy", tt.adoptions)
+			if text != movedTaskText() {
+				t.Fatalf("the take was answered %q, want the task behind what the one start did", text)
+			}
+		})
+	}
+}
+
+// A take cannot start the working copy blind when the store fails to read the issue's mark
+// (prepareWorkingCopy): a worker may already have worked on a start another task made. The take
+// waits uncharged, and its warning names the store's failure (takeMarkUnavailableLine).
+func TestAMarkTheStoreCouldNotReadRefusesTheTake(t *testing.T) {
+	h := readyForHold(t, queuedClaim(), adoptsWorkingCopy, func(d *Deps) {
+		d.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) { return false, errBoom }
 	})
 	h.rt.ScriptStartAtBranch(movedTo)
 	h.deliver(nextChangeTask())
 
-	if answer := h.take(); answer.Outcome != TakeOutcomeRefused || answer.Hold != HoldAdoption {
-		t.Fatalf("take = %+v, want refused by %q", answer, HoldAdoption)
-	}
-	h.wantCalls("StartAtBranch", 1)
+	h.wantRefused(HoldAdoption)
+
+	h.wantCalls("StartAtBranch", 0)
 	h.wantCalls("AdoptWorkingCopy", 0)
 	h.wantBudgets(Budgets{})
+	h.wantCharges()
 	if lines := h.logs.lines("level=WARN", `msg="`+takeMarkUnavailableLine+`"`, errBoom.Error()); len(lines) != 1 {
 		t.Fatalf("logged %v, want one warning that the store could not read or write the mark, carrying %q; the warnings logged:\n%s",
 			lines, errBoom, strings.Join(h.logs.lines("level=WARN"), "\n"))
-	}
-	if stored := h.store.load(h.token).Pending; stored == nil || stored.StartAt.Started == nil || *stored.StartAt.Started != movedTo || stored.taken() {
-		t.Fatalf("the store holds the delivery as %+v, want it untaken with the start's answer written", stored)
-	}
-
-	failing = false
-	h.observe(runtime.Alive)
-	text := h.mustTake()
-
-	h.wantCalls("StartAtBranch", 1)
-	if marks != 2 {
-		t.Fatalf("the mark was written %d times, want once by each take", marks)
-	}
-	h.wantCalls("AdoptWorkingCopy", 1)
-	if text != movedTaskText() {
-		t.Fatalf("the take was answered %q, want the task behind what the one start did", text)
 	}
 }
