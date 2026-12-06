@@ -1,19 +1,20 @@
 //go:build e2e
 
-// The live proof's driver of the merge order in the merge window (the issue's checks
-// c-merge-order and c-guidance-order, and the root's checks c-explicit-order and
-// c-order-grouping), which scripts/e2e/merge-order.sh builds with `-tags e2e` and runs on the
-// daemon's live-proof rig (RIG.md) through scripts/e2e/lib/live-rig.sh.
+// The live proof's driver of the merge order in the merge window, whose cases four checks run, each
+// picking them by name (the check table of scripts/e2e/README.md's merge-order.sh section names
+// each check and its cases). scripts/e2e/merge-order.sh builds it with `-tags e2e` and runs it on
+// the daemon's live-proof rig (RIG.md) through scripts/e2e/lib/live-rig.sh.
 //
 // What is real: the daemon (run) on its store; the scratch Dispatch, built from this checkout by
 // the driver with its commit stamped (-X github.com/sjawhar/envoy/internal/buildversion.commit), so
 // the merge window's evaluator names a build and the window's coverage can be enforced, with
 // DISPATCH_MERGE_WINDOW_REPOS naming the stand-in's repository and its real reconcile, rules
 // observation, evaluator, receipts and API; the conflict worker, built from
-// packages/envoy/cmd/merge-window the same way, which fetches the stand-in's git origin
-// (MERGE_WINDOW_ORIGIN); and the rig's NATS and pinned Envoy listener. What stands in is GitHub
-// (orderGitHub, merge_order_github_live_test.go), whose merge queue takes a pull request only on a
-// success of the merge-window check of the App its rules bind.
+// packages/envoy/cmd/merge-window the same way, which serves on a socket the driver holds
+// (MERGE_WINDOW_LISTEN_FD) and fetches the stand-in's git origin (MERGE_WINDOW_ORIGIN); and the
+// rig's NATS and pinned Envoy listener. What stands in is GitHub (orderGitHub,
+// merge_order_github_live_test.go), whose merge queue takes a pull request only on a success of the
+// merge-window check of the App its rules bind.
 //
 // Every run first holds the rig to what every case stands on (theWindowIsEnforced): the stand-in's
 // rules make the window's coverage of its repository enforced, so Dispatch takes a merge_after
@@ -27,21 +28,16 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -63,8 +59,11 @@ const (
 	// mergeOrderWait bounds a wait on Dispatch's merge window: the reconcile reads GitHub at least
 	// every five minutes, and the evaluator judges each pass the reconcile's writes wake.
 	mergeOrderWait = 7 * time.Minute
-	// mergeOrderPoll is how often a wait reads Dispatch or the stand-in again.
+	// mergeOrderPoll is how often a wait that reads the daemon or Dispatch reads it again.
 	mergeOrderPoll = 2 * time.Second
+	// mergeOrderStandInPoll is how often a wait that reads only the stand-in's memory reads it
+	// again: such a read takes the stand-in's lock and nothing more.
+	mergeOrderStandInPoll = 100 * time.Millisecond
 	// mergeOrderPerson is the account the run's requests to Dispatch name, through the identity
 	// header the scratch server trusts.
 	mergeOrderPerson = "merge-order"
@@ -105,13 +104,12 @@ var mergeOrderLiveCases = map[string]func(*mergeOrderLive){
 	"queued-alias":       (*mergeOrderLive).queuedAlias,
 }
 
-// mergeOrderLive is one run: the rig, the GitHub stand-in, the conflict worker, the commit the
-// builds are stamped with, the steps of the case that runs now, and, on a run with a model case,
-// what its sessions run on (startModelRig).
+// mergeOrderLive is one run: the rig, the GitHub stand-in, the commit the builds are stamped with,
+// the steps of the case that runs now, and, on a run with a model case, what its sessions run on
+// (startModelRig).
 type mergeOrderLive struct {
 	*rig
 	github *orderGitHub
-	worker *orderWorker
 	head   string
 	// pulls is the number of the last pull request the run opened.
 	pulls int
@@ -210,9 +208,7 @@ func startMergeOrderLive(t *testing.T, selected []mergeOrderCase) *mergeOrderLiv
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		evidence = filepath.Dir(daemonLog)
 	}
-	builds := t.TempDir()
-	dispatchBinary := buildMergeOrderCommand(t, root, builds, "./cmd/dispatch", head)
-	workerBinary := buildMergeOrderCommand(t, root, builds, "./cmd/merge-window", head)
+	dispatchBinary, workerBinary := buildMergeOrderCommands(t, root, t.TempDir(), head)
 	github := newOrderGitHub(t, map[string]string{
 		"README.md":         "# widgets\n",
 		"src/widgets.go":    "package widgets\n\n// Count is how many widgets there are.\nconst Count = 1\n",
@@ -221,18 +217,19 @@ func startMergeOrderLive(t *testing.T, selected []mergeOrderCase) *mergeOrderLiv
 		"docs/order.md":     "The order of the widgets.\n",
 		"docs/contents.txt": "widgets\n",
 	})
-	worker := startOrderWorker(t, workerBinary, github.originURL(), evidence)
+	workerURL := startOrderWorker(t, workerBinary, github.originURL(), evidence)
 	model := rigModelEither
 	if slices.ContainsFunc(selected, func(c mergeOrderCase) bool { return c.model }) {
 		model = rigModelGateway
 	}
 	r := startRig(t, rigOptions{script: mergeOrderScript, model: model, dispatch: true, githubAPI: github.url, scratch: scratchDispatchOptions{
 		binary: dispatchBinary, github: github.url, log: evidenceFile(t, filepath.Join(evidence, "dispatch.log")),
-		env: []string{"DISPATCH_MERGE_WINDOW_REPOS=" + orderRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL=" + worker.url},
+		env: []string{"DISPATCH_MERGE_WINDOW_REPOS=" + orderRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL=" + workerURL},
 	}})
-	m := &mergeOrderLive{rig: r, github: github, worker: worker, head: head}
+	m := &mergeOrderLive{rig: r, github: github, head: head}
 	m.note("Dispatch and the conflict worker built from %s at %s, each stamped with it (buildversion.commit)", root, head)
-	m.note("the conflict worker at %s fetches %s; Dispatch's merge window runs for %s against the stand-in at %s", worker.url, github.originURL(), orderRepo, github.url)
+	m.note("the conflict worker at %s, on the socket the driver holds (MERGE_WINDOW_LISTEN_FD), fetches %s; Dispatch's merge window runs for %s against the stand-in at %s",
+		workerURL, github.originURL(), orderRepo, github.url)
 	if model == rigModelGateway {
 		m.startModelRig(selected)
 	}
@@ -270,19 +267,20 @@ func startMergeOrderLive(t *testing.T, selected []mergeOrderCase) *mergeOrderLiv
 	return m
 }
 
-// buildMergeOrderCommand builds command of root's envoy module into dir, stamped with head as its
-// commit (buildversion.commit), as the image build stamps it, and answers the binary.
-func buildMergeOrderCommand(t *testing.T, root, dir, command, head string) string {
+// buildMergeOrderCommands builds Dispatch (./cmd/dispatch) and the conflict worker
+// (./cmd/merge-window) of root's envoy module into dir in one go build, each stamped with head as
+// its commit (buildversion.commit), as the image build stamps it, and answers the two binaries.
+func buildMergeOrderCommands(t *testing.T, root, dir, head string) (string, string) {
 	t.Helper()
-	binary := filepath.Join(dir, path.Base(command))
 	started := time.Now()
-	build := exec.Command("go", "build", "-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.commit="+head, "-o", binary, command)
+	build := exec.Command("go", "build", "-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.commit="+head,
+		"-o", dir+string(filepath.Separator), "./cmd/dispatch", "./cmd/merge-window")
 	build.Dir = filepath.Join(root, "packages", "envoy")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build %s in %s: %v\n%s", command, build.Dir, err, out)
+		t.Fatalf("build ./cmd/dispatch and ./cmd/merge-window in %s: %v\n%s", build.Dir, err, out)
 	}
-	t.Logf("built %s with buildversion.commit=%s in %s", command, head, time.Since(started).Round(time.Second))
-	return binary
+	t.Logf("built ./cmd/dispatch and ./cmd/merge-window with buildversion.commit=%s in %s", head, time.Since(started).Round(time.Second))
+	return filepath.Join(dir, "dispatch"), filepath.Join(dir, "merge-window")
 }
 
 // runCase runs c as one subtest of the run and one checkpoint, between `== order-<case>` and
@@ -344,13 +342,8 @@ func (m *mergeOrderLive) step(name string, body func()) {
 // with one.
 func (m *mergeOrderLive) theWindowIsEnforced() {
 	key := m.issue("the widgets count themselves")
-	pull := m.open(key, "the widgets count themselves", map[string]string{"src/widgets.go": "package widgets\n\n// Count is how many widgets there are.\nconst Count = 2\n"})
-	m.github.settle(pull.number)
-	m.github.approve(pull.number)
-	m.note("opened #%d of %s at %s, its CI passed and approved at its head", pull.number, key, pull.head[:8])
-	run := m.awaitRun(pull.head, "the merge-window run Dispatch posts at #"+strconv.Itoa(pull.number)+"'s head, a success", func(run orderCheckRun) bool {
-		return run.conclusion == "success"
-	})
+	pull := m.readyPull(key, "the widgets count themselves", map[string]string{"src/widgets.go": "package widgets\n\n// Count is how many widgets there are.\nconst Count = 2\n"})
+	run := m.verdict("check-run", pull, "the merge-window run Dispatch posts at "+pullName(pull)+"'s head, a success", successRun)
 	m.note("Dispatch posted merge-window run %d at %s: %s, %q", run.id, pull.head[:8], run.conclusion, run.title)
 
 	var rules mergeOrderRules
@@ -402,17 +395,11 @@ func (m *mergeOrderLive) issue(title string) string {
 	return created.Key
 }
 
-// open opens the run's next pull request, of issue, on the stand-in, from the daemon's branch of
-// the issue (legion/<issue>).
+// open opens the run's next pull request of issue on the stand-in, from the daemon's branch of the
+// issue (claim.IssueBranch).
 func (m *mergeOrderLive) open(issue, title string, files map[string]string) orderPull {
 	m.t.Helper()
-	return m.openOn(issue, "legion/"+issue, title, files)
-}
-
-// openOn is open from branch, which names issue's key.
-func (m *mergeOrderLive) openOn(issue, branch, title string, files map[string]string) orderPull {
-	m.t.Helper()
-	return m.openWith(orderOpening{issue: issue, branch: branch, title: title, files: files})
+	return m.openWith(orderOpening{branch: claim.IssueBranch(issue), title: title, files: files})
 }
 
 // openWith opens the run's next pull request on the stand-in as o says: over another commit, into
@@ -423,25 +410,10 @@ func (m *mergeOrderLive) openWith(o orderOpening) orderPull {
 	return *m.github.open(m.pulls, o)
 }
 
-// awaitRun waits for the newest merge-window run Dispatch posted at head to be one hold holds for,
-// and answers it; the wait's failure names what it waited for and the run it last read.
-func (m *mergeOrderLive) awaitRun(head, what string, hold func(orderCheckRun) bool) orderCheckRun {
-	m.t.Helper()
-	var last orderCheckRun
-	var found bool
-	if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
-		last, found = m.github.latestRun(head)
-		return found && hold(last)
-	}) {
-		m.fails("check-run", "no %s within %s: the newest run there is %+v (found %v)", what, mergeOrderWait, last, found)
-	}
-	return last
-}
-
 // awaitLanded waits for the stand-in to merge number.
 func (m *mergeOrderLive) awaitLanded(number int) {
 	m.t.Helper()
-	if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool { return m.github.pullOf(number).merged }) {
+	if !testwait.Holds(mergeOrderWait, mergeOrderStandInPoll, func() bool { return m.github.pullOf(number).merged }) {
 		pull := m.github.pullOf(number)
 		run, _ := m.github.latestRun(pull.group)
 		m.fails("landed", "#%d did not land within %s: queued %v, its merge group %s, the newest window run there %+v", number, mergeOrderWait, pull.queued, pull.group, run)
@@ -511,62 +483,38 @@ func (m *mergeOrderLive) person(method, route string, body any, want int, into a
 }
 
 // dispatch sends body to Dispatch as JSON, as the run's person, and answers the status and the
-// body.
+// body (dispatchExchange); a request that gets no answer fails the step at dispatch.
 func (m *mergeOrderLive) dispatch(method, route string, body any) (int, []byte) {
 	m.t.Helper()
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			m.t.Fatal(err)
-		}
-		reader = bytes.NewReader(encoded)
-	}
-	request, err := http.NewRequest(method, m.scratch.base+route, reader)
+	status, answer, err := dispatchExchange(&http.Client{Timeout: 30 * time.Second}, m.scratch.base, method, route, body, dispatchUser(mergeOrderPerson))
 	if err != nil {
-		m.t.Fatal(err)
+		m.fails("dispatch", "%v", err)
 	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", mergeOrderPerson)
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
-	if err != nil {
-		m.fails("dispatch", "%s %s: %v", method, route, err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		m.fails("dispatch", "read %s %s: %v", method, route, err)
-	}
-	return response.StatusCode, answer
+	return status, answer
 }
 
 // ---- the conflict worker -------------------------------------------------------------------------
 
-// orderWorker is the conflict worker the run starts: where it serves, and its process.
-type orderWorker struct {
-	url string
-	cmd *exec.Cmd
-}
-
-// startOrderWorker starts the conflict worker binary on a loopback port, fetching from origin into a
-// git directory of the run's own, its log in logDir's worker.log, the run's mark in its environment
-// so the teardown names it, and answers once GET /livez answers 200. The test's cleanup ends its
-// process group.
-func startOrderWorker(t *testing.T, binary, origin, logDir string) *orderWorker {
+// startOrderWorker starts the conflict worker binary on a loopback socket the test holds from the
+// moment the kernel chose its port (ownPort), which the worker inherits as MERGE_WINDOW_LISTEN_FD
+// and serves on, so no other program can take the port before it serves; it fetches from origin
+// into a git directory of the run's own, its log in logDir's worker.log, the run's mark in its
+// environment so the teardown names it. It answers the worker's URL once GET /livez there answers
+// 200. The test's cleanup ends its process group.
+func startOrderWorker(t *testing.T, binary, origin, logDir string) string {
 	t.Helper()
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("take a port for the conflict worker: %v", err)
+	socket, port := ownPort(t)
+	if err := syscall.Listen(int(socket.Fd()), syscall.SOMAXCONN); err != nil {
+		t.Fatalf("listen on the conflict worker's port %d: %v", port, err)
 	}
-	address := probe.Addr().String()
-	if err := probe.Close(); err != nil {
-		t.Fatal(err)
-	}
+	url := fmt.Sprintf("http://127.0.0.1:%d", port)
 	log := evidenceFile(t, filepath.Join(logDir, "worker.log"))
 	cmd := exec.Command(binary)
 	git := filepath.Dir(fixturegit.CompiledGit(t))
+	// ExtraFiles' first entry is descriptor 3 in the worker; the test keeps its own copy.
 	cmd.Env = []string{"PATH=" + git + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + t.TempDir(),
-		"MERGE_WINDOW_LISTEN=" + address, "MERGE_WINDOW_GIT_DIR=" + t.TempDir(), "MERGE_WINDOW_ORIGIN=" + origin, "MERGE_WINDOW_PARALLEL=2"}
+		"MERGE_WINDOW_LISTEN_FD=3", "MERGE_WINDOW_GIT_DIR=" + t.TempDir(), "MERGE_WINDOW_ORIGIN=" + origin, "MERGE_WINDOW_PARALLEL=2"}
+	cmd.ExtraFiles = []*os.File{socket}
 	if run := os.Getenv(rigRunEnv); run != "" {
 		cmd.Env = append(cmd.Env, rigRunEnv+"="+run)
 	}
@@ -589,21 +537,20 @@ func startOrderWorker(t *testing.T, binary, origin, logDir string) *orderWorker 
 			<-exited
 		}
 	})
-	w := &orderWorker{url: "http://" + address, cmd: cmd}
 	if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
 		select {
 		case <-exited:
 			return false
 		default:
 		}
-		response, err := pollClient.Get(w.url + "/livez")
+		response, err := pollClient.Get(url + "/livez")
 		if err != nil {
 			return false
 		}
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK
 	}) {
-		t.Fatalf("the conflict worker at %s did not answer /livez within 30s; see %s", w.url, log.Name())
+		t.Fatalf("the conflict worker at %s did not answer /livez within 30s; see %s", url, log.Name())
 	}
-	return w
+	return url
 }

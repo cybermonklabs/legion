@@ -37,12 +37,14 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,9 +59,9 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const (
@@ -74,9 +76,6 @@ const (
 	orderAppID          = 7889
 	orderAppSlug        = "dispatch-merge-order"
 	orderInstallationID = 88
-	// orderActionsApp is GitHub Actions' App, which the rules bind ci-ok to, as the captured
-	// fixture window_rules_bound.json binds it.
-	orderActionsApp = 15368
 	// orderCheck is the window's check, orderCI the repository's other required check.
 	orderCheck = "merge-window"
 	orderCI    = "ci-ok"
@@ -93,11 +92,12 @@ type orderGitHub struct {
 	t   *testing.T
 	url string
 	// origin is the server root the worker fetches from (orderRepo's bare repository is
-	// origin/acme/widgets.git), work a clone of it the stand-in makes commits in.
+	// origin/acme/widgets.git); work is a working repository the stand-in inits and commits in,
+	// with that bare repository as its origin remote.
 	origin, work string
 	git          fixturegit.Runner
-	// publish puts one envelope on the rig's NATS, and record writes a head's CI record into the
-	// listener's bucket; the driver sets both once the rig's NATS runs (bus).
+	// publish puts one envelope on the rig's NATS, and ci is the listener's bucket that settle
+	// writes a head's CI record into; startMergeOrderLive sets both once the rig's NATS runs.
 	publish func(subject, eventID, payload string) error
 	ci      jetstream.KeyValue
 
@@ -113,8 +113,6 @@ type orderGitHub struct {
 	refusedReads int
 	// unserved is each request no route answered, by method and path.
 	unserved []string
-	// landed is closed for each pull request's number once it merges.
-	landed map[int]chan struct{}
 	// ciRuns is the ci-ok run settle reported at each head.
 	ciRuns map[string]int64
 
@@ -145,18 +143,18 @@ type orderMutation struct {
 // the queue from landing its merge group once the window passes the group, and groupPassed says
 // the window passed it meanwhile (holdLand, releaseLand).
 type orderPull struct {
-	number                     int
-	issue, title, branch, base string
-	head                       string
-	reviews                    []orderReview
-	queued                     bool
-	group                      string
-	merged, closed             bool
-	merge                      string
-	openedAt, mergedAt         time.Time
-	stack                      int
-	stackPosition, stackSize   int
-	holdLand, groupPassed      bool
+	number                   int
+	title, branch, base      string
+	head                     string
+	reviews                  []orderReview
+	queued                   bool
+	group                    string
+	merged, closed           bool
+	merge                    string
+	openedAt, mergedAt       time.Time
+	stack                    int
+	stackPosition, stackSize int
+	holdLand, groupPassed    bool
 }
 
 // orderReview is one review of a pull request: who gave it, at which commit, its state, id and time.
@@ -182,15 +180,15 @@ func newOrderGitHub(t *testing.T, files map[string]string) *orderGitHub {
 	t.Helper()
 	home := t.TempDir()
 	g := &orderGitHub{t: t, origin: t.TempDir(), work: filepath.Join(t.TempDir(), "work"),
-		git:   fixturegit.Runner{TB: t, Env: fixtureenv.Isolated(home)},
-		pulls: map[int]*orderPull{}, landed: map[int]chan struct{}{}, nextRun: 3000,
+		git:   fixturegit.Isolated(t, home),
+		pulls: map[int]*orderPull{}, nextRun: 3000,
 		ciRuns: map[string]int64{}, relayed: map[int]bool{}, relays: map[string]int{}}
 	bare := g.repositoryPath()
 	git := fixturegit.CompiledGit(t)
-	g.git.Run(g.origin, git, "init", "--quiet", "--bare", "--initial-branch=main", bare)
+	g.git.Run(g.origin, append([]string{git}, fixturegit.InitBare(bare, "main")[1:]...)...)
 	g.git.Run(bare, git, "config", "uploadpack.allowFilter", "true")
 	g.git.Run(bare, git, "config", "uploadpack.allowAnySHA1InWant", "true")
-	g.git.Run(filepath.Dir(g.work), git, "init", "--quiet", "--initial-branch=main", g.work)
+	g.git.Run(filepath.Dir(g.work), append([]string{git}, fixturegit.InitWorkTree(g.work, "main")[1:]...)...)
 	g.git.Run(g.work, git, "remote", "add", "origin", bare)
 	g.main = g.commitOn("", "the widgets", files)
 	g.pushRef(g.main, "refs/heads/main")
@@ -236,11 +234,7 @@ func (g *orderGitHub) commitOn(parent, message string, files map[string]string) 
 	} else {
 		g.gitRun("checkout", "--quiet", "--detach", parent)
 	}
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(files))
 	for _, name := range names {
 		path := filepath.Join(g.work, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -275,7 +269,7 @@ func (g *orderGitHub) mergeGroupCommit(base, head string, number int) (string, e
 	if err != nil {
 		return "", err
 	}
-	if out, err := g.gitTry("push", "--quiet", "--force", "origin", sha+":refs/heads/gh-readonly-queue/main/pr-"+strconv.Itoa(number)+"-"+head); err != nil {
+	if out, err := g.gitTry("push", "--quiet", "--force", "origin", sha+":"+queuedGroupRef(number, head)); err != nil {
 		return "", fmt.Errorf("push the merge group %s: %v: %s", sha, err, out)
 	}
 	return sha, nil
@@ -283,13 +277,13 @@ func (g *orderGitHub) mergeGroupCommit(base, head string, number int) (string, e
 
 // ---- the driver's acts ---------------------------------------------------------------------------
 
-// orderOpening is a pull request the driver opens: of issue, from branch, titled title, into base
+// orderOpening is a pull request the driver opens from branch, titled title, into base
 // (main where ""), its head either head, a commit the origin holds already, as a second pull
 // request at one head is opened, or else a commit of files over parent (main's head where ""), as
 // a stack's upper layer is made over the layer below it.
 type orderOpening struct {
-	issue, branch, title, base, parent, head string
-	files                                    map[string]string
+	branch, title, base, parent, head string
+	files                             map[string]string
 }
 
 // open opens pull request number as o says, and sends the push of its branch and GitHub's opened.
@@ -306,7 +300,7 @@ func (g *orderGitHub) open(number int, o orderOpening) *orderPull {
 	}
 	g.pushRef(head, "refs/heads/"+o.branch)
 	now := time.Now().UTC()
-	pull := &orderPull{number: number, issue: o.issue, title: o.title, branch: o.branch, base: cmp.Or(o.base, "main"), head: head, openedAt: now}
+	pull := &orderPull{number: number, title: o.title, branch: o.branch, base: cmp.Or(o.base, "main"), head: head, openedAt: now}
 	g.mu.Lock()
 	g.pulls[number] = pull
 	g.mu.Unlock()
@@ -503,11 +497,6 @@ func checksSettlement(number int, head string, generation int, snapshot int64, r
 	}
 }
 
-// errOrderRefused is an enqueue GitHub refused; its text is GitHub's.
-type errOrderRefused struct{ message string }
-
-func (e errOrderRefused) Error() string { return e.message }
-
 // enqueue is enqueuePullRequest of number, as GitHub's queue takes it: refused with GitHub's words
 // where the pull request is not approved at its head by a writer or its newest merge-window run of
 // the bound App at that head is not a success, and otherwise queued, its merge group made on main
@@ -519,10 +508,10 @@ func (g *orderGitHub) enqueue(number int) error {
 	switch {
 	case pull.merged:
 		g.mu.Unlock()
-		return errOrderRefused{"Pull request is already merged"}
+		return errors.New("Pull request is already merged")
 	case pull.queued:
 		g.mu.Unlock()
-		return errOrderRefused{"Pull request is already queued to merge"}
+		return errors.New("Pull request is already queued to merge")
 	}
 	var missing []string
 	if !slices.ContainsFunc(pull.reviews, func(r orderReview) bool { return r.writeAccess && r.state == "APPROVED" && r.commit == pull.head }) {
@@ -536,7 +525,7 @@ func (g *orderGitHub) enqueue(number int) error {
 	}
 	if len(missing) > 0 {
 		g.mu.Unlock()
-		return errOrderRefused{"Pull request is not mergeable: " + strings.Join(missing, " ")}
+		return errors.New("Pull request is not mergeable: " + strings.Join(missing, " "))
 	}
 	base, head := g.main, pull.head
 	g.mu.Unlock()
@@ -546,12 +535,11 @@ func (g *orderGitHub) enqueue(number int) error {
 	}
 	g.mu.Lock()
 	pull.queued, pull.group = true, group
-	g.landed[number] = make(chan struct{})
 	enqueued := g.pullPayload(pull, "enqueued")
 	g.mu.Unlock()
 	g.send(enqueued, fmt.Sprintf("pr.%d", number))
 	g.send(map[string]string{"kind": "merge_group", "action": "checks_requested", "repo": orderRepo, "head_sha": group,
-		"head_ref": fmt.Sprintf("refs/heads/gh-readonly-queue/main/pr-%d-%s", number, head), "base_sha": base, "base_ref": "refs/heads/main"}, "merge_group")
+		"head_ref": queuedGroupRef(number, head), "base_sha": base, "base_ref": "refs/heads/main"}, "merge_group")
 	return nil
 }
 
@@ -574,16 +562,12 @@ func (g *orderGitHub) land(number int) {
 	g.main = group
 	pull.queued, pull.merged, pull.closed, pull.merge, pull.mergedAt = false, true, true, group, time.Now().UTC()
 	closed := g.pullPayload(pull, "closed")
-	landed := g.landed[number]
 	g.mu.Unlock()
 	if err := g.sendErr(g.pushPayload("main", before, group), "push.branch.main"); err != nil {
 		g.t.Errorf("land #%d: %v", number, err)
 	}
 	if err := g.sendErr(closed, fmt.Sprintf("pr.%d", number)); err != nil {
 		g.t.Errorf("land #%d: %v", number, err)
-	}
-	if landed != nil {
-		close(landed)
 	}
 }
 
@@ -866,9 +850,7 @@ func (g *orderGitHub) rules(w http.ResponseWriter, branch string) {
 	source := map[string]any{"ruleset_source_type": "Repository", "ruleset_source": orderRepo, "ruleset_id": 7889001}
 	rule := func(kind string, parameters map[string]any) map[string]any {
 		entry := map[string]any{"type": kind}
-		for k, v := range source {
-			entry[k] = v
-		}
+		maps.Copy(entry, source)
 		if parameters != nil {
 			entry["parameters"] = parameters
 		}
@@ -879,7 +861,7 @@ func (g *orderGitHub) rules(w http.ResponseWriter, branch string) {
 		rule("non_fast_forward", nil),
 		rule("required_status_checks", map[string]any{"strict_required_status_checks_policy": false, "do_not_enforce_on_create": false,
 			"required_status_checks": []any{
-				map[string]any{"context": orderCI, "integration_id": orderActionsApp},
+				map[string]any{"context": orderCI, "integration_id": queuedActionsApp},
 				map[string]any{"context": orderCheck, "integration_id": orderAppID},
 			}}),
 		rule("merge_queue", map[string]any{"merge_method": "MERGE", "max_entries_to_build": 5, "min_entries_to_merge": 1, "max_entries_to_merge": 1,
@@ -927,6 +909,21 @@ func (g *orderGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(body.Query, "pullRequest(number:$number)"):
 		data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
 			"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
+	case strings.Contains(body.Query, "baseRefOid"):
+		// The daemon decodes repository as a map of pulls, so no repository metadata belongs here.
+		repository := map[string]any{}
+		for _, match := range orderDaemonPull.FindAllStringSubmatch(body.Query, -1) {
+			alias := match[1]
+			number, _ := strconv.Atoi(match[2])
+			if pull, found := g.pulls[number]; found {
+				repository[alias] = g.daemonNode(pull)
+				continue
+			}
+			repository[alias] = nil
+			errs = append(errs, map[string]any{"type": "NOT_FOUND", "message": fmt.Sprintf("Could not resolve to a PullRequest with the number of %d.", number),
+				"path": []any{"repository", alias}})
+		}
+		data["repository"] = repository
 	default:
 		repository := map[string]any{"nameWithOwner": orderRepo}
 		for i := 0; ; i++ {
@@ -980,12 +977,43 @@ func (pull *orderPull) node(writersOnly bool) map[string]any {
 		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": reviews}}
 }
 
+// daemonNode is pull as the daemon's chunkQuery reads it (graphQLPull), including the current
+// base head and the counts of the head's check runs. The stand-in completes every check it posts
+// and holds no outstanding review request or commit status. Its caller holds g.mu.
+func (g *orderGitHub) daemonNode(pull *orderPull) map[string]any {
+	node := g.paneNode(pull, pullRequestFields)
+	base := g.main
+	if pull.base != "main" {
+		latest := 0
+		for number, other := range g.pulls {
+			if other.branch == pull.base && number > latest {
+				base, latest = other.head, number
+			}
+		}
+	}
+	node["baseRefOid"] = base
+	node["reviewRequests"] = map[string]any{"totalCount": 0}
+	checks := 0
+	if _, settled := g.ciRuns[pull.head]; settled {
+		checks++
+	}
+	if _, found := g.latestRunLocked(pull.head); found {
+		checks++
+	}
+	var rollup any
+	if checks > 0 {
+		rollup = map[string]any{"contexts": map[string]any{
+			"checkRunCountsByState":      []stateCount{{State: "COMPLETED", Count: checks}},
+			"statusContextCountsByState": []stateCount{},
+		}}
+	}
+	node["commits"] = map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": pull.head, "statusCheckRollup": rollup}}}}
+	return node
+}
+
 // sortedLocked is every pull request in number order; its caller holds g.mu.
 func (g *orderGitHub) sortedLocked() []*orderPull {
-	pulls := make([]*orderPull, 0, len(g.pulls))
-	for _, pull := range g.pulls {
-		pulls = append(pulls, pull)
-	}
+	pulls := slices.AppendSeq(make([]*orderPull, 0, len(g.pulls)), maps.Values(g.pulls))
 	slices.SortFunc(pulls, func(a, b *orderPull) int { return a.number - b.number })
 	return pulls
 }
@@ -1191,6 +1219,8 @@ var (
 	orderExpectedHead = regexp.MustCompile(`(?:^|expectedHeadOid:\s*")([0-9a-f]{40})`)
 	// orderPullNumber matches a pull request read by a number written into the query.
 	orderPullNumber = regexp.MustCompile(`pullRequest\(\s*number:\s*(\d+)`)
+	// orderDaemonPull matches the inline aliases and numbers of the daemon's chunkQuery.
+	orderDaemonPull = regexp.MustCompile(`\b(p\d+):\s*pullRequest\(\s*number:\s*(\d+)\s*\)`)
 )
 
 // orderPullNodeID is number's node id, which enqueuePullRequest and dequeuePullRequest name it by.
@@ -1205,8 +1235,7 @@ func (g *orderGitHub) startPane() (host, cert string) {
 	pane, cert := g.pane, g.paneCert
 	g.mu.Unlock()
 	if pane == nil {
-		pane = httptest.NewUnstartedServer(http.HandlerFunc(g.servePane))
-		pane.StartTLS()
+		pane = httptest.NewTLSServer(http.HandlerFunc(g.servePane))
 		g.t.Cleanup(pane.Close)
 		cert = filepath.Join(g.t.TempDir(), "pane-cert.pem")
 		if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pane.Certificate().Raw}), 0o600); err != nil {
@@ -1280,11 +1309,7 @@ func (g *orderGitHub) paneGraphQL(w http.ResponseWriter, r *http.Request) {
 // paneMatch is the last group of pattern's first match in a string variable of variables, in name
 // order, or else in query, and "" where neither holds one.
 func paneMatch(query string, variables map[string]any, pattern *regexp.Regexp) string {
-	names := make([]string, 0, len(variables))
-	for name := range variables {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(variables))
 	for _, name := range names {
 		if value, ok := variables[name].(string); ok {
 			if match := pattern.FindStringSubmatch(value); match != nil {
@@ -1410,11 +1435,9 @@ func (g *orderGitHub) paneRepository(w http.ResponseWriter, query string, variab
 		"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.main}},
 		"mergeQueue":       map[string]any{"entries": map[string]any{"totalCount": len(entries), "nodes": entries}},
 	}
-	for field := range repository {
-		if field != "id" && !strings.Contains(query, field) {
-			delete(repository, field)
-		}
-	}
+	maps.DeleteFunc(repository, func(field string, _ any) bool {
+		return field != "id" && !strings.Contains(query, field)
+	})
 	answer := map[string]any{"data": map[string]any{"repository": repository}}
 	if number != 0 {
 		if pull, held := g.pulls[number]; held {
@@ -1467,11 +1490,9 @@ func (g *orderGitHub) paneNode(pull *orderPull, query string) map[string]any {
 		"isInMergeQueue": pull.queued, "mergeQueueEntry": entry, "reviewDecision": decision, "body": "",
 		"author": map[string]any{"login": "legion-implementer"}, "timelineItems": map[string]any{"nodes": []any{}},
 	}
-	for field := range node {
-		if field != "id" && field != "number" && !strings.Contains(query, field) {
-			delete(node, field)
-		}
-	}
+	maps.DeleteFunc(node, func(field string, _ any) bool {
+		return field != "id" && field != "number" && !strings.Contains(query, field)
+	})
 	return node
 }
 
@@ -1514,4 +1535,60 @@ func (g *orderGitHub) paneCallsMade(first int) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.paneCalls[min(first, len(g.paneCalls)):])
+}
+
+// The daemon's chunkQuery names inline pull request numbers under p<number> aliases, unlike the
+// window reconcile's $n0 variables. Its repository decodes as a map of pull requests alone, and
+// each node carries the refs, merge state, review count and head rollup the daemon reads.
+func TestMergeOrderGitHubAnswersTheDaemonsChunkQuery(t *testing.T) {
+	t.Parallel()
+	main, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	g := &orderGitHub{t: t, main: main,
+		pulls: map[int]*orderPull{
+			2: {number: 2, title: "the dependent", branch: "legion/ACME-2", base: "main", head: head},
+			7: {number: 7, title: "merged", branch: "legion/ACME-7", base: "main", head: main, merged: true, closed: true},
+		},
+		ciRuns: map[string]int64{head: 1},
+		runs:   []*orderCheckRun{{id: 2, head: head, conclusion: "failure"}},
+	}
+	body, err := json.Marshal(map[string]any{"query": chunkQuery([]int{2, 7, 99}), "variables": map[string]any{"owner": orderOwner, "name": orderName}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := httptest.NewRecorder()
+	g.graphQL(answer, httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(body)))
+	var got struct {
+		Data struct {
+			Repository map[string]*graphQLPull `json:"repository"`
+		} `json:"data"`
+		Errors []struct {
+			Type string   `json:"type"`
+			Path []string `json:"path"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode the stand-in's answer as the daemon does: %v\n%s", err, answer.Body.String())
+	}
+	open, merged := got.Data.Repository["p2"], got.Data.Repository["p7"]
+	if len(got.Data.Repository) != 3 || open == nil || merged == nil || got.Data.Repository["p99"] != nil {
+		t.Fatalf("the daemon's aliases were not answered: %s", answer.Body.String())
+	}
+	if open.Number != 2 || open.State != "OPEN" || open.HeadRefOid != head || open.HeadRefName != "legion/ACME-2" ||
+		open.BaseRefName != "main" || open.BaseRefOid != main || open.Mergeable != "MERGEABLE" || open.MergeStateStatus != "BLOCKED" ||
+		open.ReviewRequests == nil || open.ReviewRequests.TotalCount != 0 || open.headChecks() != record.HeadChecksConcluded {
+		t.Errorf("the daemon's open pull request differs from the stand-in: %+v\n%s", open, answer.Body.String())
+	}
+	if len(open.Commits.Nodes) != 1 || open.Commits.Nodes[0].Commit.OID != head || open.Commits.Nodes[0].Commit.StatusCheckRollup == nil {
+		t.Fatalf("the head's rollup is missing: %s", answer.Body.String())
+	}
+	contexts := open.Commits.Nodes[0].Commit.StatusCheckRollup.Contexts
+	if contexts == nil || len(contexts.CheckRuns) != 1 || contexts.CheckRuns[0] != (stateCount{State: "COMPLETED", Count: 2}) || contexts.Statuses == nil {
+		t.Errorf("the head's two completed checks and empty commit statuses were not read: %s", answer.Body.String())
+	}
+	if merged.State != "MERGED" || merged.MergeStateStatus != "UNKNOWN" {
+		t.Errorf("the merged pull request differs from the stand-in: %+v", merged)
+	}
+	if len(got.Errors) != 1 || got.Errors[0].Type != "NOT_FOUND" || !slices.Equal(got.Errors[0].Path, []string{"repository", "p99"}) {
+		t.Errorf("the missing pull request did not name its alias in the error: %s", answer.Body.String())
+	}
 }

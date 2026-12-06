@@ -3,13 +3,14 @@
 // The cases of the merge order's live proof (mergeOrderLiveCases in merge_order_live_test.go), and
 // what they share: the issues of a case in Dispatch, the predecessor the daemon holds in merging on
 // its open pull request, the reads of the check runs Dispatch posts to the stand-in, and the queue.
-// Each case acts as each role itself, through Dispatch, the stand-in and the daemon's store; no
-// agent works.
+// Each case of this file acts as each role itself, through Dispatch, the stand-in and the daemon's
+// store, and no agent works in it; the three cases whose verdict is a model's run real sessions
+// (merge_order_model_cases_live_test.go).
 package daemon
 
 import (
 	"context"
-	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -67,11 +68,8 @@ func (m *mergeOrderLive) mergeOrder() {
 	m.step("release", func() {
 		landed := m.land(a.pull.number)
 		m.awaitMergeWorkEnded(a.Key)
-		run := m.awaitFree(b.pull, "the release of #"+fmt.Sprint(b.pull.number)+" once "+a.Key+" merged")
-		if after := run.postedAt.Sub(landed); after > mergeOrderRelease {
-			m.fails("release-time", "B's check passed %s after A's merge, over the %s bound", after.Round(time.Second), mergeOrderRelease)
-		}
-		m.note("#%d's check passed %s after %s's merge", b.pull.number, run.postedAt.Sub(landed).Round(time.Second), a.Key)
+		run := m.awaitFree(b.pull, "the release of "+pullName(b.pull)+" once "+a.Key+" merged")
+		m.releasedWithin(run, landed, a.Key+"'s merge")
 		m.land(b.pull.number)
 	})
 	m.step("ranks", func() { m.ranksKept(ranks) })
@@ -117,10 +115,10 @@ func (m *mergeOrderLive) mergeCompletion() {
 		// The window judges again within seconds of each write a merge makes; for 90 seconds after
 		// it, A stands in merging and B's check still holds it for A.
 		testwait.Holds(90*time.Second, mergeOrderPoll, func() bool {
-			if now := m.stateRead().phases[a.Key]; now != string(phase.Merging) {
+			if now := m.stateRead().phases[a.Key]; now != phase.Merging {
 				m.fails("still-merging", "%s moved to %q after its first pull request merged", a.Key, now)
 			}
-			if run, _ := m.github.latestRun(b.pull.head); run.conclusion != "failure" || !strings.HasPrefix(run.title, "Held by "+a.Key+" (merge order)") {
+			if run, _ := m.github.latestRun(b.pull.head); !heldForOrder(a.Key)(run) {
 				m.fails("released", "B's check is %s %q %s after A's first pull request merged, while A has merge work left",
 					run.conclusion, run.title, time.Since(landed).Round(time.Second))
 			}
@@ -131,10 +129,8 @@ func (m *mergeOrderLive) mergeCompletion() {
 	m.step("last-merge", func() {
 		landed := m.land(a.pull.number)
 		m.awaitMergeWorkEnded(a.Key)
-		run := m.awaitFree(b.pull, "the release of #"+fmt.Sprint(b.pull.number)+" once "+a.Key+"'s merge work ended")
-		if after := run.postedAt.Sub(landed); after > mergeOrderRelease {
-			m.fails("release-time", "B's check passed %s after A's last merge, over the %s bound", after.Round(time.Second), mergeOrderRelease)
-		}
+		run := m.awaitFree(b.pull, "the release of "+pullName(b.pull)+" once "+a.Key+"'s merge work ended")
+		m.releasedWithin(run, landed, a.Key+"'s last merge")
 		m.land(b.pull.number)
 	})
 	m.park(a.Key, b.Key)
@@ -148,12 +144,12 @@ func (m *mergeOrderLive) removeOrder() {
 	m.step("start", func() { a, b = m.heldDependent("remove-order", nil) })
 	m.step("remove", func() {
 		m.writeOrder(b.Key, "merge_after")
-		m.awaitFree(b.pull, "#"+fmt.Sprint(b.pull.number)+"'s check once its merge_after is removed")
+		m.awaitFree(b.pull, pullName(b.pull)+"'s check once its merge_after is removed")
 		state := m.stateRead()
 		if !slices.Contains(state.active, b.Key) {
 			m.fails("start-kept", "%s no longer holds its slot once its merge_after was removed: admission holds %v", b.Key, state.active)
 		}
-		if now := state.phases[a.Key]; now != string(phase.Merging) {
+		if now := state.phases[a.Key]; now != phase.Merging {
 			m.fails("start-kept", "%s left merging (%q) during the case", a.Key, now)
 		}
 		m.note("%s still holds its slot, and %s stands in merging", b.Key, a.Key)
@@ -188,7 +184,7 @@ func (m *mergeOrderLive) readGap() {
 			b.pull.number, last.title, last.summary, m.github.refusedReadCount())
 	})
 	m.step("held-again", func() {
-		testwait.Holds(time.Until(silenced.Add(gap)), 5*time.Second, func() bool { return false })
+		m.letPass(time.Until(silenced.Add(gap)))
 		m.note("reads answer again %s after the gap began", time.Since(silenced).Round(time.Second))
 		m.awaitHeld(b.pull, a.Key)
 	})
@@ -235,8 +231,8 @@ func (m *mergeOrderLive) createIssue(title string, priority *int, legion bool) o
 	return orderIssue{createdIssue: created}
 }
 
-// writeOrder writes issue's relation list (merge_after or blocked_by) as keys, and holds that it
-// reads back so.
+// writeOrder writes issue's relation list (merge_after or blocked_by) as keys, and holds that the
+// list reads back so, in the key order Dispatch keeps it in.
 func (m *mergeOrderLive) writeOrder(issue, list string, keys ...string) {
 	m.t.Helper()
 	if keys == nil {
@@ -245,9 +241,19 @@ func (m *mergeOrderLive) writeOrder(issue, list string, keys ...string) {
 	if status, body := m.dispatch(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{list: keys}); status != http.StatusOK {
 		m.fails("order-write", "PATCH %s %s %v = %d %s, want 200", issue, list, keys, status, body)
 	}
-	var read map[string]any
+	var read struct {
+		BlockedBy  []string `json:"blocked_by"`
+		MergeAfter []string `json:"merge_after"`
+	}
 	m.person(http.MethodGet, "/api/v1/issues/"+issue, nil, http.StatusOK, &read)
-	m.note("%s: %s %v (blocked_by %v, merge_after %v)", issue, list, keys, read["blocked_by"], read["merge_after"])
+	got := read.MergeAfter
+	if list == "blocked_by" {
+		got = read.BlockedBy
+	}
+	if !slices.Equal(got, keys) {
+		m.fails("order-write", "%s's %s reads %v after the write, want %v", issue, list, got, keys)
+	}
+	m.note("%s: %s %v (blocked_by %v, merge_after %v)", issue, list, keys, read.BlockedBy, read.MergeAfter)
 }
 
 // status moves issue to status in Dispatch, as a person moves it.
@@ -273,11 +279,7 @@ func (m *mergeOrderLive) ranks(keys ...string) map[string]string {
 // ranksKept holds that each issue's board rank is the one before.
 func (m *mergeOrderLive) ranksKept(before map[string]string) {
 	m.t.Helper()
-	keys := make([]string, 0, len(before))
-	for key := range before {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
+	keys := slices.Sorted(maps.Keys(before))
 	now := m.ranks(keys...)
 	for _, key := range keys {
 		if now[key] != before[key] {
@@ -287,13 +289,21 @@ func (m *mergeOrderLive) ranksKept(before map[string]string) {
 	m.note("the board ranks stand as they were: %v", now)
 }
 
-// readyPull opens the run's next pull request of issue on the stand-in, its CI passed and approved
-// at its head, as the issue's implementer, CI and reviewer leave it.
-func (m *mergeOrderLive) readyPull(issue, title string, files map[string]string) orderPull {
+// readied opens the run's next pull request on the stand-in as o says (openWith), its CI passed and
+// approved at its head, as the issue's implementer, CI and reviewer leave it.
+func (m *mergeOrderLive) readied(o orderOpening) orderPull {
 	m.t.Helper()
-	pull := m.open(issue, title, files)
+	pull := m.openWith(o)
 	m.github.settle(pull.number)
 	m.github.approve(pull.number)
+	return pull
+}
+
+// readyPull is the run's next pull request of issue, from the daemon's branch of the issue
+// (claim.IssueBranch), readied.
+func (m *mergeOrderLive) readyPull(issue, title string, files map[string]string) orderPull {
+	m.t.Helper()
+	pull := m.readied(orderOpening{branch: claim.IssueBranch(issue), title: title, files: files})
 	m.note("#%d of %s at %s: CI passed, approved at its head", pull.number, issue, pull.head[:8])
 	return pull
 }
@@ -301,9 +311,7 @@ func (m *mergeOrderLive) readyPull(issue, title string, files map[string]string)
 // readyPullOn is readyPull from branch, a branch of the issue's other than the daemon's own.
 func (m *mergeOrderLive) readyPullOn(issue, branch, title string, files map[string]string) orderPull {
 	m.t.Helper()
-	pull := m.openOn(issue, branch, title, files)
-	m.github.settle(pull.number)
-	m.github.approve(pull.number)
+	pull := m.readied(orderOpening{branch: branch, title: title, files: files})
 	m.note("#%d of %s on %s at %s: CI passed, approved at its head", pull.number, issue, branch, pull.head[:8])
 	return pull
 }
@@ -369,8 +377,8 @@ func (m *mergeOrderLive) awaitStarted(issue string, open ...string) {
 		m.fails("start", "%s did not start within 3m: admission holds %v and blocks %v", issue, state.active, state.blocked)
 	}
 	for _, key := range open {
-		if phase := state.phases[key]; phase == "" || phase == "verifying" || phase == "done" {
-			m.fails("start", "%s started, and %s was no longer open: the daemon holds it in %q", issue, key, phase)
+		if held := state.phases[key]; held == "" || held == phase.Verifying || held == phase.Done {
+			m.fails("start", "%s started, and %s was no longer open: the daemon holds it in %q", issue, key, held)
 		}
 	}
 	m.note("%s started: admission holds %v, while %v stand open in %v", issue, state.active, open, state.phases)
@@ -381,19 +389,19 @@ func (m *mergeOrderLive) awaitStarted(issue string, open ...string) {
 type stateRead struct {
 	active  []string
 	blocked map[string][]string
-	phases  map[string]string
+	phases  map[string]phase.Phase
 }
 
 // stateRead is the daemon's state now.
 func (m *mergeOrderLive) stateRead() stateRead {
 	m.t.Helper()
 	state := m.d.state()
-	read := stateRead{active: state.Admission.Active, blocked: map[string][]string{}, phases: map[string]string{}}
+	read := stateRead{active: state.Admission.Active, blocked: map[string][]string{}, phases: map[string]phase.Phase{}}
 	for _, blocked := range state.Admission.Blocked {
 		read.blocked[blocked.Issue] = blocked.BlockedBy
 	}
 	for key, issue := range state.Issues {
-		read.phases[key] = string(issue.Phase)
+		read.phases[key] = issue.Phase
 	}
 	return read
 }
@@ -401,10 +409,10 @@ func (m *mergeOrderLive) stateRead() stateRead {
 // awaitPhase waits for the daemon to hold issue in want.
 func (m *mergeOrderLive) awaitPhase(issue string, want phase.Phase) {
 	m.t.Helper()
-	var last string
+	var last phase.Phase
 	if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
 		last = m.stateRead().phases[issue]
-		return last == string(want)
+		return last == want
 	}) {
 		m.fails("phase", "the daemon holds %s in %q, want %s", issue, last, want)
 	}
@@ -415,17 +423,20 @@ func (m *mergeOrderLive) awaitPhase(issue string, want phase.Phase) {
 // which ends its tree, so the state may hold the issue no more and Dispatch reads it done.
 func (m *mergeOrderLive) awaitMergeWorkEnded(issue string) {
 	m.t.Helper()
-	var last string
+	var last phase.Phase
 	if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
 		last = m.stateRead().phases[issue]
-		if last == string(phase.Verifying) || last == string(phase.Done) {
+		switch last {
+		case phase.Verifying, phase.Done:
 			return true
+		case "":
+			var read struct {
+				Status string `json:"status"`
+			}
+			m.person(http.MethodGet, "/api/v1/issues/"+issue, nil, http.StatusOK, &read)
+			return read.Status == "done"
 		}
-		var read struct {
-			Status string `json:"status"`
-		}
-		m.person(http.MethodGet, "/api/v1/issues/"+issue, nil, http.StatusOK, &read)
-		return last == "" && read.Status == "done"
+		return false
 	}) {
 		m.fails("merge-work", "the daemon holds %s in %q after its pull request merged, want verifying or done", issue, last)
 	}
@@ -433,35 +444,23 @@ func (m *mergeOrderLive) awaitMergeWorkEnded(issue string) {
 }
 
 // awaitHeld waits for the newest merge-window run at pull's head to be the failure that holds it
-// for predecessor's merge (`Held by <predecessor> (merge order)`), and answers it.
+// for predecessor's merge (heldForOrder), and answers it.
 func (m *mergeOrderLive) awaitHeld(pull orderPull, predecessor string) orderCheckRun {
 	m.t.Helper()
-	title := "Held by " + predecessor + " (merge order)"
-	var last orderCheckRun
-	var found bool
-	if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
-		last, found = m.github.latestRun(pull.head)
-		return found && last.conclusion == "failure" && strings.HasPrefix(last.title, title)
-	}) {
-		m.fails("held", "#%d's newest merge-window run is %s %q (found %v), want a failure titled %q", pull.number, last.conclusion, last.title, found, title)
-	}
-	m.note("#%d is held: run %d, %s %q", pull.number, last.id, last.conclusion, last.title)
-	return last
+	return m.verdict("held", pull, "a failure titled Held by "+predecessor+" (merge order)", heldForOrder(predecessor))
 }
 
-// awaitFree waits for the newest merge-window run at pull's head to be a success, and answers it.
+// awaitFree waits for the newest merge-window run at pull's head to be a success (successRun), and
+// answers it; what names the release the case waits for.
 func (m *mergeOrderLive) awaitFree(pull orderPull, what string) orderCheckRun {
 	m.t.Helper()
-	var last orderCheckRun
-	var found bool
-	if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
-		last, found = m.github.latestRun(pull.head)
-		return found && last.conclusion == "success"
-	}) {
-		m.fails("free", "%s: #%d's newest merge-window run is %s %q (found %v), want a success", what, pull.number, last.conclusion, last.title, found)
-	}
-	m.note("#%d's check passed: run %d %q", pull.number, last.id, last.title)
-	return last
+	return m.verdict("free", pull, what, successRun)
+}
+
+// letPass lets d pass with nothing read: the time a case gives the window to post what it must not,
+// or a read gap to end, before it reads on. A d that has passed already lets nothing pass.
+func (m *mergeOrderLive) letPass(d time.Duration) {
+	testwait.Holds(d, mergeOrderPoll, func() bool { return false })
 }
 
 // refused holds that the stand-in's queue refuses number now.

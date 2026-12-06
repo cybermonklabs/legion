@@ -799,7 +799,12 @@ func (r *sessionsRun) until(until time.Time, ready func() bool) bool {
 // writes it.
 func (r *sessionsRun) transcript(member *sessionsMember, role claim.Role) sessionsTranscript {
 	r.t.Helper()
-	file := r.claim(r.token(member, role)).SessionFile
+	return sessionsTranscriptAt(r.claim(r.token(member, role)).SessionFile)
+}
+
+// sessionsTranscriptAt reads the session transcript at file, empty until it writes one. A caller
+// that already holds a claim's SessionFile passes it without reading the claim listing again.
+func sessionsTranscriptAt(file string) sessionsTranscript {
 	if file == "" {
 		return sessionsTranscript{}
 	}

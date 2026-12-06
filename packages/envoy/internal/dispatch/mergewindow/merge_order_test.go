@@ -963,7 +963,7 @@ func TestMergeOrderReasonsMapToReceipts(t *testing.T) {
 				}
 			}
 			if len(mapped) == 0 {
-				t.Errorf("%s %q maps to no merge wait of #6373's receipts and no notice of its outbox: receipts %+v, notices %+v", kind, reason, receipts, reserved)
+				t.Errorf("%s %q maps to no merge wait of the receipts and no merge_order_attention notice: receipts %+v, notices %+v", kind, reason, receipts, reserved)
 				continue
 			}
 			t.Logf("%s %q maps to %s", kind, reason, strings.Join(mapped, " and "))

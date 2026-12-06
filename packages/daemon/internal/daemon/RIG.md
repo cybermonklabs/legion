@@ -77,11 +77,12 @@ A proof has an entry script under `scripts/e2e/` that sets `set -euo pipefail` a
 
 ```sh
 . "$root/scripts/e2e/lib/live-rig.sh"     # sourced, never run
-live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
+live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL [HANDED]]]
 ```
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
 `PATTERN` is the driver's `-test.run`, `EXPECT` is `pass` (the default) or `fail`, and `MODEL` is `standin`, `gateway` or `either` (the default).
+`HANDED`, where set, is a driver the entry script built with `build_daemon_driver` before the run, as `scripts/e2e/merge-order.sh` builds one to read its plan; the run takes it rather than building another.
 Each check prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an input of the caller's and exit 1 for every other failure.
 A failed `proof` is the one exception: it is printed, `teardown` still runs, and the run then exits 1.
 The last line is `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)`.
@@ -90,7 +91,7 @@ The last line is `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or `LABEL e2e: FAI
 | :--- | :--- |
 | `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` on a loopback host; the checkout's `node_modules`, which the driver packs the two plugins through; an executable `LEGION_OMP_PATH`; the model `MODEL` and the inputs give (`live_rig_model`); and a nats-server, named or installed |
 | `pinned-listener` | both pins, read from `testenvoy`'s `pinned.go`; each commit fetched into a git repository of the run's own and checked out detached there; the listener built as its image's Dockerfile builds it (`testenvoy.PinnedBuild`), after `bun run gen:go` left its tracked files as they were, and its build information naming `PinnedRevision` and an unmodified tree (`vcs.revision`, `vcs.modified`), as `testenvoy.CheckPinned` holds the driver's listener to; and `lib/live-rig-grants.go` run in the grants tree's `packages/envoy/infra`, whose answer the evidence keeps as `grants.json` |
-| `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`) |
+| `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`), or the one `HANDED` names, which the check notes and does not build |
 | `proof` | the driver, with `-test.run PATTERN` and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables; it fails when the pattern matched no test or the test skipped, and, with `EXPECT` `pass`, when the driver exited non-zero or printed no `--- PASS` line for the test |
 | `teardown` | after the driver exits, whatever its status, no process of the run is left (below) |
 

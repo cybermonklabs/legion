@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 )
@@ -75,11 +76,7 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 	}
 	basis := "approved at " + approved[:min(7, len(approved))]
 	if approved != pr.Head {
-		base := pr.BaseRef
-		if base == "" {
-			base = "the base"
-		}
-		basis += ", carried across merges of " + base
+		basis += ", carried across merges of " + cmp.Or(pr.BaseRef, "the base")
 	}
 	return Readiness{Ready: true, Basis: basis}
 }

@@ -460,6 +460,41 @@ func (r *sessionsRun) queuedLinkWorkspace(member *sessionsMember, workspace stri
 	r.note("%s, the workspace each task the daemon sends names, is a link to the merger's LEGION_WORKSPACE %s", named, workspace)
 }
 
+// mergerPassedSteps is the four passed steps of a merger's task and its passed retro. The writer
+// and the CLI read-back use the same inventory.
+var mergerPassedSteps = [...]struct {
+	place      int
+	kind, role string
+	typ        string
+	agent      claim.Role
+}{
+	{1, record.PlaceStep, "implementer", "implementation", claim.RoleImplementer},
+	{2, record.PlaceStep, "tester", "testing", claim.RoleTester},
+	{3, record.PlaceStep, "reviewer", "review", claim.RoleReviewer},
+	{4, record.PlaceStep, "acceptance", "review", claim.RoleArchitect},
+	{0, record.PlaceRetro, "implementer", "", claim.RoleImplementer},
+}
+
+// writePassedMergerSteps writes issue's five passed step records as the daemon's session, each
+// under the id workflow.StepID derives for the run. token names the run's agent, and write sends
+// its PUT body, identified as the caller's own Dispatch expects.
+func writePassedMergerSteps(issue string, token func(claim.Role) claim.Token, write func(id string, body any)) {
+	actor := map[string]string{"kind": "session", "id": dispatch.DaemonSession(issue)}
+	first := time.Now().UTC().Truncate(time.Second).Add(-time.Duration(len(mergerPassedSteps)+1) * time.Hour)
+	for i, step := range mergerPassedSteps {
+		started := first.Add(time.Duration(i) * time.Hour)
+		body := map[string]any{
+			"actor": actor, "task": queuedTaskID, "step": step.place, "kind": step.kind, "role": step.role, "generation": 1,
+			"agent": string(token(step.agent)), "started_at": started, "ended_at": started.Add(40 * time.Minute), "result": "passed",
+		}
+		if step.typ != "" {
+			body["type"] = step.typ
+		}
+		id := workflow.StepID(issue, 1, record.StepPlace{Task: queuedTaskID, Kind: step.kind, Place: step.place}, 1)
+		write(id, body)
+	}
+}
+
 // queuedSeedSteps writes Dispatch's record of each step of the merger's task, and of its retro,
 // each passed, as the daemon writes a run's record (outbox's publishStepRecord: PUT
 // /api/v1/issues/{key}/steps/{id} as the daemon's own session, under the id workflow.StepID
@@ -474,32 +509,9 @@ func (r *sessionsRun) queuedLinkWorkspace(member *sessionsMember, workspace stri
 func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 	t := r.t
 	t.Helper()
-	steps := []struct {
-		place      int
-		kind, role string
-		typ        string
-		agent      claim.Role
-	}{
-		{1, record.PlaceStep, "implementer", "implementation", claim.RoleImplementer},
-		{2, record.PlaceStep, "tester", "testing", claim.RoleTester},
-		{3, record.PlaceStep, "reviewer", "review", claim.RoleReviewer},
-		{4, record.PlaceStep, "acceptance", "review", claim.RoleArchitect},
-		{0, record.PlaceRetro, "implementer", "", claim.RoleImplementer},
-	}
-	actor := map[string]string{"kind": "session", "id": dispatch.DaemonSession(member.key)}
-	first := time.Now().UTC().Truncate(time.Second).Add(-time.Duration(len(steps)+1) * time.Hour)
-	for i, step := range steps {
-		started := first.Add(time.Duration(i) * time.Hour)
-		body := map[string]any{
-			"actor": actor, "task": queuedTaskID, "step": step.place, "kind": step.kind, "role": step.role, "generation": 1,
-			"agent": string(r.token(member, step.agent)), "started_at": started, "ended_at": started.Add(40 * time.Minute), "result": "passed",
-		}
-		if step.typ != "" {
-			body["type"] = step.typ
-		}
-		id := workflow.StepID(member.key, 1, record.StepPlace{Task: queuedTaskID, Kind: step.kind, Place: step.place}, 1)
+	writePassedMergerSteps(member.key, func(role claim.Role) claim.Token { return r.token(member, role) }, func(id string, body any) {
 		r.dispatchAgent(http.MethodPut, "/api/v1/issues/"+member.key+"/steps/"+id, body, http.StatusOK, nil)
-	}
+	})
 	out, code := cliShell{t: t, dir: t.TempDir(), session: queuedStepsReaderSession, base: r.s.dispatch.base, token: r.s.dispatch.token}.
 		run(nil, "dispatch", "steps", "--issue", member.key)
 	said := strings.TrimSpace(string(out.stdout) + string(out.stderr))
@@ -508,7 +520,7 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 		return fmt.Sprintf("dispatch steps --issue %s failed (exit status %d), so the merger would read no step of its task", member.key, code)
 	}
 	lines := strings.Split(said, "\n")
-	for _, step := range steps {
+	for _, step := range mergerPassedSteps {
 		opening := fmt.Sprintf("%s %d %s %s ", queuedTaskID, step.place, step.kind, step.role)
 		if !slices.ContainsFunc(lines, func(line string) bool {
 			return strings.HasPrefix(line, opening) && strings.Contains(line, " passed ")

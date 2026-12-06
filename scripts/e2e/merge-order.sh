@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# The live proof of the merge order in the merge window: the issue's checks c-merge-order and
-# c-guidance-order and the root's checks c-explicit-order and c-order-grouping run their cases
-# here, each picking them by name. The
-# driver is packages/daemon/internal/daemon/merge_order_live_test.go (TestMergeOrderLive), which
-# this script builds with `-tags e2e` and runs on the daemon's live-proof rig
+# The live proof of the merge order in the merge window: the window holds a pull request until each
+# issue its own issue merges after (merge_after) has merged, lends rank along that order, and reads
+# whether GitHub enforces the window. Four checks run its cases, each picking them by name, and the
+# check table of scripts/e2e/README.md's section on this script names each check and its cases.
+# The driver is packages/daemon/internal/daemon/merge_order_live_test.go (TestMergeOrderLive),
+# which this script builds with `-tags e2e` and runs on the daemon's live-proof rig
 # (packages/daemon/internal/daemon/RIG.md) through lib/live-rig.sh: the whole daemon over a real
 # PostgreSQL, a real nats-server with production's grants, the Envoy listener production pins, and
 # a scratch Dispatch the driver builds from this checkout with its commit stamped
@@ -47,8 +48,9 @@
 #
 # Run it from a clone of the head (never the shared workspace of an issue pod, whose files the
 # issue's other roles change) on a Linux host with go, git, jj 0.38 or later (the daemon's boot
-# refuses to start without it), awk, tar, python3 and bun, after `bun install --frozen-lockfile` at
-# the clone's root, as
+# refuses to start without it), awk, tar, python3 and bun, and, where a picked case runs a model,
+# the real gh on PATH, a program rather than a wrapper script, which each session's gh runs at the
+# stand-in (realGH), after `bun install --frozen-lockfile` at the clone's root, as
 #   LEGION_OMP_PATH=/opt/omp/bin/omp \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     MERGE_ORDER_CASES='^(merge-order|merge-completion|remove-order|read-gap)$' \
@@ -56,8 +58,12 @@
 # Its inputs:
 #   LEGION_TEST_PG_DSN            required: the PostgreSQL the daemon and the scratch Dispatch
 #                                 migrate and run on, on a loopback host (refused with exit 2
-#                                 otherwise); in an issue pod the pod's own test PostgreSQL, never
-#                                 the session store OMP_SESSION_SQL_DSN_FILE names.
+#                                 otherwise); the scratch Dispatch makes a database of its own
+#                                 there and drops it on exit, so the DSN's role must be allowed to
+#                                 create and drop databases, and the server must offer pgvector,
+#                                 which Dispatch's migrations create; in an issue pod the pod's own
+#                                 test PostgreSQL, never the session store OMP_SESSION_SQL_DSN_FILE
+#                                 names.
 #   LEGION_OMP_PATH               required: the Oh My Pi every pane runs, an executable. A Legion
 #                                 pod's own, its installation wrapper /opt/omp/bin/omp, is read as
 #                                 the omp.real beside it, which the wrapper runs (omp_binary).
@@ -74,8 +80,9 @@
 #                                 lib/live-daemon-proof.sh's pin with `go install`.
 #   MERGE_ORDER_EVIDENCE_DIR      the evidence directory, kept and printed (default a fresh one
 #                                 under TMPDIR, or /tmp when it is unset): this script's transcript,
-#                                 and in rig/ lib/live-rig.sh's files, the driver's proof.log,
-#                                 daemon.log, dispatch.log and worker.log among them.
+#                                 and in a fresh rig.<random> directory lib/live-rig.sh's files, the
+#                                 driver's proof.log, daemon.log, dispatch.log and worker.log among
+#                                 them.
 #   LIVE_RIG_TEST_TIMEOUT         the driver's -test.timeout; by default the minutes the plan gives
 #                                 each picked case, and 20 more for the rig's setup.
 # It reaches no GitHub, no deployed Dispatch and no cluster: GitHub is the driver's stand-in, and
@@ -121,14 +128,16 @@ omp_wrapper_marker=$'#!/bin/sh\n# agent-session omp wrapper:'
 # omp.real beside it, which must be an executable file. The rig reads the binary itself (its
 # natives cache maps the executable and finds no native in a shell script), so the run hands it
 # the binary the pod's own LEGION_OMP_PATH stands for, and its caller names nothing more. It
-# fails, saying why on stderr, where PATH or the binary is missing.
+# fails, saying why on stderr, where PATH or the binary is missing. The opening it compares is read
+# with its NUL bytes dropped and head's own errors silenced, so an ELF prints nothing but its path:
+# bash warns on stderr of a command substitution that drops a NUL, and the caller reads stderr too.
 omp_binary() {
   local resolved
   resolved=$(realpath -e -- "$1" 2>/dev/null) || {
     echo "$1 does not exist" >&2
     return 1
   }
-  if [ "${resolved##*/}" = omp ] && [ "$(head -c "${#omp_wrapper_marker}" -- "$resolved")" = "$omp_wrapper_marker" ]; then
+  if [ "${resolved##*/}" = omp ] && [ "$(head -c "${#omp_wrapper_marker}" -- "$resolved" 2>/dev/null | tr -d '\0')" = "$omp_wrapper_marker" ]; then
     [ -f "$resolved.real" ] && [ -x "$resolved.real" ] || {
       echo "$resolved is the pod's Oh My Pi wrapper, and $resolved.real beside it is no executable file" >&2
       return 1
@@ -170,7 +179,10 @@ pass
 # The plan is the driver's: this check builds the driver from this checkout (build_daemon_driver)
 # and reads the cases MERGE_ORDER_CASES picks, before anything else starts, so a pattern that picks
 # nothing costs no listener build, no broker and no Dispatch. The driver runs with no
-# LEGION_TEST_PG_DSN, so it makes no database.
+# LEGION_TEST_PG_DSN, so it makes no database. lib/live-rig.sh's run is handed this build
+# (live_rig_proof's HANDED), so a run builds the driver once. The model the cases need is refused
+# here, as lib/live-rig.sh's prerequisites refuse it (live_rig_model, exit 2 in its words), before
+# the control's trees are extracted and built.
 begin plan
 plan_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merge-order-plan.XXXXXXXX")
 plan_driver=$plan_tree/merge-order.test
@@ -193,6 +205,9 @@ while read -r tag kind name takes bound; do
   cases=$((cases + 1))
 done <<<"$plan_out"
 [ "$cases" -gt 0 ] || fail "the driver planned no case: $(tail -n 5 <<<"$plan_out" | tr '\n' ' ')"
+if ! model_choice=$(live_rig_model "$model" 2>&1); then
+  refuse "$model_choice"
+fi
 bases=$(sed -n 's/^plan base \([0-9a-f]\{40\}\)$/\1/p' <<<"$plan_out")
 if [ -n "$bases" ]; then
   prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merge-order-prompts.XXXXXXXX")
@@ -223,9 +238,10 @@ pass
 # The run is lib/live-rig.sh's, labelled `merge order runs` so that its own last line is not read as
 # this script's, in a subshell of its own so that its failure is this script's to read rather than
 # its exit: its proof check fails where the driver exits non-zero, and the cases check below still
-# names each case that passed and each that did not. Its files go in rig/ of the evidence
-# directory, a fresh one, so no proof.log an earlier run left there is read as this run's. Its
-# refusal of an input of the caller's is this script's, with its status.
+# names each case that passed and each that did not. It runs the driver the plan check built, which
+# it is handed rather than building it again. Its files go in a fresh rig.<random> directory of the
+# evidence directory, so no proof.log an earlier run left there is read as this run's. Its refusal
+# of an input of the caller's is this script's, with its status.
 check=proof
 rig_evidence=$(mktemp -d "$order_evidence/rig.XXXXXX")
 set +e
@@ -233,7 +249,7 @@ set +e
   set -e
   export MERGE_ORDER_CASES="${MERGE_ORDER_CASES:-}"
   [ -z "$prompts_tree" ] || export MERGE_ORDER_BASE_PROMPTS="$prompts_tree"
-  live_rig_proof 'merge order runs' merge-order "^$driver_test\$" "$rig_evidence" pass "$model"
+  live_rig_proof 'merge order runs' merge-order "^$driver_test\$" "$rig_evidence" pass "$model" "$plan_driver"
 )
 proof_status=$?
 set -e

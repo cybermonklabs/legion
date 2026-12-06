@@ -1,20 +1,22 @@
 //go:build e2e
 
-// The root's cases of the merge order's live proof (mergeOrderLiveCases in merge_order_live_test.go):
-// the root's checks c-explicit-order (three-pr-cycle, two-pr-cycle, chain,
-// unread-predecessor, late-order, board-kept) and c-order-grouping (shared-head-order,
-// different-orders, shared-head-unread, stack-run-order, inside-run, unsatisfiable-head,
-// queued-alias). Each puts on the rig the snapshot of a pure row of
-// packages/envoy/internal/dispatch/mergewindow/merge_order_test.go, whose issue keys stand for the
-// run's own: each issue at its priority in Dispatch, the first key of the window's delivery rank;
-// each conflict a real one, two pull requests writing one path over main, which the conflict worker
-// finds in the stand-in's git; a shared head two pull requests opened at one commit; a stack layers
-// the stand-in opens on one another and reports as a GitHub stack. A predecessor whose merge a case
-// completes is a root seeded in merging (seedMerging), which the daemon moves on once its pull
-// request merges; every other predecessor is an issue Legion does not run, whose merge stays
-// pending. Each case then reads back the check runs Dispatch posted to the stand-in and what the
-// stand-in's queue took, and closes the pull requests it leaves open and parks its issues, so the
-// next case's window holds none of them.
+// The cases of the merge order's live proof (mergeOrderLiveCases in merge_order_live_test.go) that
+// hold the window's verdicts under an explicit order: c-explicit-order's (three-pr-cycle,
+// two-pr-cycle, chain, unread-predecessor, late-order, board-kept), on the rank the order lends,
+// a predecessor whose completion is not read, an order added after its pull request entered the
+// queue, and the board's ranks; and c-order-grouping's (shared-head-order, different-orders,
+// shared-head-unread, stack-run-order, inside-run, unsatisfiable-head, queued-alias), on pull
+// requests that share a head or land in one stack. Each puts on the rig the snapshot of a pure
+// row of packages/envoy/internal/dispatch/mergewindow/merge_order_test.go, whose issue keys stand
+// for the run's own: each issue at its priority in Dispatch, the first key of the window's
+// delivery rank; each conflict a real one, two pull requests writing one path over main, which the
+// conflict worker finds in the stand-in's git; a shared head two pull requests opened at one
+// commit; a stack layers the stand-in opens on one another and reports as a GitHub stack. A
+// predecessor whose merge a case completes is a root seeded in merging (seedMerging), which the
+// daemon moves on once its pull request merges; every other predecessor is an issue Legion does
+// not run, whose merge stays pending. Each case then reads back the check runs Dispatch posted to
+// the stand-in and what the stand-in's queue took, and closes the pull requests it leaves open and
+// parks its issues, so the next case's window holds none of them.
 package daemon
 
 import (
@@ -30,6 +32,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -106,9 +109,7 @@ func (m *mergeOrderLive) twoPRCycle() {
 	m.step("release", func() {
 		landed := m.land(a.pull.number)
 		m.awaitMergeWorkEnded(a.Key)
-		m.releasedWithin(m.verdict("b-released", b.pull, "B's check no longer holding it for A", func(run orderCheckRun) bool {
-			return run.conclusion == "success"
-		}), landed, "A's merge")
+		m.releasedWithin(m.verdict("b-released", b.pull, "B's check no longer holding it for A", successRun), landed, "A's merge")
 		b.pull.head = m.github.push(b.pull.number, m.github.mainHead(), name+": B takes main in", map[string]string{x: orderBody(b.Key)})
 		m.github.settle(b.pull.number)
 		m.github.approve(b.pull.number)
@@ -206,7 +207,7 @@ func (m *mergeOrderLive) unreadPredecessor() {
 		m.verdict("not-judged", b.pull, "B Not judged while A's completion is not read", notJudged("merge order not read"))
 		m.verdict("a-no-success", a.pull, "A, whose rank along the order is not read, with no success", func(run orderCheckRun) bool { return run.conclusion == "failure" })
 		m.verdict("c-not-judged", c.pull, "C Not judged", notJudged("merge order not read"))
-		testwait.Holds(30*time.Second, mergeOrderPoll, func() bool { return false })
+		m.letPass(30 * time.Second)
 		m.noSuccessSince("no-success", gap.since, a.pull, b.pull, c.pull)
 		if gap.cancelled.Load() == 0 {
 			m.fails("read-failed", "no read of a merge completion failed in the gap")
@@ -245,7 +246,7 @@ func (m *mergeOrderLive) lateOrder() {
 			m.fails("enqueue", "the queue refused #%d: %v", b.pull.number, err)
 		}
 		m.verdict("queued", b.pull, "B queued", queuedSuccess(b.pull))
-		if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool { return m.github.groupPassedOf(b.pull.number) }) {
+		if !testwait.Holds(mergeOrderWait, mergeOrderStandInPoll, func() bool { return m.github.groupPassedOf(b.pull.number) }) {
 			m.fails("group-passed", "the window passed no merge group of #%d within %s", b.pull.number, mergeOrderWait)
 		}
 		queuedAt = time.Now()
@@ -255,7 +256,7 @@ func (m *mergeOrderLive) lateOrder() {
 		m.writeOrder(b.Key, "merge_after", a.Key)
 		second = m.readyPullOn(b.Key, "second-"+strings.ToLower(b.Key), name+": B's second part", map[string]string{orderPath(name, "b2"): orderBody(b.Key)})
 		m.verdict("order-read", second, "B's second pull request held for A", heldForOrder(a.Key))
-		testwait.Holds(20*time.Second, mergeOrderPoll, func() bool { return false })
+		m.letPass(20 * time.Second)
 		if run, _ := m.github.latestRun(b.pull.head); !queuedSuccess(b.pull)(run) {
 			m.fails("queued-kept", "#%d, queued before its order, is %s %q once the order was read", b.pull.number, run.conclusion, run.title)
 		}
@@ -424,7 +425,7 @@ func (m *mergeOrderLive) sharedHeadUnread() {
 		defer gap.end()
 		m.wake(a.Key)
 		m.verdict("not-judged", p.pull, "the shared head Not judged while A's completion is not read", notJudged("merge order not read"))
-		testwait.Holds(30*time.Second, mergeOrderPoll, func() bool { return false })
+		m.letPass(30 * time.Second)
 		m.noSuccessSince("no-success", gap.since, p.pull)
 		if gap.cancelled.Load() == 0 {
 			m.fails("read-failed", "no read of a merge completion failed in the gap")
@@ -538,7 +539,7 @@ func (m *mergeOrderLive) unsatisfiableHead() {
 			saying(heldForOrder(a.Key), "it shares this head, so the two cannot enter the merge queue apart: the order cannot be met at this head"))
 		m.refused(a.pull.number)
 		m.refused(p.pull.number)
-		testwait.Holds(20*time.Second, mergeOrderPoll, func() bool { return false })
+		m.letPass(20 * time.Second)
 		m.noSuccessSince("no-success", held.postedAt, p.pull)
 	})
 	m.closePulls(a.pull, p.pull)
@@ -600,26 +601,21 @@ func orderBody(who string) string {
 // pullName is pull as a check run's text names it.
 func pullName(pull orderPull) string { return fmt.Sprintf("#%d", pull.number) }
 
-// readyPullAt opens the run's next pull request of issue at at's head, its own branch of the issue
-// (legion/<issue>), with its CI passed and approved there: two pull requests at one head, which
-// share one check.
+// readyPullAt is the run's next pull request of issue at at's head, from the daemon's branch of the
+// issue (claim.IssueBranch), readied there: two pull requests at one head, which share one check.
 func (m *mergeOrderLive) readyPullAt(issue, title string, at orderPull) orderPull {
 	m.t.Helper()
-	pull := m.openWith(orderOpening{issue: issue, branch: "legion/" + issue, title: title, head: at.head})
-	m.github.settle(pull.number)
-	m.github.approve(pull.number)
+	pull := m.readied(orderOpening{branch: claim.IssueBranch(issue), title: title, head: at.head})
 	m.note("#%d of %s at #%d's head %s: CI passed, approved there", pull.number, issue, at.number, pull.head[:8])
 	return pull
 }
 
-// readyLayer opens the run's next pull request of issue as a stack's layer over below: its head a
-// commit of files over below's head, based on below's branch, with its CI passed and approved at
-// its head.
+// readyLayer is the run's next pull request of issue as a stack's layer over below, readied: its
+// head a commit of files over below's head, from the daemon's branch of the issue, based on below's
+// branch.
 func (m *mergeOrderLive) readyLayer(issue, title string, below orderPull, files map[string]string) orderPull {
 	m.t.Helper()
-	pull := m.openWith(orderOpening{issue: issue, branch: "legion/" + issue, title: title, base: below.branch, parent: below.head, files: files})
-	m.github.settle(pull.number)
-	m.github.approve(pull.number)
+	pull := m.readied(orderOpening{branch: claim.IssueBranch(issue), title: title, base: below.branch, parent: below.head, files: files})
 	m.note("#%d of %s on #%d (%s) at %s: CI passed, approved at its head", pull.number, issue, below.number, below.branch, pull.head[:8])
 	return pull
 }
@@ -630,7 +626,7 @@ func (m *mergeOrderLive) verdict(assertion string, pull orderPull, what string, 
 	m.t.Helper()
 	var last orderCheckRun
 	var found bool
-	if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
+	if !testwait.Holds(mergeOrderWait, mergeOrderStandInPoll, func() bool {
 		last, found = m.github.latestRun(pull.head)
 		return found && hold(last)
 	}) {
@@ -704,6 +700,9 @@ func (m *mergeOrderLive) closePulls(pulls ...orderPull) {
 func freeRun(run orderCheckRun) bool {
 	return run.conclusion == "success" && strings.HasPrefix(run.title, "No ready pull request of higher delivery rank conflicts with #")
 }
+
+// successRun is a run that passes its head, whatever its title says.
+func successRun(run orderCheckRun) bool { return run.conclusion == "success" }
 
 // queuedSuccess is a run that keeps the queued success of pull, which stays in the queue.
 func queuedSuccess(pull orderPull) func(orderCheckRun) bool {

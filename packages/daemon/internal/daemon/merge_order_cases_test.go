@@ -7,7 +7,6 @@ package daemon
 // case selection and the checkpoints, to their rules, with no rig at all.
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"go/ast"
@@ -101,15 +100,14 @@ type mergeOrderCheckpoint struct {
 
 // mergeOrderCheckpoints reads the driver's output into each case's checkpoint, by case name. Only
 // the lines of a case's own checkpoint count, `order-` and the name after the marker; a step's
-// lines (`== <case>.<step>`, `ok <case>.<step> (<s>s)`) and every other line are passed over. A
-// checkpoint begun and neither passed nor failed is present and not passed, with no reason: the
-// run stopped inside it.
+// lines (`== <case>.<step>`, `ok <case>.<step> (<s>s)`) and every other line are passed over,
+// whatever its length, and each line is read without its ending ("\n" or "\r\n"). A checkpoint
+// begun and neither passed nor failed is present and not passed, with no reason: the run stopped
+// inside it.
 func mergeOrderCheckpoints(output []byte) map[string]mergeOrderCheckpoint {
 	checkpoints := map[string]mergeOrderCheckpoint{}
-	scanner := bufio.NewScanner(bytes.NewReader(output))
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
+	for raw := range bytes.Lines(output) {
+		line := string(bytes.TrimRight(raw, "\r\n"))
 		switch {
 		case strings.HasPrefix(line, "== order-"):
 			checkpoints[strings.TrimPrefix(line, "== order-")] = mergeOrderCheckpoint{}
@@ -184,12 +182,14 @@ func TestMergeOrderSelectedCases(t *testing.T) {
 
 // A run's checkpoints are read from the driver's own case lines: a pass, a failure with its reason,
 // and one begun that the run stopped inside, with each step's lines passed over. The verdict names
-// each selected case that did not pass, the one the run never reached among them.
+// each selected case that did not pass, the one the run never reached among them. A line longer
+// than a line scanner holds (bufio.Scanner's 4 MiB), such as a session's whole reply, and a line
+// ended "\r\n" hide no checkpoint after them.
 func TestMergeOrderCheckpoints(t *testing.T) {
 	t.Parallel()
 	output := strings.Join([]string{
-		"== the-rig-enforces-the-window",
-		"ok the-rig-enforces-the-window (40s)",
+		"== the-window-is-enforced",
+		"ok the-window-is-enforced (40s)",
 		"== order-merge-order",
 		"== merge-order.start",
 		"   a note",
@@ -224,12 +224,16 @@ func TestMergeOrderCheckpoints(t *testing.T) {
 	if !reflect.DeepEqual(passed, []string{"merge-order"}) || !reflect.DeepEqual(failed, wantFailed) {
 		t.Fatalf("mergeOrderVerdict = %v, %v; want [merge-order], %v", passed, failed, wantFailed)
 	}
+	long := strings.Join([]string{"== order-merge-order", strings.Repeat("x", 5<<20), "ok order-merge-order\r", "== order-read-gap\r", ""}, "\n")
+	if got, want := mergeOrderCheckpoints([]byte(long)), map[string]mergeOrderCheckpoint{"merge-order": {passed: true}, "read-gap": {}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("mergeOrderCheckpoints past a line of 5 MiB = %#v, want %#v", got, want)
+	}
 }
 
-// The checks' cases: the issue's checks c-merge-order and c-guidance-order, and the root's checks
-// c-explicit-order and c-order-grouping, each with every
-// case its run selects. The driver must run each of them (mergeOrderLiveCases), and the test fails
-// for one it does not run, and for a case of the driver that no check names.
+// The checks' cases: each check whose run selects cases of the live proof (the check table of
+// scripts/e2e/README.md's merge-order.sh section), with every case its run selects. The driver
+// must run each of them (mergeOrderLiveCases), and the test fails for one it does not run, and for
+// a case of the driver that no check names.
 //
 // The negative control is a case left out of mergeOrderLiveCases: the test then names it and the
 // check that runs it.

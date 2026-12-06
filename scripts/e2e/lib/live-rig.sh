@@ -6,8 +6,8 @@
 # entry script sets `set -euo pipefail` and root, the checkout it sources this file from, and calls
 # live_rig_proof as its last command (lib/run-verdict.sh says why it must be the last).
 #
-# live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]] runs five checks, each printing
-# `== <check>`, what it observed and `ok <check> (<s>s)`. The first that fails prints
+# live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL [HANDED]]] runs five checks, each
+# printing `== <check>`, what it observed and `ok <check> (<s>s)`. The first that fails prints
 # `FAIL <check>: <why>` and ends the run non-zero: exit 2 for an input of the caller's, exit 1 for
 # every other failure. The one exception is proof, whose failure is printed and kept while teardown
 # still runs, so a driver that failed is read for the processes it left too; the run then exits 1.
@@ -40,7 +40,9 @@
 #                   grants.json and still names its path to the driver, which then refuses it.
 #                   Any grants.json an earlier run left in the evidence is removed before the
 #                   build, so the driver reads this run's own or none.
-#   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver).
+#   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver);
+#                   where HANDED names one, which the caller built with build_daemon_driver before
+#                   the run (merge-order.sh's plan check), that binary, and the check builds nothing.
 #   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
 #                   as -test.timeout, its environment holding none of the caller's own Envoy,
 #                   Dispatch, NATS or Oh My Pi session variables, since this may run inside an
@@ -69,14 +71,14 @@
 #
 # SLUG names the run's files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp),
 # which holds the run's own git repository and the two trees checked out of it, the listener
-# binary, the driver and the driver's own TMPDIR, and is removed on any exit; and the evidence
-# directory EVIDENCE, or a fresh legion-e2e-SLUG-evidence.* beside it, which is kept and printed:
-# the transcript (transcript.log), the driver's output (proof.log), model.txt (the model the run
-# took, and on the gateway its base URL, its model id and whether its key came from a file or a
-# command, never the key), listener.txt (both pins, the image, where each commit was fetched from
-# and the binary's build information), listener-build.log (every fetch and build of this check),
-# grants.json, and what the driver writes beside daemon.log: the daemon's log, the nats-server's
-# and each pane's.
+# binary, the driver the run builds and the driver's own TMPDIR, and is removed on any exit; and
+# the evidence directory EVIDENCE, or a fresh legion-e2e-SLUG-evidence.* beside it, which is kept
+# and printed: the transcript (transcript.log), the driver's output (proof.log), model.txt (the
+# model the run took, and on the gateway its base URL, its model id and whether its key came from a
+# file or a command, never the key), listener.txt (both pins, the image, where each commit was
+# fetched from and the binary's build information), listener-build.log (every fetch and build of
+# this check), grants.json, and what the driver writes beside daemon.log: the daemon's log, the
+# nats-server's and each pane's.
 #
 # Nothing here writes to the checkout's git. A commit the checkout's git holds is fetched from it
 # by its path, a fetch that only reads the checkout; every other is fetched from the public
@@ -219,7 +221,7 @@ live_rig_cleanup() {
 }
 
 live_rig_proof() {
-  local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
+  local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} handed=${7:-} test_name nats_bin choice
   local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
@@ -232,7 +234,7 @@ live_rig_proof() {
   # the run's processes by it (marked_processes). The transcript's tee, started above, carries
   # none, so it outlives the trap's sweep and writes the run's last line.
   export LEGION_E2E_RUN="$work"
-  driver=$work/$slug.test
+  driver=${handed:-$work/$slug.test}
   started=$SECONDS
   trap live_rig_cleanup EXIT
   test_name=${pattern%%/*}
@@ -361,8 +363,12 @@ EOF
   pass
 
   begin driver
-  build_daemon_driver "$driver" || fail "the driver did not build"
-  note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
+  if [ -z "$handed" ]; then
+    build_daemon_driver "$driver" || fail "the driver did not build"
+    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
+  else
+    note "the caller built $driver with -tags e2e and handed it over; this check builds nothing"
+  fi
   pass
 
   begin proof

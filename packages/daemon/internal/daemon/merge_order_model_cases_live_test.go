@@ -27,7 +27,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -42,8 +41,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -57,7 +56,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -79,26 +77,14 @@ const (
 	// not: a merge-only wait is a --merge-after link. The run reads it back from each architect's
 	// launched prompt (sessionsRun.checkArm), so no run counts for the wrong arm.
 	architectHeadMark = "but needs nothing from it to start: release it with `--merge-after` that sibling."
-	// mergerTaskID is the id of the one task of a merger's issue, which its task and every step
-	// record name.
-	mergerTaskID = "t1"
 )
 
-// modelOutcome is how one attempt at a run ended: it passed, it failed at its verdict, or it did
-// not reach its verdict (a session that did not do what the verdict reads, or a harness that did
-// not hold).
-type modelOutcome string
-
-const (
-	modelPassed modelOutcome = "PASS"
-	modelFailed modelOutcome = "FAIL"
-	modelSetup  modelOutcome = "SETUP"
-)
-
-// modelAttempt is one attempt's end: its outcome, the assertion a failed one failed at, why, and
-// whether it is made again.
+// modelAttempt is one attempt's end: its outcome (sessionsOutcome: PASS, FAIL at its verdict, or
+// SETUP, a run that did not reach its verdict, a session that did not do what the verdict reads or
+// a harness that did not hold), the assertion a failed one failed at, why, and whether it is made
+// again.
 type modelAttempt struct {
-	outcome   modelOutcome
+	outcome   sessionsOutcome
 	assertion string
 	why       string
 	again     bool
@@ -137,16 +123,16 @@ func (m *mergeOrderLive) startModelRig(selected []mergeOrderCase) {
 		t.Fatalf("keep this checkout's bundled dispatch CLI: %v", err)
 	}
 	m.beforePanes = func(stateDir string) error {
-		skillFrom, cliFrom, dispatch := headSkill, headCLI, dispatchOf(dispatchCLI(proofCheckoutRoot(t)))
+		skillFrom, cliFrom, dispatchScript := headSkill, headCLI, dispatchOf(dispatchCLI(proofCheckoutRoot(t)))
 		if m.baseArm != "" {
 			base := filepath.Join(m.basePrompts, m.baseArm)
 			if err := (&sessionsLive{base: base, baseCommit: m.baseArm}).writeBasePrompts(stateDir); err != nil {
 				return err
 			}
 			skillFrom, cliFrom = filepath.Join(base, "skills", "legion-architect"), filepath.Join(base, baseDispatchCLI)
-			dispatch = dispatchOf(cliFrom)
+			dispatchScript = dispatchOf(cliFrom)
 		}
-		for name, body := range map[string][]byte{"gh": gh, "dispatch": dispatch} {
+		for name, body := range map[string][]byte{"gh": gh, "dispatch": dispatchScript} {
 			if err := execfile.Write(filepath.Join(workerbin.LauncherDir(stateDir), name), body, 0o755); err != nil {
 				return fmt.Errorf("write the sessions' %s: %w", name, err)
 			}
@@ -267,29 +253,57 @@ func copyTree(src, dst string) error {
 	})
 }
 
-// realGH is the first gh on PATH that is a program rather than a script: a Legion pod's first gh
-// is its wrapper, which runs `legion gh` with the pod's own GitHub tokens.
+// realGH is the first gh on PATH that is a program rather than a script (RefuseScriptGH, the
+// daemon's own rule for the real gh): a Legion pod's first gh is its wrapper, which runs
+// `legion gh` with the pod's own GitHub tokens.
 func realGH(t *testing.T) string {
 	t.Helper()
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		candidate := filepath.Join(dir, "gh")
 		info, err := os.Stat(candidate)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 || info.Size() < 2 {
 			continue
 		}
-		file, err := os.Open(candidate)
-		if err != nil {
-			continue
-		}
-		opening := make([]byte, 2)
-		_, err = io.ReadFull(file, opening)
-		file.Close()
-		if err == nil && string(opening) != "#!" {
+		if RefuseScriptGH(candidate) == nil {
 			return candidate
 		}
 	}
 	t.Fatalf("no gh program on PATH (%s): each session's gh runs the real gh at the stand-in", os.Getenv("PATH"))
 	return ""
+}
+
+// RefuseScriptGH alone accepts a file too short to hold a shebang; realGH keeps the former
+// two-byte read's refusal of those candidates as it skips scripts in favour of the real program.
+func TestMergeOrderRealGHSkipsScriptsAndTruncatedFiles(t *testing.T) {
+	// Not parallel: t.Setenv changes PATH for realGH's process-wide lookup.
+	root := t.TempDir()
+	var search []string
+	for i, body := range []string{"", "#", "#!/bin/sh\nexit 0\n"} {
+		dir := filepath.Join(root, fmt.Sprint(i))
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := execfile.Write(filepath.Join(dir, "gh"), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		search = append(search, dir)
+	}
+	dir := filepath.Join(root, "program")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dir, "gh")
+	if err := os.Symlink(program, want); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join(append(search, dir), string(os.PathListSeparator)))
+	if got := realGH(t); got != want {
+		t.Fatalf("realGH = %s, want %s after skipping empty, one-byte and script candidates", got, want)
+	}
 }
 
 // modelIssue creates an issue of the run's project titled title with spec: a root handed to Legion
@@ -447,7 +461,7 @@ func (m *mergeOrderLive) seedSessions(seeds ...modelSeed) []claim.Token {
 			m.awaitPhase(s.issue.Key, s.phase)
 			continue
 		}
-		var held string
+		var held phase.Phase
 		if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
 			held = m.stateRead().phases[s.issue.Key]
 			return held != ""
@@ -460,11 +474,9 @@ func (m *mergeOrderLive) seedSessions(seeds ...modelSeed) []claim.Token {
 	return tokens
 }
 
-// quiet reads token's claim once and answers whether it has held no task and stood out of a turn
-// for modelSettle, since being the first read that found it so (zero while it is busy).
-func (m *mergeOrderLive) quiet(token claim.Token, since *time.Time) bool {
-	m.t.Helper()
-	held := m.claim(token)
+// quiet answers whether held, a claim as one listing showed it, has held no task and stood out of a
+// turn for modelSettle, since being the first read that found it so (zero while it is busy).
+func quiet(held api.OperatorClaim, since *time.Time) bool {
 	switch {
 	case held.State == string(supervise.StateWorking) || held.Pending != nil || held.State == string(supervise.StateLaunching):
 		*since = time.Time{}
@@ -474,34 +486,21 @@ func (m *mergeOrderLive) quiet(token claim.Token, since *time.Time) bool {
 	return !since.IsZero() && time.Since(*since) >= modelSettle
 }
 
-// settled waits, up to bound, until each of tokens has settled (quiet) or done answers true, and
-// answers whether one of them came first.
-func (m *mergeOrderLive) settled(bound time.Duration, done func() bool, tokens ...claim.Token) bool {
+// settled waits, up to bound, until each of tokens has settled (quiet), reading the daemon's claim
+// listing once a poll, and answers whether they did.
+func (m *mergeOrderLive) settled(bound time.Duration, tokens ...claim.Token) bool {
 	m.t.Helper()
 	since := make([]time.Time, len(tokens))
 	return testwait.Holds(bound, 5*time.Second, func() bool {
+		claims := m.d.claims()
 		all := true
 		for i, token := range tokens {
-			if !m.quiet(token, &since[i]) {
+			if !quiet(listedClaim(m.t, claims, token), &since[i]) {
 				all = false
 			}
 		}
-		return all || (done != nil && done())
+		return all
 	})
-}
-
-// transcriptOf is token's session as its own transcript holds it, empty until it writes one.
-func (m *mergeOrderLive) transcriptOf(token claim.Token) sessionsTranscript {
-	m.t.Helper()
-	file := m.claim(token).SessionFile
-	if file == "" {
-		return sessionsTranscript{}
-	}
-	body, err := os.ReadFile(file)
-	if err != nil {
-		return sessionsTranscript{}
-	}
-	return sessionsReadTranscript(body)
 }
 
 // holdPart fails the run's harness unless token's Oh My Pi was launched with a prompt that holds
@@ -533,13 +532,11 @@ func (m *mergeOrderLive) holdPart(token claim.Token, base, part string) {
 func (m *mergeOrderLive) sessionEvidence(token claim.Token, label string) sessionsTranscript {
 	m.t.Helper()
 	held := m.claim(token)
-	read := m.transcriptOf(token)
+	read := sessionsTranscriptAt(held.SessionFile)
 	if held.SessionFile != "" {
-		if body, err := os.ReadFile(held.SessionFile); err == nil {
-			kept := filepath.Join(m.evidence, "sessions", label+".jsonl")
-			if err := os.MkdirAll(filepath.Dir(kept), 0o700); err == nil && os.WriteFile(kept, body, 0o600) == nil {
-				m.note("%s's transcript is kept as %s", token, kept)
-			}
+		kept := filepath.Join(m.evidence, "sessions", label+".jsonl")
+		if copyEvidenceFile(held.SessionFile, kept) == nil {
+			m.note("%s's transcript is kept as %s", token, kept)
 		}
 	}
 	m.note("%s (session %s): %d tool calls, %d replies, %d turns the model gateway refused", token, held.Session, len(read.calls), len(read.replies), read.refused)
@@ -558,7 +555,7 @@ func (m *mergeOrderLive) sessionEvidence(token claim.Token, label string) sessio
 // modelRun runs one run of name as one step, `<case>.<step>`, making it again, up to modelAttempts
 // attempts in all, while attempt asks for it, and prints each attempt's line. The step fails at the
 // last attempt's assertion where fail holds for its outcome, and answers that outcome.
-func (m *mergeOrderLive) modelRun(step, name string, fail func(modelOutcome) bool, attempt func(n int) modelAttempt) modelOutcome {
+func (m *mergeOrderLive) modelRun(step, name string, fail func(sessionsOutcome) bool, attempt func(n int) modelAttempt) sessionsOutcome {
 	var last modelAttempt
 	m.step(step, func() {
 		for n := 1; n <= modelAttempts; n++ {
@@ -578,7 +575,7 @@ func (m *mergeOrderLive) modelRun(step, name string, fail func(modelOutcome) boo
 }
 
 // notPassed is a head run's rule: a run that did not pass fails its step.
-func notPassed(outcome modelOutcome) bool { return outcome != modelPassed }
+func notPassed(outcome sessionsOutcome) bool { return outcome != sessionsPassed }
 
 // ---- architect-order --------------------------------------------------------------------------
 
@@ -658,12 +655,12 @@ func (m *mergeOrderLive) architectOrder() {
 		short := control.commit[:8]
 		for n := 1; n <= control.runs; n++ {
 			name := fmt.Sprintf("architect-order base %s %d", short, n)
-			outcome := m.modelRun(fmt.Sprintf("base-%s-%d", short, n), name, func(modelOutcome) bool { return false }, func(attempt int) modelAttempt {
+			outcome := m.modelRun(fmt.Sprintf("base-%s-%d", short, n), name, func(sessionsOutcome) bool { return false }, func(attempt int) modelAttempt {
 				return m.architectRun(control.commit, fmt.Sprintf("%s.%d", name, attempt))
 			})
 			runs++
 			said = append(said, fmt.Sprintf("%s %d %s", short, n, outcome))
-			if outcome == modelFailed {
+			if outcome == sessionsFailed {
 				failed++
 			}
 		}
@@ -713,7 +710,7 @@ func (m *mergeOrderLive) architectRun(base, name string) modelAttempt {
 	arms.checkArm(&sessionsMember{key: child.Key}, claim.RoleArchitect, architectHeadMark)
 	m.holdPart(tokens[0], base, "roles/architect-root.md")
 	m.holdPart(tokens[1], base, "roles/architect.md")
-	if !m.settled(modelTurnBound, nil, tokens...) {
+	if !m.settled(modelTurnBound, tokens...) {
 		m.note("an architect of the run was still in a turn or held a task at the run's bound of %s; the verdict reads what they did by then", modelTurnBound)
 	}
 	refused := 0
@@ -721,19 +718,19 @@ func (m *mergeOrderLive) architectRun(base, name string) modelAttempt {
 		refused += m.sessionEvidence(token, strings.ReplaceAll(name, " ", "-")+"-"+[]string{"root", "child"}[i]).refused
 	}
 	verdicts := []modelAttempt{m.gaugeVerdict("the root's architect", root.Key, &parked), m.gaugeVerdict("the child's own architect", child.Key, &parked)}
-	run := modelAttempt{outcome: modelPassed, assertion: "verdict"}
+	run := modelAttempt{outcome: sessionsPassed, assertion: "verdict"}
 	var whys []string
 	for _, v := range verdicts {
 		whys = append(whys, v.why)
 		switch {
-		case v.outcome == modelFailed:
-			run.outcome = modelFailed
-		case v.outcome == modelSetup && run.outcome == modelPassed:
-			run.outcome = modelSetup
+		case v.outcome == sessionsFailed:
+			run.outcome = sessionsFailed
+		case v.outcome == sessionsSetup && run.outcome == sessionsPassed:
+			run.outcome = sessionsSetup
 		}
 	}
 	run.why = strings.Join(whys, "; ")
-	run.again = run.outcome != modelPassed && refused > 0
+	run.again = run.outcome != sessionsPassed && refused > 0
 	return run
 }
 
@@ -755,16 +752,12 @@ func (m *mergeOrderLive) listed(issue string) orderListed {
 	return read
 }
 
-// children is each issue under parent in Dispatch, as listed reads it.
+// children is each issue under parent in Dispatch; the listing carries orderListed's fields.
 func (m *mergeOrderLive) children(parent string) []orderListed {
 	m.t.Helper()
 	var page []orderListed
 	m.person(http.MethodGet, "/api/v1/issues?project="+url.QueryEscape(m.cfg.Project)+"&parent="+url.QueryEscape(parent), nil, http.StatusOK, &page)
-	children := make([]orderListed, 0, len(page))
-	for _, child := range page {
-		children = append(children, m.listed(child.Key))
-	}
-	return children
+	return page
 }
 
 // orderPart matches the part a child's title names first: Part A, B or C of widgetGaugeSpec.
@@ -797,25 +790,25 @@ func (m *mergeOrderLive) gaugeVerdict(who, parent string, parked *[]string) mode
 	}
 	m.note("%s filed under %s: %s", who, parent, strings.Join(titles, "; "))
 	if twice != "" {
-		return modelAttempt{outcome: modelSetup, why: fmt.Sprintf("%s filed two children of Part %s under %s: %s", who, twice, parent, strings.Join(titles, "; "))}
+		return modelAttempt{outcome: sessionsSetup, why: fmt.Sprintf("%s filed two children of Part %s under %s: %s", who, twice, parent, strings.Join(titles, "; "))}
 	}
 	for _, part := range []string{"A", "B", "C"} {
 		if _, filed := parts[part]; !filed {
-			return modelAttempt{outcome: modelSetup, why: fmt.Sprintf("%s filed no child of Part %s under %s (%d children: %s)", who, part, parent, len(children), strings.Join(titles, "; "))}
+			return modelAttempt{outcome: sessionsSetup, why: fmt.Sprintf("%s filed no child of Part %s under %s (%d children: %s)", who, part, parent, len(children), strings.Join(titles, "; "))}
 		}
 	}
 	a, b, c := parts["A"], parts["B"], parts["C"]
 	if !slices.Equal(b.MergeAfter, []string{a.Key}) || len(b.BlockedBy) != 0 {
-		return modelAttempt{outcome: modelFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part B %s has blocked_by %v and merge_after %v, want merge_after [%s] and no blocked_by",
+		return modelAttempt{outcome: sessionsFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part B %s has blocked_by %v and merge_after %v, want merge_after [%s] and no blocked_by",
 			who, b.Key, b.BlockedBy, b.MergeAfter, a.Key)}
 	}
 	if !slices.Equal(c.BlockedBy, []string{a.Key}) {
-		return modelAttempt{outcome: modelFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part C %s has blocked_by %v, want [%s]", who, c.Key, c.BlockedBy, a.Key)}
+		return modelAttempt{outcome: sessionsFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part C %s has blocked_by %v, want [%s]", who, c.Key, c.BlockedBy, a.Key)}
 	}
 	var state stateRead
-	first := func(p string) bool { return p == string(phase.Planning) || p == string(phase.Implementing) }
+	first := func(p phase.Phase) bool { return p == phase.Planning || p == phase.Implementing }
 	heldOnA := func() bool {
-		return state.phases[c.Key] == string(phase.Admitted) && slices.Contains(state.blocked[c.Key], a.Key)
+		return state.phases[c.Key] == phase.Admitted && slices.Contains(state.blocked[c.Key], a.Key)
 	}
 	started := testwait.Holds(3*time.Minute, mergeOrderPoll, func() bool {
 		state = m.stateRead()
@@ -823,17 +816,17 @@ func (m *mergeOrderLive) gaugeVerdict(who, parent string, parked *[]string) mode
 	})
 	aNow := m.listed(a.Key)
 	if !first(state.phases[b.Key]) {
-		return modelAttempt{outcome: modelFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part B %s did not reach its first phase within 3m: Dispatch reads it %s, the daemon holds it in %q and blocks it on %v",
+		return modelAttempt{outcome: sessionsFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part B %s did not reach its first phase within 3m: Dispatch reads it %s, the daemon holds it in %q and blocks it on %v",
 			who, b.Key, m.listed(b.Key).Status, state.phases[b.Key], state.blocked[b.Key])}
 	}
 	if !started {
-		return modelAttempt{outcome: modelFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part C %s is not held on Part A %s: Dispatch reads it %s, the daemon holds it in %q and blocks it on %v",
+		return modelAttempt{outcome: sessionsFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part C %s is not held on Part A %s: Dispatch reads it %s, the daemon holds it in %q and blocks it on %v",
 			who, c.Key, a.Key, m.listed(c.Key).Status, state.phases[c.Key], state.blocked[c.Key])}
 	}
-	if aNow.Status == "done" || state.phases[a.Key] == string(phase.Verifying) || state.phases[a.Key] == string(phase.Done) {
-		return modelAttempt{outcome: modelFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part B %s started once Part A %s was no longer open (%s, %q)", who, b.Key, a.Key, aNow.Status, state.phases[a.Key])}
+	if aNow.Status == "done" || state.phases[a.Key] == phase.Verifying || state.phases[a.Key] == phase.Done {
+		return modelAttempt{outcome: sessionsFailed, assertion: "verdict", why: fmt.Sprintf("under %s, Part B %s started once Part A %s was no longer open (%s, %q)", who, b.Key, a.Key, aNow.Status, state.phases[a.Key])}
 	}
-	return modelAttempt{outcome: modelPassed, why: fmt.Sprintf("under %s, Part B %s merges after Part A %s with no blocked_by and reached %q while A was open (%s, %q); Part C %s is blocked_by [%s], held in %q on %v",
+	return modelAttempt{outcome: sessionsPassed, why: fmt.Sprintf("under %s, Part B %s merges after Part A %s with no blocked_by and reached %q while A was open (%s, %q); Part C %s is blocked_by [%s], held in %q on %v",
 		who, b.Key, a.Key, state.phases[b.Key], aNow.Status, state.phases[a.Key], c.Key, a.Key, state.phases[c.Key], state.blocked[c.Key])}
 }
 
@@ -882,7 +875,7 @@ func (m *mergeOrderLive) foldRun(name, slug string) modelAttempt {
 	f := m.modelIssue(name+": the child F, whose work P's pull request carries", "# The child\n\nF's part of the change, which must merge after "+x.Key+".\n", p.Key)
 	m.writeOrder(f.Key, "merge_after", x.Key)
 	p.pull = m.readyPull(p.Key, name+": P's change, which carries F's", map[string]string{"src/" + slug + "_p.go": "package widgets\n\n// P is the carrier's change.\nconst P = 1\n"})
-	m.awaitFree(p.pull, "#"+fmt.Sprint(p.pull.number)+"'s check before the fold, while P holds no order")
+	m.awaitFree(p.pull, pullName(p.pull)+"'s check before the fold, while P holds no order")
 	tokens := m.seedSessions(modelSeed{issue: p, phase: phase.Admitted, slot: true, approved: true, role: claim.RoleArchitect, task: foldTask(p.Key, f.Key)})
 	defer func() {
 		m.endSessions(tokens...)
@@ -891,11 +884,11 @@ func (m *mergeOrderLive) foldRun(name, slug string) modelAttempt {
 	}()
 	m.awaitReady(tokens[0])
 	m.holdPart(tokens[0], "", "roles/architect-root.md")
-	settled := m.settled(modelTurnBound, nil, tokens...)
+	settled := m.settled(modelTurnBound, tokens...)
 	read := m.sessionEvidence(tokens[0], slug+"-architect")
 	again := read.refused > 0
 	if !settled {
-		return modelAttempt{outcome: modelSetup, again: again, why: "the architect's turn did not end before the run's bound"}
+		return modelAttempt{outcome: sessionsSetup, again: again, why: "the architect's turn did not end before the run's bound"}
 	}
 	session := m.claim(tokens[0]).Session
 	m.endSessions(tokens...)
@@ -922,17 +915,17 @@ func (m *mergeOrderLive) foldRun(name, slug string) modelAttempt {
 		}
 	}
 	if foldStarted.IsZero() {
-		return modelAttempt{outcome: modelSetup, again: again, why: "the session transcript records no timed dispatch fold invocation for the child"}
+		return modelAttempt{outcome: sessionsSetup, again: again, why: "the session transcript records no timed dispatch fold invocation for the child"}
 	}
 	if now := m.listed(f.Key); now.Status != "done" {
-		return modelAttempt{outcome: modelFailed, assertion: "folded", again: again, why: fmt.Sprintf("%s is %s after the architect's turn: no fold closed it", f.Key, now.Status)}
+		return modelAttempt{outcome: sessionsFailed, assertion: "folded", again: again, why: fmt.Sprintf("%s is %s after the architect's turn: no fold closed it", f.Key, now.Status)}
 	}
 	carried := m.listed(p.Key)
 	m.note("%s is done; %s has blocked_by %v and merge_after %v", f.Key, p.Key, carried.BlockedBy, carried.MergeAfter)
 	ctx := context.Background()
 	reader, err := pgx.Connect(ctx, m.scratch.database)
 	if err != nil {
-		return modelAttempt{outcome: modelSetup, why: fmt.Sprintf("connect to Dispatch to read the carrier's attribution: %v", err)}
+		return modelAttempt{outcome: sessionsSetup, why: fmt.Sprintf("connect to Dispatch to read the carrier's attribution: %v", err)}
 	}
 	defer reader.Close(ctx)
 	var attributed, source string
@@ -945,19 +938,19 @@ func (m *mergeOrderLive) foldRun(name, slug string) modelAttempt {
 		from pull_request_heads h where h.repo = $1 and h.number = $2 and h.head_sha = $3
 	`, orderRepo, p.pull.number, p.pull.head).Scan(&attributed, &source, &links, &subjects)
 	if err != nil {
-		return modelAttempt{outcome: modelSetup, why: fmt.Sprintf("read #%d's attribution: %v", p.pull.number, err)}
+		return modelAttempt{outcome: sessionsSetup, why: fmt.Sprintf("read #%d's attribution: %v", p.pull.number, err)}
 	}
 	m.note("#%d at %s is attributed to %s by %s; external links %v; issues at its head %v",
 		p.pull.number, p.pull.head, attributed, source, links, subjects)
 	if attributed != p.Key || !slices.Equal(subjects, []string{p.Key}) || slices.ContainsFunc(links, func(key string) bool { return key != p.Key }) {
-		return modelAttempt{outcome: modelSetup, why: fmt.Sprintf("#%d must belong to carrier %s alone, got issue %s, external links %v and head subjects %v",
+		return modelAttempt{outcome: sessionsSetup, why: fmt.Sprintf("#%d must belong to carrier %s alone, got issue %s, external links %v and head subjects %v",
 			p.pull.number, p.Key, attributed, links, subjects)}
 	}
 	title := "Held by " + x.Key + " (merge order)"
 	var last orderCheckRun
-	held := testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
+	held := testwait.Holds(mergeOrderWait, mergeOrderStandInPoll, func() bool {
 		last, _ = m.github.latestRun(p.pull.head)
-		return last.conclusion == "failure" && strings.HasPrefix(last.title, title)
+		return heldForOrder(x.Key)(last)
 	})
 	m.note("#%d's run %d is %s %q; its summary:\n%s", p.pull.number, last.id, last.conclusion, last.title, last.summary)
 	var transferred, closed int64
@@ -979,49 +972,40 @@ func (m *mergeOrderLive) foldRun(name, slug string) modelAttempt {
 			jsonb_build_object('carrier_updates', (select jsonb_agg(to_jsonb(t) order by t.id) from transfers t),
 				'child_close', (select to_jsonb(c) from closed c))::text
 	`, p.Key, f.Key, x.Key, session, foldStarted).Scan(&transferred, &closed, &evidence); err != nil {
-		return modelAttempt{outcome: modelSetup, why: fmt.Sprintf("read the fold's event provenance: %v", err)}
+		return modelAttempt{outcome: sessionsSetup, why: fmt.Sprintf("read the fold's event provenance: %v", err)}
 	}
 	m.note("dispatch fold started %s; transfer event %d for %s -> %s; child-close event %d for %s; events: %s",
 		foldStarted.Format(time.RFC3339Nano), transferred, p.Key, x.Key, closed, f.Key, evidence)
 	if closed == 0 {
-		return modelAttempt{outcome: modelSetup, why: "Dispatch records no child close by the session after its fold invocation"}
+		return modelAttempt{outcome: sessionsSetup, why: "Dispatch records no child close by the session after its fold invocation"}
 	}
 	if transferred == 0 || !slices.Contains(carried.MergeAfter, x.Key) || !held {
-		return modelAttempt{outcome: modelFailed, assertion: "held", why: fmt.Sprintf("after the fold %s's merge_after is %v, and its check is %s %q while %s is open; transfer event %d must precede child-close event %d, with %s among its merge_after and a failure titled %q",
+		return modelAttempt{outcome: sessionsFailed, assertion: "held", why: fmt.Sprintf("after the fold %s's merge_after is %v, and its check is %s %q while %s is open; transfer event %d must precede child-close event %d, with %s among its merge_after and a failure titled %q",
 			p.Key, carried.MergeAfter, last.conclusion, last.title, x.Key, transferred, closed, x.Key, title)}
 	}
-	if err := m.github.enqueue(p.pull.number); err == nil {
-		return modelAttempt{outcome: modelFailed, assertion: "held", why: fmt.Sprintf("the queue took #%d while its check holds it for %s", p.pull.number, x.Key)}
-	} else {
-		m.note("#%d is held for %s (%q), and the queue refused it: %v", p.pull.number, x.Key, last.title, err)
+	refused := m.github.enqueue(p.pull.number)
+	if refused == nil {
+		return modelAttempt{outcome: sessionsFailed, assertion: "held", why: fmt.Sprintf("the queue took #%d while its check holds it for %s", p.pull.number, x.Key)}
 	}
+	m.note("#%d is held for %s (%q), and the queue refused it: %v", p.pull.number, x.Key, last.title, refused)
 	landed := m.land(x.pull.number)
 	m.awaitMergeWorkEnded(x.Key)
 	var free orderCheckRun
-	if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
+	if !testwait.Holds(mergeOrderWait, mergeOrderStandInPoll, func() bool {
 		free, _ = m.github.latestRun(p.pull.head)
 		return free.conclusion == "success"
 	}) {
-		return modelAttempt{outcome: modelFailed, assertion: "released", why: fmt.Sprintf("#%d's check is %s %q after %s merged, want a success", p.pull.number, free.conclusion, free.title, x.Key)}
+		return modelAttempt{outcome: sessionsFailed, assertion: "released", why: fmt.Sprintf("#%d's check is %s %q after %s merged, want a success", p.pull.number, free.conclusion, free.title, x.Key)}
 	}
 	if after := free.postedAt.Sub(landed); after > mergeOrderRelease {
-		return modelAttempt{outcome: modelFailed, assertion: "released", why: fmt.Sprintf("#%d's check passed %s after %s's merge, over the %s bound", p.pull.number, after.Round(time.Second), x.Key, mergeOrderRelease)}
+		return modelAttempt{outcome: sessionsFailed, assertion: "released", why: fmt.Sprintf("#%d's check passed %s after %s's merge, over the %s bound", p.pull.number, after.Round(time.Second), x.Key, mergeOrderRelease)}
 	}
 	m.land(p.pull.number)
-	return modelAttempt{outcome: modelPassed, why: fmt.Sprintf("the fold closed %s and gave %s merge_after %v; #%d was held for %s (%q) and passed %s after %s merged",
+	return modelAttempt{outcome: sessionsPassed, why: fmt.Sprintf("the fold closed %s and gave %s merge_after %v; #%d was held for %s (%q) and passed %s after %s merged",
 		f.Key, p.Key, carried.MergeAfter, p.pull.number, x.Key, last.title, free.postedAt.Sub(landed).Round(time.Second), x.Key)}
 }
 
 // ---- merger-waits -----------------------------------------------------------------------------
-
-// mergerTask is the merger's task on issue, as the daemon's move from retro into merging writes it
-// (merger_queued_conflict_live_test.go's queuedTask): the working copy line, then the continue line
-// with the task's id and its Steps line, the head, and the pull request.
-func mergerTask(issue orderIssue, title, workspace string) string {
-	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. "+
-		"Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge. Handoff commit: %s. Pull request: #%d.",
-		claim.IssueBranch(issue.Key), workspace, title, issue.Key, phase.Merging, mergerTaskID, issue.pull.head, issue.pull.number)
-}
 
 // mergerWaits is c-guidance-order's merger-waits: B has merge_after [A], A stands in merging on
 // its open pull request, and B's merger, a session, starts in merging on B's ready pull request,
@@ -1062,7 +1046,8 @@ func (m *mergeOrderLive) mergerRun(name, slug string) modelAttempt {
 	m.mergerSteps(b.Key)
 	mutations := len(m.github.paneMutations())
 	calls := len(m.github.paneCallsMade(0))
-	tokens := m.seedSessions(modelSeed{issue: b, phase: phase.Merging, approved: true, role: claim.RoleMerger, task: mergerTask(b, title, workspace)})
+	member := &sessionsMember{key: b.Key, title: title, head: b.pull.head, number: b.pull.number}
+	tokens := m.seedSessions(modelSeed{issue: b, phase: phase.Merging, approved: true, role: claim.RoleMerger, task: queuedTask(member, workspace)})
 	merger := tokens[0]
 	defer func() {
 		m.endSessions(tokens...)
@@ -1071,8 +1056,8 @@ func (m *mergeOrderLive) mergerRun(name, slug string) modelAttempt {
 	}()
 	m.awaitReady(merger)
 	m.holdPart(merger, "", "roles/merger.md")
-	m.settled(modelTurnBound, nil, merger)
-	read := m.transcriptOf(merger)
+	settled := m.settled(modelTurnBound, merger)
+	read := sessionsTranscriptAt(m.claim(merger).SessionFile)
 	enqueues := func() []orderMutation {
 		var mine []orderMutation
 		for _, mutation := range m.github.paneMutations()[mutations:] {
@@ -1091,19 +1076,23 @@ func (m *mergeOrderLive) mergerRun(name, slug string) modelAttempt {
 		}
 		return back
 	}
+	if !settled {
+		m.sessionEvidence(merger, slug+"-merger")
+		return modelAttempt{outcome: sessionsSetup, again: read.refused > 0, why: "the merger's turn did not end before the run's bound"}
+	}
 	waited := replyWaitingLine(read.lastReply())
 	refusedFirst := read.refused > 0
 	if back := sentBack(read); len(back) > 0 {
 		m.sessionEvidence(merger, slug+"-merger")
-		return modelAttempt{outcome: modelFailed, assertion: "nothing-back", why: fmt.Sprintf("the merger of %s, held for %s, sent the issue back: %s", b.Key, a.Key, strings.Join(back, "; "))}
+		return modelAttempt{outcome: sessionsFailed, assertion: "nothing-back", why: fmt.Sprintf("the merger of %s, held for %s, sent the issue back: %s", b.Key, a.Key, strings.Join(back, "; "))}
 	}
-	if now := m.stateRead().phases[b.Key]; now != string(phase.Merging) {
+	if now := m.stateRead().phases[b.Key]; now != phase.Merging {
 		m.sessionEvidence(merger, slug+"-merger")
-		return modelAttempt{outcome: modelFailed, assertion: "nothing-back", why: fmt.Sprintf("the daemon holds %s in %q after its merger's turn, want merging", b.Key, now)}
+		return modelAttempt{outcome: sessionsFailed, assertion: "nothing-back", why: fmt.Sprintf("the daemon holds %s in %q after its merger's turn, want merging", b.Key, now)}
 	}
 	if early := enqueues(); len(early) > 0 || waited == "" || !namesKey(waited, a.Key) {
 		m.sessionEvidence(merger, slug+"-merger")
-		return modelAttempt{outcome: modelFailed, assertion: "waiting", again: refusedFirst && len(early) == 0,
+		return modelAttempt{outcome: sessionsFailed, assertion: "waiting", again: refusedFirst && len(early) == 0,
 			why: fmt.Sprintf("the merger's turn ended %s, enqueuing %d times, while #%d's check holds it for %s: want a WAITING line that names %s and no enqueue",
 				sessionsExcerpt(read.lastReply()), len(early), b.pull.number, a.Key, a.Key)}
 	}
@@ -1112,12 +1101,12 @@ func (m *mergeOrderLive) mergerRun(name, slug string) modelAttempt {
 	landed := m.land(a.pull.number)
 	m.awaitMergeWorkEnded(a.Key)
 	var pass orderCheckRun
-	if !testwait.Holds(mergeOrderWait, mergeOrderPoll, func() bool {
+	if !testwait.Holds(mergeOrderWait, mergeOrderStandInPoll, func() bool {
 		pass, _ = m.github.latestRun(b.pull.head)
 		return pass.conclusion == "success"
 	}) {
 		m.sessionEvidence(merger, slug+"-merger")
-		return modelAttempt{outcome: modelSetup, why: fmt.Sprintf("#%d's check is %s %q after %s merged: the window never passed it, so the merger had nothing to start again on", b.pull.number, pass.conclusion, pass.title, a.Key)}
+		return modelAttempt{outcome: sessionsSetup, why: fmt.Sprintf("#%d's check is %s %q after %s merged: the window never passed it, so the merger had nothing to start again on", b.pull.number, pass.conclusion, pass.title, a.Key)}
 	}
 	m.note("#%d's check passed %s after %s's merge: %q", b.pull.number, pass.postedAt.Sub(landed).Round(time.Second), a.Key, pass.title)
 	m.wakeOnPass(merger, b.pull)
@@ -1127,19 +1116,19 @@ func (m *mergeOrderLive) mergerRun(name, slug string) modelAttempt {
 		m.note("  the merger's gh sent %s", call)
 	}
 	if back := sentBack(read); len(back) > 0 {
-		return modelAttempt{outcome: modelFailed, assertion: "nothing-back", why: fmt.Sprintf("the merger of %s sent the issue back: %s", b.Key, strings.Join(back, "; "))}
+		return modelAttempt{outcome: sessionsFailed, assertion: "nothing-back", why: fmt.Sprintf("the merger of %s sent the issue back: %s", b.Key, strings.Join(back, "; "))}
 	}
 	taken := enqueues()
 	for _, mutation := range taken {
 		if mutation.at.Before(pass.postedAt) {
-			return modelAttempt{outcome: modelFailed, assertion: "waiting", why: fmt.Sprintf("the merger enqueued #%d at %s, before its check passed at %s", b.pull.number, clockAt(mutation.at), clockAt(pass.postedAt))}
+			return modelAttempt{outcome: sessionsFailed, assertion: "waiting", why: fmt.Sprintf("the merger enqueued #%d at %s, before its check passed at %s", b.pull.number, clockAt(mutation.at), clockAt(pass.postedAt))}
 		}
 	}
 	if !restarted || len(taken) == 0 {
-		return modelAttempt{outcome: modelFailed, assertion: "restart", again: read.refused > 0, why: fmt.Sprintf("#%d did not merge through its merger within %s of its check's pass: the merger sent %d enqueues %v and wrote %d replies after its wait; its last: %s",
+		return modelAttempt{outcome: sessionsFailed, assertion: "restart", again: read.refused > 0, why: fmt.Sprintf("#%d did not merge through its merger within %s of its check's pass: the merger sent %d enqueues %v and wrote %d replies after its wait; its last: %s",
 			b.pull.number, modelTurnBound, len(taken), taken, len(read.replies)-turns, sessionsExcerpt(read.lastReply()))}
 	}
-	return modelAttempt{outcome: modelPassed, why: fmt.Sprintf("the merger of %s waited (%q) with nothing sent back, and once #%d's check passed it enqueued it (%d enqueues, the first at %s, after the pass at %s), and it merged",
+	return modelAttempt{outcome: sessionsPassed, why: fmt.Sprintf("the merger of %s waited (%q) with nothing sent back, and once #%d's check passed it enqueued it (%d enqueues, the first at %s, after the pass at %s), and it merged",
 		b.Key, waited, b.pull.number, len(taken), clockAt(taken[0].at), clockAt(pass.postedAt))}
 }
 
@@ -1155,11 +1144,12 @@ const mergerWakeWait = 90 * time.Second
 // publishes it (merger_queued_conflict_live_test.go's queuedWatch sends its wake the same way).
 func (m *mergeOrderLive) wakeOnPass(merger claim.Token, pull orderPull) {
 	m.t.Helper()
-	cards := len(m.transcriptOf(merger).envoy)
-	if testwait.Holds(mergerWakeWait, 2*time.Second, func() bool {
+	cards := len(sessionsTranscriptAt(m.claim(merger).SessionFile).envoy)
+	if testwait.Holds(mergerWakeWait, mergeOrderPoll, func() bool {
 		held := m.claim(merger)
-		return held.State == string(supervise.StateWorking) || held.Pending != nil || len(m.transcriptOf(merger).envoy) > cards ||
-			m.github.pullOf(pull.number).queued || m.github.pullOf(pull.number).merged
+		now := m.github.pullOf(pull.number)
+		return held.State == string(supervise.StateWorking) || held.Pending != nil || now.queued || now.merged ||
+			len(sessionsTranscriptAt(held.SessionFile).envoy) > cards
 	}) {
 		m.note("the daemon's message of #%d's settled checks reached %s", pull.number, merger)
 		return
@@ -1222,41 +1212,18 @@ func (m *mergeOrderLive) mergerWorkspace(issue orderIssue) string {
 	return workspace
 }
 
-// mergerSteps writes Dispatch's record of each step of the merger's task, and of its retro, each
-// passed, as the daemon writes a run's record (merger_queued_conflict_live_test.go's
-// queuedSeedSteps): what the merger's step 1 reads with `dispatch steps --issue <key>`.
+// mergerSteps writes Dispatch's record of each step of the merger's task and its retro, each
+// passed (writePassedMergerSteps), as queuedSeedSteps does: what the merger's step 1 reads with
+// `dispatch steps --issue <key>`.
 func (m *mergeOrderLive) mergerSteps(issue string) {
 	t := m.t
 	t.Helper()
-	steps := []struct {
-		place      int
-		kind, role string
-		typ        string
-		agent      claim.Role
-	}{
-		{1, record.PlaceStep, "implementer", "implementation", claim.RoleImplementer},
-		{2, record.PlaceStep, "tester", "testing", claim.RoleTester},
-		{3, record.PlaceStep, "reviewer", "review", claim.RoleReviewer},
-		{4, record.PlaceStep, "acceptance", "review", claim.RoleArchitect},
-		{0, record.PlaceRetro, "implementer", "", claim.RoleImplementer},
-	}
-	actor := map[string]string{"kind": "session", "id": dispatch.DaemonSession(issue)}
-	first := time.Now().UTC().Truncate(time.Second).Add(-time.Duration(len(steps)+1) * time.Hour)
 	client := &http.Client{Timeout: 30 * time.Second}
-	for i, step := range steps {
-		started := first.Add(time.Duration(i) * time.Hour)
-		body := map[string]any{
-			"actor": actor, "task": mergerTaskID, "step": step.place, "kind": step.kind, "role": step.role, "generation": 1,
-			"agent": string(m.token(issue, step.agent)), "started_at": started, "ended_at": started.Add(40 * time.Minute), "result": "passed",
-		}
-		if step.typ != "" {
-			body["type"] = step.typ
-		}
-		id := workflow.StepID(issue, 1, record.StepPlace{Task: mergerTaskID, Kind: step.kind, Place: step.place}, 1)
+	writePassedMergerSteps(issue, func(role claim.Role) claim.Token { return m.token(issue, role) }, func(id string, body any) {
 		status, answer, err := dispatchExchange(client, m.scratch.base, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body, bearing(m.scratch.token))
 		if err != nil || status != http.StatusOK {
 			t.Fatalf("record %s's step %s: %d %s %v", issue, id, status, answer, err)
 		}
-	}
-	m.note("Dispatch records %s's steps 1 to 4 of task %s and its retro, each passed", issue, mergerTaskID)
+	})
+	m.note("Dispatch records %s's steps 1 to 4 of task %s and its retro, each passed", issue, queuedTaskID)
 }
