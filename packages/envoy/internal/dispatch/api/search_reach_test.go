@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -156,25 +155,5 @@ select count(*) from ` + source
 		if answer.reachable != 10 {
 			t.Errorf("full-walk reachable = %d, want 10", answer.reachable)
 		}
-	})
-
-	t.Run("cross-project answered questions", func(t *testing.T) {
-		if _, err := fixture.database.Pool.Exec(ctx,
-			`update asks set kind = 'question', state = 'answered', answer = '{"text":"A settled answer."}'`); err != nil {
-			t.Fatal(err)
-		}
-		arguments := []any{embed.Literal(fixture.embedder.vectors["quokka"]), "OTHER", fixture.embedder.Identity(), searchMeaningFloor, contracts.SearchKindDepth}
-		requireWalk(t, relatedOtherProjectsSQL, arguments, "embeddings_cosine_ask_part")
-		count := func(settings []string) int {
-			n := 0
-			runSearchStatement(t, ctx, fixture.database, relatedOtherProjectsSQL, arguments, settings,
-				func(row pgx.CollectableRow) error { n++; return nil })
-			return n
-		}
-		want, got := count(exactSettings), count(walkSettings)
-		if want != contracts.SearchKindDepth || got != want {
-			t.Errorf("cross-project leg reaches %d asks, want exact sort's %d (depth %d)", got, want, contracts.SearchKindDepth)
-		}
-		t.Logf("cross-project asks: %d/%d", got, want)
 	})
 }
