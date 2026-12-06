@@ -10,21 +10,21 @@ const RUNNING = {
 } as const;
 
 test("no session named: neither id set, including an older broker's response with no session field at all", () => {
-  expect(credentialSessionLines(undefined, [], false)).toEqual([]);
+  expect(credentialSessionLines(undefined, [], false, true)).toEqual([]);
   expect(
-    credentialSessionLines({ enrollment: null, request: null }, [runningAgent()], false)
+    credentialSessionLines({ enrollment: null, request: null }, [runningAgent()], false, true)
   ).toEqual([]);
 });
 
 test("one line, no source, when only the enrollment's id is set and it is live", () => {
   const session: CredentialSession = { enrollment: "sess-1", request: null };
-  const lines = credentialSessionLines(session, [runningAgent()], false);
+  const lines = credentialSessionLines(session, [runningAgent()], false, true);
   expect(lines).toEqual([{ id: "sess-1", status: RUNNING, source: null }]);
 });
 
 test("one line, no source, when both ids are set but agree", () => {
   const session: CredentialSession = { enrollment: "sess-1", request: "sess-1" };
-  const lines = credentialSessionLines(session, [runningAgent()], false);
+  const lines = credentialSessionLines(session, [runningAgent()], false, true);
   expect(lines).toHaveLength(1);
   expect(lines[0]?.source).toBeNull();
   expect(lines[0]?.id).toBe("sess-1");
@@ -34,21 +34,32 @@ test("one line, no source, when both ids are set but agree", () => {
 // renderer can tell it from the enrollment's; it carries no preamble on screen.
 test("one line, source request, when only the request's id is set - the common host-session case", () => {
   const session: CredentialSession = { enrollment: null, request: "sess-1" };
-  const lines = credentialSessionLines(session, [runningAgent()], false);
+  const lines = credentialSessionLines(session, [runningAgent()], false, true);
   expect(lines).toEqual([{ id: "sess-1", status: RUNNING, source: "request" }]);
 });
 
 test("not running when the agents list answered and the id isn't in it", () => {
   const session: CredentialSession = { enrollment: "sess-gone", request: null };
-  const lines = credentialSessionLines(session, [], false);
+  const lines = credentialSessionLines(session, [], false, true);
   expect(lines).toEqual([{ id: "sess-gone", source: null, status: { kind: "not-running" } }]);
+});
+
+// The agents list answered, but its view withheld a session (`complete` false): an id it does not
+// list may be the one withheld, so it is unknown, while an id it lists still runs where it says.
+test("unknown, not not-running, for an id an incomplete agents list does not carry", () => {
+  const session: CredentialSession = { enrollment: "sess-1", request: "sess-gone" };
+  const lines = credentialSessionLines(session, [runningAgent()], false, false);
+  expect(lines).toEqual([
+    { id: "sess-1", status: RUNNING, source: "enrollment" },
+    { id: "sess-gone", source: "request", status: { kind: "unknown" } },
+  ]);
 });
 
 // The agents list never answered, or its latest read failed (Envoy unavailable or not
 // configured): even an id the last list held is unknown, since that list proves nothing now.
 test("unknown while unresolved, even for an id the last agents list held", () => {
   const session: CredentialSession = { enrollment: "sess-1", request: null };
-  const lines = credentialSessionLines(session, [runningAgent()], true);
+  const lines = credentialSessionLines(session, [runningAgent()], true, true);
   expect(lines).toEqual([{ id: "sess-1", source: null, status: { kind: "unknown" } }]);
 });
 
@@ -57,7 +68,8 @@ test("two lines, each naming where its id came from, when both are set and diffe
   const lines = credentialSessionLines(
     session,
     [runningAgent({ session_id: "sess-enrollment" })],
-    false
+    false,
+    true
   );
   expect(lines).toEqual([
     { id: "sess-enrollment", status: RUNNING, source: "enrollment" },

@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import type { ServedListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
@@ -19,6 +20,7 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { AgentRegistryViews } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
@@ -66,10 +68,11 @@ function spy<K extends keyof typeof api>(name: K, value: unknown): void {
 }
 
 /** The listener lists `agents`, as both registry reads answer it: the states of the sessions a
- *  card names, and the full list. */
-function listed(agents: Agent[]): void {
+ *  card names, and the full list. Answers the views that send them. */
+function listed(agents: Agent[]): ServedListViews {
   const registry = answerRegistry(agents);
   restores.push(registry.listAgents, registry.listAgentStates);
+  return registry.views;
 }
 
 const session: Agent = {
@@ -378,6 +381,35 @@ test("a session the live list no longer holds says so and offers no composer", a
   expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
   // The thread is still there to read, whatever became of the session.
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
+});
+
+// A list whose view withheld a session (`complete` false) says nothing of one it does not hold:
+// that session may be the withheld one, so the ended line goes with the list's next frame. The
+// shell's holder of the sessions' views is mounted, as the app mounts it, so that frame reaches
+// the card: a card alone takes its session's first answer and lets the view go.
+test("a session a live list withholding sessions does not hold is not said to have ended", async () => {
+  await warmMarkdownRenderer();
+  const views = listed([]);
+  spy("listAgentMessages", [
+    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
+  ]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AgentRegistryViews />
+        <ThreadRowCard thread={plannerAgentRow({ unread_reply_ids: [] })} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await screen.findByTestId("agent-session-ended");
+
+  views.agents.complete(false);
+  await views.agents.send();
+  await waitFor(() => expect(screen.queryByTestId("agent-session-ended")).not.toBeInTheDocument());
+  expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
+  expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Have a look");
 });
 
 test("a listed session that advertises no delivery mode warns above its composer", async () => {

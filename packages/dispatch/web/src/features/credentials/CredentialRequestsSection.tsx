@@ -215,7 +215,7 @@ export function CredentialRequestsSection({
 }: {
   credentials: CredentialRequests;
 }): ReactNode {
-  const { agents, isError, isPending, refilling } = useAgentStates({
+  const { agents, complete, isError, isPending, refilling } = useAgentStates({
     sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
   });
   if (status === "failed") {
@@ -241,6 +241,7 @@ export function CredentialRequestsSection({
               {signInScopes(row) === null ? (
                 <CredentialSessionLines
                   agents={agents}
+                  complete={complete}
                   isError={isError}
                   isPending={isPending}
                   refilling={refilling}

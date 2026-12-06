@@ -101,7 +101,6 @@ function renderRail({
   const views = serveListViews();
   views.credentials.serve(null);
   spies.push(
-    { mockRestore: views.restore },
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     // The rail reads the two fault counts on every page; this deployment has written no
     // priority, so its entry carries no number and these rows are about the agents alone.

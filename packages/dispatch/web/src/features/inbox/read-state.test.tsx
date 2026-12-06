@@ -113,8 +113,7 @@ function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
 /** A client holding everything the Inbox reads but the thread's own comments; Dispatch's views
  *  hold no ask and no credential request. */
 function seeded(rows: readonly MyReplyRow[]): QueryClient {
-  const views = serveListViews();
-  restores.push({ mockRestore: views.restore });
+  serveListViews();
   const client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },

@@ -63,26 +63,29 @@ function CredentialSessionLineText({
  * (`CredentialRequestsSection.tsx`, the one caller: a machine login carries no session id, so the
  * machine page's facts show none). Each id is an `AgentName` and its full id, and a line says in
  * words when its session isn't running or could not be checked, and why when the agent list is
- * refilling. Takes the registry's rows (and their loading/error state) as props rather than
- * reading them itself: the Inbox renders one of these per pending row and reads the states of
- * every row's sessions once, in its page-level `useAgentStates` call, and that one read decides
- * every line's status, so the words follow the same read as each name's mark. Renders bare
- * text/links, no wrapping element: the call site supplies its own layout.
+ * refilling. Takes the registry's rows (and their loading/error state, and whether their view
+ * withheld a session) as props rather than reading them itself: the Inbox renders one of these per
+ * pending row and reads the states of every row's sessions once, in its page-level
+ * `useAgentStates` call, and that one read decides every line's status, so the words follow the
+ * same read as each name's mark. Renders bare text/links, no wrapping element: the call site
+ * supplies its own layout.
  */
 export function CredentialSessionLines({
   agents,
+  complete,
   isError,
   isPending,
   refilling,
   session,
 }: {
   agents: readonly CredentialSessionRow[];
+  complete: boolean;
   isError: boolean;
   isPending: boolean;
   refilling: boolean;
   session: CredentialSession | undefined;
 }): ReactNode {
-  const lines = credentialSessionLines(session, agents, isError || isPending);
+  const lines = credentialSessionLines(session, agents, isError || isPending, complete);
   if (lines.length === 0) {
     return <span className={textMutedOnCanvas}>No session named.</span>;
   }

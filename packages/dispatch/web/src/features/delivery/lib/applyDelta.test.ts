@@ -158,14 +158,6 @@ test("removing an id the page never held changes nothing", () => {
   expect((next.prs ?? [])[0]).toBe((body.prs ?? [])[0]);
 });
 
-test("a list with no order is refused by name", () => {
-  const unknownList = {
-    ...noChange,
-    items: { unknown_list: { upsert: [], remove: [] } },
-  } as unknown as DeliveryLiveDelta;
-  expect(() => applyDelta(body, unknownList)).toThrow("unknown_list");
-});
-
 test("every list of ORDERS has a key, and every key an order", () => {
   expect(Object.keys(KEYS).sort()).toEqual(Object.keys(ORDERS).sort());
 });

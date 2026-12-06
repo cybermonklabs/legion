@@ -237,7 +237,12 @@ function landed<L extends LiveListName, R>(
 
 /** The projection of `list` on `client`, made at its first use: the handlers its view's
  *  subscription calls, and a watch of the read, which tells a writer's patches of it apart and
- *  lands again after a landing a later frame overtook. */
+ *  lands again after a landing a later frame overtook. It lives while the cache holds its read or
+ *  its view's body: once both have left - their last observers gone and collected, a sign-out's
+ *  removal, a chunk of names the page holds no more - the watch ends and the next use makes a new
+ *  one, so nothing a gone view or read left behind (a refusal's due route read, a patch) reaches
+ *  a later one, and a page that draws ever new chunks keeps no watch per chunk it drew. A
+ *  subscription of the view goes with its body, so no frame reaches a projection that ended. */
 function projectionOf<L extends LiveListName, R>(
   client: QueryClient,
   list: LiveList<L, R>
@@ -293,7 +298,22 @@ function projectionOf<L extends LiveListName, R>(
     refusal: Promise.withResolvers<void>(),
   };
   byRead.set(readHash, projection);
-  client.getQueryCache().subscribe((event) => heard(client, list, projection, readHash, event));
+  const cache = client.getQueryCache();
+  const bodyHash = hashKey(list.bodyQuery.queryKey);
+  const stop = cache.subscribe((event) => {
+    if (
+      event.type === "removed" &&
+      (event.query.queryHash === readHash || event.query.queryHash === bodyHash) &&
+      cache.get(readHash) === undefined &&
+      cache.get(bodyHash) === undefined
+    ) {
+      stop();
+      const held = projections.get(client);
+      if (held?.get(readHash) === projection) held.delete(readHash);
+      return;
+    }
+    heard(client, list, projection, readHash, event);
+  });
   return projection;
 }
 

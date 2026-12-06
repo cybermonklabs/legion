@@ -133,7 +133,7 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import { inboxQuery, useInboxView } from "./inbox-query";
+import { type InboxOmitted, inboxQuery, useInboxView } from "./inbox-query";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
@@ -1169,6 +1169,14 @@ function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
+/** What the Inbox says of a list longer than its view's bound: how many of its first asks it
+ *  lists, and how many past them it does not. */
+function omittedLine({ listed, omitted }: InboxOmitted): string {
+  const asks = listed === 1 ? "ask" : "asks";
+  const are = omitted === 1 ? "is" : "are";
+  return `The Inbox lists its first ${listed} ${asks}. ${omitted} more ${are} not listed.`;
+}
+
 function InboxBody({
   composing,
   filter: filterOverride,
@@ -1222,8 +1230,8 @@ function InboxBody({
   // The Inbox's view, held while this list is drawn - the page, or the drawer while it is open,
   // the only readers of the Inbox's rows - and its rows, which each of its frames lands in; the
   // list below is a client-side partition of them, so an answered row leaves every part of it at
-  // once.
-  useInboxView();
+  // once. Past its bound the view holds the first rows of the list and the count of the rest.
+  const viewHolds = useInboxView();
   const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of
@@ -3502,6 +3510,14 @@ function InboxBody({
       <div hidden={phonePage && bulkBarShown}>{listControls}</div>
       {markAllFailure}
       <CredentialRequestsSection credentials={credentials} />
+      {/* The asks past the view's bound, which no narrowing here reaches: said under every filter
+          and search, in the page and the drawer alike, but not in the Dismissed view, which lists
+          no ask. */}
+      {viewHolds === undefined || showDismissed ? null : (
+        <p className={`text-sm ${textMutedOnCanvas}`} data-testid="inbox-omitted">
+          {omittedLine(viewHolds)}
+        </p>
+      )}
     </div>
   );
   // What the reader's own writes left to say: a dismiss the server refused - the rows are back

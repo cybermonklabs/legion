@@ -537,6 +537,35 @@ for (const complete of [false, true]) {
   });
 }
 
+// Dispatch cuts the view of every session at its bound (5,000 rows; 2 here), and its `total`
+// counts the sessions past the cut: one of those is unknown, never not running, although the
+// access rule withheld no session, while the rows the view holds keep their seen times.
+test("a session past the bound of the view of every session reads unknown until the view holds every session", async () => {
+  const view = page([session("s-1"), session("s-2"), session("s-3")]);
+  view.views.agents.bound(2);
+  try {
+    await view.show(
+      <>
+        <FullReader />
+        <Reader ids={["s-1", "s-3", "s-missing"]} />
+      </>
+    );
+    await waitFor(() => expect(reading().states).toEqual(["running", "unknown", "unknown"]));
+    expect(reading("full")).toMatchObject({ complete: false, current: false, isError: false });
+    const held: Agent[] = reading("full").agents;
+    expect(held.map((row) => [row.session_id, row.last_seen])).toEqual([
+      ["s-1", NOW - 180_000],
+      ["s-2", NOW - 180_000],
+    ]);
+    view.views.agents.bound(Number.POSITIVE_INFINITY);
+    await view.views.agents.send();
+    await waitFor(() => expect(reading().states).toEqual(["running", "running", "not-running"]));
+    expect(reading("full")).toMatchObject({ complete: true, current: true });
+  } finally {
+    view.end();
+  }
+});
+
 test("a listener refilling keeps titles and rows, makes states unknown and sets the refilling flag", async () => {
   const view = page([session("s-1")]);
   try {

@@ -1,4 +1,4 @@
-import { afterEach, spyOn } from "bun:test";
+import { spyOn } from "bun:test";
 import type { AgentsLiveBody, CredentialRequestsLiveBody, InboxLiveBody } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
@@ -394,6 +394,9 @@ export interface ServedList<Held> {
    *  since the last frame it was sent and the ids that left - none where nothing moved - inside
    *  `act`, which waits for the frame's landing. */
   send(held?: Held): Promise<void>;
+  /** Dispatch cuts the view's list at its first `rows` from now on, as it cuts the Inbox's at 500,
+   *  and the body's `total` counts every row it holds. Sends no frame. */
+  bound(rows: number): void;
   /** Dispatch answers nothing of the view from now on, as a read of it still out: a subscribe
    *  waits, and `send` sends nothing, until `release`. */
   hold(): void;
@@ -442,18 +445,19 @@ interface ServedSubscription {
 function servedList<L extends keyof ListRows>(
   kind: "inbox" | "credential_requests",
   list: L,
-  bodyOf: (rows: ListRows[L][] | null) => CredentialRequestsLiveBody | InboxLiveBody
+  bodyOf: (rows: ListRows[L][] | null, total: number) => CredentialRequestsLiveBody | InboxLiveBody
 ) {
   const key = KEYS[list] as (row: ListRows[L]) => string;
   const order = ORDERS[list] as (a: ListRows[L], b: ListRows[L]) => number;
   type Held = readonly ListRows[L][] | null;
   let source: () => Held = () => [];
+  let bound = Number.POSITIVE_INFINITY;
   let frames = 0;
   const subscriptions: ServedSubscription[] = [];
   const subscribes: LiveSubscribe[] = [];
   const sorted = () => {
     const held = source();
-    return held === null ? null : [...held].sort(order);
+    return held === null ? null : [...held].sort(order).slice(0, bound);
   };
   const sentOf = (rows: ListRows[L][] | null) =>
     new Map((rows ?? []).map((row) => [key(row), JSON.stringify(row)]));
@@ -479,7 +483,7 @@ function servedList<L extends keyof ListRows>(
     const ids = new Set((rows ?? []).map(key));
     const remove = [...subscription.sent.keys()].filter((id) => !ids.has(id));
     const toggled = (rows === null) !== subscription.none;
-    const body = bodyOf(rows) as unknown as Record<string, unknown>;
+    const body = bodyOf(rows, source()?.length ?? 0) as unknown as Record<string, unknown>;
     const fields = fieldsOf(body);
     const moved =
       toggled ||
@@ -520,7 +524,7 @@ function servedList<L extends keyof ListRows>(
       return;
     }
     const rows = sorted();
-    const body = bodyOf(rows);
+    const body = bodyOf(rows, source()?.length ?? 0);
     subscriptions.push({
       socket,
       sub: frame.sub,
@@ -565,6 +569,9 @@ function servedList<L extends keyof ListRows>(
       if (holding) return;
       await act(async () => sendDeltas());
     },
+    bound: (rows: number) => {
+      bound = rows;
+    },
     hold: () => {
       holding = true;
     },
@@ -583,7 +590,13 @@ function servedList<L extends keyof ListRows>(
 }
 
 let activeViews: ServedListViews | undefined;
-afterEach(() => activeViews?.restore());
+
+/** Ends the list views a row served (`serveListViews`), if any: the preload runs it after every
+ *  row (`setup.ts`), since a hook registered here would belong to the first test file that imports
+ *  this module. */
+export function restoreServedListViews(): void {
+  activeViews?.restore();
+}
 
 /**
  * Dispatch's list views as a page's test stands in for Dispatch: every socket the page opens
@@ -593,14 +606,11 @@ afterEach(() => activeViews?.restore());
  */
 export function serveListViews(): ServedListViews {
   if (activeViews !== undefined) return activeViews;
-  const inbox = servedList("inbox", "asks", (rows) => ({
-    asks: rows ?? [],
-    total: rows?.length ?? 0,
-  }));
+  const inbox = servedList("inbox", "asks", (rows, total) => ({ asks: rows ?? [], total }));
   let brokerDown = false;
-  const credentials = servedList("credential_requests", "pending", (rows) => ({
+  const credentials = servedList("credential_requests", "pending", (rows, total) => ({
     pending: rows,
-    total: rows?.length ?? 0,
+    total,
     broker: rows === null ? "none" : brokerDown ? "unavailable" : "answered",
   }));
   const agents = servedAgents();

@@ -1898,6 +1898,61 @@ test("a server edit that takes the row under the reader's hand out of the typed 
   }
 });
 
+// Past its view's bound (500 rows; 2 here) Dispatch sends the first rows of the Inbox's order and
+// counts the rest: the Inbox says how many it does not list, the count follows each frame, and it
+// goes once the list fits the bound again.
+test("the Inbox says how many asks past its view's bound it does not list, as each frame moves it", async () => {
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "First?"),
+    inboxIssue("ask-b", "CORE-2", "Second?"),
+    inboxIssue("ask-c", "CORE-3", "Third?"),
+    inboxIssue("ask-d", "CORE-4", "Fourth?"),
+  ];
+  mocks.views.inbox.bound(2);
+  mocks.views.inbox.serve(rows.slice(0, 3));
+  const getAsk = mockAskReads(rows);
+  const { unmount } = renderInbox("/");
+  try {
+    expect(await screen.findByTestId("inbox-omitted")).toHaveTextContent(
+      "The Inbox lists its first 2 asks. 1 more is not listed."
+    );
+    expect(rowIds()).toHaveLength(2);
+    await mocks.views.inbox.send(rows);
+    expect(screen.getByTestId("inbox-omitted")).toHaveTextContent(
+      "The Inbox lists its first 2 asks. 2 more are not listed."
+    );
+    await mocks.views.inbox.send(rows.slice(0, 2));
+    expect(screen.queryByTestId("inbox-omitted")).not.toBeInTheDocument();
+    expect(rowIds()).toHaveLength(2);
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+  }
+});
+
+// The count is of asks the view does not send, which no narrowing here reaches: a search that
+// matches none of the rows it holds leaves the count, in the drawer as on the page.
+test("the drawer keeps the count of asks past its view's bound under a search that lists none", async () => {
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "First?"),
+    inboxIssue("ask-b", "CORE-2", "Second?"),
+    inboxIssue("ask-c", "CORE-3", "Third?"),
+  ];
+  mocks.views.inbox.bound(2);
+  mocks.views.inbox.serve(rows);
+  const getAsk = mockAskReads(rows);
+  const { unmount } = renderInbox("/?q=nothing", { pane: false });
+  try {
+    expect(await screen.findByTestId("inbox-omitted")).toHaveTextContent(
+      "The Inbox lists its first 2 asks. 1 more is not listed."
+    );
+    expect(rowIds()).toEqual([]);
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+  }
+});
+
 // The row a server edit took out of the typed search stays held, and it is still drawn as the
 // Inbox holds it: a pick of P2 in it draws P2 in every commit from the press on, before TanStack
 // Query tells the Inbox of it, after, and after the save lands and the Inbox is read again.

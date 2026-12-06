@@ -3041,7 +3041,9 @@ test("the live view says a session advertising no delivery mode takes no message
 });
 
 // Only a current agent list says a session is gone. One that is refilling says that instead, and
-// one Dispatch could not read says that; neither narrows the delivery modes to none.
+// one Dispatch could not read says that; neither narrows the delivery modes to none. One whose
+// view withheld the session (`complete` false) answered, so it says neither, nor that the session
+// may have ended: the session's state is unknown.
 test("the live view says the session may have ended only from a current agent list", async () => {
   const putAgentState = () => spyOn(api, "putAgentState").mockResolvedValue({ unread_replies: 0 });
   const modes = async () =>
@@ -3082,6 +3084,19 @@ test("the live view says the session may have ended only from a current agent li
     "Not in the live session list — it may have ended."
   );
   expect(screen.queryByTestId("agent-list-refilling")).not.toBeInTheDocument();
+
+  cleanup();
+  for (const spy of spies.splice(0)) spy.mockRestore();
+  const withheld = serveRegistry([]).agents;
+  withheld.complete(false);
+  const framesBefore = withheld.frames();
+  renderLiveView({ agentState: {}, agents: [], messages: [], putAgentState: putAgentState() });
+  await waitFor(() => expect(withheld.frames()).toBeGreaterThan(framesBefore));
+  await waitFor(() => expect(screen.queryByTestId("agent-list-loading")).not.toBeInTheDocument());
+  expect(screen.queryByTestId("agent-list-unreachable")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-list-refilling")).not.toBeInTheDocument();
+  expect(screen.queryByText(/may have ended/)).not.toBeInTheDocument();
+  expect(await modes()).toEqual(["Send", "Aside", "BTW"]);
 });
 
 /** An assistant message the session streamed, optionally naming the model that produced it

@@ -263,7 +263,7 @@ export function AgentConversationPage({
 }): ReactNode {
   // The session's own row, from a scoped view of it with `seen`: its state, its capabilities, its
   // host and directory, and when it was last seen, which the unresponsive note draws.
-  const { agents, complete, current, isPending, refilling } = useAgentSeen(sessionId);
+  const { agents, complete, current, isError, isPending, refilling } = useAgentSeen(sessionId);
   const agent = agents.find((candidate) => candidate.session_id === sessionId);
   // The session a list has held, while this view shows it: only a session the view has seen
   // listed can leave the list. `agents` holds only rows a read returned, kept through a failed
@@ -557,17 +557,19 @@ export function AgentConversationPage({
             </span>
           </span>
         )}
+        {/* A list that answered without the session because its view withheld it (`complete`
+            false) is no failure: the session's state is unknown, which its name's mark says. */}
         {current ? null : refilling ? (
           <AgentListRefilling className={`text-xs ${textMutedOnCanvas}`} />
         ) : isPending ? (
           <span className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-list-loading">
             Loading the live session list…
           </span>
-        ) : (
+        ) : isError ? (
           <span className={`text-xs ${dangerText}`} data-testid="agent-list-unreachable">
             Could not check the live session list — Envoy listener unreachable.
           </span>
-        )}
+        ) : null}
         {agent === undefined ? null : (
           <AgentUnresponsiveNote
             lastSeen={agent.last_seen ?? undefined}

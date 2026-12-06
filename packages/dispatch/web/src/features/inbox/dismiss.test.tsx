@@ -87,7 +87,6 @@ function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
 function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): QueryClient {
   const views = serveListViews();
   views.inbox.serve([...asks]);
-  restores.push({ mockRestore: views.restore });
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
   restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
   // The reading column reads the issue behind the thread row it is on, with that issue's

@@ -1,5 +1,8 @@
+import type { InboxLiveBody } from "@legion/contracts";
+import { useQuery } from "@tanstack/react-query";
+
 import { api } from "../../api/client";
-import { type LiveList, projectedReadQuery, useListView } from "../../api/live-list-projection";
+import { type LiveList, listViewQuery, projectedReadQuery } from "../../api/live-list-projection";
 import type { InboxRow } from "../../api/types";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 
@@ -36,7 +39,28 @@ const inboxList: LiveList<"asks", InboxRow[]> = {
  *  count read under `myAsksKey`. */
 export const inboxQuery = () => projectedReadQuery(inboxList);
 
-/** Holds the Inbox's view: the Inbox page, and the drawer while it is open. */
-export function useInboxView(): void {
-  useListView(inboxList);
+/** What the Inbox's view holds of a list longer than its bound (500 rows): how many rows it
+ *  sends, the first of the list in the Inbox's order, and how many past them it leaves out
+ *  (`total` less the rows), at least one. */
+export interface InboxOmitted {
+  readonly listed: number;
+  readonly omitted: number;
+}
+
+/** The view's body as `InboxOmitted`, or undefined while it leaves no row out: a frame of a list
+ *  that fits its bound then changes nothing the view's holder is told of, and the query keeps the
+ *  same object while both numbers stay (its structural sharing of `select`). */
+function omittedOf(body: InboxLiveBody): InboxOmitted | undefined {
+  const omitted = body.total - body.asks.length;
+  return omitted > 0 ? { listed: body.asks.length, omitted } : undefined;
+}
+
+/** Holds the Inbox's view: the Inbox page, and the drawer while it is open. Answers what the view
+ *  leaves out of a list longer than its bound (`InboxOmitted`), read from the body the view
+ *  already holds, so it costs no read and no subscription of its own; undefined while the list
+ *  fits the bound, and while the view has no body: before its snapshot, or once a process refused
+ *  it and the route answered the read. The holder renders again only when those numbers change,
+ *  so no frame of a list that fits its bound renders it. */
+export function useInboxView(): InboxOmitted | undefined {
+  return useQuery({ ...listViewQuery(inboxList), select: omittedOf }).data;
 }

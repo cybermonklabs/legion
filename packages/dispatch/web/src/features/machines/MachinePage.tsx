@@ -4,6 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam } from "../../lib/page-address";
 import {
@@ -48,9 +49,16 @@ import { type PaneCounts, WindowDrawing } from "./WindowDrawing";
  */
 
 /** What the page says about what it does not know. Each sentence is one line of the page, named
- *  by the `data-testid` it is drawn under, so a browser check reads it where it is said. */
+ *  by the `data-testid` it is drawn under, so a browser check reads it where it is said. A list
+ *  that does not hold every session (`complete` false: its view withheld one, or cut the list at
+ *  its bound) says nothing of a session it does not hold, so the two sentences about the
+ *  machine's sessions then speak of the sessions the reader can see alone. */
 const NO_SESSION_REPORTS_IT = "No live session reports this machine, so there is nothing to draw.";
+const NO_SEEN_SESSION_REPORTS_IT =
+  "No live session you can see reports this machine, so there is nothing to draw.";
 const NONE_IN_TMUX = "No session on this machine is in tmux, so there is no layout to draw.";
+const NONE_SEEN_IN_TMUX =
+  "No session you can see on this machine is in tmux, so there is no layout to draw.";
 const WINDOWS_WITH_AGENTS =
   "This server shows only the windows that hold an agent: a window with no agent reports nothing.";
 const DRAWING_STALE = "This drawing is stale: its oldest report is over three minutes old.";
@@ -82,7 +90,7 @@ export function MachinePage(): ReactNode {
 
 function MachineView({ host }: { host: string }): ReactNode {
   useDocumentTitle(`${host} · Machines · Dispatch`);
-  const { agents, error, isError, isPending } = useAgentRows();
+  const { agents, complete, error, isError, isPending, refilling } = useAgentRows();
   // The picked window rides the address (`?window=<socket>:<pid>:<window id>`), so the picker
   // is a link, the back button means something across a window change, and one window is
   // deep-linkable. The server is in the value because tmux numbers windows per server, so a
@@ -115,8 +123,14 @@ function MachineView({ host }: { host: string }): ReactNode {
   const age = machineDrawingAge(model, now);
 
   if (isPending) return <LoadingSkeleton label="Loading machine" />;
+  // A refresh that fails keeps the rows it has; with no rows there is nothing to keep, and the
+  // page says only why it has no list. A list that is refilling is no failure to report.
   if (isError && agents.length === 0) {
-    return <p className={dangerText}>Could not load agents: {error}</p>;
+    return refilling ? (
+      <AgentListRefilling className={`text-sm ${textSecondaryOnCanvas}`} />
+    ) : (
+      <p className={dangerText}>Could not load agents: {error}</p>
+    );
   }
 
   const oldest =
@@ -148,6 +162,13 @@ function MachineView({ host }: { host: string }): ReactNode {
           )}
         </p>
       </header>
+      {refilling ? (
+        <AgentListRefilling className={`mb-3 text-sm ${textSecondaryOnCanvas}`} />
+      ) : isError ? (
+        <p className={`mb-3 text-sm ${dangerText}`} role="alert">
+          Could not refresh agents: {error}
+        </p>
+      ) : null}
       {model.sharedName ? (
         <p className={`mb-3 text-sm ${textSecondaryOnCanvas}`} data-testid="machine-shared-name">
           {SHARED_NAME}
@@ -163,13 +184,16 @@ function MachineView({ host }: { host: string }): ReactNode {
           {DRAWING_STALE}
         </p>
       ) : null}
-      {model.summary.sessions === 0 ? (
+      {/* Only a list whose latest answer succeeded says what the machine lacks. One that failed or
+          is refilling keeps the rows it had, which say nothing about now: the page draws the
+          servers those rows hold, and says no absence from them. */}
+      {isError && model.noneInTmux ? null : model.summary.sessions === 0 ? (
         <p className={`text-sm ${textSecondaryOnCanvas}`} data-testid="machine-unknown">
-          {NO_SESSION_REPORTS_IT}
+          {complete ? NO_SESSION_REPORTS_IT : NO_SEEN_SESSION_REPORTS_IT}
         </p>
       ) : model.noneInTmux ? (
         <p className={`text-sm ${textSecondaryOnCanvas}`} data-testid="machine-none-in-tmux">
-          {NONE_IN_TMUX}
+          {complete ? NONE_IN_TMUX : NONE_SEEN_IN_TMUX}
         </p>
       ) : (
         <div className="space-y-5">

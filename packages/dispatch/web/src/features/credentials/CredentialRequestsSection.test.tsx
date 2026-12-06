@@ -582,6 +582,40 @@ test("a row's session reads as unknown while the agents list cannot be read", as
   }
 });
 
+// The agents list answered, but its view withheld a session (`complete` false): a row's session it
+// does not carry may be the withheld one, so it reads unknown, never not running, while a session
+// it carries still says where it runs.
+test("a row's session an incomplete agents list doesn't carry reads as unknown, and a listed one as running", async () => {
+  const { listAgentStates: agents, views } = answerRegistry([runningAgent()]);
+  views.agents.complete(false);
+  try {
+    renderSection({
+      requests: [
+        pendingSecretRow({ session: { enrollment: "sess-1", request: null } }),
+        pendingSecretRow({
+          record_id: "req-2",
+          session: { enrollment: "sess-gone", request: null },
+        }),
+      ],
+      status: "listed",
+    });
+    const link = await screen.findByRole("link", { name: "Reviewing LEGION-587" });
+    await waitFor(() =>
+      expect(link.closest("[data-agent-name]")?.parentElement?.textContent).toBe(
+        "Reviewing LEGION-587 · sess-1 · /home/alice/legion · devbox-alice"
+      )
+    );
+    expect(
+      screen.getByRole("link", { name: "session:sess-gon…" }).closest("[data-agent-name]")
+        ?.parentElement?.textContent
+    ).toBe("session:sess-gon… · couldn't check whether sess-gone is running.");
+    expect(screen.queryByText(/isn't running/)).not.toBeInTheDocument();
+    expect(agents).not.toHaveBeenCalled();
+  } finally {
+    agents.mockRestore();
+  }
+});
+
 // A request-only session id - the common case for a host Oh My Pi session, which has no enrollment
 // session_id of its own - is shown as written, with no preamble.
 test("a row's request-only session id is shown with no preamble", async () => {

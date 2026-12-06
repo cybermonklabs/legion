@@ -364,10 +364,10 @@ function partiesState(live: {
  * read only while a door is open, and only the search is read per keystroke - debounced, with
  * the door's kinds and a small limit, and never below two characters but for a single digit
  * after `#`, which names an issue by its number: the route refuses any other shorter query.
- * The parties come from the registry the shell already polls, and the people from the issue's
- * collaborators and everyone who has signed in; a project's components are read once and
- * filtered here; a node's blocks are read only when the reader opens that node's row, and an
- * agent's documents only when the reader opens its row.
+ * The parties come from the view of every session the picker holds while it is open, and the
+ * people from the issue's collaborators and everyone who has signed in; a project's components
+ * are read once and filtered here; a node's blocks are read only when the reader opens that
+ * node's row, and an agent's documents only when the reader opens its row.
  */
 export function useRefPicker({
   caret,

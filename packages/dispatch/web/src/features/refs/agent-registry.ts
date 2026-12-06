@@ -56,11 +56,13 @@ import { roleHolders } from "./role-holders";
  * so Dispatch answers one delta of what changed (dispatch://INFRA-7334/comment/6bd2e6bd-fe08-4960-a2e1-4b0708c3d75c).
  *
  * A view whose access rule withheld a session of its scope says so (`complete` false), and a
- * session it does not list then reads `unknown`, never not running. A view whose listener did not
- * answer keeps its rows and says why (`listener`), and its read fails as the route fails then: 503
- * `ENVOY_REFILLING`, or the listener unavailable. A process of an older build refuses the views,
- * and each then reads its route once for each run of refusals - the states read for a chunk and
- * for a session's page, the full list for every session (`api/live-list-projection.ts`).
+ * session it does not list then reads `unknown`, never not running. So does a session the view of
+ * every session does not list once that view is cut at its bound (its `total` past its rows): the
+ * session may be past the cut. A view whose listener did not answer keeps its rows and says why
+ * (`listener`), and its read fails as the route fails then: 503 `ENVOY_REFILLING`, or the listener
+ * unavailable. A process of an older build refuses the views, and each then reads its route once
+ * for each run of refusals - the states read for a chunk and for a session's page, the full list
+ * for every session (`api/live-list-projection.ts`).
  */
 
 /** A session's running state, from the registry only. `running`: listed by the latest answer
@@ -94,7 +96,8 @@ export type SeenAgentRow = AgentStateRow &
   Pick<Agent, "last_activity" | "open_asks" | "tmux_place"> & { readonly last_seen: number };
 
 /** Roster reads keep their route's array shape. Completeness belongs to that answer, not to a
- *  row: a missing session is unknown when the answer withheld any session. */
+ *  row: a missing session is unknown when the answer withheld any session, or held fewer rows than
+ *  its view counts (`readOf`). */
 type AgentsRead<Row> = readonly Row[];
 const completeness = new WeakMap<readonly unknown[], boolean>();
 
@@ -139,7 +142,9 @@ export function chunkNames(values: readonly string[]): {
 
 /** The read a view's body lands as: its rows, or the listener's silence it says, which the read
  *  fails with as the route answers it (503 `ENVOY_REFILLING`, or the listener unavailable), keeping
- *  the rows of the answer before. */
+ *  the rows of the answer before. The answer is whole where the access rule withheld no session
+ *  (`complete`) and the view sent every row its `total` counts: a view of every session past its
+ *  5,000-row bound holds only the first rows, and a session past the cut is unknown too. */
 function readOf<Row>(body: AgentsLiveBody, agents: readonly Row[]): AgentsRead<Row> {
   if (body.listener === "refilling") {
     throw new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING });
@@ -147,9 +152,10 @@ function readOf<Row>(body: AgentsLiveBody, agents: readonly Row[]): AgentsRead<R
   if (body.listener === "unreachable") {
     throw new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Envoy listener unreachable" });
   }
+  const whole = body.complete && body.total <= body.agents.length;
   const complete = completeness.get(agents);
-  const answer = complete === undefined || complete === body.complete ? agents : [...agents];
-  completeness.set(answer, body.complete);
+  const answer = complete === undefined || complete === whole ? agents : [...agents];
+  completeness.set(answer, whole);
   return answer;
 }
 
@@ -175,11 +181,7 @@ function seenRows(body: AgentsLiveBody, rows: readonly AgentStateRow[]): SeenAge
         ...(place === undefined ? {} : { tmux_place: place }),
       };
     })
-    .sort(
-      (left, right) =>
-        right.last_seen - left.last_seen ||
-        (left.session_id < right.session_id ? -1 : left.session_id > right.session_id ? 1 : 0)
-    );
+    .sort((left, right) => right.last_seen - left.last_seen || ORDERS.agents(left, right));
 }
 
 /** A row of `GET /api/v1/agents` as a `seen` view sends it, for the route's answer after a
@@ -939,8 +941,9 @@ export interface AgentRegistry {
    *  then every state is `unknown`, so a view judging what the states decide judges nothing yet. A
    *  reader that names nothing has nothing to wait for. */
   readonly known: boolean;
-  /** Every view the reader's names come from withheld no session of its scope: while one did, a
-   *  session it does not list is `unknown`, and a view says nothing of who is absent. */
+  /** Every view the reader's names come from withheld no session of its scope and holds every row
+   *  it counts: while one did not, a session it does not list is `unknown`, and a view says
+   *  nothing of who is absent. */
   readonly complete: boolean;
   /** The latest answer of one of the reader's names failed: its states are `unknown`, and a view
    *  that would judge an absence says it could not check instead. */

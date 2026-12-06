@@ -988,9 +988,14 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     const views: Record<string, LiveListViewReport> = {};
     for (const sub of subs.values()) {
       if (sub.kind !== "list") continue;
+      // Each list's revisions name the rows of the body they describe one to one - the body its
+      // key holds, or the one its resume applies to - so that body's lists count them, at the
+      // cost of a lookup rather than of a walk of every revision.
       let rows = 0;
-      for (const revisions of Object.values(sub.revs?.items ?? {})) {
-        rows += Object.keys(revisions ?? {}).length;
+      if (sub.revs !== null) {
+        const body: unknown = queryClient.getQueryData(sub.queryKey) ?? sub.resumeBody;
+        const lists = body as Readonly<Record<string, readonly unknown[] | null>> | undefined;
+        for (const list of Object.keys(sub.revs.items)) rows += lists?.[list]?.length ?? 0;
       }
       views[listViewName(sub.view)] = {
         seq: Number(sub.seq ?? 0),

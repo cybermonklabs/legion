@@ -45,13 +45,14 @@ export function inboxNumber(
 /** The one number the Inbox entry carries, wherever it is drawn - the sidebar's rail and the
  *  compact header's link (`inboxNumber`). Its three parts come from three reads, none of them the
  *  Inbox's own: the count of asks waiting on the reader (`asksWaitingCountQuery`, asked only for a
- *  person, whose sign-in holds the scope it needs), the credential list the shell already polls
- *  (`useCredentialRequests`), and the unread threads (`useUnreadThreadCount`). Each site draws its
- *  own badge; the number is this one. It is undefined while any of the three has not answered or
- *  its first read failed, and a site then draws the entry without a number: a sum that counted an
- *  unread list as empty would be a number that is not the reader's. A read that answered once
- *  keeps its answer through a later refresh that fails. A snooze that ends moves the number at
- *  the next count read, not at its moment: the server applies its own clock when it is read. */
+ *  person, whose sign-in holds the scope it needs), the credential requests from the view the
+ *  shell holds (`useCredentialRequests`), and the unread threads (`useUnreadThreadCount`). Each
+ *  site draws its own badge; the number is this one. It is undefined while any of the three has
+ *  not answered or its first read failed, and a site then draws the entry without a number: a sum
+ *  that counted an unread list as empty would be a number that is not the reader's. A read that
+ *  answered once keeps its answer through a later refresh that fails. A snooze that ends moves the
+ *  number at the next count read, not at its moment: the server applies its own clock when it is
+ *  read. */
 export function useInboxCount(): number | undefined {
   const human = useIsHuman();
   const waiting = useQuery({ ...asksWaitingCountQuery(), enabled: human }).data;

@@ -53,3 +53,32 @@ test("view frames update a reopened list and keep an unlisted pick under its las
     listAgents.mockRestore();
   }
 });
+
+// A view of every session that withheld a session (`complete` false) says nothing of who is not
+// connected: empty, it says no agent the reader can see is, and only a view that withheld none
+// says that no agent is connected.
+test("an empty list whose view withheld a session does not say that no agent is connected", async () => {
+  const registry = answerRegistry([]);
+  registry.views.agents.complete(false);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AgentRecipientList label="Agents to notify" onChange={() => {}} selected={[]} />
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Agents to notify") }));
+    expect(await screen.findByText("No agent you can see is connected.")).toBeDefined();
+    expect(screen.queryByText("No agent is connected.")).toBeNull();
+
+    registry.views.agents.complete(true);
+    await registry.views.agents.send();
+    expect(await screen.findByText("No agent is connected.")).toBeDefined();
+    expect(registry.listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    registry.listAgents.mockRestore();
+    registry.listAgentStates.mockRestore();
+  }
+});

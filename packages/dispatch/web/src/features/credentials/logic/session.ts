@@ -17,7 +17,8 @@ export type CredentialSessionSource = "enrollment" | "request";
 
 /** Whether a line's session runs, by the same rule as `AgentName`'s state mark: `running` (with
  *  where) while the agents list answered and lists it; `not-running` when it answered without
- *  it; `unknown` while it hasn't answered or its latest read failed, which proves nothing. */
+ *  it and withheld no session (`complete`); `unknown` while it hasn't answered, its latest read
+ *  failed, or it withheld a session and does not list this one, which proves nothing. */
 export type CredentialSessionStatus =
   | { kind: "running"; place: CredentialSessionPlace }
   | { kind: "not-running" }
@@ -39,7 +40,8 @@ function resolveLine(
   id: string,
   source: CredentialSessionSource | null,
   agents: readonly CredentialSessionRow[],
-  unresolved: boolean
+  unresolved: boolean,
+  complete: boolean
 ): CredentialSessionLine {
   if (unresolved) {
     return { id, source, status: { kind: "unknown" } };
@@ -49,9 +51,11 @@ function resolveLine(
     id,
     source,
     status:
-      agent === undefined
-        ? { kind: "not-running" }
-        : { kind: "running", place: { dir: agent.dir, machineId: agent.host } },
+      agent !== undefined
+        ? { kind: "running", place: { dir: agent.dir, machineId: agent.host } }
+        : complete
+          ? { kind: "not-running" }
+          : { kind: "unknown" },
   };
 }
 
@@ -63,11 +67,13 @@ function resolveLine(
  *  the enrollment's so a reader can tell which one the broker verified. `unresolved` is true
  *  while the agents list hasn't answered yet or answered with an error (Envoy unavailable or not
  *  configured): every line is then `unknown`, since a quiet agents list proves nothing when the
- *  list itself never loaded. */
+ *  list itself never loaded. `complete` is false while the list's view withheld a session: an id
+ *  it does not list is then `unknown`, since it may be the one withheld. */
 export function credentialSessionLines(
   session: CredentialSession | undefined,
   agents: readonly CredentialSessionRow[],
-  unresolved: boolean
+  unresolved: boolean,
+  complete: boolean
 ): readonly CredentialSessionLine[] {
   const enrollment = session?.enrollment ?? null;
   const request = session?.request ?? null;
@@ -77,9 +83,9 @@ export function credentialSessionLines(
   if (request !== null && request !== enrollment) {
     const lines: CredentialSessionLine[] = [];
     if (enrollment !== null) {
-      lines.push(resolveLine(enrollment, "enrollment", agents, unresolved));
+      lines.push(resolveLine(enrollment, "enrollment", agents, unresolved, complete));
     }
-    lines.push(resolveLine(request, "request", agents, unresolved));
+    lines.push(resolveLine(request, "request", agents, unresolved, complete));
     return lines;
   }
   // Either the enrollment's id alone, or both set and equal: one unlabeled line.
@@ -87,5 +93,5 @@ export function credentialSessionLines(
   if (id === null) {
     return [];
   }
-  return [resolveLine(id, null, agents, unresolved)];
+  return [resolveLine(id, null, agents, unresolved, complete)];
 }

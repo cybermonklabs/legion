@@ -17,7 +17,8 @@ interface AgentRecipientListProps {
  * It reads the view of every session, by title alone, which Dispatch keeps current while the list
  * is mounted, so an opened list shows the sessions as they are now. It keeps a picked session in
  * the list under its last title if the registry stops listing it, so the reader can still see and
- * change that pick.
+ * change that pick. A view that withheld a session (`complete` false) says nothing of who is not
+ * connected, so an empty one says only that no agent the reader can see is.
  */
 export function AgentRecipientList({
   disabled,
@@ -26,7 +27,7 @@ export function AgentRecipientList({
   selected,
   triggerClassName,
 }: AgentRecipientListProps): ReactNode {
-  const { agents, isError, isPending } = useAgentStateRows();
+  const { agents, complete, isError, isPending } = useAgentStateRows();
   const text = useAgentText();
   const [open, setOpen] = useState(false);
   const seen = useRef<Map<string, string> | null>(null);
@@ -45,9 +46,11 @@ export function AgentRecipientList({
       emptyMessage={
         isPending
           ? "Loading agents…"
-          : agents.length === 0
-            ? "No agent is connected."
-            : "No agent matches that."
+          : agents.length > 0
+            ? "No agent matches that."
+            : complete
+              ? "No agent is connected."
+              : "No agent you can see is connected."
       }
       error={isError ? "Could not load agents." : null}
       label={label}

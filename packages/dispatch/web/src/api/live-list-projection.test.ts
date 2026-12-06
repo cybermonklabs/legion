@@ -3,12 +3,14 @@
 // does, and reads the read it is projected into, as a page's reader does.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { CredentialRequestsLiveBody } from "@legion/contracts";
+import { until } from "@legion/test-fixtures/wait";
 import { hashKey, QueryObserver } from "@tanstack/react-query";
 
 import credentialRequestsDelta from "../../../../contracts/fixtures/live/credential_requests_delta.json";
 import credentialRequestsSnapshot from "../../../../contracts/fixtures/live/credential_requests_snapshot.json";
 import {
   credentialTestList,
+  errorFrame,
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
@@ -255,4 +257,32 @@ test("the projected read's queryFn sends no request", async () => {
   } finally {
     fetches.mockRestore();
   }
+});
+
+// A projection lives while the cache holds its read or its view's body. A refusal while no read
+// was made leaves the route due for the read's next answer; once the refused view's body leaves
+// the cache with its last observer, nothing of it stays, and the next page's read waits for its
+// own view's snapshot rather than reading the route the view replaces.
+test("a refused view that leaves the cache with no read made leaves no route read due for the next page", async () => {
+  const { list, routeReads } = credentialTestList();
+  const stopView = new QueryObserver(client, listViewQuery(list)).subscribe(() => {});
+  await settle();
+  const refusedOn = sockets.latest();
+  refusedOn.open();
+  const { sub: refused } = refusedOn.subscribed("credential_requests");
+  refusedOn.receive(errorFrame(refused, "INVALID_FRAME", "view kind unknown"));
+  await settle();
+  stopView();
+  await until(
+    "the refused view's body leaves the cache with its last observer",
+    () => client.getQueryState(list.bodyQuery.queryKey) === undefined
+  );
+
+  const { socket, sub } = await held(list);
+  socket.receive({ ...snapshotFrame, sub });
+  await settle();
+  expect(client.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+    pending: snapshotBody.pending,
+  });
+  expect(routeReads(), "reads of the route the view replaces").toBe(0);
 });
