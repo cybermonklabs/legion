@@ -13,4 +13,4 @@ body: |-
     metrics endpoint reports each pool's configured maximum.
 time: 2026-12-06T17:21:56Z
 custom:
-    Issue: maintenance-prerequisite
+    Issue: pr7568
