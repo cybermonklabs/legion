@@ -2,10 +2,13 @@
 package mergewindowtest
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -23,8 +26,7 @@ type Origin struct {
 func NewOrigin(t testing.TB) *Origin {
 	t.Helper()
 	root := t.TempDir()
-	_, source, _, _ := runtime.Caller(0)
-	cmd := exec.Command("bash", filepath.Join(filepath.Dir(source), "..", "testdata", "origin.sh"), root)
+	cmd := exec.Command("bash", filepath.Join(sourceDirectory(t), "..", "testdata", "origin.sh"), root)
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -41,6 +43,49 @@ func NewOrigin(t testing.TB) *Origin {
 		t.Fatalf("origin returned %d named commits, want 33: %s", len(o.shas), out)
 	}
 	return o
+}
+
+// sourceDirectory is this package's own directory, found from this file's own path rather than
+// from the process's working directory, so the test of every package that builds the fixture runs
+// the one testdata/origin.sh. A test binary built without -trimpath names the file by its absolute
+// path. One built with -trimpath, as the models runner builds each Go check (tests/models/README.md,
+// "Run checks"), names it by its module's path, which is the test binary's main module, then its
+// path in that module. That path is found under the module's root: the nearest directory at or
+// above the test's working directory that holds go.mod, since go test runs a test binary in its
+// package's source directory (go help testflag).
+func sourceDirectory(t testing.TB) string {
+	t.Helper()
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("this test binary carries no path for origin.go")
+	}
+	if filepath.IsAbs(source) {
+		return filepath.Dir(source)
+	}
+	var module string
+	if info, ok := debug.ReadBuildInfo(); ok {
+		module = info.Main.Path
+	}
+	inModule, ok := strings.CutPrefix(source, module+"/")
+	if module == "" || !ok {
+		t.Fatalf("this test binary names origin.go %s, which is no path in its main module %q", source, module)
+	}
+	working, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("read the working directory: %v", err)
+	}
+	for directory := working; ; {
+		if _, err := os.Stat(filepath.Join(directory, "go.mod")); err == nil {
+			return filepath.Join(directory, filepath.Dir(filepath.FromSlash(inModule)))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("find the root of module %s, which holds origin.go: %v", module, err)
+		}
+		parent := filepath.Dir(directory)
+		if parent == directory {
+			t.Fatalf("no directory at or above %s holds go.mod, so origin.go, %s in module %s, is under no module root", working, inModule, module)
+		}
+		directory = parent
+	}
 }
 
 // SHA is the commit testdata/origin.sh named name; it panics on a name the fixture lacks.
