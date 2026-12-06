@@ -169,15 +169,20 @@ func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheRes
 		if !private {
 			return
 		}
-		response, _ := listingRequestAs(t, handler, trace, "alice", "/api/v1/issues?advances=none")
-		parentOfPub2 := ""
-		for _, row := range listedSummaries(t, "/api/v1/issues?advances=none", response.Body.Bytes()) {
-			if row.Key == pub2 && row.Parent != nil {
-				parentOfPub2 = *row.Parent
+		// alice sees PRIV, so PUB-2 advances PRIV-1's priority for her and no ?advances=none
+		// listing holds it: her whole listing does, with its parent.
+		response, _ := listingRequestAs(t, handler, trace, "alice", "/api/v1/issues")
+		listed, parentOfPub2 := false, ""
+		for _, row := range listedSummaries(t, "/api/v1/issues", response.Body.Bytes()) {
+			if row.Key == pub2 {
+				listed = true
+				if row.Parent != nil {
+					parentOfPub2 = *row.Parent
+				}
 			}
 		}
-		if parentOfPub2 != priv1 {
-			t.Errorf("%s: alice's /api/v1/issues?advances=none answers %s's parent as %q, want %s", name, pub2, parentOfPub2, priv1)
+		if !listed || parentOfPub2 != priv1 {
+			t.Errorf("%s: alice's /api/v1/issues lists %s %v, with the parent %q, want it listed with the parent %s", name, pub2, listed, parentOfPub2, priv1)
 		}
 	}
 
