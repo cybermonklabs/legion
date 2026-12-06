@@ -393,6 +393,12 @@ async function setHidden(page: Page, hidden: boolean): Promise<void> {
   }, hidden);
 }
 
+// Five complete traced production runs took 222,628 ms, 294,778 ms, 272,325 ms,
+// 264,599 ms and 256,008 ms.
+// Multiplying the largest duration, 294,778 ms, by 1.15 gives 338,995 ms (rounded).
+// Rounding up to a whole minute gives 6 minutes.
+const PRODUCTION_QUESTION_MAP_ROW_TIMEOUT_MS = 360_000;
+
 // SLOW(>=2s): the shape's issue is seeded through the API (24 comments at `ci`), the page loads
 // it, and each of the twelve windows of the six classes at `ci` and the hidden and shown steps
 // waits for real writes, their frames and the page's refreshes, and runs the page clock past the
@@ -401,6 +407,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
   browser,
 }) => {
   const { shape, shapeName } = selectedShape();
+  if (shapeName === "production") test.setTimeout(PRODUCTION_QUESTION_MAP_ROW_TIMEOUT_MS);
 
   await createProject({ key: "CORE", name: "Core" });
   const a = await createIssue({
