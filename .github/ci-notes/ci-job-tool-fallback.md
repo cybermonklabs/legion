@@ -1,3 +1,5 @@
+[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
+
 # Notes for the tool fallback proof's steps
 
 The derivations and the history of `.github/workflows/ci-job-tool-fallback.yaml`, which points
@@ -15,7 +17,7 @@ The steps of `.github/workflows/ci.yaml#tool-fallback` job, in a file of its own
 ci.yaml's job of the same id calls this file, and that caller keeps `needs: [changes, ci-images]`
 and the whole `if:` that decides whether these steps run, so this file carries no `if:` of its
 own. The notes on that job,
-.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
+.github/ci-notes/ci-job-tool-fallback.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
 say what the proof is and why it is permanent.
 
 The split is for the filters. The tool_fallback filter names this file beside ci.yaml, so a
@@ -120,7 +122,6 @@ that step (job 129786363688, step 3) gives the wall time, 10:57:03Z to 10:58:16Z
 out.`; and the `outcome=failure` the caller's later steps read was measured in job
 129872208213, where a later step printed `steps.<id>.outcome`. The runner is about
 twelve seconds late, so a bound is a ceiling and not a stopwatch.
-
 ## Why the merge base is checked out
 
 The merge base, for the negative control the seven `base-*` steps run: a second tree of this same repository,
@@ -559,3 +560,95 @@ The proxy stops with this job, and the steps after this one must not be routed t
 it: the ci-ok-report step, `Report ci-ok when this job decides a merge-group run`, runs ./.github/actions/ci-ok-report, whose ci-ok-report.sh can read the run's jobs and post a check run with gh, which would otherwise
 go through a proxy that is about to go. The rig writes the emptied variables, as it
 wrote the proxy ones.
+
+## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
+
+The live proof of the second source every tool install of this repository now has: it faults
+the host the first source is on, installs all ten tools through the source
+.github/ci-tools.yaml names for each, and then serves twenty corrupted payloads and reads
+the refusal of every one of them.
+It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
+nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
+work answers is the hour nobody wants to learn that in (dispatch://INFRA-1873). This
+repository's own principle is that testing means booting and running it, so what says the
+fallback works on the day the assets are down is a job that takes them down and installs
+anyway.
+
+Once the fault is up, no step of this job needs a GitHub release host to answer.
+Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm,
+PyPI or get.pulumi.com — or, for the Pulumi CLI, whose primary is get.pulumi.com and whose
+second source is the release asset, the origin serving that release's own staged bytes; the
+bytes the corrupted cases serve were staged before the fault; and the one case about a
+binary a third party installed seeds mise's install directory from that staged payload
+rather than downloading one inside the fault.
+That is what keeps ci-ok green during the very outage this job proves survivable: this job
+is in ci-ok's `needs:`, and its filter selects ci.yaml, .bun-version, the worker image's
+Dockerfile, the manifest and the helper beside it, and the ten actions, so
+a step of it that waited on a release host would turn every pull request touching one of
+those files red on exactly the day the fallback is doing its work.
+.github/scripts/ci-tools-proof.sh is the rig, which this job and tool-fallback-arm drive;
+the test job runs its ladder-report verb as well, over logs of its own.
+It needs ci-images for order, since that job fills the copy this proof reads, and carries
+`!cancelled()` so a run that selected this job and not that one still runs: the ci_images
+filter names what the ci-images job reads and nothing more, so it is no superset of this
+job's, and a skipped need would otherwise skip a job ci-ok has as selected. The file that
+can bring a new row in, .github/ci-tools.yaml, is in both filters, so the fill runs before
+this proof on every change that adds one.
+
+WHAT THIS JOB DRIVES, AND WHAT IT ONLY REASONS ABOUT.
+Everything a case is read on is driven here: the fault, the origin that stands in for all
+four sources, the corrupted payloads, and the removals each case makes before it.
+One thing is not. oven-sh/setup-bun, which .github/actions/setup-bun's second step pins,
+restores a cached Bun into ~/.bun/bin/bun inside a step of its own, and the Actions cache it
+restores from is on hosts this job's fault does not hold.
+.bun-version holds an exact version, so that action builds its key and its URL without
+asking any host which version to take, and nothing the fault refuses stands in its way.
+Taking a bun away before that step is therefore no answer to the cache, since the step would
+put a restored one back.
+What keeps every case here a reading of an install is the wrapper's own `no-cache`, true for
+every job whose id starts with `tool-fallback` — `github.job` in a composite action is the
+id of the job that called it — so no call of that action in this job can be served by the
+Actions cache, on any event and any ref.
+That is read from the wrapper's expression rather than from a run of this job: a run that
+told the action not to read the cache cannot measure what the cache would have served.
+The removals the cases do make are about this job's own state: a case that must read the
+second source takes ~/.bun/bin/bun and the bunx beside it away before its install, so what
+it reads is not the bun an earlier case left.
+
+READING THIS JOB WHEN IT IS RED AND HAS NO LOG AT ALL.
+A job whose log GitHub answers `HTTP 404` with `<Code>BlobNotFound</Code>` for did not hang
+and was not cancelled: it lost its runner. The log is written when the runner finalises it,
+and a runner the service stops hearing from never finalises, while a job that was cancelled
+keeps its log. What outlives the log is the check run's annotation, which the service
+writes:
+  gh api `repos/<owner>/<repo>/check-runs/<job id>/annotations`
+On 2026-11-10 that answered, for this job: "The hosted runner lost communication with the
+server. Anything in your workflow that terminates the runner process, starves it for
+CPU/Memory, or blocks its network access can cause this error."
+Read the job record beside it: a lost runner leaves one step `in_progress` and every step
+after it `pending`, and the job ends before its own `timeout-minutes` would have fired.
+Three wrong causes were offered for that one job before anyone ran that command
+(dispatch://INFRA-2605). `docs/testing.md` says the same for any job of this repository.
+
+BEFORE YOU PUT A BOUND ON A STEP OF THIS JOB: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
+A step the runner ends at its `timeout-minutes` leaves the same `outcome` behind it as a
+step that failed on its own, and GitHub gives a later step nothing that tells the two apart.
+That is measured and not assumed: on this change's own run a step with `continue-on-error`
+and `timeout-minutes: 1` whose action slept 180 s was ended after 72 s, and the step after
+it read it as `outcome='failure' conclusion='success'`, so the failure is in the value an
+assertion reads while the job's own result says nothing happened.
+So on a step with no `continue-on-error` a bound is loud: it fails the job. This job's steps
+are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the twenty-nine installs
+there whose control passes a step whose `outcome` is `failure`, a bound is silent: a hang
+would satisfy that control and leave the job green, where the job's own ceiling would have
+cancelled it and failed ci-ok. That is why each of those installs is timed as well as read -
+the nine with nowhere to go by the control step "Check all nine installs with nowhere to go failed, and failed in their own time", the twenty corrupted cases by
+`report` itself - and why a new bound on a step some later assertion accepts the failure of
+needs the same treatment or none at all (dispatch://INFRA-2605).
+
+## Why the tool-fallback job needs no packages scope
+
+contents: read is the two checkouts'; actions: read and checks: write are the
+ci-ok-report step's. Every read of the package here is the anonymous one an install makes,
+so this job needs no packages scope at all.
+

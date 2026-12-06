@@ -26,7 +26,7 @@
 # and a newer dispatch of a branch cancels that branch's older one while a dispatch of main is
 # never cancelled. A dispatch that names two-builds-previous selects the two-build job and its Go
 # step alone, at a tag or a branch, and is refused on main and beside every-job
-# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# (.github/ci-notes/ci-job-dispatch-two-builds.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 # A scheduled run selects every job whatever the filters say, and is a group of its own, keyed on
 # its run id, never cancelled
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
@@ -240,7 +240,7 @@ check "every other lane label still turns its own output on" \
   "$(is "$(off_under "$broken" lane:envoy_go | grep -c '^envoy_go$')" 0)"
 
 # The changes job's step "Say what decided each slow suite on this run" prints one line for each
-# gated output (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whether a
+# gated output (.github/ci-notes/ci-job-changes.md#the-changes-job-says-what-decided-each-slow-suite). Whether a
 # line says its suite runs is the output's own expression, evaluated over what the step is handed,
 # so these cases hand .github/scripts/lane-verdicts.py the env a workflow's step evaluates to
 # (--step-env), and hold every line - all fifteen suites, not one - to the output it is about, on a
@@ -636,7 +636,7 @@ check "a merge group: base main's commit under it, which the base step finds, ne
 check "a pull request: neither input, so the API's file list" "$(is "$(filter_step --event pull_request)" "runs=true base= ref= ")"
 
 # A dispatch that names two-builds-previous runs the two-build job alone
-# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
+# (.github/ci-notes/ci-job-dispatch-two-builds.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
 # release-envoy-listener.yaml's at a release's tag, which selects every job without the input, and
 # one of a branch, whichever way the filters would say. The scope step refuses it beside a dispatch
 # of main or every-job.
@@ -680,7 +680,7 @@ check "a filter step that runs: a branch whose filters all say yes then selects 
 
 echo "case: the filter generation measures a change against the commit it lands onto"
 # The generation holds a change to how the filters are computed against the base tree's filters
-# only when it is handed a base (.github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs):
+# only when it is handed a base (.github/ci-notes/ci-job-changes.md#the-changes-job-computes-its-filters-when-it-runs):
 # a branch's dispatch handed none would select by its own engine alone, where its merge group does not.
 # A pull request's base is the first parent of its merge commit, which the base step finds, and never
 # the event's base.sha; a merge group's is main's commit under it, which the base step finds too, and

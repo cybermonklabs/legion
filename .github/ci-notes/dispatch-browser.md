@@ -13,10 +13,10 @@ first sections below.
 
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
 with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request,
-dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `lane:dispatch_browser`, and dispatch-references with the references lane
-on a pull request that changes what the reference rows test and whose run does not run that full
-lane; the nightly workflow calls it with
+dispatch-browser with the full lane in the merge queue, on a trusted approval of a large pull
+request, on the daily run, and on a `workflow_dispatch` request naming `dispatch-browser`, and
+dispatch-references with the references lane on a pull request that changes what the reference rows
+test; the nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
@@ -28,14 +28,13 @@ Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual
-review and that same embedder job, over every row. If a pull-request run selects `full`, the
-router does not also select `pull-request`: its rows and embedder already run in `full` on that
-same head. A pull request without that full selection still runs its ordinary `pull-request`
-lane. The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for
-the rest,
+review and that same embedder job, over every row. No pull-request push selects `full`, so every
+pull request whose paths match runs its ordinary `pull-request` lane. The merge queue, a trusted
+approval of a large pull request, a `workflow_dispatch` request naming `dispatch-browser`, the
+daily run and the nightly run pay for the rest,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
 reference rows on a pull request that gates nothing
-([its section](#the-third-lane-references)).
+([its section](ci-job-dispatch-references.md#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -84,23 +83,6 @@ run's jobs through the API) and `checks: write` (the ci-ok report it ends with, 
 those two calls turn on). ci.yaml's dispatch-references job and dispatch-browser-nightly.yaml's
 dispatch-browser job each declare the first two: neither call passes `ci-ok-changes`, so the
 report step skips there and no check is posted.
-
-## The third lane, references
-
-`references` runs the `chromium` project over every row of the eleven spec files the
-reference framework's Verification document names and the nine of the reading list's walk,
-with main's parse-count walk beside them, on the shard machines and the merge job alone,
-so a pull request that changes the reference framework gets those rows from CI at its head
-rather than from a run by hand. It runs only where its run does not run the full lane, whose
-`chromium` project already holds every one of those rows, and it gates nothing:
-.github/ci-notes/ci.md#the-reference-rows-preview-job
-says why. The lane's spec files are written in one place, the `references)` arm of
-.github/scripts/dispatch-browser-shard-suite.sh, the script the shard job's browser step runs.
-
-Its caller, ci.yaml's dispatch-references job, can share a workflow run with
-dispatch-browser-pr, on a pull request that selects both, and passes its own id as `job`, as
-every caller does: so its artifacts are `dispatch-references-…` beside `dispatch-browser-pr-…`,
-and each merge job reads only its own caller's legs.
 
 ## Why GOPROXY falls through to direct
 
@@ -301,7 +283,7 @@ count and the merged report both read 1,616.
 
 The image this repository builds and publishes for every CI job that can launch WebKit or
 Firefox (.github/docker/browser.Dockerfile, the one `built:` row of .github/ci-images.yaml,
-tag browser-dfe68b20): Playwright's own browser host, which bakes Chromium, WebKit and
+tag browser-2c290059): Playwright's own browser host, which bakes Chromium, WebKit and
 Firefox and every host package they need under /ms-playwright - where its
 PLAYWRIGHT_BROWSERS_PATH points - with PostgreSQL 18 and pgvector, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row
@@ -1382,7 +1364,7 @@ production ran before this change, which `build-dispatch-build.sh --previous-rel
 prints without building it, so the restore after it can key the entry on its commit. It is the
 release the dispatch-two-builds job takes as its previous build on every run that names none. This
 job names no other: a dispatch that names another previous build runs the dispatch-two-builds job
-alone (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+alone (.github/ci-notes/ci-job-dispatch-two-builds.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 
 ## Why the two-process job restores the previous build, and builds it on a miss
 

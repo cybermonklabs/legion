@@ -60,7 +60,7 @@ CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 # The fill workflows rule 11 (ci_workflow_rules.check_cache_round_trip) holds to WORKFLOW's
 # restores: CACHE_WORKFLOW, one run at a time, and the changes job's two entries, one run per commit,
 # so that no commit's entry waits for the Go fills or is lost to a newer push that replaced its run
-# (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Not every workflow that
+# (.github/ci-notes/ci-job-changes.md#the-two-entries-the-changes-job-restores). Not every workflow that
 # fills a cache on a push: docs-pages.yaml saves go-docs from the build job it shares with the docs
 # job.
 CACHE_WORKFLOWS = (CACHE_WORKFLOW, ".github/workflows/ci-caches-changes.yaml")
@@ -637,7 +637,7 @@ def background_priority() -> None:
     """Lower the calling thread's scheduling priority (nice 10), and so that of every command it
     starts, which inherits it. The threads that run commands while the table loads call it first
     (start_early's pool, ci_ts_listing.start's), so they take the processor time the table's load,
-    one interpreter thread, leaves; .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs
+    one interpreter thread, leaves; .github/ci-notes/ci-job-changes.md#the-changes-job-computes-its-filters-when-it-runs
     has the timings. PRIO_PROCESS takes a process id, which only Linux reads a thread's native id
     as: on macOS that id is a Mach thread's, so there, as on any system but Linux, it changes
     nothing, as it changes nothing where the system refuses."""
@@ -1236,7 +1236,7 @@ SCOPE_OUTPUT = "every_job"
 EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
 # The scope step's other output, two_builds_alone: true on a dispatch that names the two-build
 # job's previous build (ci.yaml's two-builds-previous input), which runs that job alone
-# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# (.github/ci-notes/ci-job-dispatch-two-builds.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 # The two outputs that select the job and its Go step may read it, and only as their second term,
 # right after the every-job term; ci-router-outputs.test.sh holds what such a dispatch selects.
 TWO_BUILDS_OUTPUT = "two_builds_alone"
@@ -1397,7 +1397,7 @@ GATE_REF = re.compile(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+)")
 # did NOT select its own job, so the term holds it back beside another job and reads none of that
 # filter's paths. ci.yaml's dispatch-references carries one for dispatch_browser, so the preview
 # stays off a run whose full lane runs the same rows
-# (.github/ci-notes/ci.md#the-reference-rows-preview-job). gated_filters leaves such a name out,
+# (.github/ci-notes/ci-job-dispatch-references.md#the-reference-rows-preview-job). gated_filters leaves such a name out,
 # and check_table refuses one that names no output of the changes job: needs.changes.outputs of a
 # name the job does not write is empty on every run, so the term would always hold.
 NOT_TRUE_REF = re.compile(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+)\s*!=\s*'(?i:true)'")
@@ -2122,7 +2122,7 @@ ENV_ALLOWED = frozenset({
 })
 
 # The wrapper ci-job-envoy-go.yaml's jobs run each Go test binary through, which records the CPU
-# each binary took (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary), and the
+# each binary took (.github/ci-notes/ci-job-envoy-go.md#the-cpu-time-of-each-envoy-go-test-binary), and the
 # one GOFLAGS value env_reason takes: `-exec` naming it. With -exec go compiles the same files,
 # and the wrapper hands the test binary its arguments unchanged, so the same tests run - the rule
 # ENV_ALLOWED's comment states - and .github/scripts/go-cpu.test.sh holds the wrapper to that. It

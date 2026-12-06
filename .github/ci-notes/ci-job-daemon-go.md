@@ -1,3 +1,5 @@
+[References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
+
 # Notes for the daemon-go job's steps
 
 The derivations and the history of `.github/workflows/ci-job-daemon-go.yaml`, which points into
@@ -213,3 +215,61 @@ one `ok` line, not each test's time. A rebalance therefore needs a run made for 
 the legs run on, and the run it came from goes in the file's header, as the current one names
 scratch run 45609991742. Rebalance when a leg's log shows the groups have drifted apart, and when
 the warnings above name tests the placement rule put somewhere arbitrary.
+
+## daemon_go_tests: The daemon-go job: what its two Go steps read together
+
+The daemon-go job: what its two Go steps read together — the plain step, which
+tests every package of packages/daemon but the five concurrent ones, and the race
+step, which tests those five — so the filter covers the whole module's closure,
+and what the Stage 1 proof, ci-job-daemon-go.yaml's "Stage 1 live proof" step, builds and sources. The
+packages they compile, the Dispatch server `packages/daemon/internal/testbuild/testbuild.go#buildEnvoy` builds
+for `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go#startScratchDispatchOn`, and what their
+tests read outside the daemon: the contracts fixtures `packages/daemon/internal/apifixture/apifixture.go#Path`,
+`packages/daemon/internal/api/state_golden_test.go#golden`,
+`packages/daemon/internal/intake/intake_test.go#TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer` and `packages/daemon/internal/intake/intake_test.go#TestAWorkflowRunEnvelopeIsNoFact`
+read, the agents `packages/daemon/internal/prompts/roles_test.go#TestEveryTaskAgentARolePromptDispatchesIsShipped`
+stats, and the examples and docs its tests hold to the code
+(`packages/daemon/cmd/legion/config_example_test.go#stageShippedExample`,
+`packages/daemon/internal/config/controller_test.go#TestLoadControllerReadsTheShippedExample`,
+`packages/daemon/internal/config/kubernetes_test.go#operatorRoutePod`).
+It also names the forced-order steps' script, packages/envoy/scripts/forced-order.sh,
+and the hooks under packages/envoy/internal/testnats/testdata/hooked that the script
+patches nats-server with.
+No bun_install and no skills/** - this job reads no page of skills/: the tests of this
+suite that packed the two plugins - and so
+resolved the root manifest, the lockfile and the patches - or staged each plugin's
+partition of skills/ with the prepack script are the plugin-pack job's now, and
+this job installs nothing (dispatch://INFRA-1413, A4).
+
+The list is the one the test job's filter used to name through this anchor while
+it gated nothing of its own; it is now the daemon-go job's own filter, so a change
+a Go test cannot see no longer runs 1,083 s of them (dispatch://INFRA-1413).
+
+## daemon_go_tests: pi-legion's agents: internal/prompts/roles_test.go stats `agents/<name>.md`.
+
+pi-legion's agents: `packages/daemon/internal/prompts/roles_test.go#TestEveryTaskAgentARolePromptDispatchesIsShipped`
+stats `agents/<name>.md`.
+With its manifest, which the Stage 1 proof (ci-job-daemon-go.yaml's "Stage 1 live proof" step) reads, they are the files of
+pi-legion this suite reads. The pack and prompt probes, which read the rest of
+it, are the plugin-pack job's.
+
+## Why the daemon's Go suite has an output of its own
+
+The daemon's Go suite, a job of its own since dispatch://INFRA-1413: the test job used
+to carry it behind the `test` output, so a change to a shell script ran it too. It is a slow
+suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): 43.1 minutes at
+the 90th percentile of a pull request's run on 2026-11-22.
+
+## Why the daemon's Go suite is a job of its own
+
+The Go daemon's own suite: the plain step, the race step and the Stage 1 proof, with the
+Postgres, the tools and the cache they need. It left the test job in dispatch://INFRA-1413,
+where one filter had to cover both: a change to a shell script, to packages/claude-envoy or
+to bun.lock ran 1,083 s (median) of Go tests that could not see it. Fail-open with typecheck
+and test, for the reason ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
+
+It runs in legs of .github/workflows/ci-job-daemon-go.yaml, all at the same time: the race
+step's legs and the plain step's, each over the packages .github/go-legs.yaml lists for it
+(ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs). ci-ok reads every leg through ci.yaml's
+daemon-go ([below](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
+

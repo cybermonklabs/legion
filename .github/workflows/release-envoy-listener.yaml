@@ -986,7 +986,7 @@ jobs:
             "$RUNNER_TEMP/release-notes/release-notes.md"
       # Asks ci.yaml to run its dispatch-two-builds job alone at this release's tag, with the
       # release before it as the previous build. Last, so a failure leaves the release whole.
-      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed
+      # why: .github/ci-notes/ci-job-dispatch-two-builds.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed
       - name: Run the two-build job at this release, beside the release before it
         if: ${{ !cancelled() && steps.release.outcome == 'success' }}
         env:

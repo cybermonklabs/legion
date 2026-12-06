@@ -1,5 +1,5 @@
 # envoy's script tests, the merge-queue half of the old envoy-go-checks job
-# (.github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only): each
+# (.github/ci-notes/ci-job-envoy-go-checks.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only): each
 # step runs a bash harness of packages/envoy over fakes, and none starts a go command.
 GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     (f"{ENVOY}/**", "every step runs a harness under packages/envoy (scripts/, loadtest/ and deploy/scripts/), "

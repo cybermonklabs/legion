@@ -11,7 +11,7 @@
 # install and run are outside the simple form. Its Run stands for what golangci-lint loads, a build
 # of Dispatch's server: its packages without their tests, which run.tests false leaves out, nothing
 # run. The gate reads the configuration and the pin file the step reads, so a change to either
-# selects it (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
+# selects it (.github/ci-notes/ci-job-lint.md#dispatch-reaches-envoy-through-public-packages).
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
 ], exact=[

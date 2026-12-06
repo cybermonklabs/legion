@@ -23,7 +23,7 @@
 # generation lists with tsgo, so it also cross-checks the generation's listing: a listed block the
 # generation wrote from tsgo's answer that is not exactly the files tsc lists fails here, on the
 # pull request whose tree makes the two differ, naming the file.
-# .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs says why the generation
+# .github/ci-notes/ci-job-changes.md#the-changes-job-computes-its-filters-when-it-runs says why the generation
 # lists with tsgo, with the numbers.
 #
 # The pairs cover every gate whose job runs a typecheck, each read from that job's own steps:
@@ -44,7 +44,7 @@
 # suite itself, sharded and in two-process mode, in the workflow ci.yaml's dispatch-browser and
 # dispatch-browser-pr jobs call (the dashboard's and the
 # proof editor's typechecks are dispatch_ui's, and
-# .github/ci-notes/ci.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
+# .github/ci-notes/ci-job-dispatch-ui.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
 # says why they were split out), `envoy_session_stall`,
 # whose job builds and runs the stall entries, `envoy_e2e_local`, whose live proof renders
 # with @legion/envoy-client at run time, and `dispatch_two_builds` and `dispatch_two_builds_go`,

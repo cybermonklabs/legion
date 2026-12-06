@@ -117,7 +117,7 @@ jobs:
         run: echo "go-daemon-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # go-notices: lint's notices step, on lint's runner, its key naming the architecture first.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
+  # why: .github/ci-notes/ci-job-lint.md#what-the-go-notices-fill-builds
   notices:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
@@ -311,7 +311,7 @@ jobs:
       # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
       # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
       # is a line of its own, so that under bash -e a failed read fails the step.
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
         run: |
@@ -344,7 +344,7 @@ jobs:
   # go-envoy-smoke: what ci.yaml's envoy-smoke compiles, on ubuntu-24.04, its one runner - the
   # smoke test in packages/envoy's own workspace, and envoy-infra's host live tests and plugin in
   # the infra module's go.work.
-  # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
+  # why: .github/ci-notes/ci-job-envoy-smoke.md#the-envoy-smoke-family
   envoy-smoke:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
@@ -384,7 +384,7 @@ jobs:
       # envoy-smoke's three go commands, each in its own directory and workspace: the two test
       # binaries started as that job's go test starts them, running no test, and the plugin's
       # packages, built without the job's `-ldflags`.
-      # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
+      # why: .github/ci-notes/ci-job-envoy-smoke.md#the-envoy-smoke-family
       - name: Build and start the smoke and live test binaries, running no test, and build the plugin
         run: |
           (cd packages/envoy && go test -count=1 -run '^$' -tags smoke ./internal/smoke/)
@@ -469,7 +469,7 @@ jobs:
 
   # go-envoy-darwin-vet: envoy-go-build's darwin vet, in a build cache directory of its own, on
   # ubuntu-24.04, envoy-go-build's runner.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
+  # why: .github/ci-notes/ci-job-envoy-go-build.md#what-the-go-envoy-darwin-vet-fill-builds
   envoy-darwin-vet:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
@@ -941,7 +941,7 @@ jobs:
         run: .github/scripts/cache-superseded.sh build
 
   # The elan home airlock-lean restores, keyed on the content of the lean-toolchain the model names.
-  # why: .github/ci-notes/ci-caches.md#the-elan-home
+  # why: .github/ci-notes/ci-job-airlock-lean.md#the-elan-home
   elan:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm

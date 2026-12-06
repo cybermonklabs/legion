@@ -172,7 +172,7 @@ jobs:
   # -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the race
   # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
   # daemon-go (the TAG_RUNS entry of .github/ci-gates/step-models-chain.py)
-  # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
+  # (.github/ci-notes/ci-job-step-models-chain.md#why-the-step-models-chain-is-a-job-of-its-own).
   step-models-chain:
     if: inputs.job == 'step-models-chain'
     # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone

@@ -1,5 +1,5 @@
 # The dashboard's and the proof editor's fast checks
-# (.github/ci-notes/ci.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
+# (.github/ci-notes/ci-job-dispatch-ui.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
 # says what they are). No go command runs here.
 # ci.yaml's dispatch-ui calls a file of two jobs, which run at once: dispatch-ui, whose id is the
 # caller's, and dispatch-ui-harness, which holds the dashboard's typecheck, the census of the
@@ -30,7 +30,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
     # what its five tsc programs list, so the changes job lists them into the filter's listed block
     # and check-ts-filters.sh holds the block to them (ci_ts_programs.py, LISTED).
-    # why: .github/ci-notes/ci.md#dispatch_ui-the-script-whose-references-arm-lists-the-references-lanes-spec-files
+    # why: .github/ci-notes/ci-job-dispatch-ui.md#dispatch_ui-the-script-whose-references-arm-lists-the-references-lanes-spec-files
     (".github/scripts/dispatch-browser-shard-suite.sh",
      f"`packages/dispatch/web/src/__tests__/reference-lane.ts#laneArm` reads each lane's arm at `packages/dispatch/web/src/__tests__/reference-lane.ts#LANE_SCRIPT` and `packages/dispatch/web/src/__tests__/reference-lane.ts#laneValue` an arm's assignments; `packages/dispatch/web/src/__tests__/reference-lane.ts#referencesLaneFiles` supplies the reference spec list to the reading walk test that {DISPATCH_UI_HARNESS} runs and the surface list test that {at('dispatch-ui', 'Test dispatch dashboard')} runs; "
      f"packages/dispatch/e2e/__tests__/pull-request-lane.test.ts reads the full and pull-request arms through laneArm and laneValue for the containment check that {DISPATCH_UI_HARNESS} runs; "
@@ -38,7 +38,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".github/workflows/dispatch-browser.yaml",
      "`packages/dispatch/e2e/__tests__/shard-split.test.ts#shardLegs` reads the shard job's matrix out of it at a new URL, the leg count "
      f"that file's listings prove the split over, and {DISPATCH_UI_HARNESS} runs it"),
-    # why: .github/ci-notes/ci.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
+    # why: .github/ci-notes/ci-job-dispatch-references.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
     (".github/ci-gates/dispatch-references.py", f"`packages/dispatch/web/src/features/refs/surface-lists.test.ts#referenceFilter` reads the dispatch_references filter's hand-kept patterns out of it, at the path `packages/dispatch/web/src/features/refs/surface-lists.test.ts#REFERENCE_GATE` names, patterns every covered box's file must match, and {at('dispatch-ui', 'Test dispatch dashboard')} runs it"),
     (f"{FIX}/live/**", "`packages/dispatch/web/src/features/delivery/lib/applyDelta.test.ts#fixtures/live/` and `packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#fixtures/live/` import the frames under it"),
     (f"{FIX}/decision-blocks/**", "`packages/dispatch/web/src/features/doc/decision-blocks.test.ts#fixture` and `packages/dispatch/web/src/features/inbox/AskCard.test.tsx#decisionBlockFixture` read the fixtures under it"),

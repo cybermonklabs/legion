@@ -235,7 +235,7 @@ jobs:
       # A citation under .github is one token, a path and a name, never a line: a line number
       # drifts with every edit of the cited file, and a rename anywhere in the repository can
       # break a name, so this job, which every change runs, holds them
-      # (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). Its test runs first.
+      # (.github/ci-notes/ci-job-lint.md#a-citation-names-a-symbol-never-a-line). Its test runs first.
       # After the install and setup-go: the check reads each cited TypeScript and JavaScript
       # file through the typescript package under node_modules, with Bun, and each cited Go file
       # through go/scanner, with go run.
@@ -373,7 +373,7 @@ jobs:
       # packages/envoy/internal and a new use of the bus client's raw NATS handles there, and this
       # step blocks. It runs where the notices step runs, after the go-notices restore, since its go
       # commands write the module cache that restore names.
-      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      # why: .github/ci-notes/ci-job-lint.md#dispatch-reaches-envoy-through-public-packages
       - name: Dispatch reaches Envoy through public packages
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         working-directory: packages/envoy
@@ -383,7 +383,7 @@ jobs:
           GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
           "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-boundaries.yml ./internal/dispatch/... ./cmd/dispatch/...
 
-      # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
+      # why: .github/ci-notes/ci-job-lint.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       - name: Check every tracked path has a quality class
         if: ${{ !cancelled() }}
         run: |
@@ -392,7 +392,7 @@ jobs:
           nested=$(git ls-files ':(glob)**/.gitattributes' | grep -vx '.gitattributes' || true)
           [ -z "$nested" ] || { echo "::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:"; printf '%s\n' "$nested"; exit 1; }
 
-      # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
+      # why: .github/ci-notes/ci-job-lint.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       # One ShellCheck process per file, 1 CPU each. A file of 400 KiB or more runs alone, capped
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
       # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
@@ -416,14 +416,14 @@ jobs:
           a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
           xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"
 
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      # why: .github/ci-notes/ci-job-lint.md#the-quality-report-in-the-lint-job
       - id: quality-build
         name: Build the quality report
         if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         run: go -C tools/quality/cmd/quality build .
 
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      # why: .github/ci-notes/ci-job-lint.md#the-quality-report-in-the-lint-job
       - id: quality-report
         name: Report each tool's findings on the base and the head
         if: ${{ !cancelled() && steps.quality-build.outcome == 'success' }}
@@ -442,7 +442,7 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      # why: .github/ci-notes/ci-job-lint.md#the-quality-report-in-the-lint-job
       # The report writes the conclusion beside summary.md: success, neutral (a PARTIAL row and no
       # FAILED one) or failure (a FAILED row, or a path with no class or an unknown one). A report
       # its step limit ended wrote none, and is posted as failure.

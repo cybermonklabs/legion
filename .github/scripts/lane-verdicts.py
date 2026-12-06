@@ -12,7 +12,7 @@ read was widened to every path, that the suite's paths matched, or the label the
 carries. A line that would contradict the output (paths matched and the label carried, and the
 output false) is written as an `::error::` naming both, as is an output the evaluator cannot read.
 Apart from those it writes no annotation: ci-ok's notice names the suites a run held back
-(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
+(.github/ci-notes/ci-job-changes.md#the-changes-job-says-what-decided-each-slow-suite).
 
 Whether a filter was widened is read from the first line of the file the paths-filter step read,
 which must be, as a whole line, one of the four ci-filters-generate.sh writes (FAIL_OPEN,

@@ -73,7 +73,7 @@
 #      the one it reads out of the list. A term that tests an output for not being 'true'
 #      (`needs.changes.outputs.<x> != 'true'`) gates on no filter: it holds the job back where
 #      <x> selected its own job, as dispatch-references' holds the preview off a run whose full
-#      lane runs (.github/ci-notes/ci.md#the-reference-rows-preview-job), and reads none of <x>'s
+#      lane runs (.github/ci-notes/ci-job-dispatch-references.md#the-reference-rows-preview-job), and reads none of <x>'s
 #      paths; the same rule refuses one whose <x> is no output of the changes job, since
 #      needs.changes.outputs.<x> is then empty on every run and the term always holds,
 #   4. a run: line of a job of ci.yaml, or of a job of a workflow ci.yaml calls - which is where

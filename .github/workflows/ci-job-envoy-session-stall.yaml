@@ -91,7 +91,7 @@ jobs:
       - name: Build contracts for the stall suites
         run: bun run build
         working-directory: packages/contracts
-      # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+      # why: .github/ci-notes/ci-job-envoy-session-stall.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
       # hold: the Dispatch server (the eight Dispatch suites), the NATS auth service (the broker
       # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
@@ -112,7 +112,7 @@ jobs:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
         working-directory: packages/envoy
-      # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+      # why: .github/ci-notes/ci-job-envoy-session-stall.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The suites below, each a Bun suite or the shell smoke against a stack of its own, mostly
       # wait out the real windows and timers they are about. Each step below keeps its name and
       # hands its suite to .github/scripts/harness-pool.sh, which queues it and returns; the suites

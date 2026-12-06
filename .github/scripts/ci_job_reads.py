@@ -723,7 +723,7 @@ def legion_release_paths_runs():
 # lint's boundary step: golangci-lint, at the version the quality report installs
 # (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin), with the envoy
 # module's boundary configuration, over Dispatch's server
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
+# (.github/ci-notes/ci-job-lint.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
 # install and its run are outside the simple form, so .github/ci-gates/lint.go_notices.py pins the
 # step whole. The install names a version, so go builds golangci-lint outside the workspace and
 # reads no file of this repository. It installs into the directory the quality report later in
@@ -2805,7 +2805,7 @@ SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispat
 # and is the verdict on them; envoy-go-checks, the test job and envoy-session-stall each have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 # The two steps that open and close a job's CPU record, in each Go job of ENVOY_GO_FILE and in
-# envoy-go-checks (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary).
+# envoy-go-checks (.github/ci-notes/ci-job-envoy-go.md#the-cpu-time-of-each-envoy-go-test-binary).
 GO_CPU_START = "Record the runner's facts and start its CPU sample"
 GO_CPU_REPORT = "Report the CPU time of each test binary"
 

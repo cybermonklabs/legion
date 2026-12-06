@@ -70,7 +70,7 @@ holds back a hostile one.
 ci.yaml's job of that name runs on a merge group's first attempt, and on the daily run as
 `private-names (schedule)`, and on every other run GitHub skips it and its check run carries its
 name expression's text
-(.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
+(.github/ci-notes/ci-job-private-names.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
 `private-names`, a term this job finds holds the pull request out of the merge queue, and so does
 a run that never starts, since the required check is then missing rather than passed by another
 workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs
