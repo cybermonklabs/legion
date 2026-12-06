@@ -1586,7 +1586,7 @@ type issueRead struct {
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
 // loaders run - loadIssueWithProgress, issueBlocksStatement, loadArtifacts, queryOwnerAsks with
-// issueOpenAsksOf, issueChildrenStatement with scanIssueChildren, issueCommentCountStatement and
+// issueOpenAsksOf, issueChildrenStatementAt with scanIssueChildren, issueCommentCountStatement and
 // refs.BacklinkCounts - so the two paths answer the same bytes. trees is what the request asked
 // for (wantsDisplayTrees): the display trees of the documents' approval reasons, the open asks'
 // texts and the attachment's reason for touching no component, which only the dashboard reads.
@@ -1668,7 +1668,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.children {
-		first.Queue(issueChildrenStatement, key).Query(func(rows pgx.Rows) error {
+		first.Queue(issueChildrenStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueChildren(rows)
 			read.children = scanned
 			return err
@@ -2011,13 +2011,20 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // issueChildrenStatement reads the issue's direct children, $1 its key, each with a rollup over
 // its whole subtree (the child itself included, every status): done/total counts and the newest
 // updated_at. The recursive walk uses `union` with parentDepthCap, so it terminates even if a
-// raced reparent ever commits a cycle. scanIssueChildren decodes its rows.
+// raced reparent ever commits a cycle. scanIssueChildren decodes its rows. It is the read at the
+// present: a read at a cut runs issueChildrenStatementAtCut (issueChildrenStatementAt), whose
+// walk differs from this one in its recursive step alone (issueChildrenSelect).
 //
-// Keep `offset 0` in the recursive `lateral`: it stops Postgres from flattening the lookup
-// into a join with the work table. In the unanalyzed fixture with `fillfactor = 80`, the
-// flattened plan used a hash join and read issues through a bitmap index scan with no index
-// condition. The fence keeps the lookup parameterized by `s.key`, so `issues_parent_key` can
-// find that parent's children directly.
+// The walk finds each walked issue's children in a `lateral` fenced with `offset 0`, which keeps
+// every read of issues keyed by issues_parent_key: the fence stops Postgres from flattening the
+// lookup into a join with the work table, so the lookup stays parameterized by `s.key` and the
+// index finds that parent's children directly. Flattened, the lookup read issues with no index
+// condition: in the unanalyzed fixture with `fillfactor = 80` the plan used a hash join over a
+// bitmap index scan of issues that carried no index condition, and on the restored full-size
+// seed with issues analyzed the join issueChildrenStatementAtCut keeps read all 16,371 issues
+// with a sequential scan under a hash join. The fence buys keyed reads, not time: for the seed's
+// parent with the most descendants, 1,654 of them, this statement took 45.55 ms and the join
+// 39.36 ms, in one run each.
 //
 // The walk reads each subtree issue's row already, so it carries that row's status and
 // updated_at and the rollup counts them where it stands. Joining the walk's keys back to issues
@@ -2036,17 +2043,45 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // already names, the planner dropped the child keys from the condition and read issue_links by
 // kind alone. The claim is two columns of the child's own row, which this statement already
 // reads, so it costs no join at all.
-var issueChildrenStatement = `
-		with recursive subtree as (
-			select key as root, key, 1 as depth, status, updated_at from issues where parent_key = $1
-			union
-			select s.root, i.key, s.depth + 1, i.status, i.updated_at
-			from subtree s
+var issueChildrenStatement = issueChildrenSelect(`from subtree s
 			join lateral (
 				select key, status, updated_at
 				from issues where parent_key = s.key
 				offset 0
-			) i on true
+			) i on true`)
+
+// issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof): its walk
+// joins issues to the level it last reached, `from issues i join subtree s on i.parent_key =
+// s.key`, where issueChildrenStatement looks up each walked issue's children through a fenced
+// lateral. Under a cut, issues is the view asof.Bind puts in the table's place, which builds each
+// issue from its events, and no index serves the view's parent_key. The fenced lookup computes
+// that whole view once for each walked issue, since the fence keeps it a lookup run for each one.
+// The join lets the planner compute the view once for each level of the walk, and on the test
+// fixture it does: it hashes the level the walk last reached and computes the view once against
+// it (TestTheIssueChildrenAtACutComputeTheIssuesViewOnceALevel).
+var issueChildrenStatementAtCut = issueChildrenSelect(`from issues i join subtree s on i.parent_key = s.key`)
+
+// issueChildrenStatementAt is the children statement for a read under ctx:
+// issueChildrenStatementAtCut when ctx carries a cut, else issueChildrenStatement.
+func issueChildrenStatementAt(ctx context.Context) string {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return issueChildrenStatementAtCut
+	}
+	return issueChildrenStatement
+}
+
+// issueChildrenSelect is the text of issueChildrenStatement and of its form at a cut,
+// issueChildrenStatementAtCut, so the two read the same rollup, the same columns and the same
+// order: step is the whole from clause of the walk's recursive term, which names the level the
+// walk last reached `s` and each issue it reaches from there `i`, with that issue's key, status
+// and updated_at.
+func issueChildrenSelect(step string) string {
+	return `
+		with recursive subtree as (
+			select key as root, key, 1 as depth, status, updated_at from issues where parent_key = $1
+			union
+			select s.root, i.key, s.depth + 1, i.status, i.updated_at
+			` + step + `
 			where s.depth < ` + parentDepthCapSQL + `
 		), rollup as (
 			select s.root,
@@ -2067,6 +2102,7 @@ var issueChildrenStatement = `
 		) blockers on true
 		where i.parent_key = $1 order by i.key
 	`
+}
 
 // scanIssueChildren reads the rows issueChildrenStatement returns. An issue with no child keeps
 // a non-nil empty list, which the response carries as []. A child waiting on nothing scans a null

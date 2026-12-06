@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -192,6 +194,136 @@ func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	if !walked {
 		t.Errorf("the children statement reads no issue through %s:\n%s", index, plan)
 	}
+}
+
+// At a cut, issues is the view asof.Bind puts in the table's place, which builds each issue from
+// its events, and no index serves the view's parent_key. The children statement at a cut
+// computes that view at most once for each level of its walk, never once for each issue it walks,
+// and answers what the statement at the present answers, since nothing is written after the cut.
+// The fixture gets nine more issues under the branch, so the walk reads thirteen issues over
+// three levels; the present statement bound to the same cut, whose fenced lookup computes the
+// view once for each walked issue, is the control the check must fail.
+func TestTheIssueChildrenAtACutComputeTheIssuesViewOnceALevel(t *testing.T) {
+	t.Parallel()
+	fixture := newIssueChildrenFixture(t)
+	for number := 1; number <= 9; number++ {
+		if response := dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "CORE", "title": fmt.Sprintf("Sibling %d of the grandchild", number), "parent": fixture.branch, "force": true,
+		}, "alice"); response.Code != http.StatusCreated {
+			t.Fatalf("create sibling %d of the grandchild: status=%d body=%s", number, response.Code, response.Body.String())
+		}
+	}
+	// Each write above answered before the cut is read, and each event's created_at is the start
+	// of its write's transaction, so the cut is after every event; no write follows the cut, so
+	// the test waits for no clock to pass it.
+	cut := databaseCut(t, fixture.database)
+	ctx := t.Context()
+	bind := func(name, statement string) string {
+		t.Helper()
+		bound, err := asof.Bind(statement, cut)
+		if err != nil {
+			t.Fatalf("bind %s to the cut %s: %v", name, cut, err)
+		}
+		return bound
+	}
+	atCut := bind("the children statement at a cut", issueChildrenStatementAt(asof.WithCut(ctx, cut)))
+	control := bind("the present children statement", issueChildrenStatement)
+
+	const mainColumns = 7
+	want := issueChildrenRows(t, fixture.database, issueChildrenStatement, fixture.root, mainColumns)
+	if len(want) != 2 {
+		t.Fatalf("the present children statement answered %v; want the branch and the leaf", want)
+	}
+	if got := issueChildrenRows(t, fixture.database, atCut, fixture.root, mainColumns); !slices.Equal(got, want) {
+		t.Fatalf("the children statement at the cut answered\n%v\nwant the present statement's rows\n%v", got, want)
+	}
+
+	const subject, controlSubject = "the children statement at the cut", "the present children statement bound to the cut"
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, fixture.database.Pool, atCut, nil, fixture.root)
+	t.Logf("%s, each node's loops and its rows a loop:\n%s", subject, issueChildrenPlanLines(explaintest.Nodes(t, plan)))
+	requireIssuesComputedOnceALevel(t, subject, plan)
+
+	controlPlan := explaintest.AnalyzedPlanUnder(t, ctx, fixture.database.Pool, control, nil, fixture.root)
+	t.Logf("%s, each node's loops and its rows a loop:\n%s", controlSubject, issueChildrenPlanLines(explaintest.Nodes(t, controlPlan)))
+	explaintest.RequireControlFails(t, controlSubject, "the control",
+		"a view computed once for each walked issue from one computed once a level", controlPlan,
+		func(tb testing.TB) { requireIssuesComputedOnceALevel(tb, controlSubject, controlPlan) })
+}
+
+// requireIssuesComputedOnceALevel holds plan, the explained children statement that subject
+// names, to computing issues at most once for each level of its walk. Bound to a cut, issues is
+// the view asof.Bind puts in the table's place, which reads the table issues and builds each of
+// its rows from that issue's events, so each run of a scan of the table is one computation of the
+// view. The walk's levels are the runs of its recursive term, the second child of its Recursive
+// Union: PostgreSQL runs the term once over each level the walk has reached, the last run finding
+// no next level, and the term's own loops count those runs wherever the plan puts the work table
+// under it. No scan of issues under the term may run more times than the term does; a scan that
+// runs once for each walked issue runs as many times as the walk holds issues, which a walk with
+// more issues than levels shows. A plan with no recursive walk, or with none that reads issues
+// under its term, fails as well, since the check would hold nothing of it.
+func requireIssuesComputedOnceALevel(t testing.TB, subject string, plan json.RawMessage) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	children := explaintest.Children(nodes)
+	lines := issueChildrenPlanLines(nodes)
+	walks := 0
+	for at, node := range nodes {
+		if node.Type != "Recursive Union" {
+			continue
+		}
+		walks++
+		if len(children[at]) != 2 {
+			t.Errorf("%s runs a Recursive Union of %d children, want its two terms:\n%s", subject, len(children[at]), lines)
+			continue
+		}
+		term := children[at][1]
+		levels := nodes[term].Loops
+		reads := 0
+		for _, under := range explaintest.Subtree(nodes, term) {
+			scan := nodes[under]
+			if scan.Relation != "issues" {
+				continue
+			}
+			reads++
+			if scan.Loops > levels {
+				t.Errorf("%s computes issues at %s (%s) %g times over a walk of %g levels, more than once a level:\n%s",
+					subject, scan, scan.Alias, scan.Loops, levels, lines)
+			}
+		}
+		if reads == 0 {
+			t.Errorf("%s reads no issue under its walk's recursive term:\n%s", subject, lines)
+		}
+	}
+	if walks != 1 {
+		t.Errorf("%s runs %d recursive walks, want the one of the subtree:\n%s", subject, walks, lines)
+	}
+}
+
+// issueChildrenPlanLines is nodes, explaintest.Nodes' answer, one a line, each indented under the
+// node it is directly under: its type, its kind of join, the relation, index or CTE it reads under
+// the name the statement gives it, the subplan it begins, how many times it ran and the rows each
+// run answered on average. It is what a test of how often a node runs logs, the loops being what
+// explaintest.Outline leaves out.
+func issueChildrenPlanLines(nodes []explaintest.Node) string {
+	depths := make([]int, len(nodes))
+	lines := make([]string, len(nodes))
+	for at, node := range nodes {
+		if node.Parent >= 0 {
+			depths[at] = depths[node.Parent] + 1
+		}
+		line := strings.Repeat("  ", depths[at]) + node.String()
+		if node.JoinType != "" {
+			line += " (" + node.JoinType + " join)"
+		}
+		if node.Alias != "" {
+			line += " " + node.Alias
+		}
+		if node.SubplanName != "" {
+			line += " [" + node.SubplanName + "]"
+		}
+		lines[at] = line + fmt.Sprintf(": %g loops, %g rows a loop", node.Loops, node.Rows)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Each child of the issue read carries what it waits on and who holds it: the child waiting on
