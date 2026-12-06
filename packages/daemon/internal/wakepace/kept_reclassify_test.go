@@ -4,9 +4,9 @@ import "testing"
 
 // A kept place that returned to its own class keeps its sequence when its issue's class changes
 // before its turn: it moves to the same queue of the new class ahead of every place there that
-// joined after its original join (dispatch://INFRA-8237 R2). A place that was never kept still
-// goes to the back of its new class's queue, and a message mark still puts a returned kept place
-// at the back of First, as it puts any place there.
+// joined after its original join. A place that was never kept still goes to the back of its new
+// class's queue, and a message mark still puts a returned kept place at the back of First, as it
+// puts any place there.
 //
 // The negative control is Reclassify appending every place it moves, which puts the returned
 // place behind the younger P0 place.

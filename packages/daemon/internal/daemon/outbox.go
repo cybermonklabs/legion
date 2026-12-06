@@ -2363,9 +2363,10 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // openSupervision). Everything about a paced turn itself is the immutable PacedLet stored at
 // release, including its class and priority observation, even when publication or its retry comes
 // much later; its lateness is PacedLate, where the release stored it. A notice with no PacedLet is
-// a turn the previous release's pacing made (legacyPacing): it keeps the let-out time and the turn
-// count it stored, and invents nothing else. A catch-up carries no Envoy message, so it never
-// reports lateForMessage.
+// a turn the previous release's pacing made (legacyPacing): its line is the one internal/supervise
+// composes for such a turn (supervise.LegacyWakeRanFields), which keeps the let-out time and the
+// turn count the notice stored, and invents nothing else. A catch-up carries no Envoy message, so
+// it never reports lateForMessage.
 //
 // A catch-up that waited in the queue names what a machine's paced launch names of its wait
 // (supervise.WakeWait): the due time its join was given, the wakes that
@@ -2375,28 +2376,20 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
 	pace := r.supervisor.deps.WakePace
-	paced, let := true, wakepace.Let{}
-	if turn := notice.PacedLet; turn != nil {
-		if paced = !turn.JoinedAt.IsZero(); paced {
+	waited := catchUpWaited(notice)
+	wait := supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()}
+	var fields []any
+	if turn := notice.PacedLet; turn == nil {
+		fields = supervise.LegacyWakeRanFields(waited, pace.Rate, pace.Burst, wait, notice.PacedAt, notice.PacedTurns)
+	} else {
+		paced, let := !turn.JoinedAt.IsZero(), wakepace.Let{}
+		if paced {
 			let = *turn
 			let.Late = notice.PacedLate
 		}
+		fields = supervise.WakeRanFields(supervise.WakeCatchUp, paced, waited, let, false, pace.Rate, pace.Burst, wait)
 	}
-	fields := append([]any{"claim", string(architect)},
-		supervise.WakeRanFields(supervise.WakeCatchUp, paced, catchUpWaited(notice),
-			let, false, pace.Rate, pace.Burst,
-			supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()})...)
-	if notice.PacedLet == nil {
-		// The older row knows these values, but not a class, priority
-		// observation, pre-turn counts or its place's join. Never substitute
-		// today's issue.
-		fields = append(fields, "letOutAt", notice.PacedAt)
-		if notice.PacedTurns != nil {
-			fields = append(fields, "turnsWaited", *notice.PacedTurns)
-		}
-		fields = append(fields, "legacyPacing", true)
-	}
-	r.log.Info(supervise.WakeRanMessage, fields...)
+	r.log.Info(supervise.WakeRanMessage, append([]any{"claim", string(architect)}, fields...)...)
 }
 
 // catchUpWaited is how long the pacing held the catch-up that notice is: nothing for a release

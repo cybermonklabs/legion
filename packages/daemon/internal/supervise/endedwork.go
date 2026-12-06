@@ -411,9 +411,10 @@ var (
 )
 
 // keepsWakePlace is whether a let-go under cause keeps a waiting launch's position for the claim's
-// next launch (Machine.keepWakePlace, dispatch://INFRA-8237 R2): the controller's or the operator's
-// stop (endStopped) or suspension. Any other end drops that position with the launch: a daemon's
-// park or close, a pause, a retirement.
+// next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped) or
+// suspension. Any other end — a daemon's park or close, a pause, a retirement — keeps no position
+// of its own: the waiting launch gives its place up, and a position an earlier suspension or stop
+// kept stays as it stands, until the claim's next let-out or ready agent (Machine.letGo).
 func keepsWakePlace(cause string) bool {
 	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
 }

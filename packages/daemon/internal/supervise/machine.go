@@ -6148,13 +6148,12 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
-	// The controller's or the operator's suspension or stop keeps a waiting launch's position for
-	// the claim's next launch (keepsWakePlace, keepWakePlace); any other end that drops a waiting
-	// launch drops the position that launch held with it.
+	// Only the controller's or the operator's suspension or stop keeps a waiting launch's position
+	// for the claim's next launch (keepsWakePlace, keepWakePlace). Any other end leaves the kept
+	// position as it stands: the position goes at the claim's next let-out (wakeLetOut,
+	// spendKeptPlace) or ready agent (ready).
 	if keepsWakePlace(cause) {
 		m.keepWakePlace()
-	} else if m.wake != nil {
-		m.keptPlace = nil
 	}
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()

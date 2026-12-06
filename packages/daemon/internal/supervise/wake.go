@@ -856,13 +856,15 @@ func (m *Machine) spendKeptPlace() wakepace.Let {
 	return let
 }
 
-// WakeRanMessage and WakeRanFields are the shape of that line, for the one wake lane outside this
-// package: the catch-up the daemon's outbox runs, whose place in the pacing's queue belongs to its
-// outbox row rather than to a machine (the outbox's wakeRan). The shape is the contract — one grep
-// over the daemon's log finds every wake of a restart or a plugin wave, whichever lane caused it,
-// and a reader counts the wakes of a minute against the rate and the burst each line names — so
-// the two lanes compose it here rather than each write their own. A caller with a claim of its
-// own, where this package's logger already carries one, prepends it to the fields.
+// WakeRanMessage, WakeRanFields and LegacyWakeRanFields are the shape of that line, for the one
+// wake lane outside this package: the catch-up the daemon's outbox runs, whose place in the
+// pacing's queue belongs to its outbox row rather than to a machine (the outbox's wakeRan). The
+// shape is the contract — one grep over the daemon's log finds every wake of a restart or a plugin
+// wave, whichever lane caused it, and a reader counts the wakes of a minute against the rate and
+// the burst each line names — so the two lanes compose it here rather than each write their own,
+// the fields of a catch-up the previous release let out among it (LegacyWakeRanFields). A caller
+// with a claim of its own, where this package's logger already carries one, prepends it to the
+// fields.
 const WakeRanMessage = "supervise: wake ran"
 
 // WakeRanFields is the fields of a wake's line, in order, as wakeRan states them. A wake that
@@ -871,10 +873,11 @@ const WakeRanMessage = "supervise: wake ran"
 // late for its message (lateForMessage) leaves that out. joinedAt is the moment the wake's place
 // first joined the pacing (wakepace.Let.JoinedAt), which neither a message mark nor a change of
 // class moves: every let-out of the pacer's names it, and so does an unpaced run that spent a kept
-// position, whose old place's join it is. A Let that records no join — a catch-up the previous
-// release let out, or one released with the pacing off — names none rather than a moment it does
-// not know. keptPlace is named only for a wake that took a kept position. wait is what the line
-// says of the gap between the due time the wake was given and the moment it ran (WakeWait).
+// position, whose old place's join it is. A Let that records no join — a catch-up released with
+// the pacing off — names none rather than a moment it does not know; a catch-up the previous
+// release let out records no Let at all, and its line is LegacyWakeRanFields'. keptPlace is named
+// only for a wake that took a kept position. wait is what the line says of the gap between the due
+// time the wake was given and the moment it ran (WakeWait).
 func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, lateForMessage bool, rate, burst int,
 	wait WakeWait,
 ) []any {
@@ -905,6 +908,22 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 		fields = append(fields, "lateForMessage", true)
 	}
 	return append(fields, "rate", rate, "burst", burst)
+}
+
+// LegacyWakeRanFields is the fields of the line of a catch-up whose turn the previous release's
+// pacing made, which stored no Let of that turn (record.Notice.PacedLet): WakeRanFields for a paced
+// catch-up that names no let-out of the pacer's, then letOutAt, the let-out moment that release
+// stored, turnsWaited, only where it recorded a count, and legacyPacing. The line names no class,
+// queue, priority observation, pre-turn counts or join, which that release did not store, rather
+// than read them from the issue as it stands now. A catch-up carries no Envoy message, so it never
+// came late for one.
+func LegacyWakeRanFields(waitedFor time.Duration, rate, burst int, wait WakeWait, letOutAt time.Time, turns *int) []any {
+	fields := WakeRanFields(WakeCatchUp, true, waitedFor, wakepace.Let{}, false, rate, burst, wait)
+	fields = append(fields, "letOutAt", letOutAt)
+	if turns != nil {
+		fields = append(fields, "turnsWaited", *turns)
+	}
+	return append(fields, "legacyPacing", true)
 }
 
 // WakeWait is what a wake's line says of the gap between the due time its join was given and the

@@ -88,16 +88,19 @@ func TestAPriorityChangeMovesBothTheBootsPlaceAndTheReportsLaterWake(t *testing.
 	h.wantWakeLine(h.token, "class=p0", "prioritySeq=4", "queue=message")
 }
 
-// Only the controller's or the operator's suspension or stop keeps a waiting launch's position
-// (dispatch://INFRA-8237 R2). A returned launch that the daemon's own suspension then ends — its
-// issue closed while it waited — ends that position with it, so no later launch of the claim takes
-// it.
+// Only the controller's or the operator's suspension or stop keeps a waiting launch's position, and
+// that position lasts until the claim's next let-out or ready agent. A returned launch that the
+// daemon's own suspension then ends — its issue closed while it waited — gives up the place it
+// waited at, and the position stays the claim's: the launch a later resume raises takes it again,
+// ahead of a place that joined after the daemon's suspension, and runs before that place.
 //
-// The negative control is the let-go keeping the position for every suspension that drops a
-// waiting launch.
-func TestADaemonSuspensionOfAReturnedLaunchEndsItsKeptPosition(t *testing.T) {
+// The negative control is letGo ending the kept position wherever its cause keeps none: the
+// machine then holds no position after the daemon's suspension, and the next launch joins the back
+// of its queue, behind the later place.
+func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
-	h.deps.WakePace.Pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
+	pacer := h.deps.WakePace.Pacer
+	pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 	h.must(RequestSpawn{Claim: h.token})
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
 	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
@@ -109,10 +112,24 @@ func TestADaemonSuspensionOfAReturnedLaunchEndsItsKeptPosition(t *testing.T) {
 	h.m.mu.Lock()
 	kept := h.m.keptPlace
 	h.m.mu.Unlock()
-	if kept != nil || !returned.Estimate().IsZero() {
-		t.Fatalf("after the daemon's suspension the machine keeps %+v and the returned place estimates %s; want neither",
+	if kept == nil || !returned.Estimate().IsZero() {
+		t.Fatalf("after the daemon's suspension the machine keeps %+v and the returned place estimates %s; want the position kept and the place given up",
 			kept, returned.Estimate())
 	}
+
+	later := pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
+	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
+	next := waitingPlace(t, h.m)
+	if !next.JoinedAt().Equal(returned.JoinedAt()) || !next.Before(later) {
+		t.Fatalf("the next launch joined %s and waits until %s, the later place until %s; want the kept join %s, ahead of the later place",
+			next.JoinedAt(), next.Estimate(), later.Estimate(), returned.JoinedAt())
+	}
+	h.advanceToTurn(h.m)
+	h.wantStarts(h.token, 1)
+	if _, out := later.Let(); out {
+		t.Fatal("the place that joined after the daemon's suspension was let out with the claim's launch")
+	}
+	h.wantWakeLine(h.token, "paced=true", "keptPlace=true")
 }
 
 // The operator's retry of a claim whose returned launch waits at its kept position runs that
