@@ -25,6 +25,8 @@ import {
   LegionCompactResponse,
   LegionControllerCredentialResponse,
   LegionControllerGrantRequest,
+  LegionControllerNoticeRequest,
+  LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
   LegionControllerSecretResponse,
   LegionDefectReportRequest,
@@ -76,6 +78,7 @@ import {
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
+  LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionTurnOutcomeResponse,
@@ -245,6 +248,7 @@ const schemas: Record<string, z.ZodType> = {
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
   "register-controller.json": LegionControllerRegisterResponse,
+  "controller-notice.json": LegionControllerNoticeResponse,
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
   "error.json": LegionErrorResponse,
@@ -665,6 +669,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   ...Object.fromEntries(Object.entries(ANSWER_SCHEMAS).map(([id, schema]) => [id, [schema]])),
   health: [LegionHealthResponse],
   "register-controller": [LegionControllerRegisterResponse],
+  "controller-notice": [LegionControllerNoticeResponse],
   "release-records": [LegionReleaseRecordsResponse],
   grant: [LegionGrantResponse],
   "handoff-complete": [LegionHandoffCompleteResponse],
@@ -2542,6 +2547,11 @@ test("every request the plugin sends parses and names its required fields", () =
     ],
     ["pod update", LegionPodUpdateRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
+      "controller notice",
+      LegionControllerNoticeRequest,
+      { grantId: "controller-grant-1", key: "legion-outbox:41" },
+    ],
+    [
       "claim recovery of a deployment role",
       LegionClaimRequest,
       { grantId: "grant-208", issue: "LEGION-209", role: "checker" },
@@ -2570,7 +2580,16 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "escalate",
       LegionEscalateRequest,
-      { grantId: "grant-208", issue: "LEGION-208", reason: "needs controller triage" },
+      {
+        grantId: "grant-208",
+        requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+        reason: "needs controller triage",
+      },
+    ],
+    [
+      "stall stopped",
+      LegionStallStoppedRequest,
+      { grantId: "grant-208", toolCallId: "toolu_01ABC", tool: "bash", stop: "exit-cap", exits: 3 },
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [
@@ -2647,11 +2666,19 @@ test("every request the plugin sends parses and names its required fields", () =
   }
 });
 
-test("an escalation rejects empty required fields", () => {
-  const request = { grantId: "grant-208", issue: "LEGION-208", reason: "needs controller triage" };
-  for (const field of ["grantId", "issue", "reason"] as const) {
+test("an escalation rejects empty required fields and a request id that is no UUID", () => {
+  const request = {
+    grantId: "grant-208",
+    requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+    reason: "needs controller triage",
+  };
+  for (const field of ["grantId", "requestId", "reason"] as const) {
     expect(LegionEscalateRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
   }
+  expect(
+    LegionEscalateRequest.safeParse({ ...request, requestId: "escalation-1" }).success
+  ).toBeFalse();
+  expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
 });
 
 // The defect routes (the defect-calls entry): a report names the issue, the defect's text and
@@ -3843,7 +3870,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand eight entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand nine entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -3856,8 +3883,10 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`); the roles of a
   // deployment's, entry 20261202111020's (`deploymentRolesContract`), which serves the state
   // golden's issues at step and its claims of a role of the deployment as a caller below that entry
-  // reads them (`belowDeploymentRoles`); and the slots-reading entry's, which takes off
-  // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`.
+  // reads them (`belowDeploymentRoles`); the slots-reading entry's, which takes off
+  // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`; and the
+  // launch-profile entry's, entry 20261205232616's, which serves each claim view without its
+  // `launchProfile` (`withoutLaunchProfile`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -3899,11 +3928,19 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       delete issue.gatedSteps;
     }
   }
-  const withoutCauseTimes = (view: unknown): unknown => {
+  // The caller is served each claim view without the two cause times contract 256 added (the
+  // daemon's `withoutCauseTimes`) and without the `launchProfile` the launch-profile entry added
+  // (the daemon's `withoutLaunchProfile`).
+  const narrowedClaimView = (view: unknown): unknown => {
     if (!isJsonObject(view)) {
       return view;
     }
-    const { lastDeathAt: _deathAt, lastStartFailureAt: _startFailureAt, ...kept } = view;
+    const {
+      lastDeathAt: _deathAt,
+      lastStartFailureAt: _startFailureAt,
+      launchProfile: _launchProfile,
+      ...kept
+    } = view;
     return kept;
   };
   const narrowedIssues = Object.fromEntries(
@@ -3938,14 +3975,14 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         );
       }
       if (kept.architect !== undefined) {
-        narrowed.architect = withoutCauseTimes(kept.architect);
+        narrowed.architect = narrowedClaimView(kept.architect);
       }
       if (isJsonObject(kept.workers)) {
         narrowed.workers = Object.fromEntries(
           Object.entries(kept.workers).map(([role, worker]) => [
             role,
             isJsonObject(worker) && worker.claim !== undefined
-              ? { ...worker, claim: withoutCauseTimes(worker.claim) }
+              ? { ...worker, claim: narrowedClaimView(worker.claim) }
               : worker,
           ])
         );
@@ -5202,6 +5239,17 @@ test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer wit
   expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([entry]);
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
+});
+// Contract entry 20261205222410: the secret's answer carries the controller's repository role file
+// under the rebuilt role profile, as the golden does. An answer without it, which a project with
+// no such file and a daemon before the entry write, reads as no file.
+test("LegionControllerSecretResponse reads repositoryRole, and an answer without it as none", () => {
+  const secret = fixture("controller-secret.json") as Record<string, unknown>;
+  const read = LegionControllerSecretResponse.parse(secret);
+  expect(typeof read.repositoryRole).toBe("string");
+  expect(read.repositoryRole).not.toBe("");
+  const { repositoryRole: _role, ...before } = secret;
+  expect(LegionControllerSecretResponse.parse(before).repositoryRole).toBeUndefined();
 });
 // The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
 // an optional non-empty `task` naming the task of the issue's plan the act is of; a request with

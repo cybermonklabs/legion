@@ -1367,13 +1367,16 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // fixAttemptsContract is served `fixAttempts` of 0 on each pull request and `max_fix_attempts` of
 // 3 in the settings block (withFixAttempts, withMaxFixAttempts); a caller below
 // stateMachineContract is served the issue without the seven keys that contract added
-// (withoutStateMachineFields); and a caller below causeTimesContract is served each claim view
+// (withoutStateMachineFields); a caller below causeTimesContract is served each claim view
 // without `lastDeathAt` and `lastStartFailureAt` (withoutCauseTimes), and a caller below
 // p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start): every row of
-// those tables but the three served this daemon's own body is below both. Every other key of the settings block is
-// served as this contract writes it, since no reader types it (answers.go's typedSettings). One
-// contract decides the stand-ins, because the two sides of a caller's shaping part only below
-// ServingFloor, which is below fixAttemptsContract as every number this is called with is.
+// those tables but the three served this daemon's own body is below both. A caller below
+// launchProfileContract is served each claim view without `launchProfile` (withoutLaunchProfile),
+// which is every row of those tables but the ones served this daemon's own body. Every other key
+// of the settings block is served as this contract writes it, since no reader types it
+// (answers.go's typedSettings). One contract decides the stand-ins, because the two sides of a
+// caller's shaping part only below ServingFloor, which is below fixAttemptsContract as every
+// number this is called with is.
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
 	if contract < entryNumber(p0BoundContract) {
@@ -1412,6 +1415,9 @@ func servedShape(want map[string]any, contract int) {
 			}
 			if contract < stateMachineContract {
 				deleteTurnRecord(view)
+			}
+			if contract < entryNumber(launchProfileContract) {
+				delete(view, "launchProfile")
 			}
 		}
 		if contract >= stateMachineContract {

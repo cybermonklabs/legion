@@ -457,12 +457,14 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 
 	// claimView is a claim that failed with cause, whose pending cause is the next word of the
 	// list and whose held task was queued for taskPhase: every key of a failure and of a held
-	// task, so the architect's paths carry as many keys as a worker's do.
+	// task, so the architect's paths carry as many keys as a worker's do. Its launch names the
+	// role profile it ran, so every view carries launchProfile too.
 	claimView := func(session string, update UpdateState, cause int, taskPhase phase.Phase) ClaimView {
 		return ClaimView{
-			Session:     session,
-			State:       "failed",
-			UpdateState: update,
+			Session:       session,
+			State:         "failed",
+			UpdateState:   update,
+			LaunchProfile: "rebuilt",
 			Failure: &ClaimFailureView{
 				Cause:    causeWords[cause%len(causeWords)],
 				Detail:   "launch failures ran out",

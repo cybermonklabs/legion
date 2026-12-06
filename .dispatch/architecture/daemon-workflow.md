@@ -37,6 +37,11 @@ The daemon registers no reader, so admission by signals is off and the pass admi
 `message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
 The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.
 
+Where the daemon's alert route has a topic, the GitHub consumer also hears the default-branch subject of each watched workflow (`ConsumerSpec.WatchedWorkflows`).
+It delivers each failed run to the alert route before it acknowledges the message, and makes no fact of it (`watchedRunAlert`).
+A delivery that fails naks the message, so the run comes again.
+A cancelled run that a newer run replaced sends no alert (`ConsumerSpec.WatchedRunReplaced`).
+
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
 in `workflow`, one `Engine.sameRepository` compares two names without regard to case and takes the two names of a configured pair as one repository (`ghrepo.Renames.Same`), at `issueForBranch`, `ownPullRequest`, the opened handler's redelivery test, `check.go`'s comparison of a recorded check, `noteOnce` and `Engine.ApplyRepositoryChange`, which therefore corrects nothing when Dispatch re-points an issue at the repository the one it is recorded on moved to, or still names the old name after the rename pass wrote the new one.
@@ -153,6 +158,9 @@ Before each of those detail reads it logs one Warn line, `Dispatch does not serv
 It keeps no memory of a refusal, so the first read after a Dispatch deploy that serves the row read is the row read.
 The client lists an issue's children in every project (`ListChildren`, `GET /api/v1/issues?parent=KEY` with no project): the controller tick lists them for each started parent and each root whose first phase waits on its children (`readObserved`), and reads each child of another project, so the children-first hold and `awaiting_children` count such a child (`record.ChildOpen`, any status but `done` and `icebox` for a child no record holds) within one wake interval.
 It writes the status of an acceptance with `refuse_open_foreign_children` under an `Idempotency-Key` (`SetAcceptanceStatus`), and reads Dispatch's `409 FOREIGN_CHILD_OPEN`, and the parent status rule's `409 PARENT_STATUS_CONFLICT` where Dispatch runs that rule and the refusal lists a child, as the children that hold the write (`ForeignChildrenOpen`).
+The client reads a project's default repository from `GET /api/v1/projects` (`ProjectDefaultRepo`), for the controller's repository role file.
+The end of a step names the role profile of its agent's launch, `profile`, in the step's record (`workflow.StepAgent.Profile`, `record.StepRecord.Profile`).
+A launch of an earlier release names no profile, and the record then names none.
 
 News that a holder is owed of an approved new version (`record.OwedNews`) reaches that holder from the record at send.
 The opened role message is composed when the gate opens, and only a holder that is owed no news gets it (`openingDelivery`).
@@ -199,3 +207,4 @@ Each other holder that it addresses is sent the opened role message.
 Where its told row shows it, that message adds that nothing its issue holds changed, or, for the root architect, that nothing the tree holds changed.
 A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
 The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
+Its ending depends on the recipient (`gateClosedSentence`): a merger is at work, so it is told that its phase goes on; every other holder and the root architect are told that a merger that has not started waits for the opening.

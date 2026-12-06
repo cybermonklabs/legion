@@ -9,6 +9,14 @@
       "types": "./src/interface.ts",
       "bun": "./src/interface.ts"
     },
+    "./custom-entry": {
+      "types": "./src/custom-entry.ts",
+      "bun": "./src/custom-entry.ts"
+    },
+    "./context-request": {
+      "types": "./src/context-request.ts",
+      "bun": "./src/context-request.ts"
+    },
     "./injected-user-turns": {
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"
@@ -60,6 +68,10 @@
     "./dispatch-session-id": {
       "types": "./src/dispatch-session-id.ts",
       "bun": "./src/dispatch-session-id.ts"
+    },
+    "./daemon-launched": {
+      "types": "./src/daemon-launched.ts",
+      "bun": "./src/daemon-launched.ts"
     },
     "./daemon-client": {
       "types": "./src/daemon-client.ts",
@@ -116,6 +128,14 @@
     "./provider-refusal": {
       "types": "./src/provider-refusal.ts",
       "bun": "./src/provider-refusal.ts"
+    },
+    "./role-skills": {
+      "types": "./src/role-skills.ts",
+      "bun": "./src/role-skills.ts"
+    },
+    "./role-profile": {
+      "types": "./src/role-profile.ts",
+      "bun": "./src/role-profile.ts"
     },
     "./jj-attribution": {
       "types": "./src/jj-attribution.ts",

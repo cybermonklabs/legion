@@ -397,11 +397,12 @@ func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	}
 }
 
-// The end of a step carries the session and the model the daemon reads of its agent at that end,
-// one read's pair, and the handoff record the ending role's completion named; the start carries
-// neither, since Dispatch keeps the first value it is given of each field and only the end names
-// the model. A daemon that reads no agent writes neither, so the record names no session and no
-// model.
+// The end of a step carries the session, the model and the launch's role profile the daemon reads
+// of its agent at that end, one read's three, and the handoff record the ending role's completion
+// named; the start carries none of them, since Dispatch keeps the first value it is given of each
+// field and only the end names the model. A daemon that reads no agent writes none, so the record
+// names no session, no model and no profile, and an agent whose launch names no profile, one of
+// the release before, is written with none rather than a guess.
 func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -411,7 +412,7 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	var asked []claim.Token
 	engine := stepEngine(func(agent claim.Token) StepAgent {
 		asked = append(asked, agent)
-		return StepAgent{Session: "s1", Model: "second/second-model"}
+		return StepAgent{Session: "s1", Model: "second/second-model", Profile: "rebuilt"}
 	})
 	report := "0b0e4c3e-5d0a-4a35-9c55-1f2e3d4c5b6a"
 	move(t, pool, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{Role: claim.RoleTester, HandoffRecord: report})
@@ -424,11 +425,14 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	if end.Session == nil || *end.Session != "s1" || end.Model == nil || *end.Model != "second/second-model" {
 		t.Fatalf("the end's session %v and model %v, want s1 and second/second-model", end.Session, end.Model)
 	}
+	if end.Profile == nil || *end.Profile != "rebuilt" {
+		t.Fatalf("the end's profile %v, want rebuilt, its agent's launch's", end.Profile)
+	}
 	if end.Report == nil || *end.Report != report || end.StartedAt == nil || !end.StartedAt.Equal(raisedAt) || !end.EndedAt.Equal(stepClock) {
 		t.Fatalf("the end = %+v, want report %s, started at the tester's entry %s and ended at %s", end, report, raisedAt, stepClock)
 	}
-	if start.Session != nil || start.Model != nil || !start.StartedAt.Equal(stepClock) {
-		t.Fatalf("the start = %+v, want no session, no model, started at %s", start, stepClock)
+	if start.Session != nil || start.Model != nil || start.Profile != nil || !start.StartedAt.Equal(stepClock) {
+		t.Fatalf("the start = %+v, want no session, no model, no profile, started at %s", start, stepClock)
 	}
 	if len(asked) != 1 || string(asked[0]) != treeRoleToken(t, "LEGION-208", claim.RoleTester) {
 		t.Fatalf("the agents asked = %v, want the tester's at the end alone", asked)
@@ -439,8 +443,20 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 		stepRoot(t, pool, phase.Testing)
 		move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		for _, w := range stepWrites(t, pool, "LEGION-208") {
-			if w.Session != nil || w.Model != nil {
-				t.Fatalf("write = %+v, want no session and no model with no StepAgent", w)
+			if w.Session != nil || w.Model != nil || w.Profile != nil {
+				t.Fatalf("write = %+v, want no session, no model and no profile with no StepAgent", w)
+			}
+		}
+	})
+
+	t.Run("a launch that names no profile", func(t *testing.T) {
+		pool := migratedPool(t)
+		stepRoot(t, pool, phase.Testing)
+		engine := stepEngine(func(claim.Token) StepAgent { return StepAgent{Session: "s1", Model: "second/second-model"} })
+		move(t, pool, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+		for _, w := range stepWrites(t, pool, "LEGION-208") {
+			if w.Profile != nil {
+				t.Fatalf("write = %+v, want no profile for a launch that names none", w)
 			}
 		}
 	})

@@ -22,14 +22,17 @@ import (
 const defaultTask = plan.DefaultTask
 
 // StepAgent is what the daemon reads of a step's agent where it writes the step's end, the one
-// write of a step's record that names either field (endRun): the session its claim records now,
-// and the model that answered it last in that session as `<provider>/<model>`, or the model alone
-// when the frame named no provider. Either is "" where the daemon reads none, or reads text outside
-// the form of a step's agent text (the daemon's stepAgent), and the end then leaves that field
-// out, so the record names none.
+// write of a step's record that names any of these fields (endRun): the session its claim records
+// now, the model that answered it last in that session as `<provider>/<model>`, or the model alone
+// when the frame named no provider, and the role profile its launch ran (`legacy` or `rebuilt`, the
+// claim_launches row of the claim's generation, supervise.Claim.LaunchProfile). Each is "" where
+// the daemon reads none — a launch of the release before the profile names none — or reads text
+// outside the form of a step's agent text (the daemon's stepAgent), and the end then leaves that
+// field out, so the record names none.
 type StepAgent struct {
 	Session string
 	Model   string
+	Profile string
 }
 
 // stepRole is the role a step's record names, the worker of the step as Dispatch reads it
@@ -306,6 +309,9 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, issue string, place reco
 	}
 	if read.Model != "" {
 		write.Model = new(read.Model)
+	}
+	if read.Profile != "" {
+		write.Profile = new(read.Profile)
 	}
 	if err := e.writeCounts(ctx, tx, issue, place, start, &write); err != nil {
 		return false, err

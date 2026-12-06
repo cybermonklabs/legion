@@ -5,4 +5,20 @@ paths: [skills]
 ---
 The Markdown instructions that guide the architect, the phase workers, the controller, and every agent using Dispatch and Envoy.
 
-The architect and the planner write an estimate on each plan task they write, its expected working time in minutes or hours, as the block's `size` (`legion-architect/references/plan.md` and the two roles' prompts). The rules against giving a person an estimated duration name that estimate as their one exception. An implementer bases its pull request on another open issue's branch only when its work needs that issue's code, that issue is in the same repository and is no issue above its own, and its task's steps name `acceptance:owner` (`roles/core/implementer.md` of the daemon's prompts), and an architect accepts such stacked work only once that issue has merged and the pull request's base is the default branch, by the rule for stacked work that the daemon's `go/architect-common.md` states whole and that a `base-merged` notice starts; `legion-architect/references/acceptance.md`, "Accepting", points to that rule.
+The architect and the planner give each plan task that they write an estimate, as the block's `size`.
+The estimate is the task's expected working time, in minutes or hours.
+`legion-architect/references/plan.md` states this rule, and so do the two roles' prompts under `packages/daemon/internal/prompts/`.
+Those prompts are `legacy/go/architect-common.md` and `legacy/roles/planner.md`, or `roles/architect.md` and `roles/planner.md` under `rebuilt`.
+The rules against giving a person an estimated duration name that estimate as their one exception.
+An implementer bases its pull request on another open issue's branch only when its work needs that issue's code.
+That issue must be in the same repository and no issue above its own, and the implementer's task must name `acceptance:owner`.
+The implementer's prompt states this rule: `legacy/roles/core/implementer.md`, or `roles/implementer.md` under `rebuilt`.
+An architect accepts such stacked work only once that issue has merged and the pull request's base is the default branch.
+The architect's prompt states that rule whole, and a `base-merged` notice starts it: `legacy/go/architect-common.md`, or `roles/architect.md` under `rebuilt`.
+`legion-architect/references/acceptance.md`, "Accepting", points to that rule.
+
+The two Legion skill catalogs ship together.
+`packages/pi-shared/src/legacy-skills.json` names the legacy catalog, selected by default.
+`role-skills.json` in that package names the rebuilt per-role rows and their pinned community sources.
+The rebuilt rows also name two skills of this directory that the legacy catalog does not name: `legion-merge-forward` and `legion-required-checks`.
+Discovery selects one catalog from the launch's project-resolved role profile without hiding repository, deployment or Envoy skills.

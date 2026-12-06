@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Keep the complete legacy skills and agents as the default catalog. Rebuilt launches select
+  their pinned skill row and rebuilt agents, and use the host's native task policy to hide
+  legacy-only agents without removing the operator's existing disabled names. Controller
+  filtering, the re-read of open records and tool deadlines apply only to rebuilt controllers.
+  Under `role_profile: rebuilt`, the daemon-launched controller marks its startup turn as pending
+  before it claims its role, so an early Dispatch request cannot start a turn before its startup
+  prompt; and the `legion` tool's description of `ready_for_update` says that the reviewer pushes
+  only the commits its role text lets it push, since a rebuilt reviewer may push a fix that changes
+  no behaviour. A launch with no setting reads the description as before.
+time: 2026-12-05T19:46:54Z
+custom:
+  Issue: pr7332

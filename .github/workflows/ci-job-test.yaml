@@ -185,7 +185,7 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
 
       - name: Test third-party notices
-        run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
+        run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts scripts/bundled-dependencies.test.ts
 
       - name: Test the semantic line-break checker
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
@@ -746,8 +746,8 @@ jobs:
 
       # The guides' own layout, in this job because it installs Bun's dependencies, which the
       # test's Markdown parser needs (`scripts/semantic-line-breaks.guides.test.ts#mdast-util-from-markdown`). The
-      # step has a filter of its own, guide_layout, naming the six guides and every
-      # docs/rollbacks/*.md file, the README among them, that the test reads, and the checker
+      # step has a filter of its own, guide_layout, naming the six guides, every ARCHITECTURE.md
+      # and every docs/rollbacks/*.md file, the README among them, that the test reads, and the checker
       # it spawns: no other step of this job reads one of them, so a run that changed none of
       # them skips this step.
       - name: Check the guides' semantic line breaks

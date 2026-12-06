@@ -43604,6 +43604,12 @@
               "string"
             ]
           },
+          "profile": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "report": {
             "type": [
               "null",
@@ -43737,6 +43743,12 @@
             ]
           },
           "model": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "profile": {
             "type": [
               "null",
               "string"
@@ -43892,6 +43904,12 @@
           "model": {
             "type": "string"
           },
+          "profile": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "rating": {
             "type": [
               "null",
@@ -43976,6 +43994,7 @@
           "model",
           "set_model",
           "answers",
+          "profile",
           "generation",
           "attempt",
           "started_at",
@@ -44046,6 +44065,12 @@
             ]
           },
           "model": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "profile": {
             "type": [
               "null",
               "string"

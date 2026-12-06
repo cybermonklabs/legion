@@ -279,6 +279,19 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, err
 	}
 
+	profile := config.RoleProfile(answer.RoleProfile)
+	if profile != "" && profile != config.RoleProfileLegacy && profile != config.RoleProfileRebuilt {
+		return 0, fmt.Errorf("controller secret answered an unsupported role profile")
+	}
+	env[config.RoleProfileVariable] = profile.Word()
+	env["LEGION_CONTROLLER_START_MESSAGE"] = daemon.ControllerStartForProfile(profile)
+	agentCatalog, err := omplaunch.InstalledAgentCatalog(env, controllerDir, profile.Word())
+	if err != nil {
+		return 0, fmt.Errorf("select the controller's agent catalog: %w", err)
+	}
+	if agentCatalog != "" {
+		invocation += " --extension " + shellprefix.Word(agentCatalog)
+	}
 	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret); err != nil {
 		return 0, fmt.Errorf("write the controller secret: %w", err)
 	}
@@ -290,7 +303,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if defaultOwner != "" {
 		env["GH_CONFIG_DIR"] = ghconfig.Dir(controllerGHDir(stateDir), defaultOwner)
 	}
-	composer, err := prompts.New(stateDir)
+	composer, err := prompts.New(stateDir, profile)
 	if err != nil {
 		return 0, fmt.Errorf("snapshot controller role prompts: %w", err)
 	}
@@ -314,8 +327,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		}
 	}
 	// The design-gate steps the daemon gates, then the owner accounts the controller's GitHub App
-	// is installed on, is the controller's addressing, the line its take comment reads before it
-	// promises anyone a design approval (skill://legion-controller). The owners are the ones the
+	// is installed on, is the controller's addressing. The owners are the ones the
 	// daemon has just answered with the controller's gh bundle (controllerStartGitHubCredential,
 	// controllerReach): the accounts it read the review App installed on, less any whose
 	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.
@@ -331,6 +343,10 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// is what a turn an Envoy card starts still reads after a compaction. The list this process
 	// starts with is the one its prompt names; a list changed since reaches the controller at its
 	// next start.
+	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole:
+	// its project's default repository's `.legion/roles/controller.md` under `role_profile:
+	// rebuilt`) comes after the role text and before the addressing, as in the prompt of the
+	// controller the daemon launches; an answer without it, an older daemon's among them, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
 	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
@@ -339,6 +355,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
+		RepositoryRole:             answer.RepositoryRole,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: instructionsFile,
 	})
@@ -414,6 +431,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 	env := [][2]string{
 		{"LEGION_CONTROLLER", "1"},
 		{"LEGION_ROLE", "controller"},
+		{config.RoleProfileVariable, config.RoleProfileLegacy.Word()},
 		{"LEGION_DAEMON_URL", cfg.DaemonURL},
 		{"LEGION_PROJECT", cfg.Project},
 		{"LEGION_STATE_DIR", stateDir},
@@ -577,7 +595,8 @@ func removeDirs(created []string) {
 
 // fetchControllerSecret is `POST /legion/v1/controller/secret` with the operator token as a
 // bearer and the plugin's daemon API contract in the body, answering the capability, the
-// design-gate steps the deployment gates and the project's watched workflows. A failed request
+// design-gate steps the deployment gates, the project's watched workflows and, where there is one,
+// the controller's repository role file (`repositoryRole`, absent for none). A failed request
 // names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
 // except a daemon from before contract 12, which refuses the contract field itself as unknown, so
 // the refusal names the side to upgrade instead.

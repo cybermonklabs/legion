@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/tlstimeout"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -407,8 +408,12 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
+	// lookup names the alert topic the daemon's alert route reads too (alertRouteFromEnvironment):
+	// the controller follows the project's watched workflows only while it names none.
+	alertTopic, _ := lookup(alertline.TopicVariable)
+	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, alertTopic)
 	var watchedWorkflows []sandbox.WatchedWorkflow
-	for _, entry := range cfg.Projects[cfg.Project].WatchedWorkflows {
+	for _, entry := range controllerWatched {
 		watchedWorkflows = append(watchedWorkflows, sandbox.WatchedWorkflow(entry))
 	}
 	opts := sandbox.Options{
@@ -419,23 +424,27 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
 		NATSURLs: cfg.NatsURLs,
-		// The controller this runtime launches reads the project's watched workflows from its
+		// The controller this runtime launches reads the watched workflows it follows from its
 		// registration's answer, and is relaunched when they change (sandbox's address record), so
-		// its new registration answers the new list.
+		// its new registration answers the new list: the project's list while the daemon's alert
+		// route has no topic, and none once it has one (watchedWorkflowsFor).
 		ControllerWatchedWorkflows: watchedWorkflows,
 		// The controller this runtime launches is told the project's channels, and is relaunched
 		// when they change (sandbox's address record).
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
-		Tools:                   workerImageTools,
-		Pod:                     sandbox.Pod(k.Pod),
-		RoleConfigFiles:         cfg.RoleConfigFiles,
-		ProviderKeys:            providerSecretKeys(cfg.ProviderKeys),
-		LaunchSecrets:           launchSecretNames(cfg, lookup),
-		ProvidersSecrets:        providersSecrets(cfg, lookup),
-		SessionStore:            k.SessionStore,
-		Setup:                   k.Setup,
-		TestPostgres:            k.TestPostgres,
-		TestPostgresDisk:        testPostgresDisk,
+		// Its address record names the role profile its launch ran, and a daemon restarted under
+		// the other profile relaunches it in its session once its turn is over.
+		ControllerRoleProfile: cfg.Projects[cfg.Project].RoleProfile.Word(),
+		Tools:                 workerImageTools,
+		Pod:                   sandbox.Pod(k.Pod),
+		RoleConfigFiles:       cfg.RoleConfigFiles,
+		ProviderKeys:          providerSecretKeys(cfg.ProviderKeys),
+		LaunchSecrets:         launchSecretNames(cfg, lookup),
+		ProvidersSecrets:      providersSecrets(cfg, lookup),
+		SessionStore:          k.SessionStore,
+		Setup:                 k.Setup,
+		TestPostgres:          k.TestPostgres,
+		TestPostgresDisk:      testPostgresDisk,
 		// The guard's settings reach an accepted launcher on the answer to its hello (sandbox
 		// Runtime.LauncherResolver), each pod kind's from its own block: an issue pod's launchers
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher

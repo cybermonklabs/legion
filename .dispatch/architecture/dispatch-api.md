@@ -256,3 +256,9 @@ On `PATCH /api/v2/issues/{key}`, `statusChangeInput` (`v2_issues.go`) refuses `d
 Every issue read and listing statement (`issueRowSelect`, `issueSummaryColumns` in `issue_queries.go`, over the listing's `issueListRowColumns`, which carry `i.due_date`) selects `to_char(i.due_date, 'YYYY-MM-DD')` and scans it into `DueDate`.
 `rawFieldSchemas` (`openapi_tables.go`) describes `due_date` on the create and PATCH bodies of `/api/v1` and `/api/v2` with the nullable `openAPIDay` fragment (`type: string`, `format: date`, `pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$`).
 A row of `rawFieldSchemas` is keyed by the struct that declares the field, and serves every body that embeds that struct, as `patchIssueV2Input` embeds `updateIssueInput` and `answerAskStateInput` embeds `answerAskInput`.
+
+`GET /api/v1/comments/{id}` takes `delivery_session`, `delivery_target` and `delivery_attempt` together, for a role delivery of the comment (`commentDeliveryPredecessor`).
+Where the listener confirms that the proven session replaced the attempt's recipient and holds the role now, the answer names that recipient in `replaced_session`.
+While Dispatch records the attempt or the listener settles the handover, the read answers `503 ENVOY_UNAVAILABLE`.
+A read at a cut, or one without a proven session, names no `replaced_session`.
+A session that the listener names as the successor of a direct conversation's recipient can read that conversation, and its answer names `replaced_session` (`threadReplacedSession`).

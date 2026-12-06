@@ -130,7 +130,7 @@ bun run docs:dev
 | `skills/` | The skills Legion's agents load: the architect, the controller, the phase workers, Dispatch, Envoy and the review rubrics. |
 | `deploy/kubernetes/` | Example files for running Legion on Kubernetes: `legion.yaml`, the controller's file, and a model route. |
 | `docs/site/` | The documentation site, in Astro Starlight. |
-| `STRATEGY.md` | What Legion and Dispatch are for, their key metrics, tracks, commitments, and the boundaries that need the owner's decision. The design principles are the `## Design principles` section of `AGENTS.md`. |
+| `STRATEGY.md` | What Legion and Dispatch are for, their key metrics, tracks, commitments, and the boundaries that need the owner's decision; the design principles are the `## Design principles` section of `ARCHITECTURE.md`. |
 | `docs/` | Beside the site: the Kubernetes runtime's reference (`kubernetes.md`), plans and learnings. |
 | `scripts/` | The live end-to-end proofs (`scripts/e2e/`) and repository tooling. |
 | `patches/` | Dependency patches Bun applies at install. The `patchedDependencies` field in [`package.json`](package.json) lists them. |
@@ -168,8 +168,8 @@ bun run dispatch:local                                       # Dispatch, seeded 
 ```
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
-every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
-added or changed, run by name, such as
+every role. Under the default `legacy` profile, `skills/legion-worker/references/tools.md` keeps
+in the pod the tests and files a role added or changed, run by name, such as
 `go -C packages/daemon test ./internal/api -run '^TestName$'`,
 `(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
 also lets a role compile what it touched there, as one package's `bun run typecheck` and
@@ -179,7 +179,9 @@ Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEG
 set, to CI. It names no other whole-package
 `(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
-place of those heavy runs to the project's deployment instructions. These whole runs leave the
+place of those heavy runs to the project's deployment instructions. Under
+`role_profile: rebuilt`, the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`)
+gives a role the same limits. These whole runs leave the
 pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
 back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
 jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
@@ -259,7 +261,10 @@ entry.
 
 A package's own commands are in its `README.md` where it has one, and the `AGENTS.md` at the root
 and beside most packages holds the rules for working in that part; `skills/AGENTS.md` covers the
-skills, and `CONTRIBUTING.md` the pull request process. The documentation site's
+skills, and `CONTRIBUTING.md` the pull request process.
+The `ARCHITECTURE.md` at the root holds the design principles and the layout of the components,
+and the one beside each package holds that package's architecture.
+The documentation site's
 [contributing page](https://cybermonklabs.github.io/legion/contributing/) covers writing its pages.
 
 ## License

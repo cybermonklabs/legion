@@ -141,6 +141,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "AgentResumeGeneration", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ReviewLaunchHead", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ReviewLaunchGeneration", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "LaunchProfile", Column: ColumnAgents, Keys: []string{"launchProfile"},
+		Reason: "the role profile the claim's launch ran, as its claim_launches row names it, which places a session on the role catalog it was started on, the root architect's and the controller's among them, whose runs no step record covers"},
 	{Field: "UpdateRound", Column: ColumnAgents, Keys: []string{"updateRound"},
 		Reason: "the round the claim is in, which says the process holding it is waiting to be replaced"},
 	{Field: "UpdateReasons", Column: ColumnAgents, Keys: []string{"updateReasons"},

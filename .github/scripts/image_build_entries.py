@@ -46,12 +46,13 @@ PI_LEGION_BUILDS = [
 ]
 
 # `bun scripts/build.ts --out` runs the script itself, its bundles (BUNDLE_ENTRYPOINTS, through
-# buildBundles) and the Legion plugin it stages (buildLegionPlugin, which reads the skills and the
-# agents as files). Both functions return what they read: tests/build-inputs.test.ts reads them
+# buildBundles) and the Legion plugins it generates for each role (buildLegionPlugins, which reads
+# the skills and the agents as files, and reports the lockfile and manifest that pin the community
+# skills it copies). Both functions return what they read: tests/build-inputs.test.ts reads them
 # the same way.
 CLAUDE_ENVOY_BUILDS = [
     ("bundle", "packages/claude-envoy", "scripts/build.ts", ["--target", "bun"]),
-    ("reported", "packages/claude-envoy", "scripts/build.ts", ["buildBundles", "buildLegionPlugin"]),
+    ("reported", "packages/claude-envoy", "scripts/build.ts", ["buildBundles", "buildLegionPlugins"]),
 ]
 
 # The listener image's web stage: the contracts' Go code generator, then Vite's build of the

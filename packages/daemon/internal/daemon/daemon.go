@@ -691,6 +691,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.ensureReviewClone, plan.reviewHead = workflow.ensureReviewClone, workflow.reviewHead
+		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.owner = workflow.owningArchitect
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
 		// from here: the operator's spawn draws a tree's experiments with no workflow
@@ -814,7 +815,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 	}
-	s, err := openSupervision(boot, cfg, log, plan, st, apps, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err := openSupervision(boot, cfg, log, plan, st, apps, wakePacer, wakeInterval, refreshGate, pauses, workflow.alertTopic())
 	if err != nil {
 		listener.Close()
 		workflow.stop()
@@ -1466,6 +1467,13 @@ type plan struct {
 	// send to a live reviewer, and every message held for one, is held to (supervise's
 	// Deps.ReviewHead); nil without a workflow.
 	reviewHead func(ctx context.Context, issue string) (string, error)
+	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
+	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
+	// repositoryRoles), which a launch under `role_profile: rebuilt` composes after Legion's role
+	// text (specs.repositoryRole) and the controller secret route answers `legion controller
+	// start` with (api.Options.ControllerRoleFile); both nil without a workflow.
+	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (string, error)
+	controllerRoleFile func(ctx context.Context) (string, error)
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
 	// the claims the store records at each launch (workflowRuntime.owningArchitect), which the
 	// launch's addressing names; nil without a workflow.
@@ -1825,7 +1833,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
-	composer, err := prompts.New(cfg.StateDir)
+	composer, err := prompts.New(cfg.StateDir, cfg.Projects[cfg.Project].RoleProfile)
 	if err != nil {
 		return plan{}, fmt.Errorf("construct role prompts: %w", err)
 	}
@@ -2533,8 +2541,10 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // (Deps.PauseStopped), stamp each paced launch's let-out moment through it (Deps.WakeLetOut) and
 // tell it each paced launch that begins to wait (Deps.WakeQueued); it reads the machines this
 // supervisor holds for its catch-up and its resume.
+// alertTopic is the topic of the daemon's alert route (workflowRuntime.alertTopic), which decides
+// whether the controller's launch names the project's watched workflows (watchedWorkflowsFor).
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source,
-	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
+	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause, alertTopic string) (*supervision, error) {
 	claims, err := st.Claims(boot)
 	if err != nil {
 		return nil, err
@@ -2586,11 +2596,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// The clean stops of session registrations the machines send run past their decisions and are
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
+	launch := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir))
+	launch.alertTopic = alertTopic
 	sup.deps = supervise.Deps{
 		Runtime:                   rt,
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir)),
+		Specs:                     launch,
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
@@ -2692,14 +2704,16 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)) specs {
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
-		roleOf:   cfg.RoleOf,
-		identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
+		roleOf:      cfg.RoleOf,
+		roleProfile: cfg.Projects[cfg.Project].RoleProfile,
+		identity:    p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backend: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
 		ensureReviewClone: p.ensureReviewClone, reviewHead: p.reviewHead,
+		roleFile: p.roleFile, controllerRoleFile: p.controllerRoleFile,
 		variants: variants,
 	}
 }
@@ -3668,11 +3682,17 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
+		keeper.roleProfile = cfg.Projects[cfg.Project].RoleProfile
+		keeper.recordLaunchesIn(s.runtime, st)
 	}
 	// The readiness latch the API's /readyz answers from. It is built here, unset: by the time
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
+	// Both controller answers name the project's watched workflows while the daemon's alert route
+	// has no topic, so the controller follows their runs itself; once it has one, the daemon sends
+	// each failed run there, and the answers name none (watchedWorkflowsFor).
+	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, workflow.alertTopic())
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:        consumerLag,
@@ -3689,7 +3709,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		OperatorToken:      p.operatorToken,
 		Controller:         st,
 		Steps:              cfg.Gates.Steps(),
-		WatchedWorkflows:   cfg.Projects[cfg.Project].WatchedWorkflows,
+		WatchedWorkflows:   controllerWatched,
+		RoleProfile:        cfg.Projects[cfg.Project].RoleProfile,
+		ControllerRoleFile: p.controllerRoleFile,
 		ControllerLaunched: keeper != nil,
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },

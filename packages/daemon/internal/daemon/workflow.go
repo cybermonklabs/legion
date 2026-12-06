@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -69,6 +70,9 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
+	// alerts is the route shared by the outbox and watched-workflow intake.
+	// Its topic decides whether the daemon alerts go to the controller or Slack.
+	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -250,6 +254,11 @@ type workflowRuntime struct {
 	// the asked-for one as (repositories.serving), so a name recorded before a configured rename's
 	// transfer is read on the installation that holds the repository now.
 	defaultBranches *defaultBranches
+	// roleFiles reads a repository's role file, `.legion/roles/<role>.md`, for a launch under
+	// `role_profile: rebuilt`: a worker's at its issue's recorded default branch and the
+	// controller's from the project's default repository (repositoryRoles), which the plan lends
+	// the launch's specs and the controller secret route.
+	roleFiles *repositoryRoles
 	// repositories is the repository state: what GitHub answered for each repository the daemon
 	// prepared, and the repositories the live records name. installs answers each App's
 	// installation on a repository (prepareName). followRequested counts the follows asked for
@@ -882,6 +891,14 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
 	w.defaultBranches.onHold = w.heldThroughLimit
+	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, log)
+	// The alert route is made before any GitHub call, so a deployment whose alert topic names no
+	// topic stops here, before the boot spends anything.
+	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	w.alerts = alerts
 	log.Info("legion workflow boot stage", "stage", "appauth")
 	// One policy and one clock for every wait of the start for GitHub's rate limit: the App logins
 	// read, then the key proof (appCallBounds.rateLimits).
@@ -1438,7 +1455,10 @@ func (w *workflowRuntime) stepAgent(ctx context.Context, tx pgx.Tx, token claim.
 	if session != "" && !machine.Admits(session, view.SessionFile) && !w.sessionHeld(ctx, tx, view.Claim) {
 		session = ""
 	}
-	return workflow.StepAgent{Session: w.agentText(token, "session", session), Model: w.agentText(token, "model", model)}
+	// The profile is the claim's launch's, which its claim_launches row names and the claim
+	// carries from it (supervise.Claim.LaunchProfile), "" for a launch of the release before.
+	return workflow.StepAgent{Session: w.agentText(token, "session", session), Model: w.agentText(token, "model", model),
+		Profile: w.agentText(token, "profile", view.LaunchProfile)}
 }
 
 // errTotalsBound is the cause that ends a fact's reads of its agents' totals at streamDrainBound
@@ -1745,10 +1765,17 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	// records again, says nothing.
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
-	// notice wakes its outbox lane through the records' own lane wake once it commits.
+	// notice wakes its outbox lane through the records' own lane wake once it commits. Once the
+	// daemon's alert route has a topic, the GitHub consumer hears the project's watched workflows
+	// too, and delivers each failed run of one to that topic, a cancelled run only where no newer
+	// run replaced it (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced); while it has none,
+	// the controller follows them itself and the consumer hears none (watchedWorkflowsFor).
+	_, alerted := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, w.alertTopic())
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
+		WatchedWorkflows: alerted, Alerts: w.alerts,
+		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
+		NakDelay: time.Second, Logger: w.log,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
@@ -2754,6 +2781,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
+	w.outbox.alerts = w.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep

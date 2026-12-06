@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { LegionCapabilityReportBody, LegionCapabilityRow } from "@legion/contracts/legion-api";
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors";
+import { withinBudget } from "@legion/pi-shared/daemon-client";
 
 /**
  * The six live capability rows a Legion session measures (LEGION-663): what the daemon's
@@ -998,17 +999,6 @@ export function cleanDetail(text: string): string {
  * write theirs (`./capability-schedule`). */
 export function budgetLabel(ms: number): string {
   return ms % 1_000 === 0 ? `${ms / 1_000} s` : `${ms} ms`;
-}
-
-/** `work`'s answer, or `onDeadline()` once `ms` have passed without one. */
-async function withinBudget<T>(work: Promise<T>, ms: number, onDeadline: () => T): Promise<T> {
-  const deadline = Promise.withResolvers<T>();
-  const timer = setTimeout(() => deadline.resolve(onDeadline()), ms);
-  try {
-    return await Promise.race([work, deadline.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /**

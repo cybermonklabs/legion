@@ -17,6 +17,35 @@ files and its human tier through the local secretsd daemon, which asks for a Yub
 installation tokens for `github-app` secrets.
 The App configuration below uses `agent-secrets`; `provider_keys` can still read secretsd keys.
 
+## Select a project's role profile
+
+`projects.<KEY>.role_profile` selects the built-in role prompts, Legion skills, task agents and controller input policy.
+Omit it, or set `legacy`, to preserve the current roles.
+Set `rebuilt` to select the rebuilt prompts, per-role community skills and narrow controller input:
+
+```yaml
+projects:
+  ACME:
+    role_profile: rebuilt
+```
+
+Under `rebuilt`, the controller keeps each person's request in an open Dispatch record: an issue with the label `person-request`, a task in that issue's plan or an ask on it.
+After each compaction and each restart, its next model request gets its job, the labelled issues with their asks, and the records closed since its last read with their outcomes, read again from Dispatch; the controller reads the tasks in their plans itself.
+It keeps no list of its own and writes no project document.
+
+Restart the daemon after you change the setting; [Running Legion](https://cybermonklabs.github.io/legion/legion/running-legion/#legionyaml), under `projects.<KEY>.role_profile`, says what the restart relaunches, which worker keeps its profile, and what each launch records.
+An operator's `legion controller start` reads the selection from the daemon, not the operator's environment.
+Both tmux and Kubernetes launches carry the resolved selection as `LEGION_ROLE_PROFILE`, including roles running on Claude Code.
+Set the value back to `legacy` to reverse the selection.
+The two catalogs use separate prompt snapshots and skill collections.
+Deployment-defined roles remain under the top-level `roles` setting and keep their own prompt in either profile.
+This setting does not control the independent `LEGION_ALERT_TOPIC` route.
+
+Under `rebuilt`, each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, after Legion's own role text, where that file exists.
+[Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
+The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
+
+
 ## How the daemon launcher gets tokens
 
 Start the daemon inside an `agent-secrets` session, so every `token_command` it runs inherits that session:
@@ -965,7 +994,7 @@ The loader refuses such a name, naming it and the role whose agent it names, sin
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
 The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
-The role part of the agent's prompt is `mechanics/headless.md`, the role's `prompt_file` and the daemon's `worker-common.md`, in that order.
+Under the default `legacy` profile, the role part of the agent's prompt is the daemon's `legacy/roles/mechanics/headless.md`, the role's `prompt_file` and the daemon's `legacy/go/worker-common.md`, in that order; under `role_profile: rebuilt`, it is the daemon's `roles/pod.md`, the role's `prompt_file` and the daemon's `roles/common.md` (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
 The rest of the prompt follows as for Legion's roles: `claude-mechanics.md` on Claude Code, the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 The `model` is a non-empty string.
 The loader refuses one that begins with `-` or holds white space, a control character or a format character (such as U+202E), naming its key alone, since a model is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written.
@@ -1035,7 +1064,11 @@ makes the same refusals:
 - `LEGION_CLAUDE_PATH`, the `claude` executable, else the first `claude` on `PATH`;
 - `LEGION_BUN_PATH`, the `bun` the MCP server runs on, else the first `bun` on `PATH`;
 - `LEGION_CLAUDE_PLUGIN_DIR`, the absolute path of a built `packages/claude-envoy`: it must hold
-  `dist/envoy-channel.js` and the generated Legion plugin's `legion/.claude-plugin/plugin.json`.
+  `dist/envoy-channel.js`, the legacy Legion plugin `legion/.claude-plugin/plugin.json`, which a
+  role loads under the default `legacy` profile, and each role's generated plugins, Legion's and
+  one for each community package Legion pins, `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json`
+  for `<plugin>` `legion`, `superpowers` and `compound-engineering`, of which a role loads its own
+  three under `role_profile: rebuilt`.
   No checkout holds either: nothing commits them. An operator gets a copy two ways. Unpack the
   published package — `npm pack @sjawhar/claude-envoy` and `tar xzf` it, whose `package/`
   directory is the plugin, built from the commit that release was cut at — or, to run a tree that
@@ -1074,7 +1107,8 @@ not know which harness a process runs. A harness is four pieces in the daemon:
 
 - its row in `runtime.Backends`: the roles it runs, the runtimes that launch it, the daemon prompt
   part its launches are told after their role's parts (Claude Code's is
-  `internal/prompts/go/claude-mechanics.md`);
+  `internal/prompts/legacy/go/claude-mechanics.md` under the default `legacy` profile, and
+  `internal/prompts/roles/claude-mechanics.md` under `role_profile: rebuilt`);
 - a `Launcher` in `internal/runtime/tmux`: the command the shim runs, the extra `-e` pairs of its
   pane, and the marker its pane's command line holds;
 - a boot resolver in `internal/daemon/launchers.go`, which finds what its launch needs on the host;

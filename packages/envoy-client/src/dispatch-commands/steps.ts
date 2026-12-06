@@ -51,11 +51,23 @@ function commitsAndFix(record: StepRecord): string[] {
   return words;
 }
 
+/** What a run's line says of the role profile the launch of its agent ran, after the models that
+ *  answered it: `profile <profile>` where the record names one (Legion's `legacy` or `rebuilt`),
+ *  and nothing where it names none, as a record of a Legion daemon before the profile, a run that
+ *  has not ended and a record an older Dispatch answers do: such a run names no profile, and the
+ *  line guesses none. Dispatch holds the profile to the form of an agent's text, so it is one word
+ *  and keeps the line's columns. */
+function profileWords(record: StepRecord): string[] {
+  const profile = record.profile ?? "";
+  return profile === "" ? [] : ["profile", profile];
+}
+
 /** One run of a step: where it stands in its task, who ran it on which model, and how it ended.
  *  A run that has not ended holds no end and no result, and prints `running` for both. The model
  *  is the one that answered last. Then `set` names the model the run's role was set to, and
- *  `answered` the models that answered its agent (`setModelText`, `answeredText`); last come its
- *  commits and the check a fix fixes (`commitsAndFix`). */
+ *  `answered` the models that answered its agent (`setModelText`, `answeredText`); then the role
+ *  profile its agent's launch ran (`profileWords`), and last its commits and the check a fix fixes
+ *  (`commitsAndFix`). */
 function stepLine(record: StepRecord): string {
   return [
     orDash(record.task),
@@ -75,6 +87,7 @@ function stepLine(record: StepRecord): string {
     orDash(setModelText(record)),
     "answered",
     answeredText(record),
+    ...profileWords(record),
     ...commitsAndFix(record),
   ].join(" ");
 }

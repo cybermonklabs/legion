@@ -568,11 +568,12 @@ CLAUDE_ENVOY_BUILD = reads(
                                                   "holds to this path"),
         ("packages/pi-shared/src/**", "`packages/claude-envoy/src/envoy-channel-server.ts#@legion/pi-shared/handoff-record`, "
                                       "`packages/claude-envoy/src/legion-claim.ts#@legion/pi-shared/daemon-client` and `packages/claude-envoy/src/legion-claim.ts#@legion/pi-shared/legion-claim-core` "
-                                      "and `packages/claude-envoy/src/legion-tool.ts#@legion/pi-shared/legion-phase-ops` import @legion/pi-shared/*"),
+                                      "and `packages/claude-envoy/src/legion-tool.ts#@legion/pi-shared/legion-phase-ops` import @legion/pi-shared/*, and "
+                                      "`packages/claude-envoy/scripts/build.ts#@legion/pi-shared/role-skills` reads the role skill table each role's plugin is generated from"),
         ("scripts/third-party-notices.ts", "`packages/claude-envoy/scripts/build.ts#thirdPartyNotices` imports it"),
-        ("scripts/pi-plugin-prepack.sh", "`packages/claude-envoy/scripts/build.ts#buildLegionPlugin` runs it with --stage-skills @sjawhar/pi-legion"),
-        ("packages/pi-legion/agents/**", "`packages/claude-envoy/scripts/build.ts#buildLegionPlugin` reads each agent of it"),
-        ("skills/**", "`packages/claude-envoy/scripts/build.ts#buildLegionPlugin` stages pi-legion's partition of it; packages/claude-envoy/skills/* symlinks into ../../../skills"),
+        ("packages/pi-legion/agents/**", "`packages/claude-envoy/scripts/build.ts#buildLegionPlugins` reads each agent of it"),
+        ("packages/pi-legion/profiles/**", "`packages/claude-envoy/scripts/build.ts#profileAgents` reads the rebuilt profile's agents beside packages/pi-legion/agents"),
+        ("skills/**", "`packages/claude-envoy/scripts/build.ts#roleSkillDirectories` copies each role's Legion skills from it; packages/claude-envoy/skills/* symlinks into ../../../skills"),
         (".bun-version", "`packages/claude-envoy/scripts/build.ts#pinnedBunVersion` reads the Bun pin"),
         (f"{FIX}/daemon-api/**", "`packages/claude-envoy/scripts/build.ts#pluginManifest` writes this tree's contract into the "
                                  "manifest it builds and its bundles inline, `packages/contracts/src/daemon-contract.ts#daemonContract` of the "
@@ -643,7 +644,8 @@ CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
 LEGION_BUILD = "./cmd/legion"
 PACK_READS = [  # bun pm pack of pi-envoy / pi-legion runs their prepack (scripts/pi-plugin-prepack.sh)
     "packages/pi-envoy/**", "packages/pi-legion/**", "packages/pi-shared/**", "packages/envoy-client/**",
-    "packages/contracts/**", "scripts/pi-plugin-prepack.sh", "scripts/third-party-notices.ts", "skills/**",
+    "packages/contracts/**", "scripts/pi-plugin-prepack.sh", "scripts/third-party-notices.ts",
+    "scripts/bundled-dependencies.ts", "skills/**",
     "package.json", "bun.lock", "patches/**",
 ]
 # broker-refgen's tests parse the broker's packages through
@@ -1333,10 +1335,8 @@ def names_pattern(names):
 #   * `packages/daemon/internal/daemon/promptreferences_omp_test.go#TestTheRealPluginsOnTheRealOhMyPi` and `packages/daemon/internal/daemon/promptreferences_omp_test.go#packedPlugin` packs
 #     packages/pi-envoy and packages/pi-legion with `bun pm pack`, and each pack runs that
 #     package's prepack, which reads bun.lock and builds the bundle from the installed workspace;
-#   * `packages/daemon/internal/daemon/agentmodels_omp_test.go#TestTheAgentModelCheckOnTheRealOhMyPi` and `packages/daemon/internal/daemon/agentmodels_omp_test.go#shippedPromptPlugin`
-#     probes the prompts this checkout ships, laid out as the release lays them out:
-#     packages/pi-legion/agents copied and each plugin's partition of skills/ staged with
-#     scripts/pi-plugin-prepack.sh itself;
+#   * `packages/daemon/internal/daemon/agentmodels_omp_test.go#TestTheAgentModelCheckOnTheRealOhMyPi`
+#     probes the daemon's role prompts against those packed plugins, including the bundled skills;
 #   * `packages/daemon/internal/daemon/agentmodels_omp_test.go#TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName` probes a
 #     plugin it writes itself and reads no file of the repository. It is here because it is the
 #     other test of agentmodels_omp_test.go, and RULES is keyed on the source file rather than on
@@ -2905,6 +2905,8 @@ GUIDE_LAYOUT_READS = reads(
     ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
+    ("ARCHITECTURE.md", "`scripts/semantic-line-breaks.guides.test.ts#the architecture files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#architectureFiles` reads"),
+    ("packages/*/ARCHITECTURE.md", "`scripts/semantic-line-breaks.guides.test.ts#the architecture files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#architectureFiles` reads"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
 )

@@ -11,7 +11,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -42,6 +42,7 @@ import {
   type EnvoyPluginInterface,
   envoyPluginInterface,
   LEGACY_LEGION_LOADED_KEY,
+  LEGION_PLUGIN_LOADED_KEY,
   LOCAL_ENVOY_NOTICE,
   resetEnvoyPluginInterfaceForTests,
 } from "@legion/pi-shared/interface";
@@ -61,6 +62,12 @@ import type {
   SessionContext,
   ZodNumberProperty,
 } from "@legion/pi-shared/pi-types";
+import {
+  everyRowSkills,
+  LEGACY_LEGION_SKILLS,
+  roleSkills,
+  shippedLegionSkills,
+} from "@legion/pi-shared/role-skills";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
@@ -238,6 +245,7 @@ const environmentKeys = [
   "LEGION_TREE",
   "LEGION_PROJECT",
   "LEGION_ROLE",
+  "LEGION_ROLE_PROFILE",
   "LEGION_ISSUE",
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
@@ -1280,9 +1288,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       kind: "controller",
     });
   });
-  test("rejects an unrecognized LEGION_ROLE value", () => {
-    expect(() => classifySession({ LEGION_ROLE: "explorer", LEGION_TREE: "REPO-42" })).toThrow(
-      'LEGION_ROLE "explorer" is not a Legion role'
+  test("rejects a LEGION_ROLE outside the issue-role grammar", () => {
+    expect(() => classifySession({ LEGION_ROLE: "invalid_role", LEGION_TREE: "REPO-42" })).toThrow(
+      'LEGION_ROLE "invalid_role" is not an issue role'
     );
   });
   test("rejects a session launched with both controller and tree markers", () => {
@@ -1349,6 +1357,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         regained: undefined,
         slackRoleOwned: false,
         watchedWorkflowsRoleOwned: false,
+        controllerProcess: false,
+        readControllerNotice: undefined,
       },
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
@@ -4633,8 +4643,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       }
     });
 
-    // Both budgets are timers of this process (`withinBudget` in `src/capability-report.ts`), so
-    // the row holds the clock they run on (Bun's fake timers), and which row fails its budget is
+    // Both budgets are timers of this process (`withinBudget` in `@legion/pi-shared/daemon-client`),
+    // so the row holds the clock they run on (Bun's fake timers), and which row fails its budget is
     // the row's own choice, not the machine's speed: the first measurement's clock moves past the
     // check budget once every row but the search has answered, and the second's never moves.
     // Every row but the disk row answers from memory. The session's repository carries one
@@ -5136,6 +5146,9 @@ interface LaunchedControllerOptions {
   readonly sendUserMessage?: () => Promise<void>;
   /** The project's watched workflows the controller's registration names; none unless given. */
   readonly watchedWorkflows?: readonly WatchedWorkflow[];
+  /** The daemon API contract the daemon's health route states; none unless given, as a daemon
+   * before the header states. */
+  readonly daemonContract?: number;
 }
 
 /** The session `legion controller start` launches against the daemon: the `LEGION_CONTROLLER`
@@ -5214,7 +5227,12 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     // The controller's boot check reads the project here (dispatch://INFRA-2694), where it read
     // the whole project body before.
     if (url.pathname === "/healthz") {
-      return Response.json({ status: "ok", project: daemonState.daemon.project });
+      return Response.json(
+        { status: "ok", project: daemonState.daemon.project },
+        options.daemonContract === undefined
+          ? undefined
+          : { headers: { "Legion-Daemon-Contract": String(options.daemonContract) } }
+      );
     }
     if (url.pathname === "/legion/v1/issues/status") return Response.json({});
     if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
@@ -7986,7 +8004,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   // The project's watched workflows, which the daemon names in the controller's registration
-  // (`watchedWorkflows`) under both launch forms. The controller follows one default-branch topic
+  // (`watchedWorkflows`) under both launch forms. A daemon at this build's contract writes each
+  // failed run of a watched workflow to its own alert line, and its controller registers none of
+  // their topics (the row "a daemon at this build's contract"). The other rows are the controller
+  // of a daemon that states a contract below this build's (`olderDaemon`), which routes none of
+  // those runs. That controller follows one default-branch topic
   // for each event of each entry, for as long as it holds its role, subscribed once the rest of
   // its claim is done and never registered as a plain interest, so the role's end hands them back
   // with its lane. Envoy's answer to one of them stops nothing of the claim: a topic the edge
@@ -7998,6 +8020,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   // role claim and the notice lane through such an outage. A process keeps the list its first
   // registration names for its whole life, as it keeps its Slack channels.
   describe("watched workflows", () => {
+    /** The contract of a daemon that writes no watched run to its alert line. */
+    const olderDaemon = PLUGIN_CONTRACT - 1;
     const lane = "notifications.legion.omp.controller";
     const mention = slackMentionTopic("C00000000");
     const nightly: WatchedWorkflow = {
@@ -8067,6 +8091,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     test("watched workflows: the daemon's controller registers each entry's topics while it holds its role, and unregisters them when the role ends", async () => {
       const controller = await daemonController("ses_controller_watched", "", {
         watchedWorkflows: [nightly],
+        daemonContract: olderDaemon,
       });
       const ticks: (() => void)[] = [];
       const refused = Promise.withResolvers<void>();
@@ -8123,10 +8148,32 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(watchedAmong(await followedTopics(controller, context))).toEqual([]);
     });
 
+    // A daemon with an alert topic omits watched workflows from its registration.
+    // The row above passes a list and checks that the controller registers its entries.
+    test("watched workflows: the controller registers no workflow topics when the daemon names none", async () => {
+      const sessionId = "ses_controller_watched_routed";
+      const controller = await daemonController(sessionId, "C00000000", {
+        watchedWorkflows: [],
+        daemonContract: PLUGIN_CONTRACT,
+      });
+      const context = controller.context(sessionId);
+      await controller.handlers.get("session_start")?.({}, context);
+      await turn();
+
+      expect(controller.exits).toEqual([]);
+      const held = registeredTopics(controller.requests, sessionId);
+      expect(held).toContain(lane);
+      expect(held).toContain(mention);
+      expect(watchedAmong(held)).toEqual([]);
+      expect(watchedAmong(await followedTopics(controller, context))).toEqual([]);
+      expect(toldWatched(controller)).toEqual([]);
+    });
+
     test("watched workflows: the operator's controller subscribes its registration's list", async () => {
       const controller = await launchedController({
         sessionId: "ses_controller_operator_watched",
         watchedWorkflows: [nightly, release],
+        daemonContract: olderDaemon,
       });
       const context = controller.context("ses_controller_operator_watched");
       expect(await startOperatorController(controller, context)).toEqual([]);
@@ -8165,6 +8212,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         "",
         {
           watchedWorkflows: [nightly],
+          daemonContract: olderDaemon,
           // The project's list has changed by the time the session is resumed.
           register: () =>
             resumed
@@ -8246,6 +8294,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       let typed = false;
       const controller: LaunchedController = await daemonController(session, "", {
         watchedWorkflows: [nightly],
+        daemonContract: olderDaemon,
         register: () =>
           typed
             ? Response.json({
@@ -8304,6 +8353,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       let refusals = 0;
       const controller = await daemonController("ses_controller_watched_refused", "C00000000", {
         watchedWorkflows: [{ ...nightly, events: ["schedule"] }],
+        daemonContract: olderDaemon,
         answer: (route, body) => {
           if (route !== "/v1/interests/subscribe" || !topicsOf(body).includes(scheduled)) {
             return undefined;
@@ -8356,6 +8406,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       let taken = 0;
       const controller = await daemonController("ses_controller_watched_withheld", "C00000000", {
         watchedWorkflows: [{ ...nightly, events: ["schedule"] }],
+        daemonContract: olderDaemon,
         answer: (route, body) => {
           if (route !== "/v1/interests/subscribe" || !topicsOf(body).includes(scheduled)) {
             return undefined;
@@ -9998,5 +10049,82 @@ describe("the stall watch the plugin's entry arms", () => {
       ["step", "toolu_open"],
     ]);
     expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
+  });
+});
+
+// The skills Oh My Pi finds through this entry's `resources_discover` hook: one directory of links,
+// the row of the session's role (src/role-skills.ts), and nothing of a community package outside
+// that row. Oh My Pi scans the directory's children, so its entries are what the session finds.
+describe("the skills of the session's row", () => {
+  let nativeDisabled: string[] = [];
+  const nativeSettings = {
+    getModelRole: () => undefined,
+    writeValue: (_setting: unknown, value: string[]) => {
+      nativeDisabled = value;
+    },
+  };
+  beforeAll(() => {
+    mock.module("@oh-my-pi/pi-coding-agent/config/settings", () => ({ settings: nativeSettings }));
+    mock.module("@oh-my-pi/pi-coding-agent/task/settings", () => ({
+      cfgTaskDisabledAgents: { get: () => nativeDisabled },
+    }));
+  });
+  const entries = (directory: unknown): string[] => {
+    if (typeof directory !== "string") throw new Error(`no collection directory: ${directory}`);
+    return readdirSync(directory).sort();
+  };
+  const discovered = async (sessionId: string): Promise<unknown> => {
+    const fixture = await createPi({ bindEnvoy: false });
+    legionExtension(fixture.pi);
+    const result = await hook(fixture.handlers, "resources_discover")(
+      { reason: "startup" },
+      sessionContext(sessionId)
+    );
+    if (typeof result !== "object" || result === null || !("skillPaths" in result)) {
+      throw new Error(`resources_discover answered no skillPaths: ${JSON.stringify(result)}`);
+    }
+    const paths = result.skillPaths;
+    if (!Array.isArray(paths)) throw new Error(`skillPaths is no list: ${JSON.stringify(paths)}`);
+    expect(paths).toHaveLength(1);
+    return paths[0];
+  };
+
+  test("a tester discovers the tester's row: ce-dogfood, and no brainstorming", async () => {
+    process.env.LEGION_ROLE_PROFILE = "rebuilt";
+    process.env.LEGION_ROLE = "tester";
+    process.env.LEGION_TREE = "OMP-1";
+    process.env.LEGION_ISSUE = "OMP-2";
+    const found = entries(await discovered("ses_tester_skills"));
+    expect(found).toEqual(Object.values(roleSkills("tester")).flat().sort());
+    expect(found).toContain("ce-dogfood");
+    expect(found).not.toContain("brainstorming");
+  });
+
+  test("a root architect discovers the architect's row, brainstorming among it", async () => {
+    process.env.LEGION_ROLE_PROFILE = "rebuilt";
+    process.env.LEGION_ROLE = "architect";
+    process.env.LEGION_TREE = "OMP-1";
+    process.env.LEGION_ISSUE = "OMP-1";
+    const found = entries(await discovered("ses_architect_skills"));
+    expect(found).toEqual(Object.values(roleSkills("architect")).flat().sort());
+    expect(found).toContain("brainstorming");
+  });
+
+  test("a person's own session discovers Legion's own skills and no community skill", async () => {
+    expect(entries(await discovered("ses_person_skills"))).toEqual([...LEGACY_LEGION_SKILLS]);
+  });
+
+  test("the load marker hands the daemon's probe every row's skills", async () => {
+    const fixture = await createPi({ bindEnvoy: false });
+    legionExtension(fixture.pi);
+    const marker: unknown = (globalThis as Record<symbol, unknown>)[LEGION_PLUGIN_LOADED_KEY];
+    if (typeof marker !== "object" || marker === null || !("everyRowSkills" in marker)) {
+      throw new Error("the load marker carries no everyRowSkills");
+    }
+    const every = marker.everyRowSkills;
+    if (typeof every !== "function") throw new Error("the marker's everyRowSkills is no function");
+    expect(entries(every())).toEqual(
+      [...new Set([...Object.values(everyRowSkills()).flat(), ...shippedLegionSkills()])].sort()
+    );
   });
 });

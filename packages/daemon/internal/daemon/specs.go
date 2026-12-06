@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -39,8 +40,9 @@ var _ supervise.Specs = specs{}
 // provisions workspaces itself (a Sandbox pod's init containers) provisions the issue's workspace
 // from them, and under any other the daemon makes sure the workspace is on its own host first.
 type specs struct {
-	stateDir string
-	project  string
+	stateDir    string
+	project     string
+	roleProfile config.RoleProfile
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
 	// configuration names none, and copies every copy of an instructions file and of a role's
 	// prompt file, which SpawnSpec reads again before it builds a launch
@@ -73,10 +75,14 @@ type specs struct {
 	// slackChannels is the project's slack_channels, which the controller is told after the
 	// design gate steps (SlackChannelsFragment); its LEGION_SLACK_CHANNELS is the runtime's to set.
 	slackChannels []string
-	// watchedWorkflows is the project's watched_workflows, which the controller is told after its
-	// Slack channels (WatchedWorkflowsFragment); its plugin reads the list from its registration's
-	// answer, and no variable carries it.
+	// watchedWorkflows is the project's watched_workflows, and alertTopic the topic of the daemon's
+	// alert route ("" for none, alertline.TopicVariable). While the route has no topic the
+	// controller is told the list after its Slack channels (WatchedWorkflowsFragment); once it has
+	// one the daemon sends each failed run there and the controller is told none
+	// (watchedWorkflowsFor). Its plugin reads the list from its registration's answer, and no
+	// variable carries it.
 	watchedWorkflows []config.WatchedWorkflow
+	alertTopic       string
 	// commitIssueTrailerRepos is the project's commit_issue_trailer_repos, the repositories whose
 	// commits a pane stamps with its issue key (runtime.SpawnSpec.IssueTrailer); nil for a
 	// project that names none, whose panes stamp nothing.
@@ -170,6 +176,15 @@ type specs struct {
 	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
 	// and in a pod's role-init alike. nil for a daemon with no workflow.
 	reviewHead func(ctx context.Context, issue string) (string, error)
+	// roleFile is the text of repo's role file for role, `.legion/roles/<role>.md`, at branch, ""
+	// where repo holds none (workflowRuntime.roleFiles.read), and controllerRoleFile the
+	// controller's, from the project's default repository at its default branch, "" for a project
+	// with no default repository (repositoryRoles.controller): what a launch under
+	// `role_profile: rebuilt` composes after Legion's role text (repositoryRole). Each answers a
+	// read that fails from the copy it last read, and fails only when it holds none, which fails
+	// the launch. Both nil for a daemon with no workflow, whose launches read none.
+	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (string, error)
+	controllerRoleFile func(ctx context.Context) (string, error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -194,7 +209,8 @@ func (s specs) ownersOf(role claim.Role) []string {
 // operator's files hold now — and its repository with that repository's default branch, whose
 // workspace is on the daemon's host by then when the runtime leaves workspaces to the daemon
 // (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Both name the
-// backend the role runs on and are told its prompt part after the role's parts (launchBackend).
+// backend the role runs on and are told its prompt part after the role's parts (launchBackend),
+// and then, under `role_profile: rebuilt`, the repository's role file (repositoryRole).
 // Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
 // same way for both — the controller the daemon launches (`controller: daemon`) is covered like
 // any claim.
@@ -216,6 +232,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	// replaces a worker's spec.Env rather than merging into it: the stall limits are merged into
 	// whatever map the launch holds by then (stallLimitVariables).
 	passthrough(spec.Env, stallLimitVariables...)
+	spec.Env[config.RoleProfileVariable] = s.roleProfile.Word()
 	var part string
 	if spec.Backend, part, err = s.launchBackend(c.Role); err != nil {
 		return runtime.SpawnSpec{}, err
@@ -223,8 +240,39 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if part != "" {
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
+	if spec.Prompt.RepositoryRole, err = s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch); err != nil {
+		return runtime.SpawnSpec{}, err
+	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
 	return spec, nil
+}
+
+// repositoryRole is the text of the role file of c's repository that c's launch composes after
+// Legion's role text, the backend's part included (runtime.PromptParts.RepositoryRole), "" for none:
+// read only under `role_profile: rebuilt`, so a project with no setting keeps the roles it had, and
+// only for the roles that read one, Legion's six (claim.IsBuiltin; an architect's file is
+// `architect.md` for a tree's root and a child alike) and the controller. A role the deployment
+// defines and the sub-owner read none. A worker reads its issue's repository at the default branch
+// the issue's record names (repo and branch, the launch's own), never the issue's branch, so a
+// change cannot set the rules it is reviewed by, and a launch that works no repository reads none;
+// the controller reads its project's default repository (controllerRoleFile). A read that fails
+// with no copy kept fails the launch, naming its claim.
+func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) (string, error) {
+	if s.roleProfile != config.RoleProfileRebuilt {
+		return "", nil
+	}
+	var text string
+	var err error
+	switch {
+	case c.Role == claim.RoleController && s.controllerRoleFile != nil:
+		text, err = s.controllerRoleFile(ctx)
+	case claim.IsBuiltin(c.Role) && s.roleFile != nil && !repo.IsZero():
+		text, err = s.roleFile(ctx, repo, branch, c.Role)
+	}
+	if err != nil {
+		return "", fmt.Errorf("the repository role file of %s: %w", c.Token, err)
+	}
+	return text, nil
 }
 
 // launchBackend is the backend role runs on (backend; Oh My Pi when nil) and the path of the
@@ -602,9 +650,12 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // the headless part; as its addressing the design-gate steps the project gates, then the reach
 // its GitHub App gives it as a sentence of its own (RepositoriesSentence, which also says when
 // its App is installed on no owner, so that it has no GitHub owner) and, when it names any, its
-// Slack channels and then its watched workflows; then the deployment instructions and the launch
-// secrets. The operator's controller (`legion controller start`) is told the steps, the reach and
-// the watched workflows the same way, never channels, since only the daemon's may have channels
+// Slack channels and then, while the daemon's alert route has no topic, its watched workflows
+// (watchedWorkflowsFor); then the deployment instructions and the launch secrets. Once the route
+// has a topic it names no watched workflow: the daemon sends each failed run of one to that topic
+// itself, so the controller hears none. The operator's controller (`legion controller start`) is
+// told the steps, the reach and the watched workflows the daemon answers the same way
+// (WatchedWorkflowsFragment), never channels, since only the daemon's may have channels
 // (config.checkSlackChannels). The channels reach its environment as LEGION_SLACK_CHANNELS from
 // the runtime (sandbox.Options.ControllerSlackChannels), which compares them with the list a
 // running controller was launched under and relaunches it when they change; a spec cannot set that
@@ -632,8 +683,8 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
-	if len(s.watchedWorkflows) > 0 {
-		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(s.watchedWorkflows))
+	if watched, _ := watchedWorkflowsFor(s.watchedWorkflows, s.alertTopic); len(watched) > 0 {
+		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(watched))
 	}
 	return runtime.SpawnSpec{
 		Env:     map[string]string{},
@@ -869,8 +920,7 @@ func RepositoriesSentence(owners []string) string {
 // order it gates them, each in backticks, which is the "Design gate steps" line the shared role
 // prompts read. A deployment that gates no step is told so by name, since a line that named
 // nothing would read as a line the daemon failed to fill. What each step asks of the architect,
-// and which document each records, is in its role parts (prompts/roles/architect-root.md and
-// prompts/go/architect-root.md).
+// and which document each records, is in the root architect's role prompt.
 //
 // The steps the line names are the ones every root must register. A deployment that gates spec
 // and not criteria holds a root on criteria too once its architect registers the Verification
@@ -895,8 +945,7 @@ func DesignGateFragment(steps []record.DesignStep) string {
 // is told last in its addressing: the project's `production_check` (check) as the file writes it
 // (config.Project.ProductionCheckWord), the role that works the production check a merge closing
 // one of the project's issues opens, or `off` for the empty role. It is the "Production check" line
-// the architect prompts read (prompts/roles/architect-root.md, prompts/roles/architect.md and
-// prompts/go/architect-common.md): where it names a role, the architect writes one `after_merge`
+// the architect prompt reads: where it names a role, the architect writes one `after_merge`
 // check for that check in each Verification document it writes, while the issue is open, since a
 // closed issue takes no new document; where it reads `off`, it writes none (dispatch://INFRA-175
 // R7). A root architect is told it after the design gate steps, and a sub-architect, which is
@@ -908,8 +957,7 @@ func ProductionCheckFragment(check claim.Role) string {
 
 // SlackChannelsFragment names the project's Slack channels, the list the controller answers
 // mentions from: its plugin subscribes to each one's mention topic itself, while the session holds
-// the controller role, so the model subscribes to nothing. What the controller does with a mention,
-// and with a delivery from a channel the list does not name, is the skill's.
+// the controller role. The controller prompt says which requests to act on.
 func SlackChannelsFragment(channels []string) string {
 	named := make([]string, 0, len(channels))
 	for _, channel := range channels {
@@ -917,19 +965,19 @@ func SlackChannelsFragment(channels []string) string {
 	}
 	return "Slack channels: " + strings.Join(named, ", ") +
 		": your session hears each one's app mentions while it holds the controller role; answer each in its thread, " +
-		"and nothing from any other channel (skill://legion-controller/references/slack-mentions.md)."
+		"and nothing from any other channel."
 }
 
 // WatchedWorkflowsFragment names the project's watched workflows, each as `<owner>/<repo>/<file>`
-// with the events whose runs count, in the file's order: the runs the controller acts on. Its
+// with the events whose runs count, in the file's order, and which of their runs failed, by the
+// rule the GitHub intake alerts by (intake's failedConclusions and watchedRunAlert): a controller
+// is told the list only while the daemon's alert route has no topic (watchedWorkflowsFor), so each
+// failed run is an alert that the controller routes itself, as its role prompt says. Its
 // plugin subscribes each entry's default-branch topic for each event itself, while the session
 // holds the controller role, so the model subscribes to nothing. It is the controller's system
 // prompt that names them, the one text a turn an Envoy card starts still reads after a compaction.
-// The line ends by telling the controller to read the skill's watched-workflows reference at every
-// start and on each delivered run: which runs count, and what the controller does with one, is
-// that reference's. Both launch forms write it with this one function: the daemon's from the
-// project's configuration (controllerSpawnSpec), `legion controller start` from the controller
-// secret's answer.
+// Both launch forms write it with this one function: the daemon's from the
+// project's configuration and `legion controller start` from the controller secret's answer.
 func WatchedWorkflowsFragment(entries []api.WatchedWorkflow) string {
 	named := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -941,5 +989,6 @@ func WatchedWorkflowsFragment(entries []api.WatchedWorkflow) string {
 	}
 	return "Watched workflows: " + strings.Join(named, ", ") +
 		": your session hears each one's completed runs on its repository's default branch, of the events named, " +
-		"while it holds the controller role. Read skill://legion-controller/references/watched-workflows.md at every start and on each delivered run."
+		"while it holds the controller role. A run fails with one of these conclusions: " + intake.FailedWorkflowConclusions() +
+		". Omit a `cancelled` run if a newer run of its workflow on the same branch and of a named event started before it ended."
 }

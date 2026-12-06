@@ -676,6 +676,15 @@ type Claim struct {
 	// claims.review_launch_head and claims.review_launch_generation.
 	ReviewLaunchHead       string
 	ReviewLaunchGeneration uint64
+	// LaunchProfile is the role profile the claim's launch at Generation runs
+	// (runtime.SpawnSpec.RoleProfile: `legacy` or `rebuilt`), "" where no launch of this
+	// generation recorded one. spawnSpec sets it from the spec it builds, and the store writes it
+	// into that launch's claim_launches row in the statement that adds the row, which never
+	// changes it after (store's upsertClaim); a claim read from the store carries the row's,
+	// "" for a row an earlier release added. So each launch names the profile it was started on,
+	// whatever the setting is when it is read: what a step's record names of its agent's launch
+	// (internal/daemon's stepAgent) and what the daemon answers of the claim.
+	LaunchProfile string
 	// UpdateRound is the update round this claim is in, and "" when none is open: the round's
 	// identity and its kind in one string. PodRoundPrefix and the pod's uid is the drift round of
 	// the pod the claim runs on, which every claim of that pod shares, and PluginRoundPrefix and
@@ -2103,6 +2112,14 @@ type Machine struct {
 	// a claim still stale (refreshStalePlugins in internal/daemon), so a restart that forgets this
 	// mark finds the same claim again, and letGo drops it with the process it was made for.
 	staleRelaunch *string
+	// turnRepoint is a stale address held for the agent's turn to end: the runtime's
+	// StaleAddress over a process whose moved address leaves it working, its role profile alone
+	// (runtime.Observation.AfterTurn), which reached the claim in a turn (judge). Its end runs the
+	// repoint it holds (afterTurn), so the relaunch never cuts that turn off; nil for none. It is
+	// memory only, as staleRelaunch is: the runtime reports the same process stale at its next
+	// observation, so a restart that forgets it finds the claim again, and letGo drops it with the
+	// process it was made for.
+	turnRepoint *runtime.Observation
 	// busyTurn is the claim recorded working after the agent says it is in a prompt, preparing
 	// or running a turn, without an agent_start (recordAgentTurn). The report can come from a
 	// busy response or the pre-adoption streaming check. It arms the sweep's question
@@ -2511,7 +2528,7 @@ func (m *Machine) build(c Claim) {
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
 	m.askFirst, m.unansweredAsks = false, 0
-	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
+	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -5014,6 +5031,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
+	// The profile this launch runs, which the write that records its process carries into the
+	// launch's claim_launches row (Claim.LaunchProfile); a build at a later generation replaces it.
+	m.claim.LaunchProfile = spec.RoleProfile()
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
@@ -6021,7 +6041,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.unsaved = true
 	}
 	m.held, m.heldLaunch = nil, false
-	m.staleRelaunch = nil
+	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
@@ -6176,6 +6196,10 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		}
 		return m.died(ctx, observation)
 	case runtime.StaleAddress:
+		if observation.AfterTurn && m.claim.State == StateWorking {
+			m.holdRepoint(observation)
+			return nil
+		}
 		return m.repoint(ctx, observation)
 	case runtime.Uncertain:
 		m.claim.UncertainStreak++

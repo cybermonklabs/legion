@@ -12,14 +12,11 @@
 # command line from /proc/<pid>/cmdline, takes the word after `--append-system-prompt`, the path
 # of the prompt file, and reads that file. The pid the claim's locator carries is the
 # `legion worker-shim`'s, which starts Oh My Pi as a child, so the driver walks /proc for that
-# shim's child whose argv[0] is LEGION_OMP_PATH and reads it. Each role's prompt must be the bytes
-# of every part the composer gives that role, read from the composer's snapshot below the state
-# directory, in the composer's order, followed by a blank line and the addressing the launch
-# carried, and nothing after it; and the child's architect's addressing must name the root's
-# architect as the architect above it. The driver holds no word of any prompt, so a changed
-# sentence or heading of a part passes, and a part left out of a role's composition fails it,
-# naming the role, the pid, the part and where its bytes stand. The driver is
-# packages/daemon/internal/daemon/role_prompt_rule_live_test.go, which this script builds with
+# shim's child whose argv[0] is LEGION_OMP_PATH and reads it. The file must hold the
+# embedded guidance for that role and its assigned address. The driver sends each role
+# a task and reads the address the model receives. The child architect must have the
+# root architect's address. The driver is packages/daemon/internal/daemon/role_prompt_rule_live_test.go,
+# which this script builds with
 # `-tags e2e`, over packages/daemon/internal/daemon/localruntime_live_test.go, the runtime that
 # starts a pane with no tmux. Each check prints `== <name>`, what it observed and `ok <name>`; the
 # first that fails ends the run non-zero, naming it.

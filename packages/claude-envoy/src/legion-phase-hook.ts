@@ -71,7 +71,8 @@ export const PHASE_HOOK_REFUSAL =
   "own hooks call it with the event they fire for, and it does nothing for a call the model " +
   "makes. Do not call it."
 
-/** The events the five generated hook entries fire (`legion/hooks/hooks.json`). */
+/** The events the five generated hook entries fire (`legion/hooks/hooks.json` of the legacy plugin
+ * and `legion/roles/<role>/legion/hooks/hooks.json` of each rebuilt row). */
 const HOOK_EVENTS = [
   "Stop",
   "StopFailure",

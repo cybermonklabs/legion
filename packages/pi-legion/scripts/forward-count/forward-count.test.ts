@@ -1854,6 +1854,7 @@ const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
   generation: 1,
   issue: "ACME-9",
   model: "",
+  profile: null,
   rating: null,
   rating_reason: null,
   returned_to: null,

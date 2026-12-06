@@ -355,18 +355,19 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Fourteen migrations stand above
-// this one. The test migrates the store through 20261204000400_tree_run, so it holds thirteen of
+// the rows the release before cannot decode and keeps every other. Sixteen migrations stand above
+// this one. The test migrates the store through 20261204000400_tree_run, so it holds fourteen of
 // them, and a rollback to a release before this one runs their ways back first, newest first:
 // those from the tree run's down to the task copies'
 // (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), the tree run's among them giving each pod row
 // of the outbox its root's generation, 3, and then 20261201223438_merged_new_work's, which changes
 // this migration's table of defects. The store holds no migration above 20261204000400, so not
-// 20261204000500_stacked_merge_snapshots, whose own way back would run before theirs. Block B then
-// leaves the store exactly as the store of every migration below this one, which is the store the
-// release before boots on: each column, constraint, function, index and version recorded. That
-// includes 20261201022639's outbox check, with project_controller_publish among its kinds. A
-// difference shows what the block leaves of this migration or what it takes from the earlier store.
+// 20261204000500_stacked_merge_snapshots or 20261205230000_launch_profile, whose own ways back
+// would run before theirs. Block B then leaves the store exactly as the store of every migration
+// below this one, which is the store the release before boots on: each column, constraint,
+// function, index and version recorded. That includes 20261201022639's outbox check, with
+// project_controller_publish among its kinds. A difference shows what the block leaves of this
+// migration or what it takes from the earlier store.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before
 // does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
@@ -446,6 +447,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
+		runTheLaunchProfileWayBack(t, conn)
 		runTheReleaseHoldsWayBack(t, conn)
 		runTheStackedMergeSnapshotsWayBack(t, conn)
 		runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)

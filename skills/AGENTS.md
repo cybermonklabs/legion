@@ -1,9 +1,8 @@
 # Skills
 
-Each directory here is one skill that Oh My Pi sessions load.
-`scripts/pi-plugin-prepack.sh` puts each skill in exactly one plugin, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`.
-A new skill joins one list there and that plugin's version arguments in `.github/workflows/release.yaml` (`PI_ENVOY_VERSION_ARGS` or `PI_LEGION_VERSION_ARGS`).
-A Legion pane installs both plugins; any other session has only the skills of `@sjawhar/pi-envoy`.
+Each directory here is one skill.
+The root `ARCHITECTURE.md`, in the item "Skills, in `skills/`" under "Components", says which plugin ships each skill and how one skill links to another.
+A new skill joins one list in `scripts/pi-plugin-prepack.sh` and that plugin's version arguments in `.github/workflows/release.yaml` (`PI_ENVOY_VERSION_ARGS` or `PI_LEGION_VERSION_ARGS`).
 
 ## What a skill holds
 
@@ -22,18 +21,12 @@ A Legion pane installs both plugins; any other session has only the skills of `@
 - No history: no dates, incidents, issue keys or pull request numbers.
   No emphasis words used as force: a rule that needs force is a check.
 
-- A fact lives in one skill, and the others link to it.
-
 - Keep each skill file path that code, a prompt or another skill names, or change the namer in the same change.
 
 ## Links and names
 
-- Link into a skill as `skill://<name>/<path>`, never by relative path: each plugin's skills install on their own, so a relative link out of one dangles.
-
-- A Legion prompt (a skill, a role prompt in `packages/daemon/internal/prompts/roles/`, or an agent in `packages/pi-legion/agents/`) names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`:
+- A Legion prompt (a skill, a role prompt in `packages/daemon/internal/prompts/roles/` or `packages/daemon/internal/prompts/legacy/`, or an agent in `packages/pi-legion/agents/` or `packages/pi-legion/profiles/rebuilt/agents/`) names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`:
   the daemon's boot gate checks only those forms.
-
-- An agent or a skill that a Legion prompt names ships here or in `packages/pi-legion/agents/`, unless Oh My Pi bundles it.
 
 - A task agent runs as a background job, so a prompt that dispatches one also names `wait`, the tool that reads its result.
 

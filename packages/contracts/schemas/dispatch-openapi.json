@@ -3724,7 +3724,7 @@
     },
     "/api/v1/comments/{id}": {
       "get": {
-        "description": "Read one comment with its thread. At a cut the route reads the comment and its thread as they stood at the cut. A comment deleted after the cut reads as deleted, with its deleted_at, and the answer leaves out its body and names it in Dispatch-As-Of-Absent. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /comment/body, /comment/reply_block/text, /comment/reply_block/removed, /comment/reply_block/text_tree, /comment/deliveries/*/state, /comment/deliveries/*/reply_id, /comment/deliveries/*/envelope_id, /comment/deliveries/*/resolve_error, /comment/deliveries/*/created_at, /comment/deliveries/*/delivery, /comment/deliveries/*/session_id, /comment/anchor/orphaned, /comment/anchor/block_id, /replies/*/body, /replies/*/reply_block/text, /replies/*/reply_block/removed, /replies/*/reply_block/text_tree, /replies/*/deliveries/*/state, /replies/*/deliveries/*/reply_id, /replies/*/deliveries/*/envelope_id, /replies/*/deliveries/*/resolve_error, /replies/*/deliveries/*/created_at, /replies/*/deliveries/*/delivery, /replies/*/deliveries/*/session_id, /replies/*/anchor/orphaned, /replies/*/anchor/block_id, /comment/anchor_block. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "Read one comment with its thread. With delivery_session, delivery_target and delivery_attempt, a broker-authenticated session can read replaced_session for its confirmed role handover. Pending settlement returns a retryable 503. A principal mismatch, an older listener that lacks the successor endpoint, and historical reads omit replaced_session. At a cut the route reads the comment and its thread as they stood at the cut. A comment deleted after the cut reads as deleted, with its deleted_at, and the answer leaves out its body and names it in Dispatch-As-Of-Absent. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /comment/body, /comment/reply_block/text, /comment/reply_block/removed, /comment/reply_block/text_tree, /comment/deliveries/*/state, /comment/deliveries/*/reply_id, /comment/deliveries/*/envelope_id, /comment/deliveries/*/resolve_error, /comment/deliveries/*/created_at, /comment/deliveries/*/delivery, /comment/deliveries/*/session_id, /comment/anchor/orphaned, /comment/anchor/block_id, /replies/*/body, /replies/*/reply_block/text, /replies/*/reply_block/removed, /replies/*/reply_block/text_tree, /replies/*/deliveries/*/state, /replies/*/deliveries/*/reply_id, /replies/*/deliveries/*/envelope_id, /replies/*/deliveries/*/resolve_error, /replies/*/deliveries/*/created_at, /replies/*/deliveries/*/delivery, /replies/*/deliveries/*/session_id, /replies/*/anchor/orphaned, /replies/*/anchor/block_id, /comment/anchor_block. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV1CommentsById",
         "parameters": [
           {
@@ -3740,6 +3740,27 @@
             "in": "query",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "delivery_session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delivery_target",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delivery_attempt",
+            "in": "query",
+            "schema": {
+              "type": "integer"
             }
           },
           {
@@ -8842,7 +8863,7 @@
     },
     "/api/v1/issues/{key}/steps": {
       "get": {
-        "description": "The tasks of the issue's workflow and every run of their steps: {issue, tasks: [{task, needs, planned?, steps}]}. The tasks of the issue's newest plan come first, in the plan's order, whether a step of them ran or not: needs is the ids of the tasks of that plan the task needs, as the plan's node records them ([] for a task that needs none), and null where the node recorded none: a daemon of the release before wrote that plan, or a Dispatch of the release before took the write and dropped its needs, which no later write at the same version puts back; planned is each step the plan gives it, {step, name, state}: its place from 1, its role or role:key, and where it stands among the records of the plan's own run of the issue (its generation) - not started where none of them is a run of it, running while its newest run there has no end, and that run's result once it has one. Then each other task with a run, in the order of its first run, with null needs and no planned. The read takes the plan node and the runs alone, and reads no document. Each task's runs come in the order they ran, each step {id, issue, task, step, kind, role, type, agent, session, model, set_model, answers, generation, attempt, started_at, ended_at, result, returned_to, report, rating, rating_reason, experiment, variant, start_commit, end_commit, fix_check}, its attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, start_commit and end_commit the commits the task's head was at when the run started and when it ended, and fix_check, a step's alone, the block id of the CI check a fix run fixes, each null where the record holds none. model is the model that answered the agent last, and set_model the model its role set, \"\" for none. answers lists each model that answered, each {model, calls}, null where the record does not know them, and [] for a run with no call. A closed issue's read too, an issue with no plan and no run reads with tasks [], and a key no issue carries is 404 NOT_FOUND, as the issue's own read answers it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The tasks of the issue's workflow and every run of their steps: {issue, tasks: [{task, needs, planned?, steps}]}. The tasks of the issue's newest plan come first, in the plan's order, whether a step of them ran or not: needs is the ids of the tasks of that plan the task needs, as the plan's node records them ([] for a task that needs none), and null where the node recorded none: a daemon of the release before wrote that plan, or a Dispatch of the release before took the write and dropped its needs, which no later write at the same version puts back; planned is each step the plan gives it, {step, name, state}: its place from 1, its role or role:key, and where it stands among the records of the plan's own run of the issue (its generation) - not started where none of them is a run of it, running while its newest run there has no end, and that run's result once it has one. Then each other task with a run, in the order of its first run, with null needs and no planned. The read takes the plan node and the runs alone, and reads no document. Each task's runs come in the order they ran, each step {id, issue, task, step, kind, role, type, agent, session, model, set_model, answers, profile, generation, attempt, started_at, ended_at, result, returned_to, report, rating, rating_reason, experiment, variant, start_commit, end_commit, fix_check}, its attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, start_commit and end_commit the commits the task's head was at when the run started and when it ended, and fix_check, a step's alone, the block id of the CI check a fix run fixes, each null where the record holds none. model is the model that answered the agent last, and set_model the model its role set, \"\" for none. answers lists each model that answered, each {model, calls}, null where the record does not know them, and [] for a run with no call. profile is the role profile the launch of the run's agent ran (Legion's legacy or rebuilt), which the run's end names, null where the record names none. A closed issue's read too, an issue with no plan and no run reads with tasks [], and a key no issue carries is 404 NOT_FOUND, as the issue's own read answers it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1IssuesByKeySteps",
         "parameters": [
           {
@@ -8889,7 +8910,7 @@
     },
     "/api/v1/issues/{key}/steps/{id}": {
       "put": {
-        "description": "Write one run of one step of the issue's workflow {actor, task?, step?, kind?, role?, type?, agent?, session?, model?, set_model?, answers?, generation?, started_at?, ended_at?, result?, returned_to?, report?}: the Legion daemon writes it at the run's start and at its end under one id, the uuid it derives for the run. Each field the record does not hold yet is set and every field it holds is left, but returned_to, which only the write that sets the result sets, so a start and an end land in either order and a write sent again changes nothing; a field left out or null states nothing, and so does an empty text, while returned_to 0 names place 0, the retro's. The first write of a run names its task, step, kind, role and generation. set_model names the model the role set its agent to. answers lists each model that answered the agent's calls during the run, each {model, calls}. It holds at most 16 entries, each model once with 1 call or more, or the write is 400 STEP_INPUT. answers [] states a run whose agent made no call. The actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). A bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes a write too, and no write appends an issue event. Answers 200 with the record as it stands after the write and its attempt. A value outside its form is 400 STEP_INPUT naming the field, an id whose record is a run of another issue 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 404 ISSUE_NOT_FOUND.",
+        "description": "Write one run of one step of the issue's workflow {actor, task?, step?, kind?, role?, type?, agent?, session?, model?, set_model?, answers?, profile?, generation?, started_at?, ended_at?, result?, returned_to?, report?}: the Legion daemon writes it at the run's start and at its end under one id, the uuid it derives for the run. Each field the record does not hold yet is set and every field it holds is left, but returned_to, which only the write that sets the result sets, so a start and an end land in either order and a write sent again changes nothing; a field left out or null states nothing, and so does an empty text, while returned_to 0 names place 0, the retro's. The first write of a run names its task, step, kind, role and generation. set_model names the model the role set its agent to. answers lists each model that answered the agent's calls during the run, each {model, calls}. It holds at most 16 entries, each model once with 1 call or more, or the write is 400 STEP_INPUT. answers [] states a run whose agent made no call. profile names the role profile the launch of the run's agent ran (Legion's legacy or rebuilt), in the form of an agent's text. The actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). A bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes a write too, and no write appends an issue event. Answers 200 with the record as it stands after the write and its attempt. A value outside its form is 400 STEP_INPUT naming the field, an id whose record is a run of another issue 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 404 ISSUE_NOT_FOUND.",
         "operationId": "putApiV1IssuesByKeyStepsById",
         "parameters": [
           {
@@ -9038,7 +9059,7 @@
     },
     "/api/v1/issues/{key}/steps/{id}/experiment": {
       "put": {
-        "description": "Write the experiment and the variant of a run's issue {actor, experiment, variant, task?, step?, kind?, role?, type?, agent?, session?, model?, set_model?, answers?, generation?, started_at?, ended_at?, result?, returned_to?, report?}: experiment is the experiment a draw put the issue in and variant the variant it drew there, each a name of 1 to 32 characters of a-z, 0-9 and -. The Legion daemon writes it under the id of the run, after the run's own write, with the fields PUT /api/v1/issues/{key}/steps/{id} takes, which make the record where the run's start and end have not landed yet; each field the record does not hold yet is set and every field it holds is left, but returned_to, which only the write that sets the result sets, so the experiment and the variant are written once. The actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). A bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes it, and no write appends an issue event. Answers 200 with the record as it stands after the write and its attempt. A body naming neither, one naming one alone, and a name outside its form are 400 STEP_INPUT naming the field; an id whose record is a run of another issue is 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 404 ISSUE_NOT_FOUND.",
+        "description": "Write the experiment and the variant of a run's issue {actor, experiment, variant, task?, step?, kind?, role?, type?, agent?, session?, model?, set_model?, answers?, profile?, generation?, started_at?, ended_at?, result?, returned_to?, report?}: experiment is the experiment a draw put the issue in and variant the variant it drew there, each a name of 1 to 32 characters of a-z, 0-9 and -. The Legion daemon writes it under the id of the run, after the run's own write, with the fields PUT /api/v1/issues/{key}/steps/{id} takes, which make the record where the run's start and end have not landed yet; each field the record does not hold yet is set and every field it holds is left, but returned_to, which only the write that sets the result sets, so the experiment and the variant are written once. The actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). A bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes it, and no write appends an issue event. Answers 200 with the record as it stands after the write and its attempt. A body naming neither, one naming one alone, and a name outside its form are 400 STEP_INPUT naming the field; an id whose record is a run of another issue is 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 404 ISSUE_NOT_FOUND.",
         "operationId": "putApiV1IssuesByKeyStepsByIdExperiment",
         "parameters": [
           {
@@ -9104,7 +9125,7 @@
     },
     "/api/v1/issues/{key}/steps/{id}/rating": {
       "put": {
-        "description": "Write the rating of a retro's run {actor, rating, rating_reason, task?, step?, kind?, role?, type?, agent?, session?, model?, set_model?, answers?, generation?, started_at?, ended_at?, result?, returned_to?, report?}: rating, 1 to 5, is how well the plan the issue ran fit its work in the view of the agent that did the retro, and rating_reason its reason, not blank and at most 2000 characters counted as Unicode code points. The Legion daemon writes it under the id of the retro's run, with the fields PUT /api/v1/issues/{key}/steps/{id} takes, which make the record where the retro's start and end have not landed yet; each field the record does not hold yet is set and every field it holds is left, but returned_to, which only the write that sets the result sets, so the rating is written once and lands before or after the retro's end. The actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). A bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes it, and no write appends an issue event. Answers 200 with the record as it stands after the write and its attempt. A rating or reason left out or outside its form, and a record that is not a retro's, are 400 STEP_INPUT naming the field; an id whose record is a run of another issue is 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 404 ISSUE_NOT_FOUND.",
+        "description": "Write the rating of a retro's run {actor, rating, rating_reason, task?, step?, kind?, role?, type?, agent?, session?, model?, set_model?, answers?, profile?, generation?, started_at?, ended_at?, result?, returned_to?, report?}: rating, 1 to 5, is how well the plan the issue ran fit its work in the view of the agent that did the retro, and rating_reason its reason, not blank and at most 2000 characters counted as Unicode code points. The Legion daemon writes it under the id of the retro's run, with the fields PUT /api/v1/issues/{key}/steps/{id} takes, which make the record where the retro's start and end have not landed yet; each field the record does not hold yet is set and every field it holds is left, but returned_to, which only the write that sets the result sets, so the rating is written once and lands before or after the retro's end. The actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). A bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes it, and no write appends an issue event. Answers 200 with the record as it stands after the write and its attempt. A rating or reason left out or outside its form, and a record that is not a retro's, are 400 STEP_INPUT naming the field; an id whose record is a run of another issue is 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 404 ISSUE_NOT_FOUND.",
         "operationId": "putApiV1IssuesByKeyStepsByIdRating",
         "parameters": [
           {
@@ -10626,7 +10647,7 @@
     },
     "/api/v1/messages/{id}": {
       "get": {
-        "description": "Read the conversation a message belongs to by any message id in it, issue-less or not: the thread root with its deliveries and every reply, oldest first. An issue thread follows the issue's rule. A direct (issue-less) thread is read whole by a credential holding the person scope, since the conversation is that person's own; every other credential names its session in ?session= and reads only one whose root targets that session or that it replied in (403 THREAD_FORBIDDEN), a guard against reading another session's conversation by mistake, not an authorization boundary. Direct-conversation text also reaches every authenticated caller through that caller's events view on GET /ws/live; nothing in Dispatch restricts it by session. At a cut the route reads the conversation as it stood at the cut, each message with the text that it had then. A message deleted after the cut reads as deleted, with its deleted_at, and the answer leaves out its body and names it in Dispatch-As-Of-Absent. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /message/body, /message/reply_block/text, /message/reply_block/removed, /message/reply_block/text_tree, /message/deliveries/*/state, /message/deliveries/*/reply_id, /message/deliveries/*/envelope_id, /message/deliveries/*/created_at, /message/deliveries/*/requested_by, /message/deliveries/*/delivery, /message/deliveries/*/session_id, /replies/*/body, /replies/*/reply_block/text, /replies/*/reply_block/removed, /replies/*/reply_block/text_tree, /replies/*/deliveries/*/state, /replies/*/deliveries/*/reply_id, /replies/*/deliveries/*/envelope_id, /replies/*/deliveries/*/created_at, /replies/*/deliveries/*/requested_by, /replies/*/deliveries/*/delivery, /replies/*/deliveries/*/session_id. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "Read a message's conversation by any message id in it: its root, deliveries and replies. An issue thread follows the issue's read rules. A credential with person scope can read a direct conversation. Other credentials name their session in ?session=. That session must be its original recipient, a reply author, or a successor the listener confirms for the original recipient. When the successor check authorizes the read, replaced_session names the original recipient. Direct-conversation text also reaches authenticated callers through the event view. At a cut the route reads the conversation as it stood at the cut, each message with the text that it had then. A message deleted after the cut reads as deleted, with its deleted_at, and the answer leaves out its body and names it in Dispatch-As-Of-Absent. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /message/body, /message/reply_block/text, /message/reply_block/removed, /message/reply_block/text_tree, /message/deliveries/*/state, /message/deliveries/*/reply_id, /message/deliveries/*/envelope_id, /message/deliveries/*/created_at, /message/deliveries/*/requested_by, /message/deliveries/*/delivery, /message/deliveries/*/session_id, /replies/*/body, /replies/*/reply_block/text, /replies/*/reply_block/removed, /replies/*/reply_block/text_tree, /replies/*/deliveries/*/state, /replies/*/deliveries/*/reply_id, /replies/*/deliveries/*/envelope_id, /replies/*/deliveries/*/created_at, /replies/*/deliveries/*/requested_by, /replies/*/deliveries/*/delivery, /replies/*/deliveries/*/session_id. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV1MessagesById",
         "parameters": [
           {
@@ -20178,6 +20199,9 @@
           "comment": {
             "$ref": "#/components/schemas/CommentWithTrees"
           },
+          "replaced_session": {
+            "type": "string"
+          },
           "replies": {
             "items": {
               "$ref": "#/components/schemas/CommentWithTrees"
@@ -20285,6 +20309,9 @@
             "$ref": "#/components/schemas/CommentWithTrees"
           },
           "last_activity_at": {
+            "type": "string"
+          },
+          "replaced_session": {
             "type": "string"
           },
           "replies": {
@@ -28598,6 +28625,9 @@
           "message": {
             "$ref": "#/components/schemas/MessageWithTrees"
           },
+          "replaced_session": {
+            "type": "string"
+          },
           "replies": {
             "items": {
               "$ref": "#/components/schemas/MessageWithTrees"
@@ -28816,6 +28846,9 @@
           },
           "message": {
             "$ref": "#/components/schemas/MessageWithTrees"
+          },
+          "replaced_session": {
+            "type": "string"
           },
           "replies": {
             "items": {
@@ -34096,6 +34129,12 @@
               "string"
             ]
           },
+          "profile": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "report": {
             "type": [
               "null",
@@ -34229,6 +34268,12 @@
             ]
           },
           "model": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "profile": {
             "type": [
               "null",
               "string"
@@ -34383,6 +34428,12 @@
           "model": {
             "type": "string"
           },
+          "profile": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "rating": {
             "type": [
               "null",
@@ -34467,6 +34518,7 @@
           "model",
           "set_model",
           "answers",
+          "profile",
           "generation",
           "attempt",
           "started_at",
@@ -34537,6 +34589,12 @@
             ]
           },
           "model": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "profile": {
             "type": [
               "null",
               "string"

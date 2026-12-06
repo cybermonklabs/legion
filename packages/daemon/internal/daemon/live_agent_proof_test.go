@@ -37,6 +37,7 @@ package daemon
 // job runs one.
 //ci:builds packages/daemon ./cmd/legion buildProofLegion runs go build ./cmd/legion in packages/daemon
 //ci:reads scripts/e2e/lib/pack-plugin.sh installProofPlugins runs it in bash, once per plugin
+//ci:reads scripts/daemon-contract.sh `scripts/e2e/lib/pack-plugin.sh#$root/scripts/daemon-contract.sh` supplies the packed pi-legion manifest's daemon API contract
 //ci:reads packages/pi-envoy/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads packages/pi-legion/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads packages/pi-shared/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
@@ -52,6 +53,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -67,6 +69,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -234,18 +238,32 @@ func indentOutput(text string) string {
 
 // ---- what the run builds before the daemon boots -------------------------------------------------
 
+// proofCheckoutEnv and proofLegionEnv are a driver built in one box and run in another (an issue
+// pod, whose memory rules send every build of this package to a build Job): the checkout the run
+// packs the panes' plugins from, since the path compiled into the driver is the build Job's, and
+// the `legion` that Job built from the same commit. Unset, the driver's own checkout and a
+// `legion` built here.
+const (
+	proofCheckoutEnv = "LEGION_E2E_CHECKOUT_ROOT"
+	proofLegionEnv   = "LEGION_E2E_LEGION_BINARY"
+)
+
 // proofCheckoutRoot is the repository this driver was built from, found from this file's own
 // compiled path: the driver runs from a temporary directory, so nothing about its working
-// directory names the checkout.
+// directory names the checkout. A driver run in another box than the one that built it is told
+// its checkout (proofCheckoutEnv).
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
-	_, source, _, ok := goruntime.Caller(0)
-	if !ok {
-		t.Fatal("locate this driver's source")
-	}
-	root, err := filepath.Abs(filepath.Join(filepath.Dir(source), "..", "..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
+	root := os.Getenv(proofCheckoutEnv)
+	if root == "" {
+		_, source, _, ok := goruntime.Caller(0)
+		if !ok {
+			t.Fatal("locate this driver's source")
+		}
+		var err error
+		if root, err = filepath.Abs(filepath.Join(filepath.Dir(source), "..", "..", "..", "..")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
 		t.Fatalf("%s is not the checkout root: %v", root, err)
@@ -254,10 +272,20 @@ func proofCheckoutRoot(t *testing.T) string {
 }
 
 // buildProofLegion builds the `legion` every pane's shim and every operator command in either
-// proof is, from this checkout.
+// proof is, from this checkout, or takes the one a build Job built from it (proofLegionEnv).
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
 	binary := filepath.Join(work, "legion")
+	if prebuilt := os.Getenv(proofLegionEnv); prebuilt != "" {
+		body, err := os.ReadFile(prebuilt)
+		if err != nil {
+			t.Fatalf("%s names %s, which cannot be read: %v", proofLegionEnv, prebuilt, err)
+		}
+		if err := testexec.WriteFile(binary, body, 0o755); err != nil {
+			t.Fatalf("copy %s to %s: %v", prebuilt, binary, err)
+		}
+		return binary
+	}
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages", "daemon")
 	build.Env = append(os.Environ(), "GOFLAGS=")
@@ -286,7 +314,13 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		pack.Dir = root
 		tarball, err := pack.Output()
 		if err != nil {
-			t.Fatalf("pack %s: %v", pkg, err)
+			// Output keeps the script's stderr on the error, which says why the pack failed.
+			var exit *exec.ExitError
+			detail := ""
+			if errors.As(err, &exit) {
+				detail = string(exit.Stderr)
+			}
+			t.Fatalf("pack %s: %v\n%s", pkg, err, detail)
 		}
 		dest := filepath.Join(work, pkg)
 		if err := os.MkdirAll(dest, 0o700); err != nil {

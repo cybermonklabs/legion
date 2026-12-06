@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    Plugin interface version 9: the role-claim bridge marks a Legion controller's process under
+    `role_profile: rebuilt` (`controllerProcess`) and carries that controller's notice read-back,
+    which pi-envoy reads.
+    Install it with the `@sjawhar/pi-legion` released beside it.
+time: 2026-12-04T19:43:25Z
+custom:
+    Issue: pr7332

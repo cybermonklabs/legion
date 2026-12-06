@@ -634,6 +634,7 @@ export function spawnRpc(
     readonly bin?: string;
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
+    readonly skills?: boolean;
     readonly onFrame: (frame: object) => void;
   },
   cleanup: Cleanup
@@ -685,16 +686,18 @@ export function spawnRpc(
   };
 }
 
-/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded. */
+/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded, and
+ *  skills off unless `skills` asks for the real discovery. */
 function ompFlags(options: {
   readonly extensions: readonly string[];
   readonly workspace: string;
   readonly sessions: string;
+  readonly skills?: boolean;
 }): string[] {
   return [
     "--no-extensions",
     ...options.extensions.flatMap((file) => ["-e", file]),
-    "--no-skills",
+    ...(options.skills === true ? [] : ["--no-skills"]),
     "--no-rules",
     "--no-lsp",
     "--no-title",
@@ -1236,6 +1239,12 @@ export interface LegionPaneOptions {
   readonly dispatch?: boolean;
   /** Static extras spread into the pane's environment, last. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Words on omp's command line in the pane's first life, after the harness's own flags; a
+   * resume passes none of them. A case names the daemon's settings overlay (`--config <file>`),
+   * as a launch does, or a `--model <selector>` that names a selection no model role can, such as
+   * an aggregator's `@upstream` pin (a configured role resolves within `enabledModels` to the
+   * model of its provider and id, `main.ts:1812-1830` of Oh My Pi at the pinned tag). */
+  readonly args?: readonly string[];
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
    *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
   readonly extensions?: readonly string[];
@@ -1245,11 +1254,6 @@ export interface LegionPaneOptions {
   /** The providers and models the pane's profile offers (`writeStandinProfile`); the single
    * `standin/standin-model` by default. */
   readonly providers?: readonly StandinProvider[];
-  /** Words on omp's command line in the pane's first life, after the harness's own flags: a
-   * `--model <selector>` that names a selection no model role can, such as an aggregator's
-   * `@upstream` pin (a configured role resolves within `enabledModels` to the model of its
-   * provider and id, `main.ts:1812-1830` of Oh My Pi at the pinned tag). */
-  readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer
    * may be a promise, which the stand-in awaits before it replies. */
@@ -1279,6 +1283,12 @@ export interface LegionPaneOptions {
   };
   /** The one word the gateway answers the run-end self-check with; `PROCEEDING` by default. */
   readonly selfCheck?: string;
+  /**
+   * Lets the pane's omp discover skills, which `--no-skills` otherwise turns off for every test
+   * here: a case about what the role's own plugin gives its session needs the real discovery
+   * (`pi-legion/extensions/legion-role-skills-omp.test.ts`).
+   */
+  readonly skills?: boolean;
   /** Gets each RPC frame omp prints, in order, in every life of the pane, for a case that waits on
    * a frame of its own (a model change, a run's end that the host marks as not terminal). */
   readonly onFrame?: (frame: object) => void;
@@ -1528,6 +1538,7 @@ export async function runLegionPane(
         sessions,
         bin,
         args,
+        skills: options.skills,
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: options.nats,

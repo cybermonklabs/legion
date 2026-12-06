@@ -6,7 +6,7 @@ A child's own architect opens no ask itself: it sends the finding to the archite
 
 ## Fix it yourself, else write to the controller, and ask only for a decision
 
-A finding outside your issue never becomes a `dispatch issue` you file.
+A finding outside your issue never becomes a `dispatch issue` you file, except the cross-project route below.
 Take the first step that fits:
 
 1. **Fix it yourself.**
@@ -17,9 +17,9 @@ Take the first step that fits:
    that architect puts it in its own pull request from the default branch or files a child.
    If your fix touches files that another tree's open pull request changes, tell that tree's architect in a comment on the issue of that pull request, which mentions its role (`--mention 'role:legion-<its project>-<its root's key, lower case>-architect'`), names your pull request and says that you make the fix, and go on: do not wait for an answer.
 
-2. **Write to the controller.**
-   A defect in a repository your token does not reach goes to the controller of the project that repository maps to, or of your own project when Dispatch maps it to none, which files it.
-   After the merge, the tester writes each clear defect a production check finds to that controller.
+2. **Write to your controller, or file for another project.**
+   For a defect in a repository your token does not reach, read the project that repository maps to. If it is another project, file a Dispatch issue there with the evidence, or a Dispatch ask when it needs a person's decision. Do not message that project's controller. If it maps to your own project or none, write to your own controller, which files it.
+   After the merge, the tester writes each clear defect that a production check finds in the same way.
    How: [Write by a mention](#write-by-a-mention).
 
 3. **Ask.**
@@ -47,7 +47,7 @@ An open ask about it (`dispatch open-asks --project <PROJECT>`) gets your eviden
 Write on Dispatch: a comment that mentions a role.
 Dispatch delivers the mention and retries it, so check no liveness first.
 The controller forwards no message from one agent to another.
-Mention the controller of the project the repository maps to on that project's report issue, or, where a rule sends the defect to another tree, that tree's root architect on its issue.
+Mention your own project's controller on its report issue, or, where a rule sends the defect to another tree, that tree's root architect on its issue. For another project's controller, use the Dispatch issue or ask above instead.
 The steps, the comment's form and what to do with each reply the controller writes are in `skill://legion-worker/references/findings-steps.md#write-by-a-mention`: read them before you write.
 
 ## Another agent that needs an action

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
@@ -676,7 +677,11 @@ func (l launch) agentArgv(agent []string) []string {
 		slot := l.slot()
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
+	argv := slices.Clone(agent)
+	if catalog := omplaunch.AgentCatalogRoot(legion, l.spec.Env["LEGION_ROLE_PROFILE"]); catalog != "" {
+		argv = append(argv, "--extension", catalog)
+	}
+	argv = append(argv, "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	switch {
 	case l.spec.ResumeSession != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSession)
@@ -700,8 +705,15 @@ func (l launch) claudeArgv() []string {
 	slot := l.slot()
 	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
-	return claudelaunch.Argv(paths, claudelaunch.Args{MCPConfig: generationDir(l.spec.Generation) + "/" + claudeMCPFile,
-		Session: l.claude.session, Resume: l.claude.resume, PromptFile: systemPromptPath(l.spec.Generation), Model: l.spec.Model})
+	return claudelaunch.Argv(paths, claudelaunch.Args{
+		Role:        l.spec.Role,
+		RoleProfile: l.spec.Env["LEGION_ROLE_PROFILE"],
+		MCPConfig:   generationDir(l.spec.Generation) + "/" + claudeMCPFile,
+		Session:     l.claude.session,
+		Resume:      l.claude.resume,
+		PromptFile:  systemPromptPath(l.spec.Generation),
+		Model:       l.spec.Model,
+	})
 }
 
 func (r *Runtime) labels(l launch) map[string]string { return l.kind.labels(r.project, l) }

@@ -23,6 +23,8 @@ GATE = gate("test", "test", runs=[
      "`scripts/third-party-notices.test.ts#lists the typeface the Dispatch web app ships, with the SIL Open Font License's text` "
      "resolves the font file's path, lists that directory and reads the package.json and LICENSE.txt in it"),
     ("scripts/third-party-notices.ts", "`scripts/third-party-notices.test.ts#thirdPartyNotices` and `scripts/third-party-notices.test.ts#the command lists every package any of its metafiles names, one bundle's alone included` imports it and runs it"),
+    ("scripts/bundled-dependencies.test.ts", at("test", "Test third-party notices")),
+    ("scripts/bundled-dependencies.ts", "`scripts/bundled-dependencies.test.ts#bundledDependencyRoots` imports it"),
     ("scripts/semantic-line-breaks.test.ts", at("test", "Test the semantic line-break checker")),
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
     ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)}; "
@@ -51,8 +53,6 @@ GATE = gate("test", "test", runs=[
      "it, through `scripts/approval-eval/refusals.ts#refusalRun`, which `scripts/approval-eval/__tests__/refusals.test.ts#the refusal run` runs"),
     (f"{DAEMON}/docker/worker.Dockerfile",
      f"{at('test', E2E_LIB_TESTS)}: `scripts/e2e/lib/tar-pin-verdict.test.ts#workerDockerfile` parses its three ARG TAR_ lines"),
-    (f"{DAEMON}/internal/daemon/approved_version_news_sessions_live_test.go",
-     "`scripts/e2e/lib/approved-version-news-runs.test.ts#newsMarks` reads its news marks, and `scripts/e2e/lib/approved-version-news-runs.test.ts#sessionsFile` names it among the files the test copies into the scratch checkout"),
     (f"{DAEMON}/internal/daemon/approved_version_news_live_test.go",
      "`scripts/e2e/lib/approved-version-news-runs.test.ts#partOneDriverFiles` names it among the files the test copies into the scratch checkout"),
     (f"{DAEMON}/internal/daemon/approved_version_news_part_one_steps_live_test.go",

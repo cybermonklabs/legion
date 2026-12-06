@@ -1430,6 +1430,14 @@ type ClaimView struct {
 	// cause word the launch chooses, and this key says which check refused it, from the first
 	// refused try on.
 	LeakCheckCause string `json:"leakCheckCause,omitempty"`
+	// LaunchProfile is the role profile the claim's launch at its generation ran, `legacy` or
+	// `rebuilt`, as that launch's claim_launches row names it (supervise.Claim.LaunchProfile),
+	// and absent where the row names none: a launch of the release before the profile, or a claim
+	// no launch of its generation has recorded. It is the launch's, written when the launch was
+	// recorded, never the project's setting at the read, so a reader places a session on the role
+	// catalog it was started on, the root architect's and the controller's among them, whose runs
+	// no step record covers.
+	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 
 // ClaimFailureView is the failure record a claim carries as a claim view shows it: Cause is the
@@ -1525,6 +1533,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		UpdateHead:        c.UpdateHead,
 		UpdateReasons:     c.UpdateReasons,
 		ProviderErrorRun:  c.ProviderErrorRun,
+		LaunchProfile:     c.LaunchProfile,
 		PendingTask:       PendingTaskViewOf(c.Pending),
 		// What the daemon last saw this claim's agent do, which the stall backstop and an
 		// operator read alike; nil for a claim whose agent has not stepped (StepViewOf).

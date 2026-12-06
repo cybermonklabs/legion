@@ -53,6 +53,10 @@ var _ supervise.Store = (*Store)(nil)
 // the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
 // start_at, null for every other task: a restart between the queue and the send still starts the
 // working copy first, and one after the start neither moves it again nor loses what moved.
+//
+// The claim's launch profile (supervise.Claim.LaunchProfile) is the role_profile of the
+// claim_launches row of its generation, "" where no row of that generation holds one: the row is
+// the one record of a launch's profile, which upsertClaim writes once.
 const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
@@ -74,6 +78,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.step_args_hash, c.step_started_at, c.step_ended_at,
 	c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
 	c.start_phase, c.start_generation, c.session_agent,
+	coalesce((select l.role_profile from claim_launches l where l.claim = c.token and l.generation = c.generation), ''),
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
@@ -485,7 +490,9 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // so a later write of the same launch finds the row and adds none. A write with no locator adds
 // none either, and nor does one at generation 0, which no launch has: launchNow raises the
 // generation before it starts a process. The rows are what a step's counts read of its agent's
-// launches (record.Store.AgentLaunches).
+// launches (record.Store.AgentLaunches). The row takes the role profile the launch ran
+// (supervise.Claim.LaunchProfile, null for "") in the statement that adds it, and nothing writes
+// it after: a later write of the launch, or of a later setting, adds no row and changes none.
 func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	for _, fit := range []struct {
 		what  string
@@ -568,8 +575,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	}
 	repository, repositoryRound := roundRepositoryColumns(c)
 	working, workingIncarnation := workingRepositoryColumns(c)
-	_, err = tx.Exec(ctx, `with launched as (insert into claim_launches (claim, generation)
-		select $1::text, $6::bigint where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
+	_, err = tx.Exec(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
+		select $1::text, $6::bigint, nullif($75::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
 		insert into claims (token, project, tree, issue, role, generation, tree_epoch,
 		session, session_file, locator, state, failure, launch_failures, deaths, prompt_failures, prompt_retires,
 		boot_token_hash, capability_hash, uncertain_streak, last_start_row,
@@ -706,6 +713,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
 		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent),
+		c.LaunchProfile,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -849,6 +857,52 @@ func (s *Store) claimColumn(ctx context.Context, token claim.Token, column strin
 		return "", fmt.Errorf("read the %s of claim %s: %w", column, token, err)
 	}
 	return value, nil
+}
+
+// LaunchProfile is the role profile the launch of token at generation ran, as its claim_launches
+// row holds it (upsertClaim writes it in the statement that adds the row), and "" where the row
+// holds none — a launch of a release before the profile — or no row of that launch is held yet.
+// It is the record the controller keeper compares with the project's setting under a runtime
+// that keeps no record of its own (tmux), reading "" as legacy (internal/daemon's
+// controllerKeeper).
+func (s *Store) LaunchProfile(ctx context.Context, token claim.Token, generation uint64) (string, error) {
+	if generation > math.MaxInt64 {
+		return "", fmt.Errorf("read the launch profile of claim %s: its generation %d does not fit a bigint", token, generation)
+	}
+	var profile string
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select coalesce((select role_profile from claim_launches where claim = $1 and generation = $2), '')`,
+			string(token), int64(generation)).Scan(&profile)
+	})
+	if err != nil {
+		return "", fmt.Errorf("read the launch profile of claim %s generation %d: %w", token, generation, err)
+	}
+	return profile, nil
+}
+
+// ConfirmLaunch records on the claim_launches row of token at generation that the daemon accepted
+// that launch's ready: confirmed_at, this write's own time, set by an update keyed on the claim and
+// the generation and only while it is null. A ready of an earlier generation, accepted late,
+// writes that generation's own row alone, never a newer one, and a second ready of the same
+// launch leaves the first moment. It answers whether this write set the time: false where the
+// row was confirmed already or no row of that launch is held. It is the controller's confirmation
+// under a runtime that keeps no address record of its own (tmux); the Sandbox runtime confirms
+// its address record instead (runtime.LaunchConfirmer).
+func (s *Store) ConfirmLaunch(ctx context.Context, token claim.Token, generation uint64) (bool, error) {
+	if generation > math.MaxInt64 {
+		return false, fmt.Errorf("confirm the launch of claim %s: its generation %d does not fit a bigint", token, generation)
+	}
+	var confirmed bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update claim_launches set confirmed_at = now() where claim = $1 and generation = $2 and confirmed_at is null`,
+			string(token), int64(generation))
+		confirmed = tag.RowsAffected() == 1
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("confirm the launch of claim %s generation %d: %w", token, generation, err)
+	}
+	return confirmed, nil
 }
 
 // claimMayRun is the stored claim that may still hold a process: one in a state that runs, or one
@@ -1268,7 +1322,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&stepAt, &turnStarted, &c.Step.Tool, &c.Step.CallID, &c.Step.ArgsBytes,
 		&c.Step.ArgsHash, &stepStarted, &stepEnded,
 		&reportedAt, &c.ActivityBackground, &kinds, &reminderAt,
-		&startPhase, &startGeneration, &sessionAgent,
+		&startPhase, &startGeneration, &sessionAgent, &c.LaunchProfile,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,

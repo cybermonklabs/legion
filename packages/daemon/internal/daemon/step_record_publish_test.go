@@ -147,12 +147,12 @@ func stepRecordOf() record.StepRecord {
 	started := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC)
 	ended := started.Add(time.Hour)
 	session, model, result, report := "ses-reviewer", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	setModel := "anthropic/claude-opus-5-5"
+	setModel, profile := "anthropic/claude-opus-5-5", "rebuilt"
 	returnedTo := 2
 	return record.StepRecord{ID: stepRecordID, Task: "default", Step: 4, Kind: "step", Role: "reviewer", Type: "review",
 		Agent: "legion-legion-legion-1-reviewer", Generation: 1, Session: &session, Model: &model, SetModel: &setModel,
-		Answers:   &[]record.ModelCalls{{Model: "anthropic/claude-opus-5-5", Calls: 41}, {Model: "anthropic/claude-opus-5", Calls: 3}},
-		StartedAt: &started, EndedAt: &ended, Result: &result, ReturnedTo: &returnedTo, Report: &report}
+		Answers: &[]record.ModelCalls{{Model: "anthropic/claude-opus-5-5", Calls: 41}, {Model: "anthropic/claude-opus-5", Calls: 3}},
+		Profile: &profile, StartedAt: &started, EndedAt: &ended, Result: &result, ReturnedTo: &returnedTo, Report: &report}
 }
 
 // stepRecordRig is one issue's row on the record lane, a step record or a plan, drained by hand
