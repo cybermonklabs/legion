@@ -352,13 +352,23 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
       when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, case when k.node_kind is null then k.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
 			from graph_tuples t
 			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object('text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object(
+			'user', (select f.to_id from (select distinct on (t.to_kind, t.to_id) t.to_id, t.asserted
 			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0), 'selected', ((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answered_by' and t.to_kind <> 'value'
+			order by t.to_kind, t.to_id, t.seq desc) f where f.asserted limit 1 offset 0),
+			'selected', coalesce(((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
 			from graph_tuples t
 			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'selected' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb) end) from asks k where k.id = r.id::uuid)
+			order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb, '[]'::jsonb),
+			'text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0),
+			'at', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answered_at' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0)) end) from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   ) txt on true
