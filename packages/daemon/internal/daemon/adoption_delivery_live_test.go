@@ -147,7 +147,7 @@ const (
 	adoptionRefusedMessage = "supervise: the shim refused to adopt the working copy; the prompt was never sent"
 	// adoptionHeldMessage is a phase task held behind another claim of its issue in a turn
 	// (supervise's sendPending).
-	adoptionHeldMessage = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
+	adoptionHeldMessage = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt or start the working copy they share"
 )
 
 // adoptionStaleSentence opens the sentence the daemon adds to a task whose adoption brought a

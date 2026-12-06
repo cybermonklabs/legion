@@ -1779,8 +1779,9 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 	return p.enqueue(ctx, issue, post)
 }
 
-// adoptionBackgroundStalled queues an architect notice for the running report holding adoption.
-// The holding claim need not own the phase or be owed a prompt.
+// adoptionBackgroundStalled queues an architect notice for the running report holding a phase task
+// that waits to adopt or start its working copy. The holding claim need not own the phase or be
+// owed a prompt.
 func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
 	if p.enqueueOnce == nil {
 		return false, nil
@@ -1793,7 +1794,7 @@ func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.C
 		stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
 	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
 		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
-		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
+		Reason: fmt.Sprintf("Phase task %s for %s waits to adopt or start its working copy. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
 			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),
 	})
 }

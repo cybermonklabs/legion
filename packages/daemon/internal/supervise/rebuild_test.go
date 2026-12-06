@@ -318,6 +318,7 @@ var rebuildFields = map[string]string{
 	"podLoad":                "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":           "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"carriedEdits":           "kept: stale-adoption commits carried from the moment memory takes them (leftEdits), before any write, re-recorded once a read lands until a write holding them lands",
+	"carriedStart":           "kept: a start's answer, carried with each keep of it, the first as soon as the start runs, before the mark, the adoption and any id rotation, until a write of the claim and its task holding it lands, kept again on the rebuilt claim's task once a read lands",
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",

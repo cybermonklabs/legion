@@ -314,7 +314,7 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 	if lines := h.logs.lines(`notice="queued for architect"`); len(lines) != 1 {
 		t.Fatalf("queued notice logged %d times, want once", len(lines))
 	}
-	if lines := h.logs.lines("phase task waits rather than adopt the working copy", "background="+string(testToken)); len(lines) != 1 {
+	if lines := h.logs.lines("holds on background activity; the phase task waits rather than adopt or start the working copy", "background="+string(testToken), "delivery="+h.pending().ID); len(lines) != 1 {
 		t.Fatalf("background hold logged %d times, want once", len(lines))
 	}
 	// A second job replaces the activity report without an intervening settled read.
@@ -402,7 +402,7 @@ func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T)
 	if p := h.pending(); p.Prompted || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending %+v, want the task held, unprompted, while the agent's own turn runs", p)
 	}
-	if lines := h.logs.lines("its phase task waits for that turn's end rather than adopt the working copy under it"); len(lines) != 1 {
+	if lines := h.logs.lines("its phase task waits for that turn's end rather than adopt or start the working copy under it"); len(lines) != 1 {
 		t.Fatalf("own-turn hold lines = %v, want one", lines)
 	}
 	h.conn.SetStreaming(false)

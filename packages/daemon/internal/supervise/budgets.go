@@ -428,12 +428,13 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 }
 
 // answeredLive is the far side's answer to a prompt that reached no turn: the shim refused the
-// adoption ahead of it, or the agent refused it or ran no turn for it, busy or not. The answer says
-// the agent is live, so it is charged nothing whatever outcome it carries — a refusal with no code
-// (runtime.OutcomeUnrecognised) among them, which the policy would charge were it asked (Charges),
-// and no answer site asks it — and it ends the run of silent charges the claim holds (Budgets). It
-// leaves the retirements earlier runs cost, which only a started turn clears. The task waits for
-// the next sweep, hello, turn end or ready, as every retry does.
+// adoption ahead of it or the start of the working copy at the issue's branch, or the agent refused
+// it or ran no turn for it, busy or not. The answer says the agent is live, so it is charged
+// nothing whatever outcome it carries — a refusal with no code (runtime.OutcomeUnrecognised) among
+// them, which the policy would charge were it asked (Charges), and no answer site asks it — and it
+// ends the run of silent charges the claim holds (Budgets). It leaves the retirements earlier runs
+// cost, which only a started turn clears. The task waits for the next sweep, hello, turn end or
+// ready, as every retry does.
 func (m *Machine) answeredLive(ctx context.Context) error {
 	b := &m.claim.Budgets
 	if b.PromptFailures == 0 {
@@ -446,16 +447,17 @@ func (m *Machine) answeredLive(ctx context.Context) error {
 }
 
 // answeredFailure is a send of the pending task that the far side answered with a failure and
-// no turn: the shim refused to adopt the working copy ahead of it, or the agent refused it,
-// before or after its acknowledgement, or ran no turn for it. It is charged nothing and ends the
-// run of silent charges (answeredLive). It is counted all the same, per pending task: when the
-// count reaches the prompt-failure limit the issue's architect is told that the task keeps
-// failing while its worker is kept (Deps.PromptAnswersReached), the escalation that stands in for
-// a retirement and a failed claim. The count is of the task's answered failures since it was
-// queued or a turn last took it (confirmCarrying), and nothing else resets it: a busy answer, a
-// transport loss, an identity failure or a silent charge between two of them leaves it as it is.
-// A new task, or a turn that takes this one, starts the count again, so a task can be told of
-// again after a turn; so does a daemon restart, since the count is memory only. why is the far
+// no turn: the shim refused to adopt the working copy ahead of it or to start it at the issue's
+// branch, or the agent refused it, before or after its acknowledgement, or ran no turn for it. It
+// is charged nothing and ends the run of silent charges (answeredLive). It is counted all the
+// same, per pending task: when the count reaches the prompt-failure limit the issue's architect is
+// told that the task keeps failing while its worker is kept (Deps.PromptAnswersReached), the
+// escalation that stands in for a retirement and a failed claim. The count is of the task's
+// answered failures since it was queued or a turn last took it (confirmCarrying), and nothing else
+// resets it: a busy answer, a transport loss, an identity failure, a mark of the start at the
+// branch the store could not read or write, or a silent charge between two of them leaves it as
+// it is. A new task, or a turn that takes this one, starts the count again, so a task can be told
+// of again after a turn; so does a daemon restart, since the count is memory only. why is the far
 // side's text as the store keeps it.
 func (m *Machine) answeredFailure(ctx context.Context, why string) error {
 	if p := m.claim.Pending; p != nil {

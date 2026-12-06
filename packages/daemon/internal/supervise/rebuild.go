@@ -175,7 +175,14 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // (Machine.carriedEdits), which leftEdits set when memory took them and the rebuild kept: where
 // the row holds them all the carry ends, and otherwise they are recorded again on the rebuilt
 // claim and the claim is written through the rule (persist), which the window owes and makes at
-// its end. The carry stays until a claim write holding them lands (settleOwedWrite).
+// its end. The carry stays until a claim write holding them lands (settleOwedWrite). It settles
+// the answer of a start of the working copy at the issue's branch the machine carries
+// (Machine.carriedStart) the same way: where the rebuilt claim's task is the task the start was
+// made for and still owes its start, the task keeps the answer again (keepCarriedStart), and the
+// claim and the task are written together through the rule (putClaimAndPending), a write that
+// carries the commits too; where the row's task holds the answer already, or is another task or
+// none, that carry ends. It stays until a write of the claim and the task holding the answer lands
+// (startWritten).
 //
 // A read that fails, or that finds no row, builds nothing: the read is owed (Machine.rereadOwed)
 // and tried again at the probe interval (TimerReread), and the claim decides nothing until one
@@ -207,14 +214,21 @@ func (m *Machine) reread(ctx context.Context, store string) {
 		attrs = append(attrs, "dropped", total, "droppedEvents", dropped)
 	}
 	m.log.Info(RereadLine, attrs...)
+	edits := false
 	if len(m.carriedEdits.commits) > 0 {
 		if m.carriedEdits.heldBy(m.claim.LeftEdits) {
 			m.carriedEdits = carriedEdits{}
 		} else {
 			m.claim.LeftEdits = m.claim.LeftEdits.with(m.carriedEdits.commits, m.carriedEdits.delivery, m.carriedEdits.at)
 			m.unmarkCarried(sentences{leftEdits: true})
-			_ = m.persist(ctx)
+			edits = true
 		}
+	}
+	switch {
+	case m.keepCarriedStart():
+		_ = m.writeClaimAndPending(ctx)
+	case edits:
+		_ = m.persist(ctx)
 	}
 }
 
@@ -311,6 +325,10 @@ func (m *Machine) giveBackHeld() {
 //   - carriedEdits: the stale-adoption commits memory took (leftEdits), carried from that moment,
 //     before any write, until a claim write holding them lands (settleOwedWrite), which the row
 //     read again does not hold yet: recorded again on the rebuilt claim once a read lands (reread).
+//   - carriedStart: the answer of a start at the branch, carried with each keep of it (keepStarted),
+//     the first as soon as the start runs (startRan), before the mark, the adoption and any id
+//     rotation, until a write of the claim and its task holding it lands (startWritten): kept
+//     again on the rebuilt claim's task once a read lands (reread, keepCarriedStart).
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and

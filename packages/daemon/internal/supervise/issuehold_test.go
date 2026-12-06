@@ -16,7 +16,7 @@ import (
 // its issue only while that claim's turn runs, or while a prompt of it is on its way to one
 // (sendPending's hold, issueInTurn), and a hold that lasts more than issueHoldTold, behind such a
 // turn or behind a claim's background work (issueBackgroundWork), is told to the issue's
-// architect once (heldForAdoption, Deps.IssueHoldReached).
+// architect once (heldBehindIssue, Deps.IssueHoldReached).
 
 // heldTesterTask is the tester's phase task the cases below hold behind the implementer's turn.
 const heldTesterTask = "test the branch"
@@ -259,7 +259,7 @@ type holdRig struct {
 
 // newHoldRig is the tester, ready, whose machine reads the implementer's claim as in a turn while
 // implementing is set.
-func newHoldRig(t *testing.T) *holdRig {
+func newHoldRig(t *testing.T, set ...func(*Deps)) *holdRig {
 	t.Helper()
 	r := &holdRig{implementing: true, calls: &holdCalls{}}
 	r.harness = readyTester(t, func(issue string, except claim.Token) (claim.Token, bool) {
@@ -267,7 +267,7 @@ func newHoldRig(t *testing.T) *holdRig {
 			return "", false
 		}
 		return testToken, true
-	}, r.calls.record)
+	}, append([]func(*Deps){r.calls.record}, set...)...)
 	return r
 }
 

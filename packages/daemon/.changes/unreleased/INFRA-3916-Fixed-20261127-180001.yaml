@@ -38,6 +38,13 @@ body: |-
     role's own jj command that loaded the repository before the change and commits only after the
     adoption answered can still leave the working copy stale or `@` divergent;
     `troubleshooting.md` says what the role then does.
+    The sentence that tells the role where a task's start at the branch moved its working copy
+    comes from the answer the daemon keeps on that task as soon as the start runs. That answer
+    stays with the task across an adoption's id rotation, an early result that ran no turn, and
+    a claim write the store refuses during the send. It also stays when the send ends after its
+    adoption named commits, whether on a refused claim write or while a read of the claim's row
+    is owed. Until the store has written the task with that sentence, the daemon keeps it in
+    memory only, so a daemon restart before that write loses it.
 time: 2026-11-27T18:00:01Z
 custom:
     Issue: INFRA-3916

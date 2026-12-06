@@ -35,25 +35,31 @@ import (
 // What charges nothing is an event that says nothing against the agent, or says it is live: an
 // agent in a turn of its own is working, not refusing the work; an answer to a prompt that reached
 // no turn — the agent refusing it (runtime.OutcomePromptRefused), the shim refusing to adopt the
-// working copy ahead of it (runtime.OutcomeAdoptionRefused), a result that ran no turn
-// (runtime.OutcomeNoTurnRun) — says the agent is live, and a live worker is not stopped for prompt
-// failures; a prompt that never reached the agent (the transport, an identity the daemon could not
-// mint, or the issue's mark of its start at the branch, which the daemon's store could not read
-// or write) was no answer of the agent's; and a provider error is the provider's, which a claim
-// counts in a run of its own (Claim.ProviderErrorRun) rather than in a budget that would fail
-// every claim at once in an outage. The end of a process that never registered as the session its
-// claim records with no file says nothing against the agent either where that process is one an
-// earlier release started (runtime.OutcomeEarlierReleaseProcessEnded) or a resume Oh My Pi made by
-// the session's id (runtime.OutcomeResumeByAgentUnregistered): the first is
+// working copy ahead of it (runtime.OutcomeAdoptionRefused) or to start it at the issue's branch
+// (runtime.OutcomeStartAtRefused), a result that ran no turn (runtime.OutcomeNoTurnRun) — says the
+// agent is live, and a live worker is not stopped for prompt failures; a prompt that never reached
+// the agent was no answer of the far side at all: the transport (runtime.OutcomeTransportLost), an
+// identity the daemon could not mint (runtime.OutcomeIdentityUnavailable), or the issue's mark of
+// its start at the branch, which the daemon's store could not read or write
+// (runtime.OutcomeBranchStartMarkUnavailable); and a provider error is the provider's, which a
+// claim counts in a run of its own (Claim.ProviderErrorRun) rather than in a budget that would
+// fail every claim at once in an outage. The end of a process that never registered as the
+// session its claim records with no file says nothing against the agent either where that process
+// is one an earlier release started (runtime.OutcomeEarlierReleaseProcessEnded) or a resume Oh My
+// Pi made by the session's id (runtime.OutcomeResumeByAgentUnregistered): the first is
 // that release's agent and not the claim's, and the second is a resume whose session the pod's
 // launcher cannot look up, so its end cannot tell a session that is gone from an agent that
 // failed, and the next try forgets the session (resumeByID).
 //
-// The rows of the three answers are the policy's word on them, and no site asks it of them: every
+// The rows of the four answers are the policy's word on them, and no site asks it of them: every
 // site that handles an answer to a prompt that reached no turn charges nothing and calls no charge
 // function whatever outcome the answer carries (refused, refusedElsewhere, lateRefused,
 // promptResulted, waitedOutAnswer, through answeredFailure and answeredLive), so a refusal with no
-// code, which is runtime.OutcomeUnrecognised and charged here, is charged nothing there.
+// code, which is runtime.OutcomeUnrecognised and charged here, is charged nothing there. The rows
+// of the three outcomes that are no answer of the far side are the policy's word too, and the
+// send's site asks it of none of them either (refused): each is charged nothing, counted on no
+// task as an answered failure and ends no run of silent charges, since it says nothing of whether
+// the agent is live, and the send goes again on a hello that came while it was out.
 // The prompt budget is asked of the wait for an acknowledged prompt's turn (noTurn), whose
 // runtime.OutcomeNoTurnStarted is the agent's silence and the one outcome that charges it, and of
 // a turn a provider error ended (providerErrorTurnEnded), whose runtime.OutcomeProviderError the
@@ -185,10 +191,10 @@ func sendOutcome(err error) runtime.Outcome {
 // end rather than going into it again at every sweep. Neither fact is the agent's words, and the
 // code is read by the stream alone, which mints OutcomeAgentBusy from code session_busy; so a busy
 // outcome comes back as it is, unasked, and so does every outcome that is no answer of the agent's
-// (a lost transport, a refused adoption, an identity the daemon could not mint, a mark of the
-// start at the branch the daemon's store could not read or write). A refusal that
-// neither fact nor its code makes busy comes back as the stream minted it: a failed send, charged
-// nothing.
+// (a lost transport, a refused adoption, a refused start of the working copy at the issue's
+// branch, an identity the daemon could not mint, a mark of the start at the branch the daemon's
+// store could not read or write). A refusal that neither fact nor its code makes busy comes back
+// as the stream minted it: a failed send, charged nothing.
 //
 // The facts are what keep a pod on the earlier worker image from being read as refusing the work
 // while it is busy: its Oh My Pi gives its busy refusal no code, and a pod moves onto this image

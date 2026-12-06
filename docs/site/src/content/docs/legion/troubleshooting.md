@@ -1535,10 +1535,10 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**A phase task waits for the turns of the other roles, for background work, and for a turn of its own agent.**
-The daemon does not send a phase task while another claim of the same issue is in a turn, or while a prompt is on its way to one.
-It sends the task when that turn ends, and the adoption runs then.
-It holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
+**A phase task that adopts the working copy or still owes its start at the issue's branch waits for other turns and background work.**
+The daemon does not send such a task while another claim of the same issue is in a turn, or while a prompt is on its way to one.
+It sends the task when that turn ends, and the start at the branch and the adoption run then, where the task needs them.
+It holds both while a live claim of the issue, including the waiting claim, reports background work running.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
@@ -1548,7 +1548,7 @@ When a running report reaches `worker_background_hours`, the daemon queues a `wo
 It uses the stored report time, including after a daemon restart.
 The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.
-Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
+Before the adoption or start at the branch, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
 A hold for another claim's turn or for a claim's background work that lasts more than 10 minutes is also told to the issue's architect once, in a `worker-stalled` notice, as the log lines below describe.
 
@@ -1560,7 +1560,7 @@ Read the log of the daemon's pod under Kubernetes, or the output of `legion star
 ```sh
 kubectl -n <namespace> logs <the daemon's pod> > daemon.log
 grep -i '<KEY>-' daemon.log | grep -e 'adopted for the phase task' \
-  -e 'rather than adopt the working copy' -e 'waited more than 10 minutes' \
+  -e 'rather than adopt or start the working copy' -e 'waited more than 10 minutes' \
   -e 'left the edits no jj command had recorded' -e 'refused to adopt the working copy' \
   -e 'lost to the transport' -e 'for an earlier prompt of this phase task' \
   -e 'a daemon restart before that loses them'
@@ -1577,7 +1577,7 @@ A search that finds no line for a time before the first line does not show that 
   Where the shim brought a stale working copy up to date, it also names `editsCommits`, the commits that hold the edits no jj command had recorded.
   The release that carries cybermonklabs/legion#3971 is the first to write this line.
 
-- `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
+- `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt or start the working copy they share` is a phase task that waits.
   `inTurn` names the claim whose turn holds it.
 
 - `supervise: the adoption brought a stale working copy up to date and left the edits no jj command had recorded in a commit; the task names it` is an adoption whose update left edits in a commit.
@@ -1593,10 +1593,10 @@ A search that finds no line for a time before the first line does not show that 
   Where the adoption itself failed after it named the commits and the refusal ended its send, `adoptionError` holds the adoption's error, because no prompt went out and the task counts no send failure.
   `supervise: a read of the claim's row is owed, so the commits the adoption left the edits in were not written; no prompt names them yet; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them` is the same Error line for an adoption that answered while the daemon waited to read the claim's row after a refused claim write.
 
-- `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
+- `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt or start the working copy they share` records the start of a background hold for a delivery and holder.
   `background` names the holding claim, and `kinds` names the work the session reported, if any.
   `reason` distinguishes reported running work from a missing report near turn end.
-  `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
+  `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt or start the working copy` records the hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
 
 - `supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn; the issue's architect is told` is a hold for another claim's turn, or for a prompt on its way to one, that has lasted more than 10 minutes.
@@ -1609,9 +1609,9 @@ A search that finds no line for a time before the first line does not show that 
   A hold for background work can also bring the `worker-background-stalled` notice, when the running report reaches `worker_background_hours`.
   Neither notice releases the hold.
 
-- `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it` is a phase task that waits for a turn of its own agent.
+- `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt or start the working copy under it` is a phase task that waits for a turn of its own agent.
 
-- `supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task` names a turn that belongs to the task.
+- `supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted, started at the branch or sent, and that prompt's result settles the task` names a turn that belongs to the task.
   Before retrying a held prompt, the daemon asks whether the agent is in that prompt's turn.
   If not, the task stays unconfirmed and retries under its original ID.
 
@@ -1619,6 +1619,19 @@ A search that finds no line for a time before the first line does not show that 
   The task stays queued and is sent again at the next sweep.
   The refusal costs the claim no prompt budget, because the shim answered, and the pending task counts it in `sendFailures`.
   The shim's words name the workspace lock or jj's working-copy lock where its wait for that lock lasted the whole budget, they say that the adoption ran its change three times where jj commands kept writing while it ran, and they name the freshness check and its jj command where that check could not be read.
+
+- `supervise: the shim refused to start the working copy at the branch; the prompt was never sent and the delivery waits` is a start of the working copy at the issue's branch that failed, with the shim's own words.
+  The send adopted nothing and sent no prompt.
+  The refusal costs the claim no prompt budget, because the shim answered, and the pending task counts it in `sendFailures`.
+  It also counts as one of the task's answered failures, so when they reach the prompt-failure limit, the issue's architect gets a `worker-stalled` notice that the task keeps failing.
+  The owning architect is also told of the refusal itself, once per task, with the shim's words, in a `next-change-workspace` notice.
+  The task stays queued, and the next sweep, hello, turn end or ready tries the start again.
+
+- `supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the prompt was never sent and the delivery waits` is a send that failed on the daemon's own store, before its adoption and its prompt.
+  The daemon reads the mark before the start at the branch and writes it once the start has run, before the adoption, and `error` says which of the two failed.
+  The failure costs the claim no prompt budget, and the pending task counts it in `sendFailures`.
+  It is no answer of the shim or the agent, so it counts as none of the task's answered failures.
+  The task stays queued; where the shim's hello came while the send was out, the daemon sends the task again at once, and otherwise at the next sweep, hello, turn end or ready.
 
 - `supervise: the prompt was lost to the transport; the delivery waits` is a send that got no answer.
   When its `error` starts `adopt <claim>'s working copy for <identity>`, the daemon asked over the claim's connection, and the call did not succeed.

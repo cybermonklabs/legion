@@ -245,9 +245,10 @@ func (s *supervision) promptAnswersReached(c supervise.Claim, reason string) {
 	})
 }
 
-// issueHoldReached tells the architect that owns the claim's notices that its phase task has
-// waited more than supervise's bound behind holder, for what kind names — another claim of the
-// issue in a turn, or a claim of the issue with background work (supervise's
+// issueHoldReached tells the architect that owns the claim's notices that its phase task, which
+// adopts the working copy or still owes its start at the issue's branch, has waited more than
+// supervise's bound behind holder, for what kind names — another claim of the issue in a turn, or
+// a claim of the issue with background work that may still write the working copy (supervise's
 // Deps.IssueHoldReached): the machine times the hold and decides when to tell, once per hold, and
 // this writes the `worker-stalled` notice (tellOwner), so the architect reads it where it reads a
 // stall, and a release that reads notices today reads this one, where a kind of its own would be
@@ -294,20 +295,21 @@ func (s *supervision) tellOwner(c supervise.Claim, reason string, lines ownerNot
 	}()
 }
 
-// issueHoldReason is what the architect is told of a phase task held back from its adoption
-// (issueHoldReached): the held claim, its task, by its phase and delivery id, the claim that holds
-// it and what holds it — that claim's turn, or its background work (supervise.IssueHoldKind) — and
-// how long the task has waited, in words built from those fields alone.
+// issueHoldReason is what the architect is told of a phase task held back from adopting the
+// working copy, or from starting it at the issue's branch (issueHoldReached): the held claim, its
+// task, by its phase and delivery id, the claim that holds it and what holds it — that claim's
+// turn, or its background work (supervise.IssueHoldKind) — and how long the task has waited, in
+// words built from those fields alone.
 func issueHoldReason(c supervise.Claim, holder claim.Token, kind supervise.IssueHoldKind, held time.Duration) string {
 	task := "its phase task"
 	if p := c.Pending; p != nil {
 		task = fmt.Sprintf("its %s task %s", p.Phase, p.ID)
 	}
 	behind := fmt.Sprintf("behind another claim of its issue in a turn: %s is in a turn or has a prompt on its way to one", holder)
-	why := "a phase task is not adopted onto it while another role is in a turn; the daemon sends the task once that turn ends."
+	why := "a phase task does not adopt it, or start it at the issue's branch, while another role is in a turn; the daemon sends the task once that turn ends."
 	if kind == supervise.IssueHoldBackground {
 		behind = fmt.Sprintf("behind a claim of its issue with background work: %s reports background work running, or its report after a turn has not come yet", holder)
-		why = "a phase task is not adopted onto it while a role's background work may still write to it; " +
+		why = "a phase task does not adopt it, or start it at the issue's branch, while a role's background work may still write to it; " +
 			"the daemon sends the task once that session reports no work running or its process stops."
 	}
 	return fmt.Sprintf("The %s claim %s has waited %s to be sent %s, %s. The roles of an issue share one working copy, so %s",

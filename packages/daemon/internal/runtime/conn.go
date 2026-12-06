@@ -34,8 +34,9 @@ var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 //
 // What is not this, because it is no answer about the workspace: no answer within the request's
 // reply deadline (ErrNoAnswer), a closed connection, a frame lost on the way — the prompt never
-// reached the far side — and a failure to mint the role's identity, which is
-// ErrIdentityUnavailable below.
+// reached the far side — a failure to mint the role's identity, which is ErrIdentityUnavailable
+// below, and a failure of the daemon's store to read or write the issue's mark of its start at the
+// branch, which is ErrBranchStartMarkUnavailable below.
 //
 // Every `ok: false` is this, the shim's own command timeout included, and the refusal's text is
 // never read to decide: a jj wedged on a stale lock reports as that timeout, and that is the very
@@ -52,16 +53,21 @@ var ErrAdoptRefused = errors.New("runtime: the shim refused to adopt the working
 // refuses the frame as an unknown command. The shim's refusal leaves the working copy where it
 // was, though the start's fetch may have moved the branch's bookmark, and a refusal after the track
 // step leaves a new local bookmark tracked at origin's commit. StartAtBranch wraps it for a
-// refusal and for nothing else. supervise.Charges charges its outcome nothing
-// (OutcomeStartAtRefused): the lock's wait clears by itself once the lock's holder ends, and what
-// resolves each other cause is a person's or the owning architect's act on the bookmark or on the
-// working copy's work; a charge that fails the claim waits for neither.
+// refusal and for nothing else, and the supervisor reads it as OutcomeStartAtRefused. Like a
+// refused adoption it is the far side's own answer about this workspace, so it says the worker is
+// live: the send's site charges it nothing and asks supervise.Charges nothing, ends the claim's
+// run of silent prompt failures, and counts it on the pending task as an answered failure
+// (supervise's answeredFailure), whose count tells the issue's architect at the prompt-failure
+// limit. The lock's wait clears by itself once the lock's holder ends, and what resolves each
+// other cause is a person's or the owning architect's act on the bookmark or on the working copy's
+// work, so the owning architect is also told of the refusal once per task, with the shim's words
+// (supervise's tellStartRefused). The task waits for the next send, which tries the start again.
 var ErrStartAtRefused = errors.New("runtime: the shim refused to start the working copy at the branch")
 
 // ErrIdentityUnavailable is the daemon failing to mint the role's GitHub App identity for the
 // working copy it is about to adopt: supervise's Machine.adopt wraps it around the error its
 // Identity dep gave, and around nothing else. Like a lost frame it is charged nothing
-// (supervise.OutcomeIdentityUnavailable) — the token is minted daemon-side, before any frame
+// (OutcomeIdentityUnavailable) — the token is minted daemon-side, before any frame
 // leaves, so the failure is no answer about this workspace or this agent — and the delivery waits
 // for the next hello, sweep, turn end or ready.
 //
@@ -75,11 +81,13 @@ var ErrIdentityUnavailable = errors.New("runtime: the role's GitHub App identity
 // ErrBranchStartMarkUnavailable is the daemon's store failing to read or to write the issue's mark
 // that its generation's start of the working copy at the branch ran (supervise's Deps.BranchStarted
 // and Deps.MarkBranchStarted): supervise's Machine.branchStarted and Machine.markBranchStarted wrap
-// it around the error each hook gave, and around nothing else. Like a lost frame it is charged
-// nothing (OutcomeBranchStartMarkUnavailable, supervise.Charges) — the mark is the daemon's own
-// record, read before the start and written after it, before the adoption and the prompt, so the
-// failure is no answer about this workspace or this agent — and the delivery waits for the next
-// hello, sweep, turn end or ready.
+// it around the error each hook gave, and around nothing else. Like a lost frame and an identity
+// the daemon could not mint, it is no answer of the far side — the mark is the daemon's own record,
+// read before the start and written after it, before the adoption and the prompt, so the failure
+// is no answer about this workspace or this agent — and it is handled as they are
+// (OutcomeBranchStartMarkUnavailable): charged nothing, counted on no task as an answered failure,
+// ending no run of silent prompt failures, and sent again at once on a hello that came while the
+// send was out, else at the next hello, sweep, turn end or ready.
 //
 // It is a sentinel of its own for the reason ErrIdentityUnavailable is: reported as a transport
 // loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
