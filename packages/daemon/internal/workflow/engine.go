@@ -3569,13 +3569,14 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // transaction of its own, before it writes anything in Dispatch.
 //
 // The wait is the issue's own and is read first, before any task: a parent in awaiting_children is
-// refused with the wait's code whatever its tasks stand at. Then an issue no task of which stands
-// at accepting is refused SIGNOFF_OUTSIDE_ACCEPTING, naming the issue's phase; a run with no plan
-// rows stands at accepting only in that phase (actScope). The sign-off is of the task it names or
-// the one task at accepting, read on the copy of the issue read for it, whatever the plan's count
-// of tasks; a call naming no task while two or more stand there is refused TASK_REQUIRED, and one
-// naming a task not at accepting, or any task of a run with no plan rows, is refused
-// TASK_NOT_AT_PHASE, each changing nothing.
+// refused with the wait's code whatever its tasks stand at. Then a sign-off that names no task, of
+// an issue no task of which stands at accepting, is refused SIGNOFF_OUTSIDE_ACCEPTING, naming the
+// issue's phase; a run with no plan rows stands at accepting only in that phase
+// (actScopeNamingNoTask). The sign-off is of the task it names or the one task at accepting, read
+// on the copy of the issue read for it, whatever the plan's count of tasks; a call naming no task
+// while two or more stand there is refused TASK_REQUIRED, and one naming a task not at accepting,
+// or any task of a run with no plan rows, is refused TASK_NOT_AT_PHASE (actScope), each changing
+// nothing.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -3692,12 +3693,9 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if issue.Phase == phase.AwaitingChildren {
 		return e.signOffWaitingRefusal(ctx, tx, issue)
 	}
-	s, ok, refusal, err := e.actScope(ctx, tx, issue, task, phase.Accepting)
+	s, refusal, err := e.actScope(ctx, tx, issue, task, phase.Accepting)
 	if err != nil || refusal != nil {
 		return TaskScope{}, refusal, err
-	}
-	if !ok {
-		return TaskScope{}, refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)).Refusal, nil
 	}
 	return e.signOffAcceptanceRefusal(ctx, tx, s)
 }

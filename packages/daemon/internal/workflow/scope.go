@@ -506,18 +506,19 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 	return s, ok, nil
 }
 
-// actScope reads the named task at the owner's act at (sign_off or the move back at accepting).
-// It refuses a task outside that phase, including a task of a run with no plan rows.
-func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
+// actScope reads the named task at the owner's act at (sign_off at accepting). It refuses a task
+// outside that phase, including a task the plan does not hold and a task of a run with no plan rows
+// (TASK_NOT_AT_PHASE), and answers the task's scope wherever it refuses nothing.
+func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, at phase.Phase) (TaskScope, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return TaskScope{}, false, nil, err
+		return TaskScope{}, nil, err
 	}
 	if stored == nil {
-		return TaskScope{}, false, intake.TaskOfNoPlan(issue.Key, task.String()), nil
+		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, task.String()), nil
 	}
-	s, ok, refusal := actScopeWith(issue, stored, task, at)
-	return s, ok, refusal, nil
+	s, _, refusal := actScopeWith(issue, stored, task, at)
+	return s, refusal, nil
 }
 
 // actScopeNamingNoTask reads the one task standing at at, or the issue with no plan rows.
