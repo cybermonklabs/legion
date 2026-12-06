@@ -10,6 +10,7 @@ import {
 import { actorText, deletedMark, editedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import {
+  AsOfNotAnswered,
   type CredentialPendingRow,
   type DispatchClient,
   DispatchServiceError,
@@ -22,7 +23,7 @@ import {
   renderSessionAnswersList,
   sessionAnswersWereLeftOut,
 } from "../session-answers";
-import { LEFT_OUT, leftOutAt, leftOutWords, type ReadTime, readTime } from "./as-of";
+import { LEFT_OUT, leftOutAt, leftOutWords, type ReadCut, type ReadTime, readTime } from "./as-of";
 import type { DispatchToolResult, ReadingContext, SessionContext } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { priorityText } from "./render-issue";
@@ -504,13 +505,23 @@ function formatInboxSummary(
  * own server is deployed by hand later, so for a while the command runs against such a server.
  * The one read is asked once (`DispatchClient.meInbox`), so the answer of no route reaches here
  * as it came (`isNoRoute`), and the command waits for no roll: every build serves the two routes
- * read here. Any other failure is thrown as it came, and nothing is read.
+ * read here.
+ *
+ * At a cut the command reads its asks from `GET /api/v1/asks/open?waiting_on=<viewer>&thread=1`
+ * instead, which a server of the release before refuses with
+ * `400 AUTHOR_SESSION_OR_PROJECT_REQUIRED`: it reads the open asks of one session or one project
+ * only. Where `error` is that refusal, the asks are read as that release's command read them at a
+ * cut, from `GET /api/v1/inbox?assignee=me` with the same `as_of` (`cut.asOf`), by the same
+ * client, and `cut` is told the cut and the fields that answer names, as a read of the client's
+ * own tells it (`readOfTheReleaseBefore`). Any other failure is thrown as it came, and nothing is
+ * read.
  * kept for one release: dispatch-inbox-fallback
  */
 function inboxReadOfTheReleaseBefore(
   client: DispatchClient,
   state: "inbox",
-  error: unknown
+  error: unknown,
+  cut?: ReadCut
 ): Promise<OpenAskRow[]>;
 function inboxReadOfTheReleaseBefore(
   client: DispatchClient,
@@ -520,14 +531,18 @@ function inboxReadOfTheReleaseBefore(
 async function inboxReadOfTheReleaseBefore(
   client: DispatchClient,
   state: "inbox" | "unread",
-  error: unknown
+  error: unknown,
+  cut?: ReadCut
 ): Promise<OpenAskRow[] | MyReplyRow[]> {
-  if (!isNoRoute(error)) throw error;
+  const ofTheReleaseBefore =
+    cut === undefined
+      ? isNoRoute(error)
+      : dispatchAnswered(error, 400) && error.code === "AUTHOR_SESSION_OR_PROJECT_REQUIRED";
+  if (!ofTheReleaseBefore) throw error;
   if (state === "inbox") {
-    return (await readOfTheReleaseBefore(
-      client,
-      `/api/v1/inbox?${new URLSearchParams({ assignee: "me" })}`
-    )) as OpenAskRow[];
+    const query = new URLSearchParams({ assignee: "me" });
+    if (cut !== undefined) query.set("as_of", cut.asOf);
+    return (await readOfTheReleaseBefore(client, `/api/v1/inbox?${query}`, cut)) as OpenAskRow[];
   }
   const replies = (await readOfTheReleaseBefore(
     client,
@@ -541,15 +556,38 @@ async function inboxReadOfTheReleaseBefore(
  * read out of that answer as `dispatch api` reads it (`sendApiCall`). Both routes answer
  * Dispatch's JSON, so a 2xx whose body came back as the bytes that came (`RouteAnswer`'s `body`)
  * is not Dispatch's answer, and it is thrown, naming the route and what came.
+ *
+ * A read at `cut` carries it as the `as_of` in `path`, since `readRoute` sends none of its own.
+ * The cut the answer names (`Dispatch-As-Of`) and the fields it left out
+ * (`Dispatch-As-Of-Absent`) are told to `cut`, as `DispatchClient` tells a read it sends `as_of`
+ * itself, and as such a read does it refuses an answer that names no cut: a server that ignored
+ * `as_of` answered the present, and nothing of that answer is used (`AsOfNotAnswered`).
  * kept for one release: dispatch-inbox-fallback
  */
-async function readOfTheReleaseBefore(client: DispatchClient, path: string): Promise<unknown> {
-  const answer = await client.readRoute(path);
+async function readOfTheReleaseBefore(
+  client: DispatchClient,
+  path: string,
+  cut?: ReadCut
+): Promise<unknown> {
+  let named = false;
+  const answer = await client.readRoute(
+    path,
+    cut === undefined
+      ? {}
+      : {
+          answeredAt: (answered) => {
+            named = true;
+            cut.answeredAt(answered);
+          },
+          absent: (pointers) => cut.absent(pointers),
+        }
+  );
   if ("body" in answer) {
     throw new Error(
       `GET ${path} answered a body that is not Dispatch's JSON: ${answer.body.byteLength} bytes (${answer.type ?? "no Content-Type"})`
     );
   }
+  if (cut !== undefined && !named) throw new AsOfNotAnswered(`GET ${path}`, cut.asOf);
   return answer.payload;
 }
 
@@ -593,7 +631,11 @@ export async function inboxCommand(
   let asks: OpenAskRow[];
   try {
     if (cut !== undefined && viewer !== null) {
-      asks = (await client.openAsksWaitingOn(viewer, cut)).asks ?? [];
+      asks = await client.openAsksWaitingOn(viewer, cut).then(
+        (answer) => answer.asks ?? [],
+        // kept for one release: dispatch-inbox-fallback
+        (error: unknown) => inboxReadOfTheReleaseBefore(client, "inbox", error, cut)
+      );
     } else {
       asks = await client.meInbox("inbox").then(
         meInboxAsks,

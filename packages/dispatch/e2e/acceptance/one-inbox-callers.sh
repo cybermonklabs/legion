@@ -474,13 +474,22 @@ readonly caller_trees=(packages/dispatch/web/src packages/envoy-client/src packa
 #   GET /api/v1/me/inbox, calls only where the server answers that read with no route, so that a
 #   page of this release that reaches only a server of the release before still shows the Inbox;
 # - `dispatch inbox`'s inboxReadOfTheReleaseBefore (envoy-client/src/dispatch-commands/session.ts),
-#   which reads GET /api/v1/inbox and GET /api/v1/me/replies only where the server answers
-#   GET /api/v1/me/inbox with no route.
+#   which reads GET /api/v1/inbox and GET /api/v1/me/replies for a present-time read where
+#   GET /api/v1/me/inbox answers no route, or reads GET /api/v1/inbox with the same as_of where
+#   a historical GET /api/v1/asks/open with neither project nor author_session is refused
+#   400 AUTHOR_SESSION_OR_PROJECT_REQUIRED.
 # Each one's test answers the reads it makes as a server of the release before answers them, so it
 # names them and calls nothing: it is a file of its own, which holds that test alone, spared by its
 # exact path and deleted with its fallback (web/src/api/open-asks-release-before.test.ts,
 # web/src/api/inbox-release-before.test.ts and
 # envoy-client/src/__tests__/dispatch-inbox-release-before.test.ts).
+#
+# The multipurpose CLI entry test envoy-client/src/__tests__/dispatch-bin.test.ts also holds two
+# historical Inbox rollout cases: the 400 refusal falls back at the same cut, and a person-scope
+# refusal makes no legacy read. Their response predicates, recorded-request lookup and
+# no-legacy-read assertion name the old read as test data, not production calls. Spare this exact
+# file too; delete only these two cases and their fixtures, and this exclusion, with the CLI
+# fallback, not the rest of the file.
 readonly callers_spared=(
   'packages/dispatch/e2e/inbox-unchanged.e2e.ts'
   "$self"
@@ -494,6 +503,7 @@ readonly callers_spared=(
   'packages/dispatch/web/src/api/inbox-release-before.test.ts'
   'packages/envoy-client/src/dispatch-commands/session.ts inboxReadOfTheReleaseBefore'
   'packages/envoy-client/src/__tests__/dispatch-inbox-release-before.test.ts'
+  'packages/envoy-client/src/__tests__/dispatch-bin.test.ts'
 )
 # callers_spared parted: the files spared whole, as the pathspecs that leave them out of the
 # search, and the functions spared, each `<path> <function>`.

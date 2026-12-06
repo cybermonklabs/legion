@@ -76,7 +76,7 @@ jq -e '.anchor.quote == "brown" and (.anchor.mark_id | type == "string") and .st
 }
 
 open_asks="$(request "${dispatch_url}/api/v1/asks/open?project=${project_key}")"
-jq -e --arg id "$ask_id" --arg key "$issue_key" '(.asks | length) == 1 and .asks[0].id == $id and .asks[0].issue.key == $key and .asks[0].issue.title == "Dispatch API E2E"' <<<"$open_asks" >/dev/null || {
+jq -e --arg id "$ask_id" --arg key "$issue_key" '(.asks | length) == 1 and .asks[0].id == $id and .asks[0].owner.issue.key == $key and .asks[0].owner.issue.title == "Dispatch API E2E"' <<<"$open_asks" >/dev/null || {
   printf 'open asks response was unexpected: %s\n' "$open_asks" >&2
   exit 1
 }
