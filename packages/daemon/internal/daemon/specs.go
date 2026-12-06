@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -56,6 +57,10 @@ type specs struct {
 	// (rolePromptPaths) and its model. Boot always sets it; it is nil only in a test whose specs
 	// literal leaves it out, and such a specs knows no role of the deployment.
 	roleOf func(name claim.Role) (config.Role, bool)
+	// roles are the roles the deployment defines (config.Config.Roles), in the file's order, which
+	// the owner's addressing lists in this order (DeploymentRolesFragment). Nil is a deployment that
+	// defines none.
+	roles []config.Role
 	// variants is every arm of a declared experiment the claim's unit was drawn into and that
 	// reaches the claim's role, in the order the project's file declares the experiments, and
 	// the daemon's own copies of the instructions those arms name (launchVariants, over the
@@ -309,6 +314,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(c.Role), corrected)
+	// Every architect owns a plan, whose steps name the roles this sentence lists; it stands
+	// before the tree architect's design-gate line, and the production check line ends every
+	// architect's addressing.
+	if c.Role == claim.RoleArchitect {
+		addressing += " " + DeploymentRolesFragment(s.roles)
+	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + DesignGateFragment(s.designSteps)
 	}
@@ -581,12 +592,12 @@ var stallLimitVariables = []string{
 //
 // backend is the launch's, as SpawnSpec resolved it (launchBackend). A Claude Code launch gets
 // nothing: that install is `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` from npm
-// (runtime/sandbox's plugins.go), no workflow releases claude-envoy, and a Claude worker's plugin
-// is the image's — so a plugin-contract change for such a role is answered by a new image, not by
-// an install. Such a claim whose recorded contract differs still relaunches: it is the image's
-// plugin that decides, and the image probe is what refuses a wrong one. The daemon-launched
-// controller runs on Oh My Pi (runtime.Backends runs Claude Code for phase workers alone), so its
-// launch is covered here exactly as before.
+// (runtime/sandbox's plugins.go), no npm install reaches the image's own claude-envoy, and a
+// Claude worker's plugin is the image's — so a plugin-contract change for such a role is answered
+// by a new image, not by an install. Such a claim whose recorded contract differs still
+// relaunches: it is the image's plugin that decides, and the image probe is what refuses a wrong
+// one. The daemon-launched controller runs on Oh My Pi (runtime.Backends runs Claude Code for
+// phase workers alone), so its launch is covered here exactly as before.
 func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
 	if runtime.Of(backend) == runtime.BackendClaude {
 		return nil
@@ -904,6 +915,28 @@ func DesignGateFragment(steps []record.DesignStep) string {
 // told nothing of it.
 func ProductionCheckFragment(check claim.Role) string {
 	return "Production check: " + config.Project{ProductionCheck: check}.ProductionCheckWord() + "."
+}
+
+// DeploymentRolesFragment is the sentence every architect is told after its addressing: the roles
+// a step of its plan may name, each with the type of its step — Legion's five in the order of the
+// line (BuiltinRolesInOrder), then each role the deployment defines (roles, config.Config.Roles) in
+// the file's order, `<name> (<type>)`, with ` with the model <model>` where the role's settings give
+// one, the model its agent starts with. It is exported for the rigs under packages/pi-legion,
+// which restate it, as AddressingFragment is.
+func DeploymentRolesFragment(roles []config.Role) string {
+	builtin := stepplan.BuiltinRolesInOrder()
+	entries := make([]string, 0, len(builtin)+len(roles))
+	for _, role := range builtin {
+		entries = append(entries, fmt.Sprintf("%s (%s)", role.Name, role.Type))
+	}
+	for _, role := range roles {
+		entry := fmt.Sprintf("%s (%s)", role.Name, role.Type)
+		if role.Model != "" {
+			entry += " with the model " + role.Model
+		}
+		entries = append(entries, entry)
+	}
+	return "The roles of this deployment, each with the type of its step: " + strings.Join(entries, ", ") + "."
 }
 
 // SlackChannelsFragment names the project's Slack channels, the list the controller answers
