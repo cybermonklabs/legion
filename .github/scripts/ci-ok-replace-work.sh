@@ -508,11 +508,11 @@ _replace_work_classes() {
 #                    list is the boundary (.github/ci-notes/ci.md#the-callers-contract). It takes
 #                    no job. It prints the commit its changes-base.txt holds, as a JSON string.
 # Returns 1 when GitHub refused the list at every attempt gh-read.sh made, and 3 when it refused
-# the zip at every attempt (an expired artifact's among them) or the zip is no zip that could be
-# read; for changes-base, 4 when the zip holds no changes-base.txt, and 5 when that file holds no
-# commit sha: anything but exactly 40 lower-case hex digits with an optional newline after them.
+# the zip at every attempt, the zip is no zip that could be read, or a listed changes-base is
+# expired or has no download URL; for changes-base, 4 when the zip holds no changes-base.txt,
+# and 5 when that file holds no commit sha: exactly 40 lower-case hex digits, optionally a newline.
 _replace_work_artifact() {
-  local name=$1 run=$2 changes=${3:-null} list url zip status=0 value
+  local name=$1 run=$2 changes=${3:-null} list artifact url zip status=0 value
   if ! list=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name&per_page=100" \
     --jq '.artifacts[]'); then
     echo "::warning::GitHub refused the $name artifacts of run $run at every attempt gh-read.sh made" >&2
@@ -520,13 +520,26 @@ _replace_work_artifact() {
   fi
   # Several changes-base are not expected on attempt 1, where one step uploads it once: where the
   # list holds several, the newest by created_at is the one read.
-  url=$(_replace_work_jqr '
+  artifact=$(_replace_work_jqr '
     ($job.started_at | rw_epoch) as $from | ($job.completed_at | rw_epoch) as $to
     | [.[] | select(.name == $name)]
     | if $name == "changes-base" then max_by(.created_at | rw_epoch)
       else [.[] | select((.expired | not) and $from != null and $to != null
-          and ((.created_at | rw_epoch) as $t | $t >= $from and $t <= $to))] | first end
-    | .archive_download_url // empty' -s -r --argjson job "$changes" --arg name "$name" <<<"$list") || return 1
+          and ((.created_at | rw_epoch) as $t | $t >= $from and $t <= $to))] | first end' \
+    -s -c --argjson job "$changes" --arg name "$name" <<<"$list") || return 1
+  url=$(jq -r '.archive_download_url // empty' <<<"$artifact") || return 1
+  # Only no listed artifact proves absence. Expiry and a missing URL are known download failures,
+  # even when a stand-in or a stale service could still serve bytes for the expired artifact.
+  if [ "$name" = changes-base ] && [ "$artifact" != null ]; then
+    if [ "$(jq -r '.expired == true' <<<"$artifact")" = true ]; then
+      echo "::warning::the changes-base artifact of run $run is expired" >&2
+      return 3
+    fi
+    if [ -z "$url" ]; then
+      echo "::warning::the changes-base artifact of run $run has no archive_download_url" >&2
+      return 3
+    fi
+  fi
   if [ -z "$url" ]; then
     echo null
     return 0

@@ -379,6 +379,24 @@ wk_base_artifact() {
   wk_listed "$wk_run_id" "$1" changes-base "$2" "$wk_root/gh/bases/$1.txt" changes-base.txt
 }
 
+# wk_base_unknown <cause> [<warning regex>]: the case's two reads, the second after an upload
+# that succeeded, of a run before whose changes-base proves nothing: each exits 0 and gives every
+# judged job no-replacement with that cause, and neither writes a record nor dispatches.
+# With a warning given, the first read must explain that invalid evidence on stderr.
+wk_base_unknown() {
+  wk_answer 1 200 $wk_r1
+  for read in 1 2; do
+    wk_verdict "$([ "$read" = 1 ] || echo success)"
+    if [ "$read" = 1 ] && [ -n "${2:-}" ]; then
+      check "the warning names the invalid listed evidence: $2" "$(contains "$wk_err" "$2")"
+    fi
+    check "read $read: exits 0, no-replacement naming the cause for every judged job, and no dispatch" \
+      "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line changes)|$(wk_posts)" "0|$(wk_owed_all)|no-replacement	$1|0")"
+    wk_tick
+  done
+  check "no record was written" "$(is "$(ls "$wk_root/state")" replace)"
+}
+
 # wk_before_artifact [<output>=<value>...]: the run before's changes-outputs artifact, made at
 # 02:38:01Z inside its changes job (02:37:13Z to 02:38:06Z), with `test` selected unless the case
 # names its own outputs.

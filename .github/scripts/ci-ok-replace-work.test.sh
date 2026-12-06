@@ -799,20 +799,6 @@ check "the record holds the listed base, read from changes-base" \
 wk_verdict success
 check "one dispatch, of the work changes" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ')" '1 true')"
 
-# wk_base_unknown <cause>: the case's two reads, the second after an upload that succeeded, of a
-# run before whose changes-base proves nothing: each exits 0 and gives every judged job the line
-# no-replacement with that cause, and neither writes a record or dispatches.
-wk_base_unknown() {
-  wk_answer 1 200 $wk_r1
-  for read in 1 2; do
-    wk_verdict "$([ "$read" = 1 ] || echo success)"
-    check "read $read: exits 0, no-replacement naming the cause for every judged job, and no dispatch" \
-      "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line changes)|$(wk_posts)" "0|$(wk_owed_all)|no-replacement	$1|0")"
-    wk_tick
-  done
-  check "no record was written" "$(is "$(ls "$wk_root/state")" replace)"
-}
-
 wk_case "record: a failed read of the run's artifacts gives the work changes no replacement"
 # GitHub answers the run's list of artifacts 502 at every attempt (a stated mutation).
 wk_changes_lost
@@ -820,13 +806,10 @@ touch "$wk_root/gh/artifacts/$wk_run_id.refused"
 wk_base_unknown "the read of run $wk_run_id's artifacts failed, so whether changes committed its base is unknown"
 
 wk_case "record: a listed changes-base whose download fails at every attempt gives the work changes no replacement"
-# The run before lists its changes-base, made inside changes, as expired, and GitHub serves its zip
-# at no attempt (stated mutations). A listed changes-base counts whether or not it expired, so its
-# download is tried, and fails.
+# The run before lists its unexpired changes-base, made inside changes, but GitHub serves its
+# zip at no attempt (a stated mutation), so the download is tried and fails.
 wk_changes_lost
 wk_base_artifact 900201 2026-12-01T22:04:08Z "$wk_committed_base"
-jq -c 'map(if .id == 900201 then .expired = true else . end)' "$wk_root/gh/artifacts/$wk_run_id.json" > "$wk_root/gh/artifacts.next"
-mv "$wk_root/gh/artifacts.next" "$wk_root/gh/artifacts/$wk_run_id.json"
 rm "$wk_root/gh/zips/900201.zip"
 wk_base_unknown "the download of run $wk_run_id's changes-base artifact failed, so the base changes committed is unknown"
 check "its zip was asked for" "$(is "$(($(grep -c 'artifacts/900201/zip' "$wk_root/gh/calls" || true) > 0))" 1)"
@@ -1409,5 +1392,7 @@ source "$wk_dir/ci-ok-replace-browser-cases.sh"
 source "$wk_dir/ci-ok-replace-consumer-cases.sh"
 # shellcheck source=.github/scripts/ci-ok-replace-matrix-cases.sh
 source "$wk_dir/ci-ok-replace-matrix-cases.sh"
+# shellcheck source=.github/scripts/ci-ok-replace-capture-cases.sh
+source "$wk_dir/ci-ok-replace-capture-cases.sh"
 
 summary "ci-ok-replace.sh's verdict and wait modes replace the work of each job lost from outside its run"

@@ -25,6 +25,19 @@ GATE = harness("ci_ok_replace_work_test", "Test the replacement of a lost job's 
     (f"{SCRIPTS}/ci-ok-replace-matrix-cases.sh",
      "`.github/scripts/ci-ok-replace-work.test.sh#ci-ok-replace-matrix-cases.sh` sources it: the cases of matrix instances, "
      "lost legs and the image builds"),
+    (f"{SCRIPTS}/ci-ok-replace-capture-cases.sh",
+     "`.github/scripts/ci-ok-replace-work.test.sh#ci-ok-replace-capture-cases.sh` sources it: the ordered changes steps, "
+     "four losses around the base capture, the recorded cancelled run's base, and invalid listed bases"),
+    (f"{SCRIPTS}/ci_router_outputs.py",
+     "`.github/scripts/ci-ok-replace-capture-cases.sh#ci_router_outputs` evaluates each changes step's condition "
+     "over the outputs of completed preceding steps"),
+    (f"{SCRIPTS}/ci_ok_classes.py",
+     "`.github/scripts/ci_router_outputs.py#ci_ok_classes` imports the shared reader of ci-ok's classes"),
+    (f"{SCRIPTS}/edited-migrations-base.sh",
+     "`.github/scripts/ci-ok-replace-capture-cases.sh#wkb_steps` runs the base step's own script "
+     "in the case's local merge-group repository"),
+    (f"{SCRIPTS}/fetch-depth-if-shallow.sh",
+     "`.github/scripts/edited-migrations-base.sh#fetch-depth-if-shallow.sh` fetches the histories the real base step reads"),
     (f"{SCRIPTS}/ci-ok.jq",
      "`.github/scripts/ci-ok-replace-work.sh#_replace_work_jqr` runs each program of the verdict with it on jq's path: "
      "a caller's result from its jobs and whether changes selected a job"),
