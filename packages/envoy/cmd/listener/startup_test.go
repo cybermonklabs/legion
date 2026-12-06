@@ -257,9 +257,7 @@ func TestASIGTERMEndsAListenerWaitingForItsNATS(t *testing.T) {
 // listener's settings (bus.ClusterStateAnswer). The listener logs clusterStateLine at ERROR at
 // each try, naming the stream, the setting and the server's text, after a wait of 1 s and then 2 s
 // (nextRefusedWait), and answers /healthz 503 "starting" and /livez 204 throughout. Once the third
-// server joins, a later try creates the stream at three copies and the listener is ready. Before,
-// the start exited 1 at the refusal (connectListener): the answer is a 400, which
-// natsConnectionError does not retry.
+// server joins, a later try creates the stream at three copies and the listener is ready.
 func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJoin(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartClusterPart(t, 3, 2)
@@ -319,7 +317,7 @@ func publishDeniedConfig(user string, deny ...string) string {
 // open again (openStartStore), naming the refusal at ERROR at each try (storeBucketRefusedLine)
 // with the bucket, the grant that lacks it, the refused subject and the server's text, after a
 // wait of 1 s and then 2 s (nextRefusedWait). (The listener state bucket is the exception: without
-// it the listener delivers without a lease.) Before, the start exited 1 at the refusal.
+// it the listener delivers without a lease.)
 func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAtEachTryAndStaysUnready(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -359,7 +357,6 @@ func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAtEachTryAndStaysUnready(t
 // refused read and the server's text, after a wait of 1 s and then 2 s (nextRefusedWait). Every pod
 // of a machine connects as the same NATS user, so each would be refused alike. Once the server
 // restarts with a grant that has them, a later try creates the stream and the listener is ready.
-// Before, the start exited 1 at the refusal, logging "NATS connect failed".
 func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGrantHasIt(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -397,8 +394,7 @@ func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGran
 // the session consumers' connection, then of the role lane's, until the test lets each through:
 // the listener stays up and not ready, /livez 204 and /healthz 503 "starting", past the eleventh
 // refused dial of each, logs the failure at WARN after each ten dials with the 2 s wait
-// (startRetry), and is ready once both have connected. Before, the start exited 1 after either
-// connection's tenth dial.
+// (startRetry), and is ready once both have connected.
 func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testing.T) {
 	t.Parallel()
 	gate := startStartGate(t, testnats.URL(t))
@@ -441,7 +437,7 @@ func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testi
 // answers 204, /healthz 503 "starting" and /v1 503 "service starting"; no connection of it
 // subscribes the role lane or a relay's replies, and the stream holds no consumer, its durable's
 // or a session's, so nothing is delivered. Once the relay reports the server's own release, a later
-// try connects and the listener is ready. Before, the start exited 1 at the refusal.
+// try connects and the listener is ready.
 func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOneItTakes(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
@@ -489,7 +485,7 @@ func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOn
 // the one left answers the start's stream lookup 10008: the listener logs clusterStateLine at WARN
 // at each try after a wait of 1 s, 2 s, 4 s, 8 s and 16 s, then at ERROR at the two tries after,
 // each 30 s or more after the first answer and with a wait of 30 s, and stays up and not ready
-// throughout. Before, every such answer was logged at ERROR, the first included.
+// throughout.
 func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEachTry(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)

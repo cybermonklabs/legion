@@ -167,8 +167,8 @@ func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
 
 // SIGKILL of the active pod while a frame to session T is in flight, then more messages to T. The
 // standby takes over: T must take every message, the one in flight at the kill included, in the
-// order they were published and within the hard bound (architect Q2: in order within 15 s; a
-// repeat with the same id is allowed). TestTwoPodsSIGKILLHandsOverInOrderWithin15s leaves the
+// order they were published and within the hard bound of 15 s (a repeat with the same id is
+// allowed). TestTwoPodsSIGKILLHandsOverInOrderWithin15s leaves the
 // message in flight out of what it checks.
 func TestTwoPodsSIGKILLMidFrameKeepsTheSessionsOrderWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of the kill.

@@ -1,7 +1,7 @@
 //go:build multiprocess
 
-// Two listener builds for one machine id, as a roll from one release to the next runs them
-// (INFRA-557): one build that compiles in a stream subject the other does not know. Each row
+// Two listener builds for one machine id, as a roll from one release to the next runs them: one
+// build that compiles in a stream subject the other does not know. Each row
 // starts the builds' real binaries through multiprocess_harness_test.go's harness.
 // TestTwoBuildsSkipOrDoubleNoMessage checks that no message on any subject is skipped, doubled, or
 // dropped by both while the machine's delivery passes from one build to the other.
@@ -16,8 +16,8 @@
 // delivery before the older pod's periodic read of the stream's subjects has seen the newer
 // subject, through a registration with either pod, and
 // TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRefreshWindow checks a
-// message published through the older pod in that window. Like the rows beside them they compile
-// only from INFRA-557 on: they call names a build before INFRA-557 (819dc283) lacks,
+// message published through the older pod in that window. Like the rows beside them they do not
+// compile against a pre-lease build (819dc283): they call names it lacks,
 // bus.ReachesPrivateStreamSubject and bus.SessionConsumerName, beside the harness's own
 // (multiprocess_harness_test.go).
 
@@ -182,7 +182,7 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 		time.Sleep(3 * time.Second)
 
 		signalled := plainA.Terminate(t)
-		// A build before INFRA-557 keeps the durable through its shutdown, and the standby binds
+		// A pre-lease build keeps the durable through its shutdown, and the standby binds
 		// only after it.
 		mpWaitActive(t, extraB, 60*time.Second)
 		t.Logf("%s (envoy_twobuild) took over %s after %s's SIGTERM", extraB.instance, time.Since(signalled).Round(time.Millisecond), plainA.instance)
@@ -214,16 +214,15 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 //
 // ENVOY_LISTENER_OLD_BINARY names the old build: a listener built from the commit production's
 // dispatch-listener image was built from, which check c-oldbinary of INFRA-557's verification
-// records (production ran cybermonklabs/legion 15338e75, release legion-envoy-v34.21.0, when this
-// row was written). Without it the row skips, naming the variable, so CI's listener-multiprocess
+// records. Without it the row skips, naming the variable, so CI's listener-multiprocess
 // job, which sets none, skips it, and a run that skips proves nothing.
 //
 // The row waits for this build's pod to wait on the binding or to be active. The !waiting check
 // after tbRequireEachOnce is what fails a build that did not wait out the old build's binding:
 // every session here is on consumer delivery (tbRegister), whose messages the durable's handler,
-// in this build and at 15338e75, leaves to the relay of the session's consumer (delivery.go: here
-// agentSubjectDelivery's session.AgentHasRecord and fanoutDelivery's relayed; at 15338e75
-// result.Relayed and relayed), and two pods' relays pulling one session consumer split its
+// in this build and in the old build, leaves to the relay of the session's consumer (delivery.go:
+// agentSubjectDelivery's session.AgentHasRecord and fanoutDelivery's relayed), and two pods'
+// relays pulling one session consumer split its
 // messages rather than copy them, so a build that subscribed beside the binding doubles no
 // message here. tbRequireEachOnce catches any message missing or doubled.
 func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *testing.T) {
@@ -259,7 +258,7 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 
 	signalled := oldA.Terminate(t)
 	// The old build keeps its binding until its main client's drain, the last part of its stop,
-	// which ends within its stop budget (28 s at 15338e75) of the SIGTERM; this build's wait reads
+	// which ends within its stop budget (stopBudget) of the SIGTERM; this build's wait reads
 	// the durable every durableBindPoll.
 	mpWaitActive(t, newB, 60*time.Second)
 	t.Logf("%s took over %s after %s's SIGTERM", newB.instance, time.Since(signalled).Round(time.Millisecond), oldA.instance)
@@ -293,10 +292,8 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 // plain pod of this build answers the first without one. The session itself then registers
 // through A once, which answers 200 storing the topic and with no warning.
 //
-// Before #2461 the plain build filtered a session's consumer on the subjects it compiles
-// (bus.StreamCaptures), so the topic was out of the session consumer's filter and the message
-// never reached the session. The filter now carries every followed topic a consumer can filter
-// on, whatever any stream's subjects capture (sessionConsumerFilter, bus.CanFilterOn).
+// A session consumer's filter carries every followed topic a consumer can filter on, whatever any
+// stream's subjects capture (sessionConsumerFilter, bus.CanFilterOn).
 func TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures(t *testing.T) {
 	// Not parallel: the session must take the message within mpGracefulBound (10 s) of its publish,
 	// pod-a active and pod-b standby throughout, which a renewal of pod-a's lease later than
@@ -450,11 +447,10 @@ func tbPublishThrough(t *testing.T, pod *mpPod, sessionID, topic, event string) 
 // first by then. The first takes the session exactly once within mpGracefulBound of its publish,
 // all inside A's refresh window (tbRoll.requireInsideRefresh), A active and B standby throughout.
 //
-// Before A's filter carried every followed topic a consumer can filter on (sessionConsumerFilter,
-// bus.CanFilterOn), A built it on the subjects it held, and a build before this release
-// on the subjects it read at its connect, without B's, and left the topic out of it. A filter write
-// keeps the consumer's position, and the server moves a pulling consumer past a message its filter
-// does not match, so the message on the topic was skipped and never reached the session.
+// It catches a relay that builds the filter on the subjects its pod has read, without B's, and so
+// leaves the topic out of it: a filter write keeps the consumer's position, and the server moves a
+// pulling consumer past a message its filter does not match, so the message on the topic would be
+// skipped and never reach the session.
 func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefreshWindow(t *testing.T) {
 	// Not parallel: the publish and the receipt must come inside pod-a's refresh window,
 	// tbSubjectsRefresh (a minute) from its connect, and the message within mpGracefulBound (10 s)
@@ -504,9 +500,9 @@ func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefr
 // (bus.SubjectsAsk.Uncaptured); the registration comes inside A's refresh window
 // (tbRoll.requireInsideRefresh), and A is active and B standby throughout.
 //
-// Before that rule, a build left the topic out of the registration on the subjects it read at its
-// connect, with a warning naming it, so the session's row never held it and no message on it
-// reached the session.
+// It catches a pod that leaves the topic out of the registration on the subjects it read at its
+// connect, with a warning naming it, so that the session's row never holds it and no message on
+// it reaches the session.
 func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindow(t *testing.T) {
 	// Not parallel: the registration and the receipt must come inside pod-a's refresh window,
 	// tbSubjectsRefresh (a minute) from its connect, and the message within mpGracefulBound (10 s)
@@ -558,9 +554,8 @@ func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindo
 // its relay, already pulling that consumer, restarts nothing (sessionRelays.apply): the row reads
 // the filter with the topic, and A's pull standing on it, as its own client reads the consumer.
 //
-// Before the publish route refused a topic only on a read of the subjects that started after the
-// request asked, A refused the publish 400 on the subjects it read at its connect
-// (bus.Client.ReachesNoSession), and nothing was published. The publish's own transport reads
+// It catches a publish route that refuses the publish 400 on the subjects A read at its connect
+// (bus.Client.ReachesNoSession), so that nothing is published. The publish's own transport reads
 // the subjects again too, which this row does not tell apart: the route's read has updated A's
 // subjects by then (internal/bus's TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects is that
 // judgement's row).

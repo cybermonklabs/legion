@@ -2651,8 +2651,8 @@ func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 	}
 }
 
-// durableHeldElsewhere creates consumer as a listener build from before the delivery lease created
-// it (its policy filtered on its build's stream subjects and waited 60 s for an ack) and binds it
+// durableHeldElsewhere creates consumer as a pre-lease listener build creates it (its policy
+// filters on its build's stream subjects and waits 60 s for an ack) and binds it
 // from a client of its own on uri with nats.Bind, as that build holds the durable, and waits until
 // the server shows it push-bound. Closing the returned client is that build's exit.
 func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *natsgo.Subscription) {

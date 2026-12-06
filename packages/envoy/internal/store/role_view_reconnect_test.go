@@ -257,10 +257,9 @@ func twoRoleViewServers(t *testing.T) (a, b roleViewServer) {
 	return a, b
 }
 
-// roleViewForwarder is the TCP forwarder the row puts between its client and a NATS server, as the
-// Service in front of the hub was on 2026-11-22. It relays each connection it accepts to the server
-// it points at; switchTo points it at another server and drops every connection it relays, as the
-// Service's switch reset them, so the client's reconnect reaches the other server.
+// roleViewForwarder is the TCP forwarder the row puts between its client and a NATS server. It
+// relays each connection it accepts to the server it points at; switchTo points it at another
+// server and drops every connection it relays, so the client's reconnect reaches the other server.
 type roleViewForwarder struct {
 	listener net.Listener
 

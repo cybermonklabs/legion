@@ -1,7 +1,7 @@
 //go:build multiprocess
 
 // Two listener processes for one machine id, which is what a machine runs once it has an active
-// pod and a standby (INFRA-557). This file is the suite's harness; its rows are in
+// pod and a standby. This file is the suite's harness; its rows are in
 // multiprocess_takeover_test.go, multiprocess_state_test.go and multiprocess_handback_test.go,
 // under the same build tag. Every row of the suite starts real cmd/listener binaries against one
 // in-process NATS server, each behind a listenerRelay of its own (reconnect_shutdown_test.go,
@@ -16,7 +16,7 @@
 //
 // The rows use nothing but the binary cmdtest.Build builds, its environment, its HTTP API, NATS,
 // the relay in reconnect_shutdown_test.go and the APIs of the internal packages. The few places a
-// row has to recognise a listener binary of a build before INFRA-557 (819dc283) (a /healthz
+// row has to recognise a listener binary of a pre-lease build (819dc283) (a /healthz
 // without "role") say so.
 //
 // Its own build tag, and its own CI job, for the reason cmd/dispatch/multiprocess_test.go has
@@ -58,7 +58,7 @@ const (
 	mpToken = "multiprocess-listener-token"
 	// mpPoll is how often a row reads a pod's /healthz or /v1/sessions while it watches it.
 	mpPoll = 250 * time.Millisecond
-	// mpGracefulBound and mpHardBound are the take-over bounds (architect, 2026-10-27): after a
+	// mpGracefulBound and mpHardBound are the take-over bounds: after a
 	// graceful stop every message reaches its session within 10 s of its publish; after a SIGKILL
 	// or a lost node within 15 s, in per-session publish order.
 	mpGracefulBound = 10 * time.Second
@@ -1076,9 +1076,8 @@ func (p *mpPublisher) ackPending() int {
 
 // sessionAckPending is how many messages sessionID's own consumer has had delivered and not
 // acknowledged: what the relay of that consumer holds, where ackPending above is the machine's
-// durable. A session on consumer delivery holds its stored messages in its own consumer since
-// INFRA-557 took main's per-session consumers in, so a row that waits for a pod to hold a
-// message in hand waits here.
+// durable. A session on consumer delivery holds its stored messages in its own consumer, so a row
+// that waits for a pod to hold a message in hand waits here.
 func (p *mpPublisher) sessionAckPending(sessionID string) int {
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {

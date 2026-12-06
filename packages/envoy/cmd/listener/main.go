@@ -980,7 +980,7 @@ func dependencyHealth(dependency string, err error, terminal bool) healthAnswer 
 //
 // Then the rewatch: a rewatch of the KV caches that keeps failing after a reconnect ends no
 // watcher and clears no cache, so every other check answers while the caches follow buckets they
-// no longer watch (INFRA-743); this reads the client's HookStall for exactly that. A stall that
+// no longer watch; this reads the client's HookStall for exactly that. A stall that
 // has reached bus.RepairGrace names the "KV watch rebuild", and a shorter one is reported
 // nowhere: the bus runs the hooks again within seconds of a failure (internal/bus/recovery.go,
 // recoverUntilHealthy), so a rebuild under the bound is being repaired and a listener would
@@ -1418,8 +1418,6 @@ func connectListener(cfg config.Service, edge *edgeGrant, instance string, logge
 			waitOutAccountState(logger, &stateWait, streamAccountStateLine, code, err, slog.String("stream", bus.Stream))
 			continue
 		}
-		// The line names the credential the hub refused, an nkey user by its public key, which is
-		// what an operator looks for in the hub's authorization; err names the step.
 		endStartOnNATS(err, start)
 	}
 }
@@ -2685,10 +2683,9 @@ func main() {
 		// holder live again and the sweep start never walk the lane together, and the sweep can
 		// tell a lane this listener is draining already (roleKeepGuards, role_keep.go). Every
 		// handler and route built from this one value shares it, as they share the set above.
-		roleKeepDrains: newRoleKeepGuards(),
-		followedWakes:  &followedWakeMemo{},
-		handoff:        handoff,
-		// One agent-subject hand-off's bound (legionHandoffGiveUpWindow).
+		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
+		handoff:             handoff,
 		handoffGiveUpWindow: legionHandoffGiveUpWindow,
 		// The listener's one clock for a kept copy's hour: the keep's answer, and the
 		// handovers the claim route, the keep, the registration and the sweep start

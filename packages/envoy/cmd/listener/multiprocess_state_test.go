@@ -228,7 +228,7 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 // A send and a role claim through the pod whose cache trails: the standby sits behind a 150 ms slow
 // link, a session registers through the active pod, and at once a POST /v1/messages/send to it, and
 // for another such session a role set, go to the standby. Both answer 200, read from the bucket.
-// Before INFRA-557 the standby answers from its cache alone, which has not seen the registration:
+// It catches a standby that answers from its cache alone, which has not seen the registration:
 // 404 "no live session" and 404 "session is not registered".
 //
 // The 150 ms is this rig's means to make the standby's cache trail: it delays every byte the server
@@ -282,7 +282,7 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 // heartbeat on the standby within that window, of a process that does not drive the session,
 // keeps the driving claim written through the active pod; a heartbeat on the standby keeps a topic
 // added through the active pod; and a role set on the standby keeps the newer host recorded
-// through the active pod. Before INFRA-557 the standby wrote its stale copy over each.
+// through the active pod. It catches a standby that writes its stale copy over each.
 func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 	// Not parallel: the role set's round trips over the standby's 250 ms link must land before the
 	// claim's tries end, 2.5 s after it begins, while the standby's cache still trails the write
@@ -352,10 +352,10 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 //
 // The holder's process (`client_instance_id`) is the claim record's own, which lives in the
 // shared role bucket, so the pod that never took the claim answers it as the pod that did: no
-// pod answers a process out of its own memory. Before INFRA-557 the lookup released the claim
-// and each pod counted its grace from its own start, so the pod that started after the claim
-// retained it while the other released it; the grace that reaper now holds a restored claim for
-// is the machine's own service start (internal/store's grace_test.go).
+// pod answers a process out of its own memory. It catches a lookup that releases the claim, and
+// pods that each count the grace from their own start, so that the pod that started after the
+// claim retains it while the other releases it; the grace the reaper holds a restored claim for is
+// the machine's own service start (internal/store's grace_test.go).
 func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
 	// Not parallel: pod-a must renew the delivery lease inside leaseTTL (5 s) throughout, or
 	// pod-b, started after it, takes the lease and is no standby.
