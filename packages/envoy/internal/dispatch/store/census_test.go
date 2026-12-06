@@ -1418,22 +1418,26 @@ func TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension(t *testing.T) {
 	}
 }
 
-// TestCensusAdmitsTheBackfillIndexes holds the census to admitting the four indexes envoy-dispatch
-// backfill-graph-store reads through for each batch: two on events (20261119020700 on the document
-// and the version an artifact.version event names, 20261119020800 on the comment a comment.created
-// event names), and the two its walks read in their order (20261119020900 on the block rows naming
-// no node, 20261119021000 on the block references naming no node), over production as the release
-// before them leaves it (requireCensusAdmitsLateIndexes): production's events is above the table
-// limit, so only a concurrent build's exemption admits an index on it, and so would a block table
-// that grows past it.
+// TestCensusAdmitsTheBackfillIndexes holds the census to admitting the four indexes the
+// backfill's batch walks use: two on events for its block and comment batches (20261119020700 on
+// the document and the version an artifact.version event names, 20261119020800 on the comment a
+// comment.created event names), two its walks read in their order (20261119020900 on the block
+// rows naming no node, 20261119021000 on the block references naming no node).
+// The object pass's performance index (20261206200000, events_artifact_created) narrows the
+// existing per-issue read for the document an artifact.created event names. It is not a new
+// BackfillIndexes preflight requirement: only the four batch indexes are required, because
+// without any one of them a batch reads a whole table.
+// requireCensusAdmitsLateIndexes leaves these alone pending over every other shipped migration:
+// the concurrent-build exemption admits them even when events or a block table exceeds the
+// census's table limit.
 func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
-	requireCensusAdmitsLateIndexes(t, 20261119020700, 20261119020800, 20261119020900, 20261119021000)
+	requireCensusAdmitsLateIndexes(t, 20261119020700, 20261119020800, 20261119020900, 20261119021000, 20261206200000)
 }
 
 // requireCensusAdmitsLateIndexes holds the census to admitting each of versions, the ascending
 // versions of migrations that each build one concurrent, non-unique index, over a database that
 // holds every other migration of the shipped set. That is production once a release without them
-// is deployed: they sort before versions that release applied, and the runner applies every
+// is deployed: some sort before versions that release applied, and the runner applies every
 // version it has not recorded, so its next deploy census holds them alone pending. The limit is
 // one byte, so every table is over it and each is admitted only by a concurrent build's
 // exemption, which the limit never applies to at any size, but only while no earlier pending

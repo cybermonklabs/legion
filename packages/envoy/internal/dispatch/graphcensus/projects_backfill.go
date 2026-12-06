@@ -80,9 +80,10 @@ func unmarkedDocument(a string) string {
 // payload names the row, or null for a row that has none: a document no create recorded an event
 // of (an issue's spec, which issue.created records, a conversation's file, whose owner records no
 // event) and one made before Dispatch recorded artifact.created. An issue's document's event is its
-// issue's, and a project's document's is its own (events.artifact_id), each read by the index that
-// keys that owner's events (the events table's unique (issue_key, seq) and (artifact_id, seq)),
-// whose rows hold every event, published or not.
+// issue's, read through events_artifact_created (migration 20261206200000) by the row's id, whose
+// type predicate and payload expression must stay this read's word for word. A project's
+// document's event is its own (events.artifact_id), read through the events table's unique
+// (artifact_id, seq). Both indexes hold every matching event, published or not.
 func ownCreateEvent(a string) string {
 	return `(case when ` + a + `.issue_key is not null then (
 			select e.id from events e
