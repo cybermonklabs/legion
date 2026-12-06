@@ -82,7 +82,8 @@ func TestPlanRolesLive(t *testing.T) {
 	})
 	var plan string
 	l.check("role-block-stored", func() { plan = l.roleBlockStored() })
-	l.check("plan-role-runs", func() { l.planRoleRuns(plan) })
+	// Negative control of INFRA-4380 c-plan-roles-driver at 8e15d180 (tester): control-no-role-block plan in place of plan-role-runs.
+	l.check("plan-role-runs", func() { _ = plan; l.planRoleRuns(l.document("plan-control.md", planWithProber("", false))) })
 	l.check("control-no-role-block", func() {
 		l.on(noBlock)
 		l.refused(planWithProber("", false), "step 2 of task a names the role prober, which neither the deployment nor the plan defines.")
