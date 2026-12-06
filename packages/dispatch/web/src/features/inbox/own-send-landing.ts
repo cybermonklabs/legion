@@ -122,6 +122,11 @@ interface SendMark {
   settledAt: number | undefined;
 }
 
+/** The list rows a composer send on `thread` can remove: its reply row and its agent row. */
+function composerRows(thread: string): readonly string[] {
+  return [`reply:${thread}`, `agent:${thread}`];
+}
+
 /** Keeps the Inbox's own writes by the row they can remove, even when their controls unmount. */
 export function useInboxOwnSend({
   inInbox,
@@ -145,9 +150,8 @@ export function useInboxOwnSend({
   const pendingAsks = useRef(new Map<string, { ask: AskSendMark; rows: readonly string[] }>());
   const sentHere = useRef(new Map<string, SendMark>());
   /** The rows of the reader's own Send still out that the list has held past a live read that
-   *  left them out (`holdPastRead`). Until the write answers, the row's own Send no longer lets
-   *  it follow a read (`leaving`): the Inbox keeps an ask's row whichever row the reader picks,
-   *  and a thread's row while it is the row under the reader's hand (`Inbox.tsx`). */
+   *  left them out (`holdPastRead`), for which `leaving` no longer lets the row follow a read
+   *  until the write answers. */
   const heldPastRead = useRef(new Set<string>());
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
@@ -188,7 +192,7 @@ export function useInboxOwnSend({
   const activeComposer = (id: string) =>
     composerSends.find((send) => {
       const thread = inboxThreadSentBy(send.mutationKey);
-      return thread !== undefined && (id === `reply:${thread}` || id === `agent:${thread}`);
+      return thread !== undefined && composerRows(thread).includes(id);
     });
   const landed = (id: string): boolean => {
     const mark = sentHere.current.get(id);
@@ -254,8 +258,7 @@ export function useInboxOwnSend({
   useHeldSendOutcomes((outcome) => {
     const id = inboxThreadSentBy(outcome.send.mutationKey);
     if (id === undefined) return;
-    heldPastRead.current.delete(`reply:${id}`);
-    heldPastRead.current.delete(`agent:${id}`);
+    for (const row of composerRows(id)) heldPastRead.current.delete(row);
     if (outcome.kind !== "landed" || outcome.readBack === undefined) return;
     const { readBack } = outcome;
     const subject = retained();
@@ -269,18 +272,13 @@ export function useInboxOwnSend({
     release();
   });
 
-  /** Whether the reader's own Answer or Reply on an ask is out for row `id`, and no newer press of
-   *  the ask has overtaken it. */
-  const askSendOut = (id: string): boolean => {
+  /** Whether the reader's own Send for row `id` is out: true while an Answer or Reply on an ask
+   *  is out for the row and no newer press of the ask has overtaken it, else for a composer send
+   *  whether it is not refused, else undefined while the row has no such send. */
+  const ownSendOut = (id: string): boolean | undefined => {
     const askId = id.startsWith("reply:") ? id.slice("reply:".length) : id;
     const pending = pendingAsks.current.get(askId);
-    return pending?.rows.includes(id) === true && noNewerPress(pending.ask);
-  };
-  /** Whether the reader's own Send for row `id` is out: true while an Answer or Reply on an ask
-   *  is (`askSendOut`), else for a composer send whether it is not refused, else undefined while
-   *  the row has no such send. */
-  const ownSendOut = (id: string): boolean | undefined => {
-    if (askSendOut(id)) return true;
+    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return true;
     const composer = activeComposer(id);
     return composer === undefined ? undefined : composer.status !== "refused";
   };

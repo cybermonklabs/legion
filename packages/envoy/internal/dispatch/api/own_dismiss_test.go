@@ -752,15 +752,11 @@ func requireOwnAgentReplyReadMarks(t *testing.T, f *ownDismissFixture) {
 	if after := state(); after.ReadThrough != nil || after.UnreadReplies != before.UnreadReplies-2 {
 		t.Errorf("s1's state after the reply is %#v, want %d unread and no session read mark", after, before.UnreadReplies-2)
 	}
-	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice")
-	requireOwnWriteStatus(t, response, http.StatusOK)
-	window := decodeBody[[]agentConversationRead](t, response)
 	for _, check := range []struct {
 		root   string
 		unread bool
 	}{{root.ID, false}, {otherRoot.ID, true}} {
-		index := slices.IndexFunc(window, func(row agentConversationRead) bool { return row.Message.ID == check.root })
-		if index < 0 || window[index].Unread != check.unread {
+		if windowEntry(t, f.handler, "alice", "s1", check.root).Unread != check.unread {
 			t.Errorf("Agents page does not show thread %s with unread=%t", check.root, check.unread)
 		}
 	}

@@ -2143,10 +2143,12 @@ function InboxBody({
   /** The control `selector` names in whichever of the two that is, or null for none: every
    *  `when` below tests this against `null`, so the accessor never answers `undefined`. */
   const inHand = (selector: string) => hand()?.querySelector<HTMLElement>(selector) ?? null;
-  /** Where a hand-off puts a focus that went with what held it: `undefined` while the commit
-   *  draws no column and the list holds a row to hand the selection to, so the caller waits for
-   *  the commit the selection's settling makes, which draws it; else the column's own focus stop
-   *  while the focus is lost (`focusLost`), else null. */
+  /** Where a hand-off puts a focus that went with what held it. `undefined` when all four hold:
+   *  the commit draws no column focus stop (`paneScroller` answers null), the focus is lost
+   *  (`focusLost`), the layout is `columns`, and the list holds a row (`presented`); the caller
+   *  then waits for the commit the selection's settling makes, which draws the column. Otherwise,
+   *  while the focus is lost, the column's own focus stop, which is null where no column is
+   *  drawn; and null while the focus is not lost. */
   const lostFocusStop = (): HTMLElement | null | undefined => {
     const stop = paneScroller();
     const lost = focusLost();
