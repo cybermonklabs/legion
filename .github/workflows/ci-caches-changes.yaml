@@ -1,14 +1,14 @@
 name: CI caches (changes job)
 
-# Fills, on every push to main, the two cache entries ci.yaml's changes job restores: changes-git,
+# Fills, on every push to main, the two cache entries the changes job restores: changes-git,
 # this commit's `.git` one commit deep, which the job's checkout fetches only its own commit's
 # additions to, and ci-filters, this commit's filters, which its generation reads in place of
 # generating the base tree when a run is measured against this commit. A workflow of its own, beside
 # ci-caches.yaml, so that each commit's entries land about 40 s after a runner picks the fill up:
 # ci-caches.yaml runs one at a time and a newer push replaces its waiting run, so an entry there
 # would wait for the Go fills of the push before it and a replaced commit would never get one. Rule 11 of
-# check-ci-filters.sh holds this file's saves to ci.yaml's restores as it holds ci-caches.yaml's.
-# why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
+# check-ci-filters.sh holds this file's saves to the changes job's restores as it holds ci-caches.yaml's.
+# why: ci-caches.md#the-two-entries-the-changes-job-restores
 on:
   push:
     branches: [main]
@@ -80,7 +80,7 @@ jobs:
   # the one saved last, whichever commit it is: the one the changes job's restore picks, as it takes
   # the newest entry by prefix. A job of its own, so the token that may delete caches is in no job
   # that builds code; it runs when the fill failed after its save too.
-  # why: .github/ci-notes/ci-caches.md#which-changes-git-entry-stays
+  # why: ci-caches.md#which-changes-git-entry-stays
   superseded:
     needs: fill
     if: ${{ !cancelled() && needs.fill.outputs.changes-git != '' }}

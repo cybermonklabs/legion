@@ -85,6 +85,7 @@ from typing import NamedTuple
 
 from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, repo_files, run
 from ci_filter_coverage import at as at_in, gate as gate_in, load_repository_yaml, workflow_callers, REPO
+from ci_filter_coverage import read_router, router_file
 # Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
 # run and this upload action for each such job. bun_test_record.py defines both paths.
 from bun_test_record import UPLOAD_ACTION, UPLOAD_ACTION_DIR, WRAPPER as BUN_TEST_WRAPPER
@@ -146,14 +147,14 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     The job is ci.yaml's, which keeps the `if:` the filter gates whichever file holds the
     steps.
 
-    Every such gate reads three files: ci.yaml, where every job's `if:` is (CI_SELF), the file
-    job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
-    filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
-    appended here rather than written out on each gate, so a gate's own `reads` say only what is
-    its own. The eight gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
-    and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
-    envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
-    own - declare what they read themselves, CI_SELF among it."""
+    Every such gate reads: ci.yaml, where every job's `if:` is, and the file that holds the changes
+    job's steps (CI_SELF), the file job_file names, where the steps it runs are, and its own file
+    of .github/ci-gates, which its filter is computed from (ci_filter_sources.load_gate_files adds
+    that one). CI_SELF and job_file's file are appended here rather than written out on each gate,
+    so a gate's own `reads` say only what is its own. The eight gates that name a file - docs,
+    dispatch_browser and dispatch_browser_pr, and the five whose jobs run in legs (daemon_go_tests,
+    envoy_go, envoy_go_race, envoy_go_race_api and envoy_go_race_docs), whose called workflows
+    carry job ids of their own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -440,13 +441,19 @@ def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 
 
-# Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and
-# dispatch_browser gates add this by hand, since they name the file their steps are in. Each gate
-# reads its own file of .github/ci-gates too, which the loader adds (ci_filter_sources.py): the
-# job's filter is computed from it, as it was read from the filters file this replaced.
+# Every job reads ci.yaml, where its `if:` is, and the file that holds the changes job's steps,
+# which compute every output an `if:` reads: the one ci.yaml's changes job calls, taken from the
+# router's reading (read_router) so the two cannot drift apart, or ci.yaml while it holds them. A
+# change to either reaches every job. The docs and dispatch_browser gates add this by hand, since
+# they name the file their steps are in. Each gate reads its own file of .github/ci-gates too,
+# which the loader adds (ci_filter_sources.py): the job's filter is computed from it, as it was
+# read from the filters file this replaced.
+ROUTER_FILE = router_file(read_router()[0])
 CI_SELF = reads(
     (CI, "a job reads its own definition"),
-)
+) + ([] if ROUTER_FILE == CI else reads(
+    (ROUTER_FILE, "ci.yaml's changes job runs its steps from it, which compute every job's selection"),
+))
 
 
 def job_self(job):

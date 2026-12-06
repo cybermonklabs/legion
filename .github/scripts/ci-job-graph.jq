@@ -5,7 +5,8 @@
 #
 # A library, included and never run alone:
 #   jq -L .github/scripts 'include "ci-job-graph"; prerequisites("tool-fallback")'
-# Its input is one object, {"workflow": <ci.yaml>, "producers": <.github/wait-in-place-producers.yaml>},
+# Its input is one object, {"workflow": <ci.yaml>, "changes_outputs": <the outputs of the changes
+# job, in the file ci.yaml's changes job calls>, "producers": <.github/wait-in-place-producers.yaml>},
 # each as `yq -o=json` prints it; with no "producers", no job has a producer.
 #
 #   prerequisites($job)    the jobs a request of $job starts beside it, sorted: its `needs:` jobs
@@ -35,10 +36,10 @@
 #                          true and the one part is the whole condition, else `or` is false and the
 #                          parts are its top-level `&&` conjuncts, each with its enclosing
 #                          parentheses taken off.
-#   flags                  the flags of the changes job, in the file's order: each output whose
-#                          expression opens with its own scope output's term,
-#                          `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's also reads
-#                          the schedule step: `${{ (steps.scope.outputs.tool_fallback ||
+#   flags                  the flags of the changes job, read off "changes_outputs" in the file's
+#                          order: each output whose expression opens with its own scope output's
+#                          term, `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's
+#                          also reads the schedule step: `${{ (steps.scope.outputs.tool_fallback ||
 #                          steps.schedule.outputs.every_job) && 'true' || `), and reads its own
 #                          filter, `steps.filter.outputs.<name>`.
 #   read_flags($flags)     the members of $flags that the input names as
@@ -147,7 +148,7 @@ def dispatch_reason($job):
     end;
 
 def flags:
-  .workflow.jobs.changes.outputs // {} | to_entries
+  .changes_outputs // {} | to_entries
   | map(.key as $name | (.value | tostring) as $text
     | select(($text | startswith("${{ steps.scope.outputs.\($name) && 'true' || ")
         or startswith("${{ (steps.scope.outputs.\($name) || steps.schedule.outputs.every_job) && 'true' || "))

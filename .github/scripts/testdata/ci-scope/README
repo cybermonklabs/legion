@@ -185,8 +185,10 @@ shape the stand-in prints `pulls-page-two.json` and the other lists in.
 
 `fixture-jobs.yaml` is written by hand, not captured: jobs that `ci-scope.test.sh` and rule 29's
 cases in `check-ci-filters.test.sh` insert into a copy of `ci.yaml` before its `ci-ok` job, with
-`exempt-report` named in that copy's `CI_OK_EXEMPT` and an output `exempt_report` added to its
-`changes` job in the flag shape (`${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}`).
+`exempt-report` named in that copy's `CI_OK_EXEMPT` and an output `exempt_report` added to the
+`changes` job of the copy of `ci-job-ci-filters.yaml` beside it, the file its `changes` job calls,
+in the flag shape (`${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}`)
+and handed on as that file's `workflow_call` output of the same name.
 `ci-ok.test.sh` reads `exempt-report`'s `needs:` from it. `ci-router-outputs.test.sh` reads none of
 it: it builds its own fixture copy (`router_fixture_copy`), whose jobs of the same names hold other
 conditions (its `exempt-report` starts by the dispatch term with its own id, and its `pr-report` and

@@ -2072,6 +2072,7 @@ line = "    if: ${{ github.event_name != 'workflow_dispatch' || needs.changes.re
 assert body.count(line) == 1
 open(sys.argv[2], "w").write(body.replace(line, ""))
 PY
+  cp "$(host_of "$rfix")" "${no_term_fix%/ci.yaml}/"
   check "negative: exempt-report without the dispatch term starts on a request of dispatch-browser" \
     "$(is "$(jobs_of "$no_term_fix" --event workflow_dispatch --ref refs/heads/feature --input job=dispatch-browser)" "changes ci-ok dispatch-browser exempt-report ")"
 else
