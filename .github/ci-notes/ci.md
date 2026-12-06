@@ -1537,10 +1537,8 @@ run at main's tip when a commit reached main without a passing merge-group ci-ok
 selects every job there. A dispatch of any other branch (`gh workflow run ci.yaml --ref <branch>`)
 selects what that branch's diff with its merge base with main touches, through the same filters a
 merge group reads, unless it asks for every job, and it reports under names of its own
-(.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). No one
-starts one for a result a pull request's run or the merge queue gives; the few results only such
-a run gives, and who decides on each, are named in a section of their own
-(.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
+(.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+No one starts one for a result a pull request's run or the merge queue gives; the few results only such a run gives, and who decides on each, are named in a section of their own (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
 naming the release before that one, and that run selects the two-build job alone
 (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
@@ -1641,7 +1639,7 @@ the push's range, not one diff, is what it must cover.
 
 No one starts a run of this workflow on a branch by hand for a result a pull request's run or the merge queue gives.
 The runs that each push to a pull request starts, and the merge group's run, are the checks of a change.
-A job the pull request holds back runs there under its `lane:<output>` label (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request), and the merge group runs every job the change reaches before it lands.
+A job the pull request holds back runs there under its `lane:<output>` label (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request), and the merge group runs each slow suite its own filters select against its own base before the change lands.
 A test of the branch's own change needs no dispatch either: its diff selects every job that reads what it changed.
 A branch with no pull request gets those runs by opening one.
 A dispatched run of a branch runs every slow suite its diff reaches, which a pull request's run holds back, on the runners every pull request and merge group waits for.
@@ -2453,10 +2451,8 @@ No label runs every slow suite. No output carries a `full-ci` term any more, so 
 on nothing on a pull request, and the two needs it
 was kept for are served otherwise. A change to the Dispatch store's migrations carries, before its
 approval, the `lane:<output>` label of each suite the changes job's log says the run held back
-(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Every slow suite a
-change reaches runs in its merge group before it lands, so no one dispatches the workflow by hand
-for them: a run started by hand is for the few results no run of a pull request or of a merge group
-gives (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
+(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
+The merge group runs each slow suite its own filters select against its own base before the change lands, so no one dispatches the workflow by hand for them: a run started by hand is for the few results no run of a pull request or of a merge group gives (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 On 2026-11-30 the sixteen suites took 82,746 of the 172,422 pull-request runner-minutes, 31,803
 of them under `full-ci` on heads a later push replaced, and 57 open pull requests carried the
 label (dispatch://INFRA-6366).
