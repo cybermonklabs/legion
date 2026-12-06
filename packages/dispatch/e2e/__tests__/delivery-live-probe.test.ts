@@ -1102,6 +1102,9 @@ test(
   async () => {
     const agentsView = { all: true, kind: "agents", seen: true } as const;
     const held = agentsAfter.body;
+    const changed = { ...held.agents[0], title: `${held.agents[0].title} during comparison` };
+    const subscribed = Promise.withResolvers<{ socket: ServerWebSocket<undefined>; sub: string }>();
+    const releaseRead = Promise.withResolvers<void>();
     // The route lists each session of the body as GET /api/v1/agents answers it, its seen entries
     // in place of its last_seen, and one more the body, which is not complete, lacks.
     const lacked = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
@@ -1112,17 +1115,33 @@ test(
           (held.last_activity as Readonly<Record<string, string>>)[row.session_id] ?? null,
         last_seen: (held.last_seen as Readonly<Record<string, number>>)[row.session_id],
         open_asks: (held.open_asks as Readonly<Record<string, number>>)[row.session_id],
+        title: row.session_id === changed.session_id ? changed.title : row.title,
       })),
       { ...held.agents[0], last_activity: null, last_seen: 1, open_asks: 0, session_id: lacked },
     ];
     const dispatch = probeDispatch({
+      handler(call) {
+        if (call.url.pathname !== "/api/v1/agents") {
+          return new Response("not found", { status: 404 });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              await releaseRead.promise;
+              controller.enqueue(new TextEncoder().encode(JSON.stringify(rows)));
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "application/json" } }
+        );
+      },
       onSubscribe(socket, sub) {
         socket.send(
           forSub({ ...agentsSnapshot, body: { ...agentsSnapshot.body, complete: false } }, sub)
         );
         socket.send(forSub({ ...agentsDelta, set: { complete: false } }, sub));
+        subscribed.resolve({ socket, sub });
       },
-      routes: { "/api/v1/agents": rows },
     });
     const run = runProbe([
       ...args(dispatch, TOKEN, "0.01").map((arg) =>
@@ -1130,9 +1149,31 @@ test(
       ),
       "--compare",
     ]);
-    await lineBy(run, "end line", () => run.lines.some((line) => line.type === "end"));
-    await lineBy(run, "first read of the route", () => dispatch.reads.length > 0);
-    // The comparison waits on the UNKNOWN item for 60 s; a Ctrl-C ends it after its next read.
+    await lineBy(
+      run,
+      "end line and first held read of the route",
+      () => run.lines.some((line) => line.type === "end") && dispatch.reads.length > 0
+    );
+    // The route has begun its comparison read but cannot answer until the probe sees seq 3.
+    // Its changed title never agrees with a body frozen at the start of the comparison.
+    const { socket, sub } = await subscribed.promise;
+    socket.send(
+      forSub(
+        {
+          ...agentsDelta,
+          items: { agents: { remove: [], upsert: [changed] } },
+          maps: {},
+          revs: { items: { agents: { [changed.session_id]: "0123456789abcdef" } } },
+          seq: "3",
+        },
+        sub
+      )
+    );
+    await lineBy(run, "seq-3 delta during the held route read", () =>
+      run.lines.some((line) => line.type === "delta" && line.seq === "3")
+    );
+    releaseRead.resolve();
+    // The withheld id keeps the comparison open; a Ctrl-C ends it after the held read answers.
     expect(await exitAfter(run, "SIGINT"), run.stderr.join("\n")).toBe(0);
     expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: agentsView }]);
     expect(new Set(dispatch.reads.map((url) => url.pathname))).toEqual(new Set(["/api/v1/agents"]));
@@ -1140,11 +1181,13 @@ test(
     expect(more).toEqual([]);
     expect(line?.agents?.failed).toEqual([]);
     expect(line?.agents?.unknown).toEqual([lacked]);
+    // Each known session's presence and six compared fields, including the new title, passed.
+    expect(line?.agents?.passed).toBe(held.agents.length * 7);
     expect(line?.equal).toBe(true);
     expect(run.stderr.some((text) => text.includes(`UNKNOWN ${lacked}`))).toBe(true);
   },
-  // The wait for the end line, for the first read of the route, then for the exit after SIGINT,
-  // which comes after one more read 2 s on.
+  // The wait for the end line and first held route read, for the seq-3 delta line, then for the
+  // exit after SIGINT.
   rowLimit("short", "short", "short")
 );
 

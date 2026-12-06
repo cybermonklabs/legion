@@ -978,9 +978,8 @@ func TestAnInboxViewRefusesACredentialWithoutThePersonScope(t *testing.T) {
 }
 
 // Each op of the access hook, sent twice, writes once: the first answers written and appends its
-// event, the second, which the harness's proxy sends the second process, finds the change made,
-// answers not written and appends nothing. The two session ops write their row once and append no
-// event.
+// event. The second send to the same handler finds the change made, answers not written and
+// appends nothing. The two session ops write their row once and append no event.
 func TestTheAccessHookWritesEachChangeOnceAndAppendsItsEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{testHooks: true})

@@ -29,14 +29,14 @@ import (
 // (listKind.reresolve) may see.
 //
 // A view is held under the fingerprint of its reader's viewer as its first subscription resolved
-// it (listViewKey), and its reads bind that viewer. So a mark that can move what a reader may see
-// (an access change, listKind.reresolve) does not mark a view: the intake resolves the viewer of
-// each subscription of the kind's views again and moves each subscription whose fingerprint moved
-// to the view of its new key (moveViewers), made for it where none stands, which reads at once
-// with the new viewer. Its first answer to a moved subscription is the delta against the rows
-// the page holds, which drops each row the reader may no longer read. Each subscription is
-// resolved by its own caller, since two credentials of one reader that saw alike before the
-// change may see otherwise after it.
+// it (listViewKey), and its reads bind that viewer. A mark that can move what a reader may see
+// (an access change, listKind.reresolve) does not mark an Inbox view. An agents view takes it to
+// judge every session again. The intake also resolves the viewer of each subscription of the
+// kind's views again and moves each subscription whose fingerprint moved to the view of its new
+// key (moveViewers), made for it where none stands, which reads at once with the new viewer.
+// Its first answer to a moved subscription is the delta against the rows the page holds, which
+// drops each row the reader may no longer read. Each subscription is resolved by its own caller,
+// since two credentials of one reader that saw alike before the change may see otherwise after it.
 
 // listMarkBuffer is the hub's slots on the relay's mark feed: a read ahead's page and an ordered
 // page, maxEventReplay each, which one read of the relay can publish at once, so neither
@@ -144,8 +144,8 @@ func (h *listHub) applyMarks(ctx context.Context, marks <-chan listMark) bool {
 	}
 }
 
-// markWhere marks every view whose kind takes marks and which which answers true for, under the
-// hub's lock, wakes the worker when it marked any, and answers how many it marked.
+// markWhere marks every mark-taking view for which the predicate answers true, under the hub's
+// lock, wakes the worker when it marked any, and answers how many it marked.
 func (h *listHub) markWhere(which func(view *listView, kind listKind) bool) int {
 	now := h.clock.Now()
 	h.mu.Lock()

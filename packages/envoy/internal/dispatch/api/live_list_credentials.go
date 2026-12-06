@@ -324,9 +324,10 @@ func (b *credentialBrokerReaders) run(reader *credentialBrokerReader) {
 
 // readBroker reads reader's login's list from the broker once, counts the read, and keeps its rows
 // in the view's order. A read that finds no answer (the broker's refusal, relayed as a
-// *cipher.Error, no answer within cipher.CallTimeout, an answer that is no list) keeps the rows of
-// the read before and says the broker is unavailable. A read whose rows or whose answer moved marks
-// every view of the login; the first marks none, since each view's first read waits for it.
+// *cipher.Error, no answer within cipher.CallTimeout, or JSON that does not decode as
+// wire.PendingResponse) keeps the rows of the read before and says the broker is unavailable.
+// A read whose rows or answer moved marks every view of the login; the first marks none, since
+// each view's first read waits for it.
 func (b *credentialBrokerReaders) readBroker(reader *credentialBrokerReader) {
 	raw, err := b.server.deps.AgentSecrets.Pending(reader.ctx, reader.login)
 	if reader.ctx.Err() != nil {
