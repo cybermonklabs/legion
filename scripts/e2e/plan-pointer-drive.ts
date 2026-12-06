@@ -402,7 +402,7 @@ function handoffBody(issue: string, version: number, citesPlanVersion: number): 
     phase: "plan",
     planDocument: `dispatch://${issue}/artifact/plan-md@v${citesPlanVersion}`,
     planVersion: citesPlanVersion,
-    requiredSkills: { implementer: ["skill://legion-merge-forward"] },
+    requiredSkills: { implementer: ["skill://legion-pr-state"] },
     schemaVersion: 1,
     summary: `The plan for ${issue}, round ${version}.`,
   };

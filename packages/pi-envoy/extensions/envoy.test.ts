@@ -7187,10 +7187,10 @@ describe("envoy OMP extension", () => {
     });
 
     // A rebuilt role the daemon launched carries the daemon's boot token beside its role marker,
-    // and its own prompt says what dispatch-first says a person's session must learn, so the text
-    // is cut there. The controls are the same role with no profile, which keeps today's text, and
-    // the same configuration without the role's markers.
-    test("envoy.json: a rebuilt role the daemon launched carries no dispatch-first text", async () => {
+    // and it gets the dispatch-first text as every session with Dispatch does: its own prompt
+    // points to the Dispatch skills and says nothing of how to use them. The controls are the
+    // same role with no profile and the same configuration without the role's markers.
+    test("envoy.json: a rebuilt role the daemon launched carries the dispatch-first text", async () => {
       delete process.env.ENVOY_URL;
       delete process.env.ENVOY_NATS_URL;
       const handed = join(configDirectory, "daemon-launched.json");
@@ -7216,7 +7216,7 @@ describe("envoy OMP extension", () => {
         if (context === undefined) throw new Error(`the Dispatch of ${query} was not read`);
         return JSON.stringify((await context(userTurn, sessionContext())) ?? null);
       };
-      expect(await request("envoy-json-role")).not.toContain("<dispatch-first-skill>");
+      expect(await request("envoy-json-role")).toContain("<dispatch-first-skill>");
 
       delete process.env.LEGION_ROLE_PROFILE;
       expect(await request("envoy-json-legacy-role")).toContain("<dispatch-first-skill>");

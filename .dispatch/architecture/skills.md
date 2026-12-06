@@ -23,5 +23,6 @@ The architect's prompt states that rule whole, and a `base-merged` notice starts
 The two Legion skill catalogs ship together.
 `packages/pi-shared/src/legacy-skills.json` names the legacy catalog, selected by default.
 `role-skills.json` in that package names the rebuilt per-role rows and their pinned community sources.
-The rebuilt rows also name two skills of this directory that the legacy catalog does not name: `legion-merge-forward` and `legion-required-checks`.
+The rebuilt rows also name four skills of this directory that the legacy catalog does not name: `legion-fast-feedback`, `legion-plan-review`, `legion-pr-state` and `legion-stalled-work`.
+The implementer's row names `legion-retro` too, which both catalogs ship.
 Discovery selects one catalog from the launch's project-resolved role profile without hiding repository, deployment or Envoy skills.

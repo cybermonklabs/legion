@@ -8,7 +8,7 @@ export type RoleProfile = NonNullable<
 >;
 
 /** Legacy-only task names. Rebuilt launches hide and refuse these through task.disabledAgents. */
-export const LEGACY_ONLY_AGENTS = ["plan-gap-analyst"] as const;
+export const LEGACY_ONLY_AGENTS = ["oracle", "plan-gap-analyst"] as const;
 
 export function roleProfile(env: NodeJS.ProcessEnv = process.env): RoleProfile {
   // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access

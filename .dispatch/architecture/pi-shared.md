@@ -9,10 +9,7 @@ The private workspace package both Oh My Pi plugins bundle (`@legion/pi-shared`)
 Since interface version 9, the role-claim bridge also carries the controller's `controllerProcess` flag and its `readControllerNotice` read (`src/role-claim-bridge.ts`).
 pi-envoy, pi-legion and claude-envoy read the launch's role profile from `LEGION_ROLE_PROFILE` through `src/role-profile.ts`, which also names the legacy-only agents.
 `src/legacy-skills.json` and `src/role-skills.json` name the two Legion skill catalogs, which `src/role-skills.ts` reads and checks once as it loads.
-`src/daemon-launched.ts` distinguishes daemon-launched roles from operator-started controllers.
-Its `withholdsDispatchFirst` suppresses the injected `dispatch-first` text only for daemon-launched roles under `rebuilt`.
-`src/context-request.ts` and `src/custom-entry.ts` read a provider request and a session's custom entries.
-pi-envoy's per-request context and pi-legion's controller re-read both use those last two modules.
+`src/context-request.ts` and `src/custom-entry.ts` read a provider request and a session's custom entries; pi-envoy's per-request context and pi-legion's controller re-read both use them.
 
 The handoff record's Dispatch read (`src/handoff-record.ts`) names no program of its own: its caller passes the `User-Agent` it sends, so a harness's `legion` tool names itself. That read still calls `/api/v1`, which is deprecated from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`, and which ends at the instant a deployment sets in `DISPATCH_API_V1_END`; the `User-Agent` is how Dispatch's access log tells such a caller apart until it moves.
 

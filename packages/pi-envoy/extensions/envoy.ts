@@ -204,7 +204,6 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
-import { withholdsDispatchFirst } from "@legion/pi-shared/daemon-launched";
 import {
   liveContext,
   transcriptPictures,
@@ -843,9 +842,6 @@ function envoySkillsDirectory(): string {
 
 // Read once at load, so a plugin packed without the skill fails to load naming the file. A throw
 // inside the `context` handler would not do that: Oh My Pi catches it and sends the request anyway.
-// A role the daemon launched under `role_profile: rebuilt` is given none of it
-// (`withholdsDispatchFirst`): its own prompt is written for its job, and says there what this text
-// says to a person's session.
 const DISPATCH_FIRST_TEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 // The `dispatch` command this plugin ships: `bin/` is one directory above this module in both
@@ -6798,9 +6794,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         id
       );
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
-      const skill = withholdsDispatchFirst(process.env) ? undefined : DISPATCH_FIRST_TEXT;
-      const withSkill =
-        skill === undefined ? undefined : withDispatchFirst(aged ?? event.messages, skill);
+      const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_TEXT);
       const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
         // The session's branch, read before the read and again after it: undefined once the host
         // is on another session than `id`, whose branch is not this request's, and the request

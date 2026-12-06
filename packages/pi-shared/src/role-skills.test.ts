@@ -23,13 +23,12 @@ test("only the architect's row holds brainstorming", () => {
 });
 
 // The specification's row "No role": the daemon makes each role's workspace and merges its work,
-// no role writes skills or debugs the package, and each role prompt stands in for the start text.
+// no role debugs the package, and each role prompt stands in for the start text.
 test("no row holds a skill that no role sees", () => {
   const noRole = [
     "using-superpowers",
     "using-git-worktrees",
     "finishing-a-development-branch",
-    "writing-skills",
     "diagnosing-superpowers",
   ];
   for (const row of ROLE_SKILL_ROWS) {

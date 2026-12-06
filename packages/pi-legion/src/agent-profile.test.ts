@@ -8,7 +8,7 @@ test("rebuilt agent policy adds legacy-only names and rollback preserves the ope
   const operator = ["operator-private-agent"];
   expect(policy.disabled("legacy", operator)).toBe(operator);
   const rebuilt = policy.disabled("rebuilt", operator);
-  expect(rebuilt).toEqual(["operator-private-agent", "plan-gap-analyst"]);
+  expect(rebuilt).toEqual(["operator-private-agent", "oracle", "plan-gap-analyst"]);
   expect(policy.disabled("rebuilt", rebuilt)).toBe(rebuilt);
   expect(policy.disabled("legacy", rebuilt)).toEqual(operator);
   expect(policy.disabled("rebuilt", operator)).toEqual(rebuilt);
@@ -16,7 +16,7 @@ test("rebuilt agent policy adds legacy-only names and rollback preserves the ope
 
 test("legacy selection never enables a name the operator had already disabled", () => {
   const policy = new AgentProfile();
-  const operator = ["plan-gap-analyst", "another-agent"];
+  const operator = ["oracle", "plan-gap-analyst", "another-agent"];
   expect(policy.disabled("rebuilt", operator)).toBe(operator);
   expect(policy.disabled("legacy", operator)).toBe(operator);
 });

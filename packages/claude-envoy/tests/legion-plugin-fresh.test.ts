@@ -37,8 +37,11 @@ test("legacy and rebuilt generated plugins expose only their selected catalogs",
     const rebuiltAgents = await readdir(join(scratch, "roles", row, "legion", "agents"))
     expect(rebuiltAgents).toContain("spec-reviewer.md")
     expect(rebuiltAgents).not.toContain("plan-gap-analyst.md")
-    const skills = roleSkills(row).legion
-    expect(skills.some((name) => LEGACY_LEGION_SKILLS.includes(name))).toBe(false)
+    expect(rebuiltAgents).not.toContain("oracle.md")
+    // The one skill both catalogs ship is legion-retro, which the implementer's row offers for
+    // the retro; no other legacy skill reaches a rebuilt role.
+    const legacy = roleSkills(row).legion.filter((name) => LEGACY_LEGION_SKILLS.includes(name))
+    expect(legacy, row).toEqual(row === "implementer" ? ["legion-retro"] : [])
   }
 })
 

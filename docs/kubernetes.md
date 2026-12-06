@@ -66,7 +66,7 @@ It carries:
   plugins resolve to `/home/legion/.omp/profiles/legion/plugins/node_modules`), backed by the CodeGraph CLI (`@colbymchenry/codegraph`, installed at `/opt/codegraph` from the committed lockfile at `packages/daemon/docker/codegraph`) at `/opt/codegraph/bin` (`PATH`)
   — the `codegraph` tool each role's prompt says when to query.
   Under `legacy`, `packages/daemon/internal/prompts/legacy/roles/core/common.md` says what a missing tool or an empty, stale or partial answer asks of a role.
-  Under `role_profile: rebuilt`, the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what to do if the tool cannot answer.
+  Under `role_profile: rebuilt`, the part every role gets (`packages/daemon/internal/prompts/roles/core/common.md`) says what to do if the tool cannot answer.
   A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says ([The deployment's capability report](#the-deployments-capability-report));
 
 - OMP's native module, extracted at build into `/home/legion/.omp/natives/<version>-<digest prefix>/` (the version and the first 12 hexadecimal digits of the embedded addons' digest):
@@ -702,7 +702,7 @@ The two probes the daemon shares hold the Legion plugin to the daemon's own cont
 
 The Legion plugin ships these in `agents/`:
 
-- `oracle`
+- `oracle`, under the default `legacy` profile alone
 
 - `deep-worker`
 
@@ -716,13 +716,13 @@ The Legion plugin ships these in `agents/`:
 
 - the architect's `goal-red-team`
 
-Under `role_profile: rebuilt`, its `profiles/rebuilt/agents/` holds that profile's `oracle`, `deep-worker` and `plan-reviewer`, and the architect's `spec-reviewer`.
+Under `role_profile: rebuilt`, its `profiles/rebuilt/agents/` holds that profile's `deep-worker` and `plan-reviewer`, and the architect's `spec-reviewer`, and the rebuilt profile hides `oracle` and `plan-gap-analyst` (`LEGACY_ONLY_AGENTS` in `packages/pi-shared/src/role-profile.ts`).
 
 It ships the skills of both profiles in its `dist/skills`:
 
 - the legacy catalog of `packages/pi-shared/src/legacy-skills.json`: `legion-architect`, `legion-controller`, `legion-oracle`, `legion-retro`, `legion-worker` and `simplify-settled-diff`
 
-- the Legion skills that rows of `packages/pi-shared/src/role-skills.json` name: `legion-merge-forward` and `legion-required-checks`
+- the Legion skills that rows of `packages/pi-shared/src/role-skills.json` name: `legion-fast-feedback`, `legion-plan-review`, `legion-pr-state`, `legion-stalled-work`, and `legion-retro`, which both catalogs ship
 
 It bundles the community skill packages `superpowers` and `compound-engineering`, each at the release its manifest pins.
 Under the default `legacy` profile, a session gets the legacy catalog.

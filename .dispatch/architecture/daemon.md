@@ -63,7 +63,7 @@ The rebuilt planner's part (`roles/planner.md`) has the planner change only its 
 The planner's part and the owners' part tell each to write a plan task's estimate as its `size`: `legacy/roles/planner.md` and `legacy/go/architect-common.md`.
 Under `rebuilt`, `roles/planner.md` and `roles/architect.md` do so.
 Four legacy rules against an estimated duration name that estimate as their one exception: `legacy/roles/core/common.md`, `legacy/go/architect-common.md`, `legacy/roles/merger.md` and `legacy/roles/controller-root.md`.
-Under `rebuilt`, one rule in `roles/common.md`, which every role's prompt holds, names the same exception.
+Under `rebuilt`, `roles/core/common.md`, which every role's prompt holds, asks for no time estimate, and `roles/planner.md` and `roles/architect.md` name `size` as the field the person asked for.
 `legacy/roles/core/implementer.md` lets the implementer base its pull request on another open issue's branch only when its work needs that issue's code.
 That issue must be in the same repository and no issue above its own, and the task's steps must name `acceptance:owner`.
 The implementer merges the default branch forward once its pull request is retargeted.
@@ -78,7 +78,7 @@ The daemon's Dispatch client keeps each attribute of each block of a version rea
 Each task of a plan has one writer, who alone changes it (`plan.Plan.WriterOf`): the owner of the issue writes each task of the top level, and the sub-owner of a task writes the parts of that task. The sub-owner is the agent in the role that the `owner` of the task's block names. `plan.OwnershipRefusals` refuses a version of the plan for each task the version adds, changes or removes whose writer, in the plan held or in the version, is not the one that gives the version (`plan.Giver`: the owner, or the id of the task whose sub-owner gives it). A change of a part's text alone is a change of the part (`ChangedTasks`). Where the held plan is empty, each task of the version is a change, so `OwnershipRefusals` refuses each part of a version that the owner gives. A part removed together with the task it is a part of, directly or through the tasks above it, goes with it and is refused nothing. Each refusal names the task and who writes it.
 Under `legacy`, a sub-owner's prompt (`prompts.Composer.ComposeSubOwner`) is the shared parts that `Compose` gives the role its task names, the sub-architect's for `architect`.
 Then come the owners' part `legacy/go/architect-common.md` and `legacy/go/sub-owner.md`, and neither the role's own daemon part nor `legacy/go/worker-common.md`.
-Under `rebuilt` it is one assembled file: the role's own part where the role is not `architect`, then `roles/architect.md`, `roles/sub-owner.md`, `roles/pod.md` and `roles/common.md` (`subOwnerParts`).
+Under `rebuilt` it is one assembled file: the role's own parts where the role is not `architect` (`roles/core/<role>.md` first for the implementer, the tester and the reviewer), then `roles/architect.md`, `roles/sub-owner.md`, `roles/pod.md` and `roles/core/common.md` (`subOwnerParts`).
 The role is architect, planner, implementer, tester or reviewer, and any other role is refused.
 `Compose` takes the roles of one list, which `prompts.ComposedRoles` answers.
 The claim role of a sub-owner is `sub-owner` (`claim.RoleSubOwner`, `daemon-identity`). No launch calls `ComposeSubOwner` or makes a claim on `claim.RoleSubOwner`, and no `register_plan` calls `OwnershipRefusals` or `WriterOf` yet, so the daemon starts no sub-owner.

@@ -39,8 +39,8 @@ controller, installs both the same way.
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
-`dist/skills` (both the legacy catalog and the rebuilt `legion-merge-forward` and
-`legion-required-checks` skills), the pinned community packages under `node_modules/`, and
+`dist/skills` (both the legacy catalog and the rebuilt `legion-fast-feedback`, `legion-plan-review`,
+`legion-pr-state` and `legion-stalled-work` skills), the pinned community packages under `node_modules/`, and
 the task agents under `agents/` (legacy) and `profiles/rebuilt/agents/`. The root `agents/`
 preserves ordinary installs. Rebuilt launches add the rebuilt agent-only extension root first,
 so its same-name definitions win, and hide legacy-only names with the native

@@ -54,8 +54,10 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
   }
 })
 
+// A role the daemon launched gets the skill under each profile, as a person's session does: the
+// rebuilt role's own prompt points to the Dispatch skills and says nothing of how to use them.
 for (const profile of [undefined, "legacy", "rebuilt"] as const) {
-  test(`daemon role profile ${profile ?? "omitted"} preserves its startup-context boundary`, async () => {
+  test(`a daemon role under profile ${profile ?? "omitted"} gets the dispatch-first skill`, async () => {
     const home = await mkdtemp(join(tmpdir(), "claude-envoy-profile-"))
     try {
       const result = await runHook({
@@ -67,13 +69,11 @@ for (const profile of [undefined, "legacy", "rebuilt"] as const) {
         ...(profile === undefined ? {} : { LEGION_ROLE_PROFILE: profile }),
       })
       expect(result.exitCode).toBe(0)
-      if (profile === "rebuilt") {
-        expect(result.stdout).toBe("")
-      } else {
-        expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toEqual(
-          expect.any(String),
-        )
-      }
+      expect(
+        JSON.parse(result.stdout).hookSpecificOutput.additionalContext.startsWith(
+          DISPATCH_FIRST_MARKER,
+        ),
+      ).toBe(true)
       const ordinary = await runHook({
         HOME: home,
         CLAUDE_PLUGIN_ROOT: packageRoot,

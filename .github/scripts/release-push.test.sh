@@ -1670,8 +1670,8 @@ plugin_tree() {
       files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
     done
     files+=("legion/roles/$role/superpowers/LICENSE" "legion/roles/$role/compound-engineering/LICENSE"
-      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-merge-forward/SKILL.md"
-      "legion/roles/$role/legion/agents/oracle.md" "legion/roles/$role/legion/agents/deep-worker.md"
+      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-pr-state/SKILL.md"
+      "legion/roles/$role/legion/agents/spec-reviewer.md" "legion/roles/$role/legion/agents/deep-worker.md"
       "legion/roles/$role/superpowers/skills/systematic-debugging/find-polluter.sh")
   done
   files+=("$helpers/executing-plans/SKILL.md" "$helpers/executing-plans/scripts/task-done"

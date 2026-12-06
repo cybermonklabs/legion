@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,10 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-// roleParts are the role prompt parts, one flat directory of Markdown files. No line is in two
-// parts: a role's text is the parts its composition joins, in order.
+// roleParts are the role prompt parts, Markdown files under roles/. No line is in two parts: a
+// role's text is the parts its composition joins, in order. The parts under roles/core/ are also
+// fetched by path, from the default branch, by sjawhar/dotfiles' `sdd` skill, which joins them with
+// roles/mechanics/interactive.md for a subagent of an interactive coordinator. So they hold no
+// daemon mechanics, and they keep their paths. The daemon never composes roles/mechanics/, so it
+// embeds none of it.
 //
-//go:embed roles/*.md
+//go:embed roles/*.md roles/core/*.md
 var roleParts embed.FS
 
 // partsDir is the directory of roleParts, and the name of the snapshot directory New writes.
@@ -31,7 +34,7 @@ const partsDir = "roles"
 // The parts more than one composition joins.
 const (
 	// commonPart is every role's.
-	commonPart = "common.md"
+	commonPart = "core/common.md"
 	// podPart is every role's that works in an issue: every role but the controller.
 	podPart = "pod.md"
 	// architectPart is both architects', and the sub-owner's after its task's role.
@@ -56,26 +59,22 @@ type Composer struct {
 	legacy    *legacyComposer
 }
 
-// eachPart calls visit with every role prompt part, by its file name, in lexical order.
+// eachPart calls visit with every role prompt part, by its path under roles/, in lexical order.
 func eachPart(visit func(name string, body []byte) error) error {
-	entries, err := fs.ReadDir(roleParts, partsDir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		body, err := roleParts.ReadFile(path.Join(partsDir, entry.Name()))
+	return fs.WalkDir(roleParts, partsDir, func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		body, err := roleParts.ReadFile(file)
 		if err != nil {
 			return err
 		}
-		if err := visit(entry.Name(), body); err != nil {
-			return err
-		}
-	}
-	return nil
+		return visit(strings.TrimPrefix(file, partsDir+"/"), body)
+	})
 }
 
 // RoleReferences are the task agents and skills the role prompt parts name, each file named
-// `roles/<file>`: the daemon hands these prompts to every worker, so a gate or an image probe
+// `roles/<path>`: the daemon hands these prompts to every worker, so a gate or an image probe
 // resolves what they name beside the plugin's own.
 func RoleReferences() promptrefs.Names {
 	names := promptrefs.New()
@@ -187,9 +186,18 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 // issueParts adds pod guidance and shared guidance to an issue role's sections.
 var issueParts = []string{podPart, commonPart}
 
-// ownPart is the composition of a phase worker: its own part, `<role>.md`.
+// coreRoles are the roles whose own part has a craft part, `core/<role>.md`, that an interactive
+// coordinator's subagent also composes, before the part that holds their work with Legion.
+var coreRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
+
+// ownPart is the composition of a phase worker: `core/<role>.md` for a role of coreRoles, then its
+// own part, `<role>.md`.
 func ownPart(role claim.Role) func(bool) []string {
-	return func(bool) []string { return []string{string(role) + ".md"} }
+	own := string(role) + ".md"
+	if slices.Contains(coreRoles, role) {
+		return func(bool) []string { return []string{"core/" + own, own} }
+	}
+	return func(bool) []string { return []string{own} }
 }
 
 // ComposedRoles are the roles Compose takes, in lexical order.

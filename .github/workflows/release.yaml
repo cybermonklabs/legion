@@ -84,14 +84,16 @@ env:
   # why: .github/ci-notes/release.md#the-legion-plugins-version-arguments
   PI_LEGION_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
-    --patch-path skills/legion-merge-forward/ --patch-path skills/legion-required-checks/
+    --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
+    --patch-path skills/legion-pr-state/ --patch-path skills/legion-stalled-work/
     --patch-path skills/legion-architect/ --patch-path skills/legion-controller/ --patch-path skills/legion-oracle/
     --patch-path skills/legion-retro/ --patch-path skills/legion-worker/ --patch-path skills/simplify-settled-diff/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
     --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
-    skills/legion-merge-forward/ skills/legion-required-checks/
+    skills/legion-fast-feedback/ skills/legion-plan-review/ skills/legion-pr-state/
+    skills/legion-stalled-work/
     skills/legion-architect/ skills/legion-controller/ skills/legion-oracle/
     skills/legion-retro/ skills/legion-worker/ skills/simplify-settled-diff/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh

@@ -19,16 +19,16 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 // What the real Oh My Pi gives a session from this plugin, read off the first model request the
 // binary sends: Oh My Pi decides what the request carries, so the plugin's own state cannot show
 // it. A role the daemon launches lists the skills of its own row and no other row's, and its
-// request carries no community start text, no `dispatch-first` text and no `ask` tool. A person's
-// own session lists Legion's own skills and no community skill, and keeps the `dispatch-first`
-// text. The skills of every other source (pi-envoy's, which its own extension adds) stay the same
-// in both.
+// request carries no community start text and no `ask` tool, and keeps the `dispatch-first` text.
+// A person's own session lists Legion's own skills and no community skill, and keeps the
+// `dispatch-first` text too. The skills of every other source (pi-envoy's, which its own extension
+// adds) stay the same in both.
 //
 // Each absence has a control that reads the same request the same way:
 // - The person's session loads superpowers' own Oh My Pi extension from the release pi-legion
 //   bundles, so its request carries that package's start text. A role loads no community
 //   extension, so its request must not.
-// - The person's session has Dispatch as the roles have it, and its request carries the
+// - The person's session has Dispatch as the roles have it, so both requests carry the
 //   `dispatch-first` text.
 // - `ask`: Oh My Pi builds that tool only for a session with a terminal (`--mode rpc` has none),
 //   and every role the daemon launches runs `--mode rpc`. The control that the same read sees
@@ -140,7 +140,7 @@ async function pane(
 }
 
 test.skipIf(guard.skip)(
-  "a role lists its row's skills alone, with no community start text, no dispatch-first text and no ask tool; a person's session keeps what it had",
+  "a role lists its row's skills alone, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const { binary, nats } = guard.setup();
@@ -148,7 +148,8 @@ test.skipIf(guard.skip)(
     const ours = new Set([...Object.values(every).flat(), ...shippedLegionSkills()]);
     const theirs = (request: Request) => listedSkills(request).filter((name) => !ours.has(name));
 
-    // The control first: the person's session shows each thing the role's request must not.
+    // The control first: the person's session shows the start text that the role's request must
+    // not, and the dispatch-first text that both carry.
     const person = firstTurn(await pane(binary, nats, "person"));
     const personBody = JSON.stringify(person.body);
     expect(personBody).toContain(SUPERPOWERS_START_MARKER);
@@ -173,10 +174,11 @@ test.skipIf(guard.skip)(
       expect(theirs(turn), role).toEqual(theirs(person));
       const body = JSON.stringify(turn.body);
       expect(body, role).not.toContain(SUPERPOWERS_START_MARKER);
-      expect(body, role).not.toContain(DISPATCH_FIRST_MARKER);
+      expect(body, role).toContain(DISPATCH_FIRST_MARKER);
       expect(toolNames(turn), role).not.toContain("ask");
       expect(taskCatalog(turn), role).toContain("spec-reviewer");
       expect(taskCatalog(turn), role).not.toContain("plan-gap-analyst");
+      expect(taskCatalog(turn), role).not.toContain("oracle");
     }
   },
   COLD_PANE_GUARD_MS

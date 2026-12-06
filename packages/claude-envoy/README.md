@@ -7,7 +7,7 @@ message from Dispatch's Agents page as that person's own turn.
 Legion's project setting `role_profile` selects the generated role plugin catalog.
 Omission or `legacy` loads `legion/`, with the legacy skills and agents.
 `rebuilt` loads only that role's plugins under `legion/roles/<role>/`.
-Both catalogs ship in the same package. Rebuilt daemon roles omit the dispatch-first startup text; legacy roles and ordinary installs retain it.
+Both catalogs ship in the same package. Every role and ordinary install with Dispatch gets the dispatch-first startup text.
 
 ## Architecture
 

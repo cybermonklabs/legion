@@ -60,6 +60,8 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 
 // Each embedded role fragment has a title and contributes to one or more job sections.
 // Keep the subsection headings and text within a section. Fold only the named sections.
+// Each chunk of a part whose title is not the prompt's carries that title as its subsection
+// heading, so a shared part reads under its own name in each section it adds to.
 func renderRoleSections(parts []string, source map[string][]byte, subOwner bool) []byte {
 	type segment struct {
 		label []byte
@@ -76,7 +78,7 @@ func renderRoleSections(parts []string, source map[string][]byte, subOwner bool)
 		size += len(body)
 		shared := part == commonPart || part == podPart
 		var label []byte
-		if !shared && (subOwner || !bytes.Equal(partTitle, title)) {
+		if subOwner || !bytes.Equal(partTitle, title) {
 			label = bytes.TrimLeft(partTitle, "# ")
 		}
 		add := func(section int, body []byte) {

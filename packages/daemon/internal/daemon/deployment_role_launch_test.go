@@ -65,7 +65,7 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 			beforePath := filepath.Join(s.stateDir, "prompts", "legacy", "roles", "mechanics", "headless.md")
 			afterPath := s.prompts.Part("worker-common.md")
 			if profile == config.RoleProfileRebuilt {
-				beforePath, afterPath = s.prompts.Part("pod.md"), s.prompts.Part("common.md")
+				beforePath, afterPath = s.prompts.Part("pod.md"), s.prompts.Part("core/common.md")
 			}
 			const before = "planted-before-marker-4333-b7e1"
 			const after = "planted-shared-marker-4333-b7e1"

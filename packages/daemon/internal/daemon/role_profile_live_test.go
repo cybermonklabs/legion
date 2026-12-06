@@ -58,7 +58,7 @@
 //   - its task tool offers each agent definition the profile selects, known by the description of
 //     the file it is read from, and no definition the profile leaves out;
 //   - it offers no `ask` (Oh My Pi) or `AskUserQuestion` (Claude Code), holds no superpowers start
-//     text, and holds the dispatch-first text exactly where the profile keeps it (legacy).
+//     text, and holds the dispatch-first text under each profile.
 //
 // And beyond those: the reviewer loads thermonuclear-code-quality through its own `read` tool in
 // its launched session, the stand-in answering its first turn with that call; a peer message sent
@@ -1771,7 +1771,7 @@ func (l *roleProfileLeg) checkAgents(c *roleProfileCheck) {
 }
 
 // checkTools holds what each first request offers and carries: no ask tool, no superpowers start
-// text, and the dispatch-first text where the profile keeps it.
+// text, and the dispatch-first text under each profile.
 func (l *roleProfileLeg) checkTools(c *roleProfileCheck) {
 	e := l.run.expect
 	for _, w := range l.claims {
@@ -1793,9 +1793,8 @@ func (l *roleProfileLeg) checkTools(c *roleProfileCheck) {
 		if startText {
 			c.failFor(w, "%s's first request holds superpowers' start text", w.token)
 		}
-		keeps := l.spec.profile == config.RoleProfileLegacy
-		if dispatchFirst != keeps {
-			c.failFor(w, "%s's first request holds the dispatch-first text: %t, where the %s profile keeps it: %t", w.token, dispatchFirst, l.spec.profile.Word(), keeps)
+		if !dispatchFirst {
+			c.failFor(w, "%s's first request holds no dispatch-first text, which every profile keeps", w.token)
 		}
 		c.note("%s offers %d tools, %s among them: %t; start text: %t; dispatch-first: %t", w.slug, len(names), ask, slices.Contains(names, ask), startText, dispatchFirst)
 	}

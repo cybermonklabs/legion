@@ -111,7 +111,6 @@ import {
   sessionDispatchSettings,
   sessionDispatchUrl,
 } from "@legion/envoy-client/session-settings"
-import { withholdsDispatchFirst } from "@legion/pi-shared/daemon-launched"
 import {
   exportJjSessionAttribution,
   paneAttributionOptions,
@@ -401,7 +400,6 @@ async function openAsks(raw: unknown): Promise<void> {
 }
 
 async function dispatchFirst(raw: unknown): Promise<void> {
-  if (withholdsDispatchFirst(process.env)) return
   const input = DispatchFirstInput.parse(raw)
   const directory = claudeProjectDirectory(
     { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
