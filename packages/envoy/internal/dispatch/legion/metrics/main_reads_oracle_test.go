@@ -22,9 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The normalized SQL texts of this change's four rewritten statements (dispatch://INFRA-7766, the
-// plan's "The four statements"). Both oracle and plan tests match traced statements against these
-// exact texts.
+// The normalized SQL texts of this change's four rewritten statements. Both oracle and plan tests
+// match traced statements against these exact texts.
 const (
 	headReadSessionIssuesSQL = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`
 	headReadRoleEventsSQL    = `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`

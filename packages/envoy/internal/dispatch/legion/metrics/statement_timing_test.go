@@ -146,9 +146,9 @@ func logReading(t *testing.T, side, statement, place, commit string, plan measur
 		float64(plan.Execution)/float64(time.Millisecond), place, commit, plan.Explained)
 }
 
-// TestStatementTimings measures the four statements of ReadIssues this change rewrites
-// (dispatch://INFRA-7766, the plan's "Work, in order", step 8) on the seeded measurement database
-// that DISPATCH_BENCH_DATABASE_URL names, which CI never sets. The database is one that
+// TestStatementTimings measures the four statements of ReadIssues this change rewrites on the
+// seeded measurement database that DISPATCH_BENCH_DATABASE_URL names, which CI never sets. The
+// database is one that
 // cmd/dispatch-seed --scale 1 of main (6fe28d84) migrated and seeded, so it starts at main's
 // schema, holds about 1.25 million events and no issue_sessions; the test fails at once on a
 // database that already holds any of this change's tables or indexes. The commit it measures is

@@ -63,7 +63,7 @@ func (w issueSessionsLockWaiter) String() string {
 	return fmt.Sprintf("pid=%d mode=%s app=%q query=%q", w.pid, w.mode, w.applicationName, w.query)
 }
 
-// TestDispatchBootFillsIssueSessionsBeforeItStartsAReader is R5 of dispatch://INFRA-7766: a
+// TestDispatchBootFillsIssueSessionsBeforeItStartsAReader checks that a
 // booting Dispatch server finishes store.FillIssueSessions before it starts any caller of the two
 // statements that read issue_sessions — the Legion facts consumer (legionfacts.Run) and the HTTP
 // listener (net.Listen), which serves the Legion board's PhaseWorkOf.

@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file are the checks of the write side of issue_sessions (dispatch://INFRA-7766,
-// the plan's ca-trigger and ca-fill): the four triggers of 20261204124951_events_issue_sessions
+// The tests of this file are the checks of the write side of issue_sessions (ca-trigger and
+// ca-fill): the four triggers of 20261204124951_events_issue_sessions
 // and store.FillIssueSessions, which keep the table equal to what main's group by reads from
 // events. A control is a deliberate defect: a function, a trigger, a migration or a fill that
 // differs from the real one in the one respect its test names, run on a database or in a
@@ -1394,9 +1394,11 @@ func fillXmins(t *testing.T, fill func(ctx context.Context, db *store.Store) err
 // go; and inside its own transaction, after that statement returned, the writer reads the fill's
 // cursor, which must be batch 1's end (FIL-1, 2). Then it commits and the fill ends.
 //
-// The writer's wait for the batch is not bounded by the lock_timeout the inserts run under: the
-// timeout is there to fail an insert that waits for the fill, and the wait for the batch is the
-// one the test releases, so a slow machine cannot end it early.
+// The test reads pg_locks while each insert runs: an insert whose lock on events is not granted
+// waits for the batch, and the test records it as queued on events and cancels it. The 1 s
+// lock_timeout the inserts run under only ends a wait on some other lock, which the test records
+// as an insert that did not return. The writer's wait for the batch is not bounded by that
+// timeout: it is the wait the test releases, so a slow machine cannot end it early.
 func writerBesideAStalledBatch(t *testing.T, fill func(ctx context.Context, db *store.Store) error) findings {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1529,7 +1531,8 @@ func holdProgressRow(t *testing.T, ctx context.Context, db *store.Store) pgx.Tx 
 //     for batch 1, and it reads batch 1's end from the cursor. Controls: (i) a fill in one
 //     transaction makes the writer wait for the whole fill, so its cursor read shows the fill done;
 //     (ii) a fill that runs `lock table events in share mode` before its cursor update makes the
-//     insert fail at its lock_timeout.
+//     insert wait on events; the test reads that wait from pg_locks, cancels it and records it as
+//     queued on events.
 func TestTheFillCommitsBatchByBatch(t *testing.T) {
 	ctx := testwait.Context(t)
 	statements := recordedFill(t, ctx)
