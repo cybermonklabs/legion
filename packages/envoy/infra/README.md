@@ -1687,10 +1687,19 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`, 620 in this build: raise it with that constant.
-The other Dispatch processes are the migration runner's lock watch (1), `census` (1), `versions` (1) and the operator's read login (2), which are 5 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
+The other Dispatch processes in this baseline are the migration runner's lock watch (1), `census` (1), `versions` (1) and the operator's read login (2), which are 5 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each opens the store's shared pool of 64 (`store.sharedPoolSize`), though `backfill-files`'s loop holds about 2, and nothing stops the deployment from declaring both in one apply.
+
+The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
+Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
+Use one bound for each command's modes: 78 connections, the sum of shared 64, rooms 4, room-appends 8 and compaction 2.
+Its migration phase ends before the document service starts; that phase's shared pool, one detached migration connection and one lock watch total at most 66, within the same 78 bound.
+The dry run's one census connection closes before the shared pool opens, so it adds no connection to that bound.
+For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 78 }`; keep the same bound when using `--dry-run`.
+These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
+
 The instance's budget is 800 less 165 less 3, 632.
-With neither Job declared the account holds 620 + 5 = 625 of it, and the component accepts:
+With no backfill Job or decision operator declared the account holds 620 + 5 = 625 of it, and the component accepts:
 
 ```yaml
 connectionBudget:

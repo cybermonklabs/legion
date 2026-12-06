@@ -40,7 +40,7 @@ func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		report, err := StoreCensus(ctx, database.Pool.Config().ConnString(), false)
+		report, err := StoreCensus(ctx, database.Pool.Config().ConnString(), false, nil)
 		answered <- answer{report, err}
 	}()
 	pid := testwait.Until(t, "the census's backend to connect, or the census to answer", func() (uint32, bool) {
