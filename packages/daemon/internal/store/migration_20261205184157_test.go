@@ -18,10 +18,17 @@ const requestAskerRelease = "the release whose request on a closed issue starts 
 // requestAskerColumn reads the person each request keeps, which only the migration adds.
 const requestAskerColumn = `select person from defects order by id`
 
+// ownWriteAskersRows reads each asker a route's own status write recorded, which only the
+// migration's table holds.
+const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, person)::text from own_write_askers order by issue, reading_seq`
+
 // The migration adds defects.person, the person who asked for a request of a person, which every
 // row the upgrade finds holds empty: such a request names nobody, so any person's done ends it as
 // before. Before it the column is not there. After it a request of a person takes a person, and
-// the check refuses one on a request of the controller and on a production check's reason.
+// the check refuses one on a request of the controller and on a production check's reason. It
+// adds the table own_write_askers too, which is not there before it: who asked for a route's own
+// status write, one row for each issue and reading, at a reading of a sequence and by a person, the
+// controller or an architect, which its checks and its key hold.
 //
 // Its way back is the rollback of its release to the release before it, run as the migration's
 // header carries it. It prints the three lists a person keeps: each open request of a person with
@@ -30,13 +37,15 @@ const requestAskerColumn = `select person from defects order by id`
 // shows, a carried one and a withdrawn one left out; and each issue whose merge read was pending,
 // with its requester, its asker and its request. It deletes the rows the release before cannot
 // read, the merge reads and the merge-unread notices, keeps every other row of the outbox and
-// every row of defects, and drops the column. Run a second time it fails nothing, prints the first
-// and the third list empty and the kept requests again, which it keeps. The store is then exactly
+// every row of defects, and drops the table own_write_askers and the column. Run a second time it
+// fails nothing, prints the first and the third list empty and the kept requests again, which it
+// keeps, and the server's notices that the table and the column are gone. The store is then exactly
 // the store the release before migrated, which is the store that release boots on.
 //
 // The negative controls are the migration absent, where the check's refusals are taken and the
-// test fails there, and the way back without its delete of the merge reads, where the outbox still
-// holds a merge read after it.
+// test fails there, the way back without its delete of the merge reads, where the outbox still
+// holds a merge read after it, and the way back without its drop of the table, where the store
+// after it holds the table the release before lacks.
 func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -46,6 +55,9 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		`insert into defects (issue, generation, kind, text, role, reported_at) values ('ACME-1', 2, 'request', 'found at the upgrade', 'person', now())`)
 	if _, err := store.Pool().Exec(ctx, requestAskerColumn); err == nil {
 		t.Fatalf("the requests keep their asker before the migration, want no such column")
+	}
+	if _, err := store.Pool().Exec(ctx, ownWriteAskersRows); err == nil || !strings.Contains(err.Error(), "own_write_askers") {
+		t.Fatalf("reading the askers of own status writes before the migration = %v, want the table unknown", err)
 	}
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the request-asker migration: %v", err)
@@ -63,6 +75,23 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	} {
 		if _, err := store.Pool().Exec(ctx, statement); err == nil || !strings.Contains(err.Error(), "defects_person_check") {
 			t.Fatalf("%s that names a person = %v, want it refused by defects_person_check", name, err)
+		}
+	}
+	execAll(t, store, `insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-1', 4, 'todo', 'controller')`,
+		`insert into own_write_askers (issue, reading_seq, status, requester, person) values ('ACME-1', 5, 'todo', 'person', 'operator')`)
+	if got, want := rowsAsText(t, store, ownWriteAskersRows), []string{`(ACME-1,4,todo,controller,"")`, "(ACME-1,5,todo,person,operator)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the askers after the migration = %q, want %q", got, want)
+	}
+	for name, refusal := range map[string]struct{ statement, constraint string }{
+		"a second asker at one reading": {`insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-1', 4, 'backlog', 'architect')`,
+			"own_write_askers_pkey"},
+		"an asker at no reading": {`insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-2', 0, 'todo', 'controller')`,
+			"own_write_askers_reading_seq_check"},
+		"an asker of no requester's role": {`insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-2', 3, 'todo', 'reviewer')`,
+			"own_write_askers_requester_check"},
+	} {
+		if _, err := store.Pool().Exec(ctx, refusal.statement); err == nil || !strings.Contains(err.Error(), refusal.constraint) {
+			t.Fatalf("%s = %v, want it refused by %s", name, err, refusal.constraint)
 		}
 	}
 
@@ -96,7 +125,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 				values ('merge_read', 'ACME-1', '{"issue": "ACME-1", "generation": 2, "requester": "person", "request": "todo of c-person", "person": "c-person"}', 0, now(), '')`,
 			`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('merge_read', 'ACME-2', '{"issue": "ACME-2", "generation": 2, "requester": "controller", "request": "set_status todo", "toldAt": "2026-11-29T00:00:00Z"}', 0, now(), '')`,
-			notice("notice", "merge-unread"), notice("controller_notice", "merge-unread"), notice("notice", "worker-died"))
+			notice("notice", "merge-unread"), notice("controller_notice", "merge-unread"), notice("notice", "worker-died"),
+			`insert into own_write_askers (issue, reading_seq, status, requester) values ('ACME-1', 2, 'todo', 'controller')`)
 		const defects = `select row(id, issue, kind, text, role, reported_at, withdrawn_at, withdraw_reason)::text from defects order by id`
 		keptDefects := rowsAsText(t, store, defects)
 
@@ -142,15 +172,20 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if _, err := store.Pool().Exec(t.Context(), requestAskerColumn); err == nil {
 			t.Fatalf("the requests keep their asker after the way back, want the column dropped")
 		}
+		if _, err := store.Pool().Exec(t.Context(), ownWriteAskersRows); err == nil {
+			t.Fatalf("the askers of own status writes stand after the way back, want the table dropped")
+		}
 
-		// Run again, the drop of a column that is gone prints the server's own notice that it skips it.
+		// Run again, the drop of a table and of a column that are gone prints the server's own
+		// notice that it skips each.
 		again, err := openWayBackConn(t, store).run(t, block, "")
 		if err != nil {
 			t.Fatalf("run the way back a second time: %v", err)
 		}
-		if len(again) != 4 || again[0] != "open requests of a person: []" || again[1] != kept || again[2] != "pending merge reads: []" ||
-			!strings.Contains(again[3], `column "person" of relation "defects" does not exist, skipping`) {
-			t.Fatalf("the way back run again printed %q, want the first and the third list empty, the kept requests as before and the skipped drop", again)
+		if len(again) != 5 || again[0] != "open requests of a person: []" || again[1] != kept || again[2] != "pending merge reads: []" ||
+			!strings.Contains(again[3], `table "own_write_askers" does not exist, skipping`) ||
+			!strings.Contains(again[4], `column "person" of relation "defects" does not exist, skipping`) {
+			t.Fatalf("the way back run again printed %q, want the first and the third list empty, the kept requests as before and the two skipped drops", again)
 		}
 		released := emptyStore(t)
 		migrateThrough(t, released, requestAskerVersion-1)

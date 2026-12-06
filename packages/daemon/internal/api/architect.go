@@ -1235,7 +1235,9 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	// Each child is written at the sequence of the request's own reading of it (child.view), the
 	// reading the release judged it on, so a change Dispatch recorded since, a person's icebox among
 	// them, refuses that write rather than being written over. The release then answers at once
-	// (releaseChanged), and what it did before that write stands.
+	// (releaseChanged), and what it did before that write stands. Each write records the architect
+	// as who asked before it goes (setDispatchStatus), so a write's event that the consumer applies
+	// before this request records the child keeps that asker.
 	ordered := releaseOrder(children)
 	underTodo := underTodoChild(children)
 	written := make(map[string]dispatch.Issue, len(ordered))
@@ -1245,7 +1247,7 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	route := statusWriteRoute{name: releaseChildrenRoute, changed: func(reading dispatch.Issue) string { return releaseChanged(reading, wrote) }}
 	caller := callerOf(grant)
 	write := func(child releasedChild) bool {
-		issue, ok := s.setDispatchStatus(w, r, route, caller, child.view, "todo")
+		issue, ok := s.setDispatchStatus(w, r, route, caller, child.view, "todo", claim.RoleArchitect, "")
 		if ok {
 			written[child.view.Key] = issue
 			wrote = append(wrote, child.view.Key)
@@ -2553,7 +2555,7 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", rerunUntaken(child, reading))
 		return
 	}
-	if written, ok := s.setDispatchStatus(w, r, rerunChildRoute, callerOf(tree.grant), reading, "todo"); ok && s.applyOwnStatusWrite(w, r, written, claim.RoleArchitect, "") {
+	if written, ok := s.setDispatchStatus(w, r, rerunChildRoute, callerOf(tree.grant), reading, "todo", claim.RoleArchitect, ""); ok && s.applyOwnStatusWrite(w, r, written, claim.RoleArchitect, "") {
 		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 	}
 }

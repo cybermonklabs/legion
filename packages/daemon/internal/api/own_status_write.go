@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // issueOfOwnProject is the project step of every route that writes an issue's status for its
@@ -95,24 +99,50 @@ func callerOf(grant credential.Grant) statusWriteCaller {
 	}
 }
 
+// ownWriteFinished is how long after a route recorded who asked for its status write
+// (record.Store.RecordOwnWriteAsker) that route has finished with the write, one way or the other:
+// the route writes right after the record commits, and the Dispatch client gives up any request
+// past dispatch.RequestTimeout. The second beyond it covers the commit and the start of the write.
+const ownWriteFinished = dispatch.RequestTimeout + time.Second
+
 // setDispatchStatus is the one status write of the routes that write an issue's status in Dispatch
 // for a caller (set_status, release_children, rerun_child). It writes as the daemon, fenced on
 // reading, the issue as the caller decided the status on it (dispatch.Client.SetStatusAt), so a
 // change Dispatch recorded after that reading, a person's move among them, is refused rather than
 // written over. It returns the issue as Dispatch answered the write, which applyOwnStatusWrite
-// applies to the record.
+// applies to the record. requester and person are who asked the route for the write
+// (ownWriteAsker for set_status, the architect with no person for the architect routes).
+//
+// Dispatch records the write as the daemon's, so before the write it records who asked
+// (record.Store.RecordOwnWriteAsker), at the reading's sequence, in a transaction of its own that
+// commits before the write goes. Dispatch's fence makes the write's event the issue's first event
+// after the reading, and the issue's first fact past the reading takes that row (intake's
+// takeOwnWriteAsker): the route's own fact, which says who asked already, or the write's event as
+// the Dispatch consumer delivers it, which then says who asked too. So the record names the asker
+// whichever of the two applies first. A server with no store (a test's) records nothing. A row that
+// stands at the same reading is another route's write in flight, so the write is answered as
+// Dispatch answers it, 409 ISSUE_CHANGED, and nothing is written or recorded; but a row recorded
+// longer ago than ownWriteFinished is a write whose route has finished with it, and which did not
+// land, since the caller read the same sequence, so the route records its own asker over it and
+// writes. That leaves one case open: an earlier write landed, its answer was lost, and its event is
+// still unapplied past the bound when a second route comes with a reading at the same sequence,
+// stale by then. Dispatch refuses the second write, which drops its row, and the earlier write's
+// event takes no asker. A write Dispatch refused drops its row, since no event of it comes; a write
+// that failed before Dispatch answered keeps it, since the write may have landed.
 //
 // A reading at no sequence (below 1) is refused 500 STATUS_WRITE_UNFENCED and nothing is written:
 // Dispatch takes a write with no expected_sequence as unfenced, so no route may send one. Dispatch's
 // ISSUE_CHANGED is answered 409 ISSUE_CHANGED with the route's own text, since its caller reads
 // again rather than sending the same request again. Any other refusal of Dispatch is answered 502
 // with Dispatch's code and message, and a write that failed before Dispatch answered 502
-// DISPATCH_FAILED with the error, each naming the issue and the status. Every write leaves one line
-// in the log, naming the route, the issue, the status, the caller and the sequence it was fenced
-// on: statusWriteLanded for a write Dispatch took, statusWriteNotLanded with the code and the error
-// for one it did not. A test's seam (Options.StatusWriteRead) is told of the write between the
-// reading and the write.
-func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route statusWriteRoute, caller statusWriteCaller, reading dispatch.Issue, status string) (dispatch.Issue, bool) {
+// DISPATCH_FAILED with the error, each naming the issue and the status. A record of the asker that
+// fails is answered 500 RECORD_UNAVAILABLE, and nothing is written. Every write leaves one line in
+// the log, naming the route, the issue, the status, the caller and the sequence it was fenced on:
+// statusWriteLanded for a write Dispatch took, statusWriteNotLanded with the code and the error for
+// one it did not. A test's seam (Options.StatusWriteRead) is told of the write between the reading
+// and the record of its asker.
+func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route statusWriteRoute, caller statusWriteCaller, reading dispatch.Issue, status string,
+	requester claim.Role, person string) (dispatch.Issue, bool) {
 	named := []any{"route", route.name, "issue", reading.Key, "status", status, "caller", caller.name, "sequence", reading.LastSeq}
 	notWritten := func(httpStatus int, code, message string) (dispatch.Issue, bool) {
 		s.writeFailure(w, r, httpStatus, code, message)
@@ -130,11 +160,31 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	if s.statusWriteRead != nil {
 		s.statusWriteRead(r.Context(), route.name, reading.Key)
 	}
+	if s.pool != nil {
+		asker := record.OwnWriteAsker{Issue: reading.Key, ReadingSeq: reading.LastSeq, Status: status, Requester: requester, Person: person}
+		var recorded bool
+		err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			recorded, err = s.records.RecordOwnWriteAsker(ctx, tx, asker, ownWriteFinished)
+			return err
+		})
+		switch {
+		case err != nil:
+			s.logRequestFailure(r, err, statusWriteNotLanded, append(named, "code", "RECORD_UNAVAILABLE")...)
+			return notWritten(http.StatusInternalServerError, "RECORD_UNAVAILABLE",
+				fmt.Sprintf("could not record who asked for the status write of %s to %s, so nothing was written; retry", reading.Key, status))
+		case !recorded:
+			s.log.Warn(statusWriteNotLanded, append(named, "code", "ISSUE_CHANGED",
+				"error", fmt.Sprintf("another status write of %s at sequence %d is in flight", reading.Key, reading.LastSeq))...)
+			return notWritten(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
+		}
+	}
 	written, err := s.dispatch.SetStatusAt(r.Context(), reading, status)
 	var refusal *dispatch.Error
 	switch {
 	case errors.As(err, &refusal):
 		s.log.Warn(statusWriteNotLanded, append(named, "code", refusal.Code, "error", refusal.Message)...)
+		s.dropOwnWriteAsker(r, reading)
 		if refusal.Code == "ISSUE_CHANGED" {
 			return notWritten(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
 		}
@@ -145,6 +195,22 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	}
 	s.log.Info(statusWriteLanded, named...)
 	return written, true
+}
+
+// dropOwnWriteAsker drops who asked for the status write at reading that Dispatch refused
+// (record.Store.DropOwnWriteAsker), as setDispatchStatus recorded it. A drop that fails leaves the
+// row to the issue's next fact past the reading, which deletes it, and is logged: the refusal is
+// answered all the same.
+func (s *server) dropOwnWriteAsker(r *http.Request, reading dispatch.Issue) {
+	if s.pool == nil {
+		return
+	}
+	if err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.DropOwnWriteAsker(ctx, tx, reading.Key, reading.LastSeq)
+	}); err != nil {
+		s.logRequestFailure(r, err, "api: could not drop who asked for a status write Dispatch refused; the issue's next fact deletes it",
+			"issue", reading.Key, "sequence", reading.LastSeq)
+	}
 }
 
 // applyOwnStatusWrite applies the daemon's own status write to the record in the request that made

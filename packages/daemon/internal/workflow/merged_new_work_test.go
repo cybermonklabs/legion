@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -380,7 +381,11 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 // of it is refused DEFECT_REQUEST_OF_A_PERSON, and the change stays open. The person's done closes
 // the issue, ends the change, so the record names no change open, and marks the request
 // closed_by_person. A request of the controller, withdrawn with its evidence, ends the change with
-// no pull request: the issue stands in verifying again.
+// no pull request: the issue stands in verifying again. So does the request of the controller's
+// set_status or of an architect's rerun_child whose write's echo, the daemon's own event naming no
+// asker, applies before the route's own fact: the route recorded who asked before its write, and
+// the echo takes that asker, whether the change starts at once or the request waits for its merge
+// read.
 //
 // The request's row keeps who asked (record.Defect.Person), and only that person's own done ends
 // it. Another person's done, and a session's done the daemon takes as a person's move, close the
@@ -456,6 +461,64 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				waitChild, got.Phase, got.NextChange, got.Generation, changeGeneration)
 		}
 	})
+
+	// The route records who asked before its Dispatch write (record.Store.RecordOwnWriteAsker), at
+	// the reading the write is fenced on, the child's sequence 1. Dispatch's echo of the write, the
+	// daemon's own event naming no asker, applies first, at the write's sequence 2, and takes the
+	// row (intake's ApplyFact); the route's own fact then comes at that same sequence and changes
+	// nothing. The request keeps its asker, the controller's set_status or an architect's
+	// rerun_child, whether the change starts at once or the request waits for its merge read, and
+	// the owner's withdrawal with evidence ends it.
+	for _, tc := range []struct {
+		name, asker string
+		role        claim.Role
+		merged      bool
+	}{
+		{name: "the controller's request whose echo applies first starts the change", asker: "controller", role: claim.RoleController, merged: true},
+		{name: "an architect's rerun_child whose echo applies first starts the change", asker: "architect", role: claim.RoleArchitect, merged: true},
+		{name: "the controller's request whose echo applies first waits for its merge read", asker: "controller", role: claim.RoleController},
+		{name: "an architect's rerun_child whose echo applies first waits for its merge read", asker: "architect", role: claim.RoleArchitect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			closedChild(t, rig, tc.merged)
+			own := todoBy(tc.asker, 2)
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				recorded, err := record.NewStore().RecordOwnWriteAsker(t.Context(), tx, record.OwnWriteAsker{Issue: waitChild, ReadingSeq: 1,
+					Status: own.Status, Requester: tc.role}, dispatch.RequestTimeout)
+				if err == nil && !recorded {
+					err = fmt.Errorf("the asker of %s's write was not recorded", tc.asker)
+				}
+				return err
+			})
+			echo := todoBy("", 2)
+			echo.DaemonActor = true
+			rig.fact(echo)
+			rig.fact(own)
+			if !tc.merged {
+				read := rig.waitsOn(waitChild, tc.role)
+				rig.answered(waitChild, waitGeneration, mnwMerge)
+				rig.changeFor(waitChild, tc.role, read.Request)
+			}
+			rig.started(waitChild, changeGeneration, 1)
+			request := rig.requests(waitChild)
+			if len(request) != 1 || request[0].role != tc.role || request[0].person != "" {
+				t.Fatalf("the requests of %s = %+v, want one of %s that names no person", waitChild, request, tc.role)
+			}
+			var left int
+			if err := rig.pool.QueryRow(t.Context(), "select count(*) from own_write_askers where issue = $1", waitChild).Scan(&left); err != nil || left != 0 {
+				t.Fatalf("own_write_askers holds %d rows of %s after the echo (%v), want none: the echo took the route's", left, waitChild, err)
+			}
+			rig.withdraw(waitChild, request[0].id, "the work is done: #43 holds it")
+			rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+			got := rig.issue(waitChild)
+			if got.Phase != phase.Verifying || got.NextChange != 0 || got.Generation != changeGeneration {
+				t.Fatalf("%s stands in %s with change %d at generation %d after the withdrawal, want the change %d ended in verifying",
+					waitChild, got.Phase, got.NextChange, got.Generation, changeGeneration)
+			}
+		})
+	}
 
 	// closedBy is the child's done at seq by closer: a Dispatch user's event, or, where closer is
 	// empty, an event a session wrote, which the daemon takes as a person's move on a child.

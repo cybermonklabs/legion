@@ -3122,13 +3122,15 @@ func LookIDLine(id string) string {
 // API, or supervision. It records the event before running handlers, skips duplicates before any
 // handler runs, remembers the first refusal while completing every handler, and rolls all writes
 // back when any handler returns an error. An Observed issue fact is settled first, under the lock
-// (settleObserved): the handlers see its view only while the workflow records no such issue. A
-// fact a durable consumer delivered (withStreamPosition) records that consumer's stream position
-// in the same transaction (recordStreamPosition), so a consumer found missing is created at the
-// last message it applied (openConsumer). A fact a replay applies (withReplayClose) closes the
-// give-up it was stored in, in the same transaction too, as applied or, for a duplicate, as
-// already applied (closeReplayed). The fact commits through store.Transact, so a fact whose
-// commit's reply is lost is reported by what the store says of it.
+// (settleObserved): the handlers see its view only while the workflow records no such issue. An
+// issue fact whose handlers run then takes the asker a route's own status write recorded before the
+// write, the asker of the write's event (takeOwnWriteAsker). A fact a durable consumer delivered
+// (withStreamPosition) records that consumer's stream position in the same transaction
+// (recordStreamPosition), so a consumer found missing is created at the last message it applied
+// (openConsumer). A fact a replay applies (withReplayClose) closes the give-up it was stored in, in
+// the same transaction too, as applied or, for a duplicate, as already applied (closeReplayed). The
+// fact commits through store.Transact, so a fact whose commit's reply is lost is reported by what
+// the store says of it.
 //
 // Facts apply one at a time. Handlers read and rewrite whole records, and admission's slots span
 // every tree, so two facts in flight together would each act on what the other is about to change;
@@ -3210,6 +3212,8 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		if !apply {
 			handlers = nil
+		} else if fact, err = takeOwnWriteAsker(ctx, tx, fact); err != nil {
+			return err
 		}
 		ctx, settle := OpenSettlers(ctx, handlers...)
 		applied, err := ApplyHandlers(ctx, tx, fact, handlers)
@@ -3379,6 +3383,49 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 		}
 		return delivered, true, nil
 	}
+}
+
+// takeOwnWriteAsker is the fact ApplyFact gives its handlers in fact's place once fact has settled
+// (settleObserved) and its handlers will run: an issue fact past the reading a route's own status
+// write was fenced on, with who asked for that write where the fact is that write's event.
+//
+// A route that writes an issue's status for its caller (api's setDispatchStatus: set_status,
+// rerun_child, release_children) records who asked before its Dispatch write
+// (record.Store.RecordOwnWriteAsker), at the sequence of the reading the write is fenced on, since
+// Dispatch records the write as the daemon's and only the route knows who asked. Dispatch's fence
+// makes the write's event the issue's first event after that reading. So the first fact of the
+// issue past the reading is that event, as the Dispatch consumer delivers it, or the route's own
+// fact at the same sequence (OwnStatusWrite), and either may apply first. Every issue fact past a
+// reading takes the issue's rows recorded below its sequence (record.Store.TakeOwnWriteAsker),
+// whatever it is, so a row is taken once and never outlives the first fact past its reading.
+//
+// The fact takes the row's asker — Requester, and PersonActor where the row names a person — only
+// where it is the write's event as the consumer decodes it: it carries no Requester of its own, it
+// is the daemon's own event (DaemonActor) that no person (PersonActor) and no session
+// (ActorSession) wrote, and it shows the status the row's write wrote. The route's own fact carries
+// its Requester already, and any other fact past the reading — a person's move, a session's, or the
+// daemon's own write of another status — is no event of that write, so it takes nothing from the
+// row it deletes. It runs inside the fact's transaction, under the fact lock and before every
+// handler, so the engine, admission and the Dispatch mirror all see the same asker; a fact that
+// joins a transaction already open on ctx runs it too, and a fact that rolls back puts the row
+// back.
+func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, error) {
+	issue, ok := fact.(DispatchIssue)
+	if !ok || issue.Seq <= 0 {
+		return fact, nil
+	}
+	asker, err := record.NewStore().TakeOwnWriteAsker(ctx, tx, issue.Key, issue.Seq)
+	if err != nil {
+		return nil, err
+	}
+	if asker == nil || issue.Requester != "" || !issue.DaemonActor || issue.PersonActor != "" || issue.ActorSession != "" || issue.Status != asker.Status {
+		return fact, nil
+	}
+	issue.Requester = asker.Requester
+	if asker.Person != "" {
+		issue.PersonActor = asker.Person
+	}
+	return issue, nil
 }
 
 // SerializeFacts takes, for tx's life, the lock every fact applies under (ApplyFact): until tx

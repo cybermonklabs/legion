@@ -3951,6 +3951,18 @@ type Store interface {
 	// MarkMergeUnreadTold records at as the moment the controller was last told of merge_read row
 	// id's empty read (MergeRead.ToldAt).
 	MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error
+	// RecordOwnWriteAsker records asker, who asked for a route's own status write, before that
+	// write goes to Dispatch, and answers whether it recorded it. A row of the same issue and
+	// reading that stands is left as it is, another route's write in flight, unless it was
+	// recorded longer ago than finished: that write's route has finished with it, and asker is
+	// written over it.
+	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker, finished time.Duration) (bool, error)
+	// DropOwnWriteAsker deletes the asker issue's write fenced on readingSeq recorded, where one
+	// stands: Dispatch refused that write, so no event of it comes.
+	DropOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, readingSeq int64) error
+	// TakeOwnWriteAsker deletes every asker of issue recorded at a reading below seq, the sequence
+	// of a fact of issue, and answers the one of the highest reading, nil where none stood.
+	TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error)
 	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,

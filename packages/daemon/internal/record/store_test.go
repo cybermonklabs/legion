@@ -3101,6 +3101,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"cleared_pull_requests":      {"repo", "number", "issue", "head_updated_at", "cleared_at"},
 		"branch_refusals":            {"issue", "generation", "row_id", "branch_write", "kind", "reason", "refused_at"},
 		"pull_request_settled_heads": {"issue", "branch", "kind", "position", "head", "fence"},
+		"own_write_askers":           {"issue", "reading_seq", "status", "requester", "person", "recorded_at"},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for table, expected := range want {

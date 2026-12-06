@@ -22,7 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
 
-const requestTimeout = 10 * time.Second
+// RequestTimeout bounds each request the client makes (HTTPClient.callKeyed): past it the client
+// gives the request up and answers the context's deadline. So no route waits on a status write
+// longer than this, and api's setDispatchStatus reads an asker recorded longer ago than this as a
+// write whose route has finished with it.
+const RequestTimeout = 10 * time.Second
 
 // unstampedUserAgent is the User-Agent of a client given no release (Release).
 const unstampedUserAgent = "legion-daemon/(devel)"
@@ -78,7 +82,7 @@ func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPCl
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		userAgent:  unstampedUserAgent,
-		timeout:    requestTimeout,
+		timeout:    RequestTimeout,
 		httpClient: &http.Client{Transport: transport},
 		log:        slog.Default(),
 	}
@@ -189,7 +193,7 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 }
 
 // IssueRow is Client.IssueRow over HTTP. Each read is a request of its own, bounded by
-// requestTimeout, and the caller's context bounds them all.
+// RequestTimeout, and the caller's context bounds them all.
 func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	var response issueResponse
 	if _, err := c.readIssue(ctx, key, issueReads[:], issueRowFallback, &response); err != nil {

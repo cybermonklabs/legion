@@ -151,16 +151,16 @@ func (s rollBackStore) recordID(place string) string {
 // and the rest of what it writes back no test here reads; left out, the witness the step records'
 // way back keeps and the one the roll forward reads are both the tree run's step_run_witness, since
 // the roll forward applies only the two migrations these ways back re-arm. The request asker's,
-// 20261205184157_request_asker, touches only defects, the queued merge reads and the queued
-// merge-unread notices. The other five, from 20261203110224_claim_session_agent to
-// 20261204000300_delivery_branch, touch only plan_tasks, pending_task_deliveries, claims, the
-// queued supervise starts and the function claim_agent_from_steps, which
-// 20261203110224_claim_session_agent creates over step_starts and plan_steps and whose way back
-// drops it. None of rollBackStore's tests seeds a defect, a merge read, a notice, a supervise row
-// or a pending delivery, or calls the function, and the two ways back here, the roll forward and
-// each test of them read only issues, phases, step_starts, step_starts_rollback and the outbox's
-// step records; and the roll forward then applies only the two migrations these ways back re-arm
-// (rollForward).
+// 20261205184157_request_asker, touches only defects, the queued merge reads, the queued
+// merge-unread notices and the table own_write_askers, which it drops. The other five, from
+// 20261203110224_claim_session_agent to 20261204000300_delivery_branch, touch only plan_tasks,
+// pending_task_deliveries, claims, the queued supervise starts and the function
+// claim_agent_from_steps, which 20261203110224_claim_session_agent creates over step_starts and
+// plan_steps and whose way back drops it. None of rollBackStore's tests seeds a defect, a merge
+// read, a notice, an asker of a status write, a supervise row or a pending delivery, or calls the
+// function, and the two ways back here, the roll forward and each test of them read only issues,
+// phases, step_starts, step_starts_rollback and the outbox's step records; and the roll forward
+// then applies only the two migrations these ways back re-arm (rollForward).
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
