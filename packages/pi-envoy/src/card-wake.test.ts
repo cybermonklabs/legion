@@ -1075,9 +1075,9 @@ describe("a card sent while the host sets up a prompt", () => {
   });
 
   // A whole-session fork neither disconnects the agent nor aborts the run (`agent-session.ts`
-  // `fork`, 17208-17309 at the pinned tag), an automatic compaction runs while the host is busy with
-  // the run (between its steps, or in its post-run maintenance), and a steer typed into a running
-  // turn finds it busy too: the run goes on, and its cards keep their wake.
+  // `fork`, 17978-18079 at the pinned tag), an automatic compaction runs while the host is busy
+  // with the run (between its steps, or in its post-run maintenance), and a steer typed into a
+  // running turn finds it busy too: the run goes on, and its cards keep their wake.
   // A compaction between a run's steps hands its
   // `session_compact` and its `auto_compaction_end` to extensions detached, so the end can reach
   // the wake first. Each row is one event, run on a host of its own.

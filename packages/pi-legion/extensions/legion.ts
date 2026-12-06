@@ -862,8 +862,10 @@ export default function legionExtension(pi: PiApi): void {
   // after it off the branch. before_agent_start runs after that recovery, so it puts the notice
   // back into the run's messages when the branch no longer holds this process's copy, a notice an
   // earlier recreation saved not counting, and the run saves it on the branch. An Envoy card,
-  // sent with triggerTurn, starts its turn with neither the recovery nor before_agent_start, so
-  // its branch keeps the saved copy.
+  // sent with triggerTurn, starts its turn with no recovery: the host runs before_agent_start for
+  // it with `reason: "wake"` and an empty prompt, and ignores the message a handler returns
+  // (`#prepareTriggeredTurn`, `agent-session.ts:15492-15511` at the pinned tag). Its branch keeps
+  // the saved copy, so this handler finds it there and returns nothing.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;

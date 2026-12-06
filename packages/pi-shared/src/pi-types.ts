@@ -480,10 +480,9 @@ export interface ToolCallEventResult {
  * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
  * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
  * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
- * `v18.18.6-sami.20261206-172929`, and the same at `v18.18.6-sami.20261203-095017`). The host
- * types them `unknown`. The watch reads a call's arguments from `tool_call` rather than from
- * here, because that is the one event the host fires before the call can run at all; a start
- * whose `tool_call` it never saw opens the call from these.
+ * `v18.18.6-sami.20261206-172929`). The host types them `unknown`. The watch reads a call's
+ * arguments from `tool_call` rather than from here, because that is the one event the host fires
+ * before the call can run at all; a start whose `tool_call` it never saw opens the call from these.
  *
  * A call the host fails closed — a `tool_call` handler that throws, and one that outruns the
  * host's 30 s `extensionHandlers.toolCallTimeoutMs`, both measured on omp/18.16.0 on 2026-11-07
