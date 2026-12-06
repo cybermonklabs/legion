@@ -32,6 +32,9 @@ type Options struct {
 	// CheckpointPrefix, mounted with CheckpointMountOptions besides the row's own directory.
 	CheckpointBucket, CheckpointPrefix string
 	CheckpointMountOptions             []string
+	// RecordStart prefixes row bootstrap with durable invocation evidence in the mounted store.
+	// Only scheduled Jobs enable it; manual Job scripts keep their existing defaults.
+	RecordStart bool
 }
 
 // setup installs the packages, fetches the commit ($1), installs its Go and builds the command.
@@ -93,6 +96,9 @@ func Manifest(model manifest.Model, budget *big.Int, o Options) map[string]any {
 // whose bound passes a Job's limit runs to that limit and continues its TLC checks from their
 // checkpoints there: the same List printed again, or the row's Job, continues it.
 func List(model manifest.Model, rows []manifest.Row, o Options) (map[string]any, error) {
+	if o.RecordStart && o.CheckpointBucket == "" {
+		return nil, fmt.Errorf("recording invocation starts requires a checkpoint bucket")
+	}
 	items := make([]any, 0, len(rows))
 	limit := int64(manifest.JobLimit / time.Second)
 	for _, r := range rows {
@@ -115,6 +121,9 @@ func List(model manifest.Model, rows []manifest.Row, o Options) (map[string]any,
 		if o.CheckpointBucket != "" {
 			args = append(args, "--checkpoint-dir", CheckpointDir)
 			store = &checkpoints{bucket: o.CheckpointBucket, dir: path.Join(o.CheckpointPrefix, model.ID, o.Commit, Slug(r.Name)), options: o.CheckpointMountOptions}
+		}
+		if o.RecordStart {
+			run = startScript(model.ID, o.Depth, r.Name, o.Commit) + run
 		}
 		j := job(model, o, r.Heap, d, run, args, store)
 		j["metadata"].(object)["annotations"] = map[string]string{"formal-model/row": r.Name, "formal-model/commit": o.Commit}

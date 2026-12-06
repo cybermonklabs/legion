@@ -168,7 +168,7 @@ func TestDeepJobsCommandEndToEnd(t *testing.T) {
 					case req.URL.Path == "/storage/v1/b/example-bucket/o":
 						fmt.Fprint(w, `{"items":[]}`)
 					case strings.HasPrefix(req.URL.Path, "/storage/v1/b/example-bucket/o/"):
-						if outcome == "" {
+						if strings.HasSuffix(req.URL.Path, "/started.json") || outcome == "" {
 							http.NotFound(w, req)
 						} else {
 							json.NewEncoder(w).Encode(deepjobs.Outcome{Model: "lock", Depth: "deep", Row: "bounded", Commit: deepTestCommit, Status: outcome})

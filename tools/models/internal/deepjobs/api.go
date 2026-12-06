@@ -141,8 +141,31 @@ func (s *Store) ReadOutcome(ctx context.Context, model, commit, row string) (*Ou
 	return &result, nil
 }
 
+// StartRecord is started.json: invocation evidence, never a proof result.
+type StartRecord struct {
+	Model, Depth, Row, Commit string
+	Written                   time.Time
+}
+
+func (s *Store) ReadStart(ctx context.Context, model, commit, row string) (*StartRecord, error) {
+	object := path.Join(s.Prefix, model, commit, buildjob.Slug(row), "started.json")
+	endpoint := strings.TrimRight(s.Google.GCSBase, "/") + "/storage/v1/b/" + url.PathEscape(s.Bucket) + "/o/" + url.PathEscape(object) + "?alt=media"
+	var result StartRecord
+	status, err := requestJSON(ctx, s.Google.HTTP, "read started.json", http.MethodGet, endpoint, "Bearer "+s.Token, nil, &result, s.Google.secrets, false)
+	if err != nil || status == http.StatusNotFound {
+		return nil, err
+	}
+	if result.Model != model || result.Depth != "deep" || result.Row != row || result.Commit != commit {
+		return nil, errors.New("started.json identity mismatch (model, depth, row or commit)")
+	}
+	if result.Written.IsZero() {
+		return nil, errors.New("started.json has no Written time")
+	}
+	return &result, nil
+}
+
 // Record is durable evidence that a row has started, even after its Jobs expire.
-// Listing both row.json and outcome.json also discovers commits whose outcomes were never written.
+// Listing row.json, outcome.json and started.json also discovers bootstrap failures.
 type Record struct {
 	Commit, Slug string
 	Updated      time.Time
@@ -175,7 +198,7 @@ func (s *Store) ListRecords(ctx context.Context, model string) ([]Record, error)
 				continue
 			}
 			parts := strings.Split(relative, "/")
-			if len(parts) == 3 && commitSHA.MatchString(parts[0]) && parts[1] != "" && (parts[2] == "row.json" || parts[2] == "outcome.json") {
+			if len(parts) == 3 && commitSHA.MatchString(parts[0]) && parts[1] != "" && (parts[2] == "row.json" || parts[2] == "outcome.json" || parts[2] == "started.json") {
 				records = append(records, Record{parts[0], parts[1], item.Updated})
 			}
 		}

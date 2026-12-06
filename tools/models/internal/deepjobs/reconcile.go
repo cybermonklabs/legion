@@ -140,9 +140,16 @@ func (r *Reconciler) reconcileRow(ctx context.Context, model manifest.Model, row
 	if slices.ContainsFunc(jobs, Job.Active) {
 		return set("active", "queued or running Job exists")
 	}
+	start, err := r.Store.ReadStart(ctx, model.ID, commit, row.Name)
+	if err != nil {
+		return set("error", err.Error())
+	}
 	outcome, err := r.Store.ReadOutcome(ctx, model.ID, commit, row.Name)
 	if err != nil {
 		return set("error", err.Error())
+	}
+	if start != nil && (outcome == nil || start.Written.After(outcome.Written)) {
+		return set("error", "started.json has no outcome.json at or after its Written time; operator action is required")
 	}
 	retirement := ""
 	if outcome != nil {
@@ -177,6 +184,7 @@ func (r *Reconciler) reconcileRow(ctx context.Context, model manifest.Model, row
 	}
 	jobOptions := options.Job
 	jobOptions.Depth, jobOptions.Commit = "deep", commit
+	jobOptions.RecordStart = true
 	list, err := buildjob.List(model, []manifest.Row{row}, jobOptions)
 	if err != nil {
 		return set("error", err.Error())
@@ -189,9 +197,6 @@ func (r *Reconciler) reconcileRow(ctx context.Context, model manifest.Model, row
 		return set("would-submit", retirement+"would submit "+kind+" (dry run)")
 	}
 	job := list["items"].([]any)[0].(map[string]any)
-	// TTL cleanup must not erase a failed invocation and expose an older outcome.
-	// Manual Jobs retain the shared renderer's existing TTL default.
-	delete(job["spec"].(map[string]any), "ttlSecondsAfterFinished")
 	if err := r.Kubernetes.CreateJob(ctx, job); err != nil {
 		return set("error", err.Error())
 	}

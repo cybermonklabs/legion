@@ -9,6 +9,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -45,6 +48,9 @@ type reconcileRig struct {
 	jobs         []Job
 	records      []Record
 	outcomes     map[string]*Outcome
+	starts       map[string]*StartRecord
+	startStatus  int
+	startJSON    string
 	readStatus   int
 	postStatus   int
 	deleteStatus int
@@ -57,7 +63,7 @@ type reconcileRig struct {
 
 func newReconcileRig(t *testing.T) *reconcileRig {
 	t.Helper()
-	rig := &reconcileRig{outcomes: map[string]*Outcome{}, postStatus: http.StatusCreated, deleteStatus: http.StatusOK}
+	rig := &reconcileRig{outcomes: map[string]*Outcome{}, starts: map[string]*StartRecord{}, postStatus: http.StatusCreated, deleteStatus: http.StatusOK}
 	rig.load = func(_ context.Context, commit, id string) (manifest.Model, []manifest.Row, error) {
 		return fixtureModel(), []manifest.Row{fixtureRow("row")}, nil
 	}
@@ -79,8 +85,8 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 				}
 				rig.posts = append(rig.posts, document)
 				rig.mutations = append(rig.mutations, "create")
-				if _, ok := document["spec"].(map[string]any)["ttlSecondsAfterFinished"]; ok {
-					t.Error("scheduled Job can lose failure evidence to TTL cleanup")
+				if document["spec"].(map[string]any)["ttlSecondsAfterFinished"] != float64(86400) {
+					t.Error("scheduled Job does not meet the required 86400-second TTL")
 				}
 				for key, value := range document["metadata"].(map[string]any)["labels"].(map[string]any) {
 					if len(value.(string)) > 63 {
@@ -106,20 +112,46 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 			}
 			w.WriteHeader(rig.deleteStatus)
 		case req.URL.Path == "/storage/v1/b/example-bucket/o":
+			if req.Method != http.MethodGet {
+				t.Errorf("submitter attempted a bucket mutation: %s", req.Method)
+			}
 			var items []map[string]any
 			for _, record := range rig.records {
 				items = append(items, map[string]any{"name": "proofs/fixture/" + record.Commit + "/" + record.Slug + "/row.json", "updated": record.Updated})
 			}
+			for key, start := range rig.starts {
+				items = append(items, map[string]any{"name": "proofs/fixture/" + key + "/started.json", "updated": start.Written})
+			}
 			serveJSON(w, map[string]any{"items": items})
 		case strings.HasPrefix(req.URL.Path, "/storage/v1/b/example-bucket/o/proofs/fixture/"):
-			if rig.readStatus != 0 {
-				w.WriteHeader(rig.readStatus)
-				return
+			if req.Method != http.MethodGet {
+				t.Errorf("submitter attempted a bucket mutation: %s", req.Method)
 			}
 			parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/storage/v1/b/example-bucket/o/proofs/fixture/"), "/")
-			if len(parts) != 3 || parts[2] != "outcome.json" {
+			if len(parts) != 3 {
 				t.Error("unexpected object path")
 				http.NotFound(w, req)
+				return
+			}
+			if parts[2] == "started.json" {
+				if rig.startStatus != 0 {
+					w.WriteHeader(rig.startStatus)
+				} else if rig.startJSON != "" {
+					fmt.Fprint(w, rig.startJSON)
+				} else if start := rig.starts[parts[0]+"/"+parts[1]]; start != nil {
+					serveJSON(w, start)
+				} else {
+					http.NotFound(w, req)
+				}
+				return
+			}
+			if parts[2] != "outcome.json" {
+				t.Error("unexpected object path")
+				http.NotFound(w, req)
+				return
+			}
+			if rig.readStatus != 0 {
+				w.WriteHeader(rig.readStatus)
 				return
 			}
 			outcome := rig.outcomes[parts[0]+"/"+parts[1]]
@@ -155,6 +187,12 @@ func fixtureOptions() Options {
 
 func (r *reconcileRig) outcome(commit, row, status string) {
 	r.outcomes[commit+"/"+buildjob.Slug(row)] = &Outcome{Model: "fixture", Depth: "deep", Row: row, Commit: commit, Status: status, Written: testWritten}
+}
+
+func (r *reconcileRig) start(commit, row string, written time.Time) *StartRecord {
+	record := &StartRecord{Model: "fixture", Depth: "deep", Row: row, Commit: commit, Written: written}
+	r.starts[commit+"/"+buildjob.Slug(row)] = record
+	return record
 }
 
 func TestRowStateMachine(t *testing.T) {
@@ -512,6 +550,219 @@ func TestListFailuresAndRepeatedPageTokensAreErrors(t *testing.T) {
 			store := Store{Google: testGoogle(server), Bucket: "example-bucket"}
 			if _, err := store.ListRecords(context.Background(), "fixture"); err == nil {
 				t.Fatal("object list failure or cycle was accepted")
+			}
+		})
+	}
+}
+
+func TestDurableStartRejectsStaleOutcomesAfterJobTTL(t *testing.T) {
+	for _, status := range []string{"", "pass", "continues"} {
+		for _, dry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/dry=%v", status, dry), func(t *testing.T) {
+				rig := newReconcileRig(t)
+				if status != "" {
+					rig.outcome(testCommit, "row", status)
+				}
+				start := rig.start(testCommit, "row", testWritten.Add(time.Second))
+				before := *start
+				rig.jobs = []Job{fixtureJob(testCommit, "row", "Failed", start.Written)}
+				options := fixtureOptions()
+				options.Mode, options.Commit, options.DryRun = "reconcile", "", dry
+				for tick := range 3 {
+					if tick == 1 {
+						// Kubernetes TTL removes all Jobs; only started.json discovers the commit.
+						rig.jobs = nil
+					}
+					results := rig.reconciler.Run(context.Background(), options)
+					var stdout, summary bytes.Buffer
+					failed, err := WriteResults(&stdout, &summary, results)
+					if len(results) != 1 || results[0].State != "error" || !strings.Contains(results[0].Detail, "started.json") ||
+						!failed || err != nil || len(rig.mutations) != 0 || *start != before {
+						t.Fatalf("tick=%d results=%+v failed=%v err=%v mutations=%v start=%+v", tick, results, failed, err, rig.mutations, start)
+					}
+					if tick == 0 && len(rig.jobs) != 1 {
+						t.Fatal("stale outcome retired Job evidence")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCoherentOutcomeCoversDurableStart(t *testing.T) {
+	for _, status := range []string{"pass", "fail", "notrun", "noresult", "continues"} {
+		for _, offset := range []time.Duration{0, -time.Second} {
+			for _, dry := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/start-offset=%s/dry=%v", status, offset, dry), func(t *testing.T) {
+					rig := newReconcileRig(t)
+					rig.start(testCommit, "row", testWritten.Add(offset))
+					rig.outcome(testCommit, "row", status)
+					rig.jobs = []Job{fixtureJob(testCommit, "row", "Complete", testWritten.Add(-time.Minute))}
+					options := fixtureOptions()
+					options.DryRun = dry
+					rig.outcomes[testCommit+"/"+buildjob.Slug("row")].Written = testWritten.Add(-2 * time.Second)
+					if results := rig.reconciler.Run(context.Background(), options); len(results) != 1 || results[0].State != "error" || len(rig.mutations) != 0 {
+						t.Fatalf("stale outcome changed evidence: %+v mutations=%v", results, rig.mutations)
+					}
+					rig.outcomes[testCommit+"/"+buildjob.Slug("row")].Written = testWritten
+					results := rig.reconciler.Run(context.Background(), options)
+					wantState, wantPosts, wantDeletes := status, 0, 1
+					if status == "continues" {
+						wantState, wantPosts = "submitted", 1
+					}
+					if dry {
+						wantPosts, wantDeletes = 0, 0
+						if status == "continues" {
+							wantState = "would-submit"
+						}
+					}
+					if len(results) != 1 || results[0].State != wantState || len(rig.posts) != wantPosts || len(rig.deletes) != wantDeletes {
+						t.Fatalf("results=%+v posts=%d deletes=%v", results, len(rig.posts), rig.deletes)
+					}
+					if wantPosts != 0 && !slices.Equal(rig.mutations, []string{"delete", "create"}) {
+						t.Fatalf("continuation preceded retirement: %v", rig.mutations)
+					}
+					if dry && (len(rig.jobs) != 1 || len(rig.mutations) != 0 || !strings.Contains(results[0].Detail, "would delete 1 ended Jobs")) {
+						t.Fatalf("dry run lost evidence or its proposal: %+v mutations=%v", results, rig.mutations)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestStartRecordErrorsNeverSubmitOrRetire(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*StartRecord)
+		status int
+		raw    string
+	}{
+		{name: "model", change: func(s *StartRecord) { s.Model = "other" }},
+		{name: "depth", change: func(s *StartRecord) { s.Depth = "ci" }},
+		{name: "row", change: func(s *StartRecord) { s.Row = "other" }},
+		{name: "commit", change: func(s *StartRecord) { s.Commit = strings.Repeat("b", 40) }},
+		{name: "zero time", change: func(s *StartRecord) { s.Written = time.Time{} }},
+		{name: "forbidden", status: http.StatusForbidden},
+		{name: "unavailable", status: http.StatusServiceUnavailable},
+		{name: "invalid JSON", raw: "<iam>"},
+		{name: "invalid time", raw: `{"Model":"fixture","Depth":"deep","Row":"row","Commit":"` + testCommit + `","Written":"<iam>"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newReconcileRig(t)
+			start := rig.start(testCommit, "row", testWritten)
+			if tc.change != nil {
+				tc.change(start)
+			}
+			rig.startStatus = tc.status
+			rig.startJSON = tc.raw
+			rig.outcome(testCommit, "row", "continues")
+			options := fixtureOptions()
+			for _, condition := range []string{"Failed", "Suspended", ""} {
+				rig.jobs = []Job{fixtureJob(testCommit, "row", condition, testWritten)}
+				for _, dry := range []bool{false, true} {
+					options.DryRun = dry
+					results := rig.reconciler.Run(context.Background(), options)
+					wantState := "active"
+					if condition == "Failed" {
+						wantState = "error"
+					}
+					if len(results) != 1 || results[0].State != wantState || len(rig.mutations) != 0 || len(rig.jobs) != 1 {
+						t.Fatalf("results=%+v mutations=%v jobs=%v", results, rig.mutations, rig.jobs)
+					}
+				}
+			}
+			rig.jobs = nil
+			options.Mode, options.Commit = "reconcile", ""
+			if results := rig.reconciler.Run(context.Background(), options); len(results) != 1 || results[0].State != "error" || len(rig.mutations) != 0 {
+				t.Fatalf("marker error was lost after TTL: %+v, mutations=%v", results, rig.mutations)
+			}
+		})
+	}
+}
+
+// Execute the real scheduled container command, with only apt-get replaced by a
+// local executable that fails at the first setup command. No network or /scratch write occurs.
+func TestScheduledBootstrapRecordsStartBeforeSetup(t *testing.T) {
+	for _, continuing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("continuing=%v", continuing), func(t *testing.T) {
+			rig := newReconcileRig(t)
+			row := fixtureRow("row'\"\\\n$(touch injected);%s")
+			if continuing {
+				row.Bound = big.NewInt(int64(30 * time.Hour))
+			}
+			rig.load = func(context.Context, string, string) (manifest.Model, []manifest.Row, error) {
+				return fixtureModel(), []manifest.Row{row}, nil
+			}
+			if results := rig.reconciler.Run(context.Background(), fixtureOptions()); len(results) != 1 || results[0].State != "submitted" {
+				t.Fatal(results)
+			}
+			pod := rig.posts[0]["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+			container := pod["containers"].([]any)[0].(map[string]any)
+			command := container["command"].([]any)
+			script := command[2].(string)
+			prefix, _, ok := strings.Cut(script, "apt-get update")
+			if !ok {
+				t.Fatal("generated script has no setup command")
+			}
+			t.Logf("actual generated bootstrap prefix:\n%s", prefix)
+			for _, failure := range []string{"setup", "marker-create", "marker-rename"} {
+				t.Run(failure, func(t *testing.T) {
+					dir := t.TempDir()
+					checkpoints, setupLog := filepath.Join(dir, "checkpoints"), filepath.Join(dir, "setup.log")
+					if failure != "marker-create" {
+						if err := os.Mkdir(checkpoints, 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if failure == "marker-rename" {
+						if err := os.Mkdir(filepath.Join(checkpoints, "started.json"), 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.WriteFile(filepath.Join(dir, "apt-get"), []byte(`#!/bin/sh
+test -f "$_MODELS_CHECKPOINT_DIR/started.json" || exit 38
+printf 'setup observed started.json before deliberately failing\n' > "$SMOKE_SETUP_LOG"
+exit 37
+`), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					args := []string{command[1].(string), script, command[3].(string)}
+					for _, arg := range container["args"].([]any) {
+						args = append(args, arg.(string))
+					}
+					cmd := exec.Command(command[0].(string), args...)
+					cmd.Dir = dir
+					cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "_MODELS_CHECKPOINT_DIR="+checkpoints, "SMOKE_SETUP_LOG="+setupLog)
+					output, err := cmd.CombinedOutput()
+					var exit *exec.ExitError
+					if !errors.As(err, &exit) {
+						t.Fatalf("bootstrap did not stop: %v, %s", err, output)
+					}
+					t.Logf("bootstrap status=%d output=%s", exit.ExitCode(), output)
+					setup, setupErr := os.ReadFile(setupLog)
+					if failure == "setup" {
+						data, readErr := os.ReadFile(filepath.Join(checkpoints, "started.json"))
+						var record StartRecord
+						if readErr != nil || json.Unmarshal(data, &record) != nil || record.Model != "fixture" || record.Depth != "deep" ||
+							record.Row != row.Name || record.Commit != testCommit || record.Written.IsZero() || record.Written.Location() != time.UTC ||
+							exit.ExitCode() != 37 || setupErr != nil {
+							t.Fatalf("record=%s read=%v setup=%s setupErr=%v status=%d", data, readErr, setup, setupErr, exit.ExitCode())
+						}
+						t.Logf("started.json=%s\nsetup log=%s", data, setup)
+					} else if !os.IsNotExist(setupErr) || exit.ExitCode() == 37 {
+						t.Fatalf("setup ran after a failed marker write: %s, %v", setup, setupErr)
+					} else {
+						t.Log("setup log absent: marker-write failure prevented setup")
+					}
+					entries, err := os.ReadDir(checkpoints)
+					if failure != "marker-create" && (err != nil || len(entries) != 1 || entries[0].Name() != "started.json") {
+						t.Fatalf("temporary marker was not removed: %v, %v", entries, err)
+					}
+					if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
+						t.Fatalf("row text executed as shell code: %v", err)
+					}
+				})
 			}
 		})
 	}

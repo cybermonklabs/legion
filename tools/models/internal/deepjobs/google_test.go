@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 )
@@ -244,5 +245,79 @@ func TestInvalidOutcomeJSONDoesNotDiscloseResponse(t *testing.T) {
 	store := Store{Google: testGoogle(server), Bucket: "example-bucket"}
 	if _, err := store.ReadOutcome(context.Background(), "fixture", strings.Repeat("a", 40), "row"); err == nil || strings.Contains(err.Error(), "<iam>") {
 		t.Fatal("invalid JSON did not produce a safe error")
+	}
+}
+
+func TestStartRecordPathIdentityTimeAndSafeErrors(t *testing.T) {
+	commit, row := strings.Repeat("a", 64), "holds:fixture.qnt:fixture"
+	object := "proofs/fixture/" + commit + "/" + buildjob.Slug(row) + "/started.json"
+	status := http.StatusOK
+	var body any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.EscapedPath() != "/storage/v1/b/example-bucket/o/"+url.PathEscape(object) ||
+			req.URL.Query().Get("alt") != "media" || req.Header.Get("Authorization") != "Bearer <iam>" {
+			t.Error("start record GET path, query or authorization differs")
+		}
+		w.WriteHeader(status)
+		if text, ok := body.(string); ok {
+			io.WriteString(w, text)
+		} else {
+			serveJSON(w, body)
+		}
+	}))
+	defer server.Close()
+	store := Store{Google: testGoogle(server), Token: "<iam>", Bucket: "example-bucket", Prefix: "proofs"}
+	for _, tc := range []struct {
+		name, field, value string
+		status             int
+		raw                string
+	}{
+		{name: "valid"},
+		{name: "missing legacy", status: http.StatusNotFound},
+		{name: "model", field: "Model", value: "other"},
+		{name: "depth", field: "Depth", value: "ci"},
+		{name: "row", field: "Row", value: "other"},
+		{name: "commit", field: "Commit", value: strings.Repeat("b", 64)},
+		{name: "missing time", field: "Written"},
+		{name: "zero time", field: "Written", value: "0001-01-01T00:00:00Z"},
+		{name: "invalid time", field: "Written", value: "<iam>"},
+		{name: "invalid JSON", raw: "<iam>"},
+		{name: "null JSON", raw: "null"},
+		{name: "forbidden", status: http.StatusForbidden, raw: "<iam>"},
+		{name: "unavailable", status: http.StatusServiceUnavailable, raw: "<iam>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status = tc.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			fields := map[string]string{"Model": "fixture", "Depth": "deep", "Row": row, "Commit": commit, "Written": testWritten.Format(time.RFC3339Nano)}
+			if tc.field != "" {
+				delete(fields, tc.field)
+				if tc.value != "" {
+					fields[tc.field] = tc.value
+				}
+			}
+			body = fields
+			if tc.raw != "" {
+				body = tc.raw
+			}
+			got, err := store.ReadStart(context.Background(), "fixture", commit, row)
+			switch tc.name {
+			case "valid":
+				if err != nil || got == nil || got.Model != "fixture" || got.Depth != "deep" || got.Row != row ||
+					got.Commit != commit || !got.Written.Equal(testWritten) {
+					t.Fatalf("start record=%+v err=%v", got, err)
+				}
+			case "missing legacy":
+				if got != nil || err != nil {
+					t.Fatalf("missing legacy record=%+v err=%v", got, err)
+				}
+			default:
+				if got != nil || err == nil || strings.Contains(err.Error(), "<iam>") {
+					t.Fatalf("invalid start record=%+v err=%v", got, err)
+				}
+			}
+		})
 	}
 }
