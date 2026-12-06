@@ -5070,7 +5070,7 @@ test("a new composer's draft that comes to name a #id does not ask a failed spec
   }
 });
 
-test("an Inbox thread's held Send comes back enabled with its error", async () => {
+test("a held Send comes back enabled with its error", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
   const user = userEvent.setup();

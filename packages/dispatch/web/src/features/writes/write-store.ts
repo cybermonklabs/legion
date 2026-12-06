@@ -12,6 +12,7 @@ import {
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
+import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
@@ -1588,6 +1589,7 @@ export class Writes {
       entry.turn = undefined;
       this.#forget(entry);
       kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
+      endNamedWrite(entry.write.pressedKey);
       this.#settleOut(entry, "discarded");
     }
     if (taken.length > 0) this.#publish();
@@ -1673,7 +1675,11 @@ export class Writes {
     for (const listener of this.#listeners) listener();
   }
 
+  /** Tells every listener how a write ended. A named press still waiting on the write for an
+   *  answer gets none, so its run ends with it (`endNamedWrite`), under the key it was pressed
+   *  under. */
   #emit(outcome: WriteOutcome): void {
+    endNamedWrite(outcome.write.pressedKey);
     for (const listener of this.#outcomes) listener(outcome);
   }
 

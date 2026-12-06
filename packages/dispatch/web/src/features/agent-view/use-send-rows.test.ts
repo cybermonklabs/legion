@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 
 import { permutations } from "../../__tests__/permutations";
-import { dispatchMetadata, type KeyedMessage, messageKey, sendRowId } from "./dispatch-marks";
+import { sendRowId } from "../../lib/dispatch-turn-id";
+import { dispatchMetadata, type KeyedMessage, messageKey } from "./dispatch-marks";
 import { placeSendRows, type TranscriptMessage, type TranscriptSend } from "./use-send-rows";
 
 const start = Date.parse("2026-09-27T21:17:00Z");
