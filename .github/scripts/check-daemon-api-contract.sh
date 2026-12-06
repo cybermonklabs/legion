@@ -50,7 +50,7 @@
 # the queue builds each group on the head of the group ahead of it (the payload's
 # merge_group.base_sha), and against that commit a group would check its own entry alone, while
 # from main it checks every entry ahead of it too, so a group that passes has checked every entry
-# the queue lands on its word. A merge_group run without DAEMON_API_CONTRACT_BASE is refused, naming
+# it lands. A merge_group run without DAEMON_API_CONTRACT_BASE is refused, naming
 # that step. For a pull request it is the commit
 # GitHub built the merge ref this run checked out on: the tip of the base branch when the event
 # fired, the merge ref's first parent. A re-run reuses that merge ref while main moves on under
@@ -248,9 +248,9 @@ else:
     if event_name not in ("pull_request", "merge_group"):
         fatal(
             WORKFLOW,
-            f"this check runs on a pull request or a merge group, which have a base to compare with, "
-            f"or with DAEMON_API_CONTRACT_BASE=<rev>, and GITHUB_EVENT_NAME is "
-            f"{one_line(event_name) or 'unset'}",
+            f"this check runs on a pull request, whose base it reads from the merge ref, or with "
+            f"DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this "
+            f"merge group\" hands a merge group, and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
         )
     if event_name == "merge_group":
         fatal(

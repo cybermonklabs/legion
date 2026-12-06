@@ -10,6 +10,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
@@ -30,9 +31,11 @@ go_test(
     embed = [":roles"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

@@ -365,10 +365,11 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	}
 
 	// State 7: an unrendered upload (identical markdown replacement), before and after its drains.
-	// The identical upload owes the document's mention row and leaves its block index owed. The
-	// test deletes version 1's block_refs first, so the routes list the document's artifact
-	// mentions edge across the upload: the document's name while the row is owed, the block's text
-	// after the excerpt reconciliation, and the block edge after the block-index pass.
+	// The identical upload owes the document's excerpts in one row (reference_excerpt_owed), leaves
+	// its mention row's stamp as it was, and leaves its block index owed. The test deletes version
+	// 1's block_refs first, so the routes list the document's artifact mentions edge across the
+	// upload: the document's name while the document is owed, the block's text after the excerpt
+	// reconciliation, and the block edge after the block-index pass.
 	tUnrendered := newTarget("unrendered")
 	unrenderedRef := "dispatch://" + tUnrendered.Key
 	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
@@ -384,8 +385,12 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if indexed := blockIndexVersion(t, database, sameDoc.ID); indexed != nil {
 		t.Fatalf("unrendered upload block index = %d, want nil", *indexed)
 	}
-	if row := readArtifactRefRows(t, database, sameDoc.ID)[refs.Target{Kind: "issue", ID: tUnrendered.Key}]; row.Version != nil {
-		t.Fatalf("unrendered upload refs row stamp = %d, want nil (owed)", *row.Version)
+	if row := readArtifactRefRows(t, database, sameDoc.ID)[refs.Target{Kind: "issue", ID: tUnrendered.Key}]; row.Version == nil || *row.Version != 1 {
+		t.Fatalf("unrendered upload refs row stamp = %v, want 1: the upload writes no mention row and owes the document in one row", row.Version)
+	}
+	var owedVersion int
+	if err := database.Pool.QueryRow(ctx, `select coalesce(max(version), 0) from reference_excerpt_owed where artifact_id = $1::uuid`, sameDoc.ID).Scan(&owedVersion); err != nil || owedVersion != 2 {
+		t.Fatalf("unrendered upload owed row = %d, %v; want version 2", owedVersion, err)
 	}
 	assertMention("unrendered upload before drains", unrenderedRef, sameDoc.RefKey, "artifact", sameDoc.ID, "", "same.md")
 	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {

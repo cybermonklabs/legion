@@ -39,6 +39,7 @@ go_test(
         "main_test.go",
         "publication_observation_test.go",
         "publication_repair_test.go",
+        "queue_hold_test.go",
         "queue_stay_test.go",
         "rank_test.go",
         "ready_test.go",

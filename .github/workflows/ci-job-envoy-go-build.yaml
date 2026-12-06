@@ -88,10 +88,18 @@ jobs:
         //.github/ci/jobs:envoy-go-build_steps
       BAZEL_UNIT_2: envoy-go-build/vet-darwin
       BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
+      # The build step's unit: the services, and the four envoy packages whose listener calls
+      # listenerwire's clients test type-checks with go list -deps -export. Bazel writes its own
+      # outputs, not the host Go build cache that go list reads, so this build checks that they
+      # compile, and the test compiles the export data that cache lacks itself.
       BAZEL_UNIT_3: envoy-go-build/services
       BAZEL_TARGETS_3: >-
         //packages/envoy/cmd/dispatch:dispatch
         //packages/envoy/cmd/listener:listener
+        //packages/envoy/internal/cipher/wake:wake
+        //packages/envoy/internal/dispatch/envoy:envoy
+        //packages/envoy/internal/testnats/cmd/refillrig:refillrig
+        //packages/envoy/loadtest/listenerclient:listenerclient
       # The compile-only targets: tests built under a transition to the race detector
       # and not run, for the race_enabled_test.go files no race unit compiles (bazel-tags, the
       # inventory, is tools/bazelci/cmd/bazel-tags). Each is tagged manual, and envoy-go's legs

@@ -1218,14 +1218,15 @@ job_steps_test(
 # a unit of their own in its job's env (lint/go-notices,
 # dispatch-two-builds/dispatch-two-builds-go), and the first job answers them as it answers a job.
 
-# lint's two steps go_notices gates: "Check every Go release archive's third-party notices can be
-# written and the cross-built commands compile" (go-release-notices.sh) and "Check the legion
-# release's version paths cover every package the binary links" (check-legion-release-paths.sh),
-# with the files those two steps read:
-# the release commands each loop builds, whose go_srcs targets declare their Go closures without
-# compiling binaries Bazel never runs, the scripts the two steps run and the target lists they
-# read. lint itself runs in every run and runs no bazel test: these targets exist so that the first
-# job can answer go_notices.
+# lint's three steps go_notices gates: "Check every Go release archive's third-party notices can be
+# written and the cross-built commands compile" (go-release-notices.sh), "Check the legion
+# release's version paths cover every package the binary links" (check-legion-release-paths.sh)
+# and "Dispatch reaches Envoy through public packages" (golangci-lint over Dispatch's server),
+# each with the files it reads. The first two read the release commands each loop builds, whose
+# go_srcs targets declare their Go closures without compiling binaries Bazel never runs, the
+# scripts the two steps run and the target lists they read; the boundary step's target is below.
+# lint itself runs in every run and runs no bazel test: these targets exist so that the first job
+# can answer go_notices.
 go_srcs(
     name = "lint_go_notices_go_srcs",
     deps = [
@@ -1269,6 +1270,30 @@ job_steps_test(
         "//.github/scripts:release-build-legion.sh",
         "//:go_work",
         "//packages/daemon:legion_go_srcs",
+    ],
+)
+
+# lint's boundary step, "Dispatch reaches Envoy through public packages"
+# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages): golangci-lint, at the
+# version tools/quality/internal/tools/golangci.go pins, run from packages/envoy with its
+# .golangci-boundaries.yml over ./internal/dispatch/... and ./cmd/dispatch/..., which loads and
+# type-checks those packages and every package they import. The target holds both directories'
+# tree aggregates, every file under them, the files where a denied import or a raw NATS handle
+# would be written, a package added later and the tests included; their go_tree aggregates, the
+# sources of every package of this repository those packages import, which the type check reads
+# (bazel/tree-aggregates.sh holds each aggregate to the packages under its directory, so a package
+# added there fails the tree-aggregates-complete case until the script writes it in); the
+# workspace and module files the host go reads; the configuration; and the pin file.
+job_steps_test(
+    name = "lint_boundary_steps",
+    data = [
+        "//:go_work",
+        "//packages/envoy:.golangci-boundaries.yml",
+        "//packages/envoy/cmd/dispatch:go_tree",
+        "//packages/envoy/cmd/dispatch:tree",
+        "//packages/envoy/internal/dispatch:go_tree",
+        "//packages/envoy/internal/dispatch:tree",
+        "//tools/quality/internal/tools:golangci.go",
     ],
 )
 
