@@ -501,8 +501,9 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.Pul
 
 // checkMergeAtLeave is the merge whose production check issue's leave opens (dispatch://INFRA-5910
 // D6): of the merges of its set of pull requests (pullRequestSet), a linked pull request's
-// included, the one GitHub made last (mergedAfter), nil where none of the set counts. A merge
-// counts only where GitHub made it in the issue's run (madeInRun), the issue's own as any other: a
+// included, the one GitHub made last (mergedAfter), else the merge of the issue's snapshot that
+// the record still holds merged (heldSnapshotMerge), nil where neither is. A merge counts only
+// where GitHub made it in the issue's run (madeInRun), the issue's own as any other: a
 // new generation clears every pull request that is not open (record.Store.ClearGeneration), the
 // read of each link the clear queues brings back none that merged or closed (rereadLinks, D3), and
 // no fact records a merge GitHub made before the run began, neither the read of a link
@@ -510,12 +511,15 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // delivers late (earlierRunChange), each placing the merge by the time this read weighs it by
 // (record.MergeMadeAt). A run the record holds no start of counts the issue's own merge whenever
 // GitHub made it, as before this release, and a merge it counted then stays its merge once its
-// first phase writes the start, which is no later than that merge (runStart). So the one merge in
-// hand that this read finds no merge of the run for is a merged row a release before this one
-// wrote, of a merge GitHub made before the start that release wrote, and the move at it takes that
-// merge as main does (closeMerged; dispatch://INFRA-5910 D10). The issue's own
-// merge, the pull request of its task that merges (record.Store.MergePullRequestRow), counts
-// whatever its base, so a stacked merge keeps its path (checkPathAtClose). Any other pull request
+// first phase writes the start, which is no later than that merge (runStart). So the one leave
+// that finds no merge of the run where the issue holds a merged row is one over a merged row a
+// release before this one wrote, of a merge GitHub made before the start that release wrote: an
+// issue that runs at the release keeps its work and its phase (dispatch://INFRA-5910 D10), so
+// main's rule decides there, and the merge of the leave is the one the issue's snapshot names
+// (heldSnapshotMerge), the merge that main's move took; the move into verifying at a merge in hand
+// reads it here too (closeMerged). The issue's own merge, the pull request of its task that merges
+// (record.Store.MergePullRequestRow), counts whatever its base, so a stacked merge keeps its path
+// (checkPathAtClose). Any other pull request
 // of the set that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase)
 // opens no check of its own, since its change reaches the default branch only through the merge of
 // that branch (otherIssueBaseReason), and is passed over. So is a pull request of another task of
@@ -539,8 +543,9 @@ func (e *Engine) checkMergeAtLeave(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil {
 		return nil, err
 	}
+	snapshot := e.snapshotRow(issue, own, set)
 	if applied == nil {
-		applied = e.snapshotRow(issue, own, set)
+		applied = snapshot
 	}
 	var newest *record.PullRequest
 	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
@@ -557,7 +562,29 @@ func (e *Engine) checkMergeAtLeave(ctx context.Context, tx pgx.Tx, issue record.
 			newest = pr
 		}
 	}
+	if newest == nil {
+		newest = e.heldSnapshotMerge(ctx, issue, snapshot)
+	}
 	return newest, nil
+}
+
+// heldSnapshotMerge is the merge of a leave that finds no merge of issue's run (checkMergeAtLeave):
+// the merge issue's snapshot names (record.Issue.Merge), only where the record still holds that
+// pull request's row merged, snapshot being that row (snapshotRow: the same repository, without
+// case or under a configured rename, and the same number), nil for none (decision
+// dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee). Only a merged row a release
+// before this one wrote reaches it, where main's rule decides (D10): main took that merge as the
+// issue's, and the leave opens its check, as on main. The limit is the rule of an earlier run's
+// merge: a clear keeps the merge of the rows it deletes as the snapshot (clearPullRequests), so after
+// a rerun the snapshot can name the run before's merge, whose row is gone, and the leave of a run
+// that merged nothing opens no check of it.
+func (e *Engine) heldSnapshotMerge(ctx context.Context, issue record.Issue, snapshot *record.PullRequest) *record.PullRequest {
+	if snapshot == nil || snapshot.State != record.PullRequestMerged {
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: the leave found no merge of the issue's run, so the merge its snapshot names, which the record holds merged, is its merge as on main (D10)",
+		"issue", issue.Key, "tree", issue.Tree, "pullRequest", prName(snapshot.Repo, snapshot.Number), "mergeCommit", snapshot.MergeSHA, "mergedAt", snapshot.MergedAt)
+	return snapshot
 }
 
 // runStart is the start issue's run takes at started, the first phase of the issue or of an issue

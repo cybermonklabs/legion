@@ -29,7 +29,10 @@ body: |-
     choice. An issue that runs at the release keeps its work and its phase: where its record holds
     its own merge, recorded by the release before, that GitHub made before the run's start that
     release wrote, the entry into `merging` on it, or the boot's sweep, moves the issue into
-    `verifying` on that merge, as before, and its check is of that merge. A pull request that GitHub
+    `verifying` on that merge, as before, and its check is of that merge, a `done` included, which
+    opens the check of the merge the issue's snapshot names where the record still holds its pull
+    request merged (after a rerun whose clear deleted that row, a `done` with no merge in the new
+    run opens no check). A pull request that GitHub
     merged or closed before the run began, by its
     `merged_at` or `closed_at`, is no part of the run: a read of its link, a link removed and added
     again included, and an event of that merge or close that GitHub delivers late (a close by its

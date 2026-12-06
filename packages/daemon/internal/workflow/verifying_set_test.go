@@ -495,45 +495,126 @@ func TestAnOwnMergeRecordedBeforeTheRunStartsIsTheRunsMerge(t *testing.T) {
 	}
 }
 
-// A merged row that a release before this one wrote, whose merge GitHub made before the start that
-// release wrote of the run, is the one merge in hand that counts for no leave of the run
-// (madeInRun): main records every merge, among them an own merge GitHub made while the run had no
-// start, and writes the start at the first phase, after it, while this release writes that start
-// no later than the merge (runStart) and records no merge a leave places before the run
-// (earlierRunChange, earlierRunCause). An issue that runs at the release keeps its work and its
-// phase (dispatch://INFRA-5910 D10; decision
-// dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4), so there main's rule
-// decides: the merge in hand moves the issue as on main (closeMerged). LEGION-209's run starts at
-// 09:00, and its record then holds its own #43 merged at 08:00, as main leaves it; the run reaches
-// merging, LEGION-209 moves into verifying on #43's merge, and the read of its checks opens the
-// check of #43 at merge-43.
-//
-// The faults it catches: an entry into merging that takes that merge in hand with no merge of the
-// run (closeMerged with checkMergeAtLeave finding none) and reads no merge, under which the fact
-// fails, or moves the issue nowhere, under which it waits in merging with no way out.
-func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *testing.T) {
-	t.Parallel()
+// releaseBeforeMergeInVerifying seeds LEGION-209 of r's tree with the record a release before this
+// one leaves of an own merge GitHub made before the start that release wrote of the run: its run
+// starts at 09:00, and its record then holds its own #43 merged at 08:00. The run reaches merging,
+// and the entry into merging moves LEGION-209 into verifying on #43's merge, as on main.
+func releaseBeforeMergeInVerifying(t *testing.T, r *retroRig) {
+	t.Helper()
 	const child = "LEGION-209"
-	r := newRetroRig(t)
 	r.root(t, phase.Implementing)
 	r.member(t, child, "LEGION-208", phase.Admitted, 43)
 	firstStep(t, r.pool, r.engine, child)
-	merge := retroOpened.Add(-time.Hour)
 	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: child, Repo: "sjawhar/legion", Number: 43,
-		Branch: "legion/" + child, HeadSHA: "head-" + child, MergeSHA: "merge-43", MergedAt: merge, Failing: []string{}})
+		Branch: "legion/" + child, HeadSHA: "head-" + child, MergeSHA: "merge-43", MergedAt: retroOpened.Add(-time.Hour), Failing: []string{}})
 	if row, found := runRetroOf(t, r.pool, child, issueRecord(t, r.pool, child).Generation); !found || !row.startedAt.Equal(retroOpened) {
 		t.Fatalf("premise: the run_retros row of %s = %+v (found %t), want its start at %s, after #43's merge", child, row, found, retroOpened.Format(time.RFC3339))
 	}
-
 	r.walkTo(t, child, phase.Retro)
 	r.at(2 * time.Hour)
 	move(t, r.pool, r.engine, child, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 	if got := issueAt(t, r.pool, child); got != phase.Verifying {
 		t.Fatalf("after %s's run reached merging it stands in %s, want verifying: the merge of #43 a release before recorded moves it as on main", child, got)
 	}
-	r.readChecks("read:"+child, child, issueRecord(t, r.pool, child).Generation)
-	if check := productionCheck(t, r.pool, child); check == nil || check.Repo != "sjawhar/legion" || check.Number != 43 || check.MergeSHA != "merge-43" {
-		t.Fatalf("after the read of %s's checks its check = %+v, want the check of sjawhar/legion#43 at merge-43", child, check)
+}
+
+// checkOf43 fails the test unless LEGION-209's production check, after after, is the check of its
+// own sjawhar/legion#43 at merge-43.
+func checkOf43(t *testing.T, r *retroRig, after string) {
+	t.Helper()
+	if check := productionCheck(t, r.pool, "LEGION-209"); check == nil || check.Repo != "sjawhar/legion" || check.Number != 43 || check.MergeSHA != "merge-43" {
+		t.Fatalf("after %s the check of LEGION-209 = %+v, want the check of sjawhar/legion#43 at merge-43", after, check)
+	}
+}
+
+// A merged row that a release before this one wrote, whose merge GitHub made before the start that
+// release wrote of the run, is the one merge in hand that counts for no leave of the run
+// (madeInRun): main records every merge, among them an own merge GitHub made while the run had no
+// start, and writes the start at the first phase, after it, while this release writes that start
+// no later than the merge (runStart) and records no merge a leave places before the run
+// (earlierRunChange, earlierRunCause). An issue that runs at the release keeps its work and its
+// phase (dispatch://INFRA-5910 D10; decisions
+// dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4 and
+// dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee), so there main's rule
+// decides: the merge in hand moves the issue as on main (closeMerged), and a leave that finds no
+// merge of the run takes the merge the issue's snapshot names, where the record still holds its row
+// merged (heldSnapshotMerge). Three rows:
+//
+//   - the entry into merging (releaseBeforeMergeInVerifying): LEGION-209 moves into verifying on
+//     #43's merge, made at 08:00 before its run's start at 09:00, and the read of its checks opens
+//     the check of #43 at merge-43;
+//   - a person's done while LEGION-209 waits in verifying on that merge, before the first read of
+//     its checks: the leave opens the check of #43 at merge-43;
+//   - a done after a rerun whose clear deleted the merged row: LEGION-209's run starts with its own
+//     #43 open, a person sets it done, GitHub then merges #43, and a person sets it back to todo,
+//     whose clear deletes #43's merged row and keeps its merge as the snapshot; a person sets it
+//     done with no merge in the new run: no check opens, though the snapshot names #43's merge.
+//
+// The faults it catches: an entry into merging that takes that merge in hand with no merge of the
+// run (closeMerged with checkMergeAtLeave finding none) and reads no merge, under which the fact
+// fails, or moves the issue nowhere, under which it waits in merging with no way out; a leave that
+// finds no merge of the run and takes none, under which the done opens no check; and a leave that
+// takes the snapshot's merge whatever the record holds, under which the done after the rerun opens
+// the check of the run before's merge.
+func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-209"
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, r *retroRig)
+	}{
+		{name: "the entry into merging", run: func(t *testing.T, r *retroRig) {
+			releaseBeforeMergeInVerifying(t, r)
+			r.readChecks("read:"+child, child, issueRecord(t, r.pool, child).Generation)
+			checkOf43(t, r, "the read of "+child+"'s checks")
+		}},
+		{name: "a person's done in verifying before the first read of its checks", run: func(t *testing.T, r *retroRig) {
+			releaseBeforeMergeInVerifying(t, r)
+			if check := productionCheck(t, r.pool, child); check != nil {
+				t.Fatalf("premise: before any read of %s's checks its check = %+v, want none", child, check)
+			}
+			r.at(3 * time.Hour)
+			r.person(t, child, "done")
+			if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done {
+				t.Fatalf("after a person's done on %s it stands in %s, want done", child, issue.Phase)
+			}
+			checkOf43(t, r, "a person's done on "+child+" in verifying")
+		}},
+		{name: "a done after a rerun whose clear deleted the merged row", run: func(t *testing.T, r *retroRig) {
+			r.root(t, phase.Implementing)
+			r.member(t, child, "LEGION-208", phase.Admitted, 43)
+			firstStep(t, r.pool, r.engine, child)
+			r.at(time.Hour)
+			r.person(t, child, "done")
+			r.at(2 * time.Hour)
+			mustSpend(t, "the merge of #43 after the done", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43,
+				MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: retroOpened.Add(2 * time.Hour)}))
+			if check := productionCheck(t, r.pool, child); check != nil {
+				t.Fatalf("premise: after the done with #43 open and its later merge the check of %s = %+v, want none", child, check)
+			}
+			r.at(3 * time.Hour)
+			r.person(t, child, "todo")
+			issue := issueRecord(t, r.pool, child)
+			if issue.Phase != phase.Admitted || issue.Generation != 4 || issue.Merge.Number != 43 || issue.Merge.SHA != "merge-43" {
+				t.Fatalf("premise: %s set back to todo = %+v, want its next run (generation 4) at admitted, its snapshot naming #43 at merge-43", child, issue)
+			}
+			if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr != nil {
+				t.Fatalf("premise: after the re-entry #43 is %+v, want its row cleared with the run before", pr)
+			}
+			r.at(4 * time.Hour)
+			firstStep(t, r.pool, r.engine, child)
+			r.at(5 * time.Hour)
+			r.person(t, child, "done")
+			if check := productionCheck(t, r.pool, child); check != nil {
+				t.Fatalf("after a person's done on %s's next run, which merged nothing, its check = %+v, want none: the snapshot names #43, whose row the clear deleted",
+					child, check)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t, newRetroRig(t))
+		})
 	}
 }
 

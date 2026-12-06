@@ -1014,10 +1014,14 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // one wrote: main records every merge, an own merge GitHub made while the run had no start among
 // them, and writes the start at the first phase, after it, and this release cannot tell that merge
 // from one GitHub made before the run's re-entry. An issue that runs at the release keeps its work
-// and its phase (dispatch://INFRA-5910 D10; decision
-// dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4), so there main's rule
-// decides: pr, the merge in hand, is the issue's merge, and the move into verifying is on it, so
-// the read of its checks there opens its check, as on main.
+// and its phase (dispatch://INFRA-5910 D10; decisions
+// dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4 and
+// dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee), so there main's rule
+// decides, by the rule every leave reads: the merge the issue's snapshot names, where the record
+// holds its row merged (checkMergeAtLeave, heldSnapshotMerge), which is the merge main recorded and
+// so pr; and where no snapshot names one, a row a release before the snapshot wrote, pr itself.
+// The move into verifying is on that merge, so the read of its checks there opens its check, and
+// a leave from verifying before that read opens it, as on main.
 //
 // In a tree that does not linger the move is the table's: the merge's row into verifying, where
 // the close waits for anything, which is every merge, since no read of the checks made before it
@@ -1065,7 +1069,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 		return nil, err
 	}
 	if merge == nil {
-		e.logOnCommit(ctx, "workflow: the leave found no merge of the issue's run, so the merge applied moves the issue as main does (D10)",
+		e.logOnCommit(ctx, "workflow: the leave found no merge of the issue's run and its snapshot names none the record holds merged, so the merge applied moves the issue as main does (D10)",
 			"issue", s.issue.Key, "tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "mergedAt", pr.MergedAt)
 		merge = pr
 	}
