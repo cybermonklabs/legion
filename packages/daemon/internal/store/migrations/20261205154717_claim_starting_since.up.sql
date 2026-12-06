@@ -5,10 +5,10 @@
 -- (supervise.UnreadyStates). The claim store's write stamps it with its own time, Postgres's
 -- now(), on the move into one of those states from a state that is none of them, keeps it on a
 -- move between two of them, and clears it on a write in any other state (the claim store's
--- upsertClaim). The slots reading dates a claim in such a state by it where the claim holds no
--- pending task and no handshake time and the outbox holds no start of its role and no wake of it
--- is open (record.Store.HolderClaims, record.HolderClaimFacts): an architect retried or woken with
--- no task, which read as working with no time before. It is null on every claim the upgrade finds,
+-- upsertClaim). The slots reading weighs it, the moment such a claim's start began, beside the
+-- task the claim holds and every start and wake of its role on its way, and takes the oldest
+-- (record.Store.HolderClaims, record.HolderClaimFacts): an architect retried or woken with no
+-- task, which read as working with no time before. It is null on every claim the upgrade finds,
 -- so a claim starting at the upgrade reads with no time until its next move into a start. It
 -- changes no outbox kind and no queued row.
 --

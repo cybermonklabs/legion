@@ -8,7 +8,11 @@ body: |-
     claim's handshake no longer dates a task, which gave an older task's time; a task beside a
     start of another role is no longer passed over for the newer start; and a claim stored
     `working` while its session is compacted is in no turn, so it reads by the task it owes and
-    the starts of its role, and `idle` with neither.
+    the starts of its role, and `idle` with neither. A claim whose turn a death or an end of its
+    pod from outside it closed reads `working` since that turn's end while the relaunch that end
+    raised is owed, where it read `working` since the start of that ended turn. A task a turn has
+    confirmed no longer dates its holder's `working`, so an idle claim holding one while that
+    turn's result is still to come reads `idle` since the turn's end.
 
     The daemon API entry 20261206033633 (`working-holder-times`) adds that time to the state's
     contract: at the entry and above, `admission.slots` of `legion state --json` carries

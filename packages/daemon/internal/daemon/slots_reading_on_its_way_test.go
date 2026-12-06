@@ -195,14 +195,23 @@ func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 // suspension, are stopped since their stop (workflow.Stranded), and a role whose wake a stuck pass
 // marked is idle since its last turn.
 //
-// The last six rows are holders the reading must date by the move or the task itself. A claim a
-// retry or a paced wake moved into launching holding no task, and one a relaunch moved into
+// The six rows after those are holders the reading must date by the move or the task itself. A
+// claim a retry or a paced wake moved into launching holding no task, and one a relaunch moved into
 // launching holding only the handshake of an earlier entry, with no start row and no wake of its
 // role, are working since the moment the store recorded that move (claims.updated_at), neither
 // with no time nor since that handshake's first queue. A ready claim holding a task no turn took
 // beside a later start of another role is working since the older of the two, the task. A claim
 // stored working whose turn a compaction closed is in no turn (supervise's compactStart): it is
 // working since the task it owes, and idle since that turn's end where it owes none.
+//
+// The last four rows are claims whose last turn is closed, holding no task on its way. A claim
+// stored working whose turn a death or an end of its pod from outside it closed, its relaunch
+// parked on the wake pacing (supervise's waitOnMachine), owes that relaunch: it is working since
+// that turn's end, the moment the relaunch was raised (record.HolderClaim.DeathCharged). A claim
+// that died while idle with no task owes no work, and is idle since its last turn's end. An idle
+// claim holding a task a turn confirmed, whose result is still to come, holds a task that turn
+// took: it is idle since that turn's end, not working since the task was queued
+// (record.HolderClaim.Pending).
 func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -381,6 +390,59 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			end := r.before(time.Hour)
 			r.claim(claim.RoleImplementer, supervise.StateWorking, time.Time{}, func(c *supervise.Claim) {
 				c.LastTurnStart, c.LastTurnEnd = r.before(3*time.Hour), end
+			})
+			return "idle", end
+		}},
+		// A death of the implementer's process in its turn an hour ago (supervise's died): its charge
+		// closed that turn at that moment (chargeDeath) and marked the death decided
+		// (supervise.Claim.DeathCharged), and the relaunch it raised then waits on the wake pacing,
+		// which leaves a claim that still records its process as it stands, working (waitOnMachine).
+		{name: "a claim whose process died in its turn, holding no task, its relaunch parked", seed: func(r *onItsWayRig) (string, time.Time) {
+			died := r.before(time.Hour)
+			r.claim(claim.RoleImplementer, supervise.StateWorking, time.Time{}, func(c *supervise.Claim) {
+				c.LastTurnStart, c.LastTurnEnd = r.before(2*time.Hour), died
+				c.DeathCharged = true
+				c.LastDeathCause, c.LastDeathAt = string(runtime.Gone)+": the roles container of the pod exited", died
+			})
+			return "working", died
+		}},
+		// An end of the holder's pod from outside it in the implementer's turn an hour ago
+		// (supervise's endedFromOutside): it closed that turn at that moment, marked the end decided
+		// (supervise.Claim.DeathCharged), and left the record of what it ended typed as an end from
+		// outside the pod (markFromOutside over the record recordDisplaced made of the turn it cut
+		// off), and the relaunch it raised waits on the wake pacing, which leaves the claim as it
+		// stands (waitOnMachine).
+		{name: "a claim whose pod was ended from outside in its turn, holding no task, its relaunch parked", seed: func(r *onItsWayRig) (string, time.Time) {
+			ended := r.before(time.Hour)
+			r.claim(claim.RoleImplementer, supervise.StateWorking, time.Time{}, func(c *supervise.Claim) {
+				c.LastTurnStart, c.LastTurnEnd = r.before(2*time.Hour), ended
+				c.DeathCharged = true
+				c.EndedWork = supervise.EndedWork{At: ended, Cause: "its pod was ended from outside it", FromOutside: true,
+					Generation: c.Generation, Turn: true}
+			})
+			return "working", ended
+		}},
+		// A death of the implementer's process while it was idle holding no task (supervise's died):
+		// with no turn open and nothing pending its charge closes no turn (chargeDeath), and the
+		// relaunch it raised, parked on the wake pacing (waitOnMachine), brings no work, so the holder
+		// is idle since its last turn's end.
+		{name: "a claim whose process died while idle, holding no task, its relaunch parked, is idle", seed: func(r *onItsWayRig) (string, time.Time) {
+			end := r.before(time.Hour)
+			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, func(c *supervise.Claim) {
+				c.LastTurnStart, c.LastTurnEnd = r.before(2*time.Hour), end
+				c.DeathCharged = true
+			})
+			return "idle", end
+		}},
+		// A turn of the implementer that confirmed the task its phase's entry was given and ended an
+		// hour ago before that prompt's result came: the claim is idle holding the task that turn
+		// confirmed and took, whose row stays until that turn's result (pending_task_deliveries).
+		{name: "an idle claim holding a task a turn confirmed, whose result is pending, is idle since that turn's end", seed: func(r *onItsWayRig) (string, time.Time) {
+			end := r.before(time.Hour)
+			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, func(c *supervise.Claim) {
+				c.LastTurnStart, c.LastTurnEnd = r.before(2*time.Hour), end
+				taskQueuedAt(r.before(150 * time.Minute))(c)
+				c.Pending.ConfirmedAt = r.before(2 * time.Hour)
 			})
 			return "idle", end
 		}},

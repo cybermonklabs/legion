@@ -2182,12 +2182,19 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // own, never its handshake's, which outlasts its task: supervise.Claim.Handshake), when its start
 // under way began (starting_since, which the claim store writes on the move into a state of a
 // start that has not reached its agent's ready, supervise.UnreadyStates, and clears on any other
-// state), whether it holds a task, when it stopped — failed_at for a failed claim, stopped_at,
-// which the claim store writes on the move into suspended or retired, for the other two — and
-// what of its role is on its way: the oldest start of the role the outbox holds, and the wake of a
-// released pod coming back for it. For every role of such an issue that the outbox holds a start
-// of and the project holds no claim of, it reads the issue, the role and the oldest of those
-// starts.
+// state), whether it holds a task no turn has confirmed, whether the end of the process it records
+// is decided with its relaunch owed (death_charged, HolderClaim.DeathCharged), when it stopped —
+// failed_at for a failed claim, stopped_at, which the claim store writes on the move into
+// suspended or retired, for the other two — and what of its role is on its way: the oldest start
+// of the role the outbox holds, and the wake of a released pod coming back for it. For every role
+// of such an issue that the outbox holds a start of and the project holds no claim of, it reads
+// the issue, the role and the oldest of those starts.
+//
+// A task is read, its queued time and that the claim holds it, only from a pending_task_deliveries
+// row no turn has confirmed (confirmed_at null). A confirmed row stays until its turn ends, and an
+// idle claim holds one while that turn's result is still to come: a task a turn already took. A
+// death's take-back clears the confirmation (supervise's takeBackInterrupted), so a task whose
+// turn died is read again (HolderClaim.QueuedAt).
 //
 // A start is a supervise row of op `start` keyed by the issue that names the role, read whatever
 // its lease, its due time or the pause that holds it, since each is on its way
@@ -2212,7 +2219,8 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 				and o.issue in (select issue from slots)
 			group by 1, 2)
 		select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
-			d.queued_at, c.starting_since, s.queued_at, r.at, d.claim_token is not null,
+			case when d.confirmed_at is null then d.queued_at end, c.starting_since, s.queued_at, r.at,
+			d.claim_token is not null and d.confirmed_at is null, c.death_charged,
 			case when c.state = 'failed' then c.failed_at else c.stopped_at end
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		left join starts s on s.issue = c.issue and s.role = c.role
@@ -2220,7 +2228,7 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 			and r.first_turn_at is null and r.closed_at is null and not r.stuck
 		where c.project = $1 and c.issue in (select issue from slots)
 		union all
-		select '', s.issue, s.role, '', '', '', null, null, null, null, s.queued_at, null, false, null
+		select '', s.issue, s.role, '', '', '', null, null, null, null, s.queued_at, null, false, false, null
 		from starts s
 		where not exists (select 1 from claims c where c.project = $1 and c.issue = s.issue and c.role = s.role)`,
 		project, string(OutboxKindSupervise))
@@ -2236,7 +2244,7 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 			turnStart, turnEnd, queuedAt, startingSince, startQueued, wake, stopped *time.Time
 		)
 		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &by, &turnStart, &turnEnd, &queuedAt, &startingSince,
-			&startQueued, &wake, &held.Pending, &stopped); err != nil {
+			&startQueued, &wake, &held.Pending, &held.DeathCharged, &stopped); err != nil {
 			return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
 		}
 		held.Token, held.Role = claim.Token(token), claim.Role(role)

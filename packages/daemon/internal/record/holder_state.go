@@ -60,9 +60,13 @@ type HolderFacts struct {
 	// role's whose claim nothing will wake; for each claim of it whose start has not reached its
 	// agent's ready (supervise.UnreadyStates), the moment that start began
 	// (HolderClaim.StartingSince) and when the task it holds was queued, where it holds one
-	// (HolderClaim.QueuedAt); and the queued time of each task no turn has taken yet that a claim
-	// of the holder holds while its agent is up and in no turn (supervise.SaidReady): a ready or an
-	// idle claim, or one stored working with no open turn.
+	// (HolderClaim.QueuedAt); for each claim of it stored working whose turn a death or an end of
+	// its pod from outside it closed, while the relaunch that end raised is owed
+	// (HolderClaim.DeathCharged: supervise's chargeDeath and endedFromOutside), that turn's end,
+	// the moment the relaunch was raised (HolderClaim.LastTurnEnd), and when the task it holds was
+	// queued, where it holds one; and the queued time of each task no turn has taken yet that a
+	// claim of the holder holds while its agent is up and in no turn (supervise.SaidReady): a
+	// ready or an idle claim, or one stored working with no open turn.
 	OnItsWay []time.Time
 	// HeldSince is when the holder's hold began, for a holder in phase held; nil where the record
 	// holds no such time.
@@ -169,8 +173,12 @@ type HolderClaim struct {
 	LastTurnStart time.Time
 	LastTurnEnd   time.Time
 	// QueuedAt is when the task the claim holds that no turn has confirmed was queued to it (its
-	// pending task's queued time), and the zero time where it holds none. It dates that task alone:
-	// the handshake of the last entry the claim was queued a task of outlasts its task
+	// pending task's queued time), and the zero time where it holds none or holds one a turn has
+	// confirmed. A confirmed task's row stays until its turn ends (pending_task_deliveries), and an
+	// idle claim holds one while that turn's result is still to come: that task is one a turn
+	// already took, and no work on its way. A death's take-back clears the confirmation
+	// (supervise's takeBackInterrupted), so a task whose turn died is read again. It dates that task
+	// alone: the handshake of the last entry the claim was queued a task of outlasts its task
 	// (supervise.Claim.Handshake), so it dates no task on its way.
 	QueuedAt time.Time
 	// StartingSince is when the claim's start under way began, for a claim whose start has not
@@ -195,8 +203,15 @@ type HolderClaim struct {
 	// stuck is no wake on its way: the pod never brought that role back. It is the zero time where
 	// no wake of the role is open.
 	WakeAt time.Time
-	// Pending says the claim holds a task no turn has confirmed (supervise.Claim.Pending).
+	// Pending says the claim holds a task no turn has confirmed (supervise.Claim.Pending with no
+	// ConfirmedAt): false for a claim holding none, and for one holding a task a turn confirmed,
+	// whose row stays until that turn ends (QueuedAt).
 	Pending bool
+	// DeathCharged says the end of the process the claim records is decided and its relaunch is
+	// owed (supervise.Claim.DeathCharged, claims.death_charged): a death supervise's died decided,
+	// or an end of its pod from outside it (endedFromOutside). A launch that runs clears it with the
+	// process it lets go (letGo), and so does a report that finds the process running.
+	DeathCharged bool
 	// StoppedAt is when the claim stopped: when it failed (supervise.Claim.FailedAt) for a
 	// failed claim, and the moment the store recorded its move into suspended or retired
 	// (claims.stopped_at) for the other two. The claims a caller holds whole carry no record of
@@ -209,16 +224,17 @@ type HolderClaim struct {
 // A claim on no issue, the project's controller's, is read too and matches no holder. It reads no
 // outbox row, no resume and no stored move, so each claim's StartQueuedAt, WakeAt and
 // StartingSince are the zero time and no role without a claim is read: a claim not yet ready is
-// dated by the task it holds alone.
+// dated by the task it holds alone. A task a turn confirmed is read as none, as the store's read
+// reads it (HolderClaim.Pending).
 func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	read := make([]HolderClaim, 0, len(claims))
 	for _, c := range claims {
 		held := HolderClaim{
 			Token: c.Token, Issue: c.Issue, Role: c.Role, Tree: c.Tree, State: c.State, SuspendedBy: c.SuspendedBy,
-			LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd, Pending: c.Pending != nil,
+			LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd, DeathCharged: c.DeathCharged,
 		}
-		if c.Pending != nil {
-			held.QueuedAt = c.Pending.QueuedAt
+		if c.Pending != nil && c.Pending.ConfirmedAt.IsZero() {
+			held.Pending, held.QueuedAt = true, c.Pending.QueuedAt
 		}
 		if c.State == supervise.StateFailed {
 			held.StoppedAt = c.FailedAt
@@ -229,10 +245,11 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 }
 
 // HolderClaimFacts sets on facts what the claims of its holder say: the claims in a turn, the
-// starts under way or on their way and the tasks no turn has taken (OnItsWay), the newest turn's
-// end, and, where stranded names a claim of the holder, that it is stranded and the oldest time
-// one of those claims stopped. claims are claims the caller read, of any issue (the slots reading
-// hands in the holder's own alone); the holder's own are those on its issue.
+// starts under way or on their way, the relaunches owed and the tasks no turn has taken
+// (OnItsWay), the newest turn's end, and, where stranded names a claim of the holder, that it is
+// stranded and the oldest time one of those claims stopped. claims are claims the caller read, of
+// any issue (the slots reading hands in the holder's own alone); the holder's own are those on its
+// issue.
 //
 // A claim is in a turn where it is stored working and its times show an open turn
 // (supervise.OpenTurnOf). One stored working with no open turn, as a compaction leaves it
@@ -244,6 +261,14 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 // not reached its agent's ready (supervise.IsStarting) adds the moment that start began
 // (StartingSince), and the task it holds where it holds one (QueuedAt); nothing else of it dates a
 // start.
+//
+// A claim stored working in no turn whose end is decided (DeathCharged) is one whose turn a death
+// or an end of its pod from outside it closed, with the relaunch that end raised still owed:
+// supervise's chargeDeath and endedFromOutside date the end of the turn they close at that moment,
+// the moment the relaunch was raised, and a relaunch the wake pacing parks leaves the claim stored
+// as it stands (supervise's waitOnMachine). It adds that turn's end (LastTurnEnd), and the task it
+// holds where it holds one (QueuedAt). A claim that died while ready or idle with no task owes no
+// work and gives no fact: its relaunch brings none.
 //
 // A start of a role on its way is each start row the outbox holds of it (StartQueuedAt), and the
 // wake of a released pod coming back for it (WakeAt) while its claim is released, or is live and
@@ -264,6 +289,11 @@ func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[cla
 			facts.InTurn = append(facts.InTurn, turnStart)
 		case supervise.IsStarting(c.State):
 			facts.OnItsWay = append(facts.OnItsWay, c.StartingSince)
+			if c.Pending {
+				facts.OnItsWay = append(facts.OnItsWay, c.QueuedAt)
+			}
+		case c.State == supervise.StateWorking && c.DeathCharged:
+			facts.OnItsWay = append(facts.OnItsWay, c.LastTurnEnd)
 			if c.Pending {
 				facts.OnItsWay = append(facts.OnItsWay, c.QueuedAt)
 			}
