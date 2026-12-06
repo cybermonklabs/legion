@@ -2995,9 +2995,10 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                            if job_id in called_job_owners(callers, name)}
             # The job that reports is the called workflow's job whose last step is the report:
             # always() first, so it runs after a failed step too, and ended only by the call's own
-            # condition (docs-site.yaml's input, worker-image.yaml's event). Its `job:` is the
-            # caller's id, written out or read from an input this caller passes it, which is how
-            # dispatch-browser.yaml's merge job reports for whichever of its callers ran it.
+            # condition (the ci-ok-changes input, in docs-site.yaml and worker-image.yaml alike). Its
+            # `job:` is the caller's id, written out or read from an input this caller passes it,
+            # which is how dispatch-browser.yaml's merge job reports for whichever of its callers
+            # ran it.
             passed = job.get("with") or {}
 
             def reported_job(value: str) -> str:
