@@ -450,6 +450,7 @@ var DispatchEventTypes = []string{
 	"comment.resolved",
 	"decision.kept",
 	"deploy.recorded",
+	"document.retired",
 	"going_plan.updated",
 	"handoff.recorded",
 	"issue.claimed",
