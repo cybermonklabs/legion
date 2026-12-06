@@ -589,8 +589,8 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordSuite, RecordStatus, CarriesHead, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying,
-// ReadRequests and DoneReading, and no way
+// RecordSuite, RecordStatus, CarriesHead, ReadMarks, VerifyRequests, VerifyRequest, MarkVerified,
+// DoneVerifying, ReadRequests and DoneReading, and no way
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a

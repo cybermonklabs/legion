@@ -1,0 +1,124 @@
+package cireconcile
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// timedReads is a transport in front of the GitHub stand-in that notes the moment, on clock, at
+// which each request to one of paths reaches it, in the order they reach it.
+type timedReads struct {
+	base  http.RoundTripper
+	clock *clocktest.Fake
+	paths map[string]bool
+
+	mu   sync.Mutex
+	took []time.Time
+}
+
+func (r *timedReads) RoundTrip(request *http.Request) (*http.Response, error) {
+	if r.paths[request.URL.Path] {
+		r.mu.Lock()
+		r.took = append(r.took, r.clock.Now())
+		r.mu.Unlock()
+	}
+	return r.base.RoundTrip(request)
+}
+
+// arrivals is the moments the requests to paths have reached the transport so far.
+func (r *timedReads) arrivals() []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.took)
+}
+
+// The verify loop starts its requests to GitHub at most one each VerifyPace, across every answer
+// it runs at once: the answers running at once bound how many requests are in flight, not how
+// many start, and at GitHub's measured 281 ms a request eight of them could start some 1,700 a
+// minute, past the 900 a minute GitHub's secondary rate limit allows. Four heads wait, each read
+// in two requests (its check runs and its check suites), so the four answers run at once and take
+// the loop's starts in turn. The loop paces on the test's clock, which moves one VerifyPace at a
+// time, only while a pace wait is armed and once every request a move has let go has reached
+// GitHub, so each request reaches GitHub at the moment its start came: every two of the eight did
+// so VerifyRequestPace apart or more, and every head is answered. A pace each answer kept for its
+// own requests alone would let the four first requests start together.
+func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	pulls := []fakePull{head(51), head(52), head(53), head(54)}
+	h.listHeads(pulls...)
+	paced := clocktest.New(time.Now())
+	// The client's transport is its own, so no other test's server's Close reaches its
+	// connections (http.DefaultTransport's idle connections).
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	reads := &timedReads{base: transport, clock: paced, paths: map[string]bool{}}
+	for i, pull := range pulls {
+		run := runAt(pull, int64(300+i), "ci-ok", "completed", "success", "2026-11-22T00:05:00Z")
+		h.github.setCheckRuns(gitHubRepository, pull.sha, run)
+		h.post("check_run", webhookFor("check_run", run, pull.number), fmt.Sprintf("d%d", i))
+		reads.paths[runsOf(pull)] = true
+		reads.paths[suitesOf(pull)] = true
+	}
+	requests := make([]contracts.CIVerifyRequest, len(pulls))
+	for i, pull := range pulls {
+		requests[i] = h.waitForRequestOf(pull.sha, 0)
+	}
+	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
+	h.reconciler.passClock = paced
+	h.reconciler.VerifyPace = VerifyRequestPace
+
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		h.reconciler.Verify(h.ctx)
+	}()
+	t.Cleanup(func() { testwait.Receive(t, "the end of the verify pass", passed) })
+	// The first request takes the loop's first start, the clock's present, with no wait. Each
+	// later one waits on the clock for its own start, one VerifyPace after the one before, so each
+	// move of one VerifyPace lets exactly one go: the one whose start the move reached, its wait
+	// armed before the move or after it.
+	for let := 1; ; let++ {
+		ended := testwait.Until(t, fmt.Sprintf("the %d requests let go at GitHub, then a pace wait or the pass's end", let), func() (bool, bool) {
+			select {
+			case <-passed:
+				return true, true
+			default:
+			}
+			return false, len(reads.arrivals()) >= let && len(paced.Armed()) > 0
+		})
+		if ended {
+			break
+		}
+		paced.Advance(VerifyRequestPace)
+	}
+
+	arrivals := reads.arrivals()
+	offsets := make([]time.Duration, len(arrivals))
+	for i, at := range arrivals {
+		offsets[i] = at.Sub(arrivals[0])
+	}
+	t.Logf("the verify pass's listing requests started at %v from its first, on the pace clock", offsets)
+	if len(arrivals) != 2*len(pulls) {
+		t.Fatalf("the verify pass sent %d listing requests of the %d heads, want their check runs and check suites, %d", len(arrivals), len(pulls), 2*len(pulls))
+	}
+	for i := 1; i < len(offsets); i++ {
+		if gap := offsets[i] - offsets[i-1]; gap < VerifyRequestPace {
+			t.Fatalf("requests %d and %d of the verify pass started %v apart, want at least %v", i, i+1, gap, VerifyRequestPace)
+		}
+	}
+	for i, pull := range pulls {
+		if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.VerifiedRev != requests[i].Revision {
+			t.Fatalf("the record of #%d is %+v, want VerifiedRev at its request's %d", pull.number, state, requests[i].Revision)
+		}
+	}
+}

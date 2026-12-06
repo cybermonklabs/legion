@@ -16,14 +16,58 @@ import (
 // reach to the passes after them rather than reading faster.
 const RequestPace = 500 * time.Millisecond
 
+// VerifyRequestPace is the least time between the starts of two of the verify loop's requests to
+// GitHub, across every answer it runs at once (Reconciler.VerifyPace, paceVerify): five a second,
+// 300 a minute, which at three requests a head is 100 heads a minute, some 2.6 times the 38 new
+// heads a minute the listeners asked about on 2026-12-06. The answers running at once
+// (verifyAnswerConcurrency) bound how many requests are in flight, not how many start: at GitHub's
+// measured 281 ms a request, eight of them could start some 1,700 a minute, past the 900 points a
+// minute GitHub's secondary rate limit allows REST requests (a GET costs one), which every caller
+// under the installation shares. The verify loop's 300 a minute and a pass's 120 (RequestPace)
+// come to 420, under that limit, and leave the rest to the installation's other callers. A caller
+// sets it on VerifyPace; a test sets VerifyPace to zero and waits for nothing.
+const VerifyRequestPace = 200 * time.Millisecond
+
 // pace leaves the pause between REST requests GitHub asks a poller for (Reconciler.Pace) before
 // each request but the first of c, so a read of one request takes no longer than that request. A
-// count with no pace, the verify loop's, leaves none. A pass leaves it before each page of a
-// listing of CI-results runs and each read of one as well (counts.runCalls), a read sending its
-// own requests one after another.
+// count with no pace, the verify loop's, leaves none here: its requests wait for the loop's
+// shared starts instead (paceVerify). A pass leaves it before each page of a listing of CI-results
+// runs and each read of one as well (counts.runCalls), a read sending its own requests one after
+// another.
 func (r *Reconciler) pace(ctx context.Context, c *counts) {
 	if r.Pace <= 0 || c.restRequests+c.runCalls == 0 || !c.paced {
 		return
 	}
 	_ = r.deadlineClock().Sleep(ctx, r.Pace)
+}
+
+// paceVerify waits, within ctx, for the verify loop's next start before one of its requests to
+// GitHub (Reconciler.VerifyPace): each request takes the start VerifyPace after the one the
+// request before it took, or now where that has passed, under verifyPaceMu, and waits until that
+// moment on the clock pace sleeps on. So the starts of the requests of every answer the loop runs
+// at once, its answers to read requests among them, are VerifyPace apart, whichever answer takes
+// each, and a request leaves its wait at its start or a moment after it. The wait is for the
+// moment itself (WithDeadline), not for a span read before it is armed, so a request whose wait
+// is armed late still starts at its own moment and never at the next one's. A count the pass
+// paces (counts.paced) waits by pace instead, and a zero VerifyPace waits for nothing. A start
+// whose request's context ended in the wait is not given back.
+func (r *Reconciler) paceVerify(ctx context.Context, c *counts) {
+	if c.paced || r.VerifyPace <= 0 {
+		return
+	}
+	clock := r.deadlineClock()
+	r.verifyPaceMu.Lock()
+	now := clock.Now()
+	start := r.verifyStartAt
+	if start.Before(now) {
+		start = now
+	}
+	r.verifyStartAt = start.Add(r.VerifyPace)
+	r.verifyPaceMu.Unlock()
+	if !start.After(now) {
+		return
+	}
+	wait, cancel := clock.WithDeadline(ctx, start)
+	<-wait.Done()
+	cancel()
 }

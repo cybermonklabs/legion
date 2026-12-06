@@ -22,13 +22,14 @@ import (
 // down, and GitHub does not redeliver on its own. So with verify on, the summary loop does not
 // publish a settlement the moment it holds the claim. It writes a verify request for the head
 // (verifyKey) and keeps the revision that write got (verifyWait.requested). Dispatch's CI reconcile
-// lists the requests (Writer.VerifyRequests), and for each one, after reading the request's
-// revision, reads the head from GitHub whole, writes what it read into the record by the record's
-// own rules, and then writes that revision as the record's VerifiedRev (Writer.MarkVerified). The
-// loop publishes once the record shows a VerifiedRev at or past its request, the record is still
-// ready to settle on the merged runs, and its claim is still exactly the one it wrote the request
-// for (ClaimStillHeld, the authorization point). A run GitHub held before the request is then in
-// the record, whichever listener or webhook lost it.
+// lists the requests (Writer.VerifyRequests), and for each one looks the head's request up again
+// just before its GitHub read, the newest the process's watch of the requests holds then
+// (Writer.VerifyRequest), reads the head from GitHub whole, writes what it read into the record by
+// the record's own rules, and then writes that request's revision as the record's VerifiedRev
+// (Writer.MarkVerified). The loop publishes once the record shows a VerifiedRev at or past its
+// request, the record is still ready to settle on the merged runs, and its claim is still exactly
+// the one it wrote the request for (ClaimStillHeld, the authorization point). A run GitHub held
+// before the request is then in the record, whichever listener or webhook lost it.
 //
 // Revisions order everything, never clocks: within one stream of the bucket a KV revision only
 // grows, an expired or deleted key never gets an old one back, and a revision read before the
@@ -240,23 +241,40 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 // it: the watch's first read, or one a repair or a re-read began. If the listing cannot read a
 // copy that follows the stream within those bounds, it returns an error, not a partial list.
 // The watch follows the bucket a moment behind its writes, so a request written as a listing
-// runs may be listed only by the next one.
+// runs may be listed only by the next one. A request listed may be written again or deleted
+// before the caller answers it, which VerifyRequest then says.
 func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
 	ctx, cancel := context.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	return w.requests.list(ctx, w.store.kv())
 }
 
+// VerifyRequest answers head's verify request as the process's watch of the requests holds it now
+// (VerifyWatch), with no wait and no NATS call: the newest request of the head the watch has had
+// delivered, at the revision the bucket holds it at, with the episode it asks for and the identity
+// of the stream it was read in, as VerifyRequests lists it. A caller looks the head up just before
+// its GitHub read of it and answers what this answers, so its answer reaches every request the
+// listener wrote before that read began, a request written again since the listing among them.
+//
+// held is false where the watch holds no request of the head: one deleted since the listing,
+// answered by another process or withdrawn by the listener, or one the bucket stored longer ago
+// than its stream's MaxAge. err is not nil, and the answer says nothing, where the watch does not
+// follow its bucket now: no listing has made it, End has ended it, or a read of the bucket whole is
+// under way; the caller then holds no better answer than the request it listed.
+func (w *Writer) VerifyRequest(head contracts.CIHead) (request contracts.CIVerifyRequest, held bool, err error) {
+	return w.requests.held(verifyKey(head.Owner, head.Repo, head.Number, head.SHA))
+}
+
 // errStreamChanged is MarkVerified's refusal of an answer read in a stream the bucket is no longer
 // held in.
 var errStreamChanged = errors.New("cistore: the CI bucket was created again since the verify request was read")
 
-// MarkVerified writes revision, read in the stream stream (VerifyRequests), as the VerifiedRev and
-// VerifiedStream of head's record: the answer to the verify request the caller read at that
-// revision, once it has read the head from GitHub whole and written what it read. revision is the
-// caller's, read before its GitHub read, and stays the same through every compare-and-swap the
-// write retries, whatever the request's key holds by then: a request written after the caller read
-// it is past revision, and this answer does not reach it.
+// MarkVerified writes revision, read in the stream stream (VerifyRequests, VerifyRequest), as the
+// VerifiedRev and VerifiedStream of head's record: the answer to the verify request the caller held
+// at that revision, once it has read the head from GitHub whole and written what it read. revision
+// is the caller's, read before its GitHub read began, and stays the same through every
+// compare-and-swap the write retries, whatever the request's key holds by then: a request written
+// after the caller read it is past revision, and this answer does not reach it.
 //
 // It refuses (errStreamChanged) when the bucket is held in another stream than stream: the bucket
 // was deleted and created again since the request was read, and revision is of the old numbering.

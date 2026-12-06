@@ -25,10 +25,11 @@ const maxPages = 100
 // answer whether what they wrote changed the head's record, which is how a pass knows a record to
 // count, and RecordRuns writes every check run of one head in one compare-and-swap (recordRuns).
 // CarriesHead is what the pass asks before it reads a head and after, and ReadMarks what it asks
-// as it begins, to tell the listener it runs beside (Pass). VerifyRequests,
+// as it begins, to tell the listener it runs beside (Pass). VerifyRequests, VerifyRequest,
 // MarkVerified and DoneVerifying are the verify loop's answer to a listener holding a settlement
-// until a GitHub read, and ReadRequests and DoneReading its answer to a listener holding a head on
-// a run whose end may be lost or a workflow run waiting for approval (Reconciler.Verify).
+// until a GitHub read -- VerifyRequest the head's newest request, which an answer looks up just
+// before its GitHub read -- and ReadRequests and DoneReading its answer to a listener holding a
+// head on a run whose end may be lost or a workflow run waiting for approval (Reconciler.Verify).
 type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
@@ -36,6 +37,7 @@ type Writer interface {
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
+	VerifyRequest(contracts.CIHead) (contracts.CIVerifyRequest, bool, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error
 	ReadRequests(context.Context) ([]contracts.CIReadRequest, error)
@@ -82,11 +84,14 @@ var errTooManyPages = fmt.Errorf("the listing did not end within %d pages", maxP
 // makes each page's read conditional on the ETag of that page's last answer (githubapp's
 // ConditionalReads), so a head GitHub has not changed costs a 304, which GitHub charges no
 // rate-limit point for, and the read answers what that page last answered. It counts each request
-// among the REST reads of c, which the pace is left between.
+// among the REST reads of c, which a pass's pace is left between (pace); before each request of
+// the verify loop's, whose count is not paced, it waits for the loop's next start, which every
+// answer the loop runs at once shares (paceVerify).
 func readList(ctx context.Context, r *Reconciler, c *counts, read func(ctx context.Context, page int) (githubapp.ObjectPage, error)) ([]object, error) {
 	var items []object
 	for number := 1; number <= maxPages; number++ {
 		r.pace(ctx, c)
+		r.paceVerify(ctx, c)
 		c.restRequests++
 		answer, err := read(ctx, number)
 		if err != nil {

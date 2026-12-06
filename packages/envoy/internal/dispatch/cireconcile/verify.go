@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -62,6 +64,19 @@ const (
 	// episode the loop gave up (permanentVerifyFailure) that the listener writes again is
 	// deleted unread rather than read anew.
 	verifyForget = time.Hour
+
+	// verifyAnswerConcurrency is how many verify requests one verify pass answers at once
+	// (answer): the number delivery's reconcile reads pull requests with
+	// (reconcilePartialConcurrency) and the results read reads heads' check runs with (api's
+	// ciHeadReadConcurrency), each head's own read still one request after another. One at a
+	// time, an answer took about 2.1 seconds (its check runs, check suites and statuses, about 0.6
+	// seconds each), so the loop answered at most some 29 heads a minute. On 2026-12-06 the
+	// listeners asked about 38 new heads a minute: the requests waited past the listener's two
+	// minutes, the listener wrote them again, and it gave heads up unanswered (INFRA-7885). It
+	// bounds the requests in flight, not how many start, which VerifyRequestPace bounds across
+	// every answer running at once (paceVerify): at that pace the loop answers up to 100 heads a
+	// minute.
+	verifyAnswerConcurrency = 8
 )
 
 // verifyFailure is what the verify loop remembers of a head it could not answer: the settlement
@@ -82,25 +97,33 @@ type verifyFailure struct {
 var errWriteNotLanded = errors.New("the CI store did not take a write of what GitHub answered")
 
 // Verify is one pass of the verify loop (duty.WokenLoop.Pass), and answers when the next is due.
-// It lists the verify requests the CI store holds, each at the revision it holds it (V0), and the
-// read requests, with no lease: a pass that lists none takes no lease connection, logs nothing and
-// is done, which is what nearly every pass is. A pass that lists some answers them under
-// VerifyLease (VerifyLeases; a Reconciler with none, a test's, answers them with no lease), the
-// verify requests first, since a listener holds a settlement on each.
+// It lists the verify requests the CI store holds, each at the revision it holds it, and the read
+// requests, with no lease: a pass that lists none takes no lease connection, logs nothing and is
+// done, which is what nearly every pass is. A pass that lists some answers them under VerifyLease
+// (VerifyLeases; a Reconciler with none, a test's, answers them with no lease): the verify
+// requests first, since a listener holds a settlement on each, up to verifyAnswerConcurrency at
+// once, and then the read requests one at a time (answer), each request to GitHub of all those
+// answers started VerifyPace after the one before it (paceVerify).
 //
-// A verify request: the answer reads the head from GitHub whole -- every page of its check runs
-// and its check suites, and of its commit statuses where the token holds Commit statuses, each
-// page conditional on its last answer's ETag, so a page GitHub has not changed is answered from
-// the client's kept answer (readWhole) -- writes what it read by the record's own rules (record),
-// and then writes V0 as the record's VerifiedRev (cistore.Writer.MarkVerified). V0 is read before
-// the GitHub read and is never read again after it, whatever the request's key holds by then, so
-// an answer reaches only requests written before the read began. A read that fails, a listing
-// that does not end within maxPages, and a write that does not land leave VerifiedRev as it was:
-// only a complete answer counts, an empty one included. A status listing GitHub refuses costs the
-// answer the head's statuses alone. A head GitHub still runs a check suite of with runs in it is
-// written but not answered (runningSuite). An answered request is deleted only where the key still
-// holds it at V0 (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for
-// the next pass.
+// A verify request: just before the head's GitHub read, the answer looks the head's request up
+// again, as the watch it was listed from holds it then (cistore.Writer.VerifyRequest), and
+// answers that request, V0. A request the listener wrote again since the listing is V0 at its
+// newer revision and episode; a request gone since the listing, answered by the other process or
+// withdrawn, costs no read and no answer; and while the watch does not follow its bucket, V0 is
+// the request as listed. The answer reads the head from GitHub whole -- every page of its check
+// runs and its check suites, and of its commit statuses where the token holds Commit statuses,
+// each page conditional on its last answer's ETag, so a page GitHub has not changed is answered
+// from the client's kept answer (readWhole) -- writes what it read by the record's own rules
+// (record), and then writes V0's revision as the record's VerifiedRev
+// (cistore.Writer.MarkVerified). V0 is read before the GitHub read and is never read again after
+// it, whatever the request's key holds by then, so an answer reaches only requests written before
+// the read began. A read that fails, a listing that does not end within maxPages, and a write
+// that does not land leave VerifiedRev as it was: only a complete answer counts, an empty one
+// included. A status listing GitHub refuses costs the answer the head's statuses alone. A head
+// GitHub still runs a check suite of with runs in it is written but not answered (runningSuite).
+// An answered request is deleted only where the key still holds it at V0's revision
+// (cistore.Writer.DoneVerifying), so a newer request written during the read stays for the next
+// pass.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
 // has not finished, quiet long enough that the webhook of its end may be lost. Where Dispatch's own
@@ -122,7 +145,8 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 //
 // Verify touches nothing a reconcile pass takes up: it reads GitHub with the Reconciler's
 // collaborators alone, so it runs beside a pass. Only its own record of failed requests is kept
-// between its passes, and one Verify runs at a time.
+// between its passes, and one Verify runs at a time; its answers to verify requests run beside
+// each other, each of a head of its own, and share that record under verifyMu.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	next := time.Now().Add(VerifyInterval)
 	writer, err := r.Open()
@@ -160,9 +184,12 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	return next
 }
 
-// forgetVerifyFailures drops every failed head whose last failure is verifyForget old.
+// forgetVerifyFailures drops every failed head whose last failure is verifyForget old, under
+// verifyMu.
 func (r *Reconciler) forgetVerifyFailures() {
 	cutoff := r.clock().Add(-verifyForget)
+	r.verifyMu.Lock()
+	defer r.verifyMu.Unlock()
 	for _, failures := range []map[string]verifyFailure{r.verifyFailed, r.readFailed} {
 		for key, failed := range failures {
 			if failed.at.Before(cutoff) {
@@ -172,16 +199,36 @@ func (r *Reconciler) forgetVerifyFailures() {
 	}
 }
 
-// answer answers the verify requests and then the read requests in turn (verify, read), until the
-// pass's end or a limit on the App's budget.
+// answer answers the verify requests, up to verifyAnswerConcurrency at once (verify), and then the
+// read requests one at a time (read). It starts no further answer once the pass's context has
+// ended, a limit on the App's budget is in force, or an answer has reported that the pass stops
+// (a limit on the App's budget its read met); the answers already started finish, and a pass that
+// stopped answers no read request. The listing holds one request of each head, so no two answers
+// at once are of one head.
 func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
+	var stopped atomic.Bool
 	goOn := func() bool {
-		return ctx.Err() == nil && r.limited(ctx, githubapp.AppScope) == nil
+		return !stopped.Load() && ctx.Err() == nil && r.limited(ctx, githubapp.AppScope) == nil
 	}
+	var answers errgroup.Group
+	answers.SetLimit(verifyAnswerConcurrency)
 	for _, request := range requests {
-		if !goOn() || !r.verify(ctx, writer, request) {
-			return
+		if stopped.Load() || ctx.Err() != nil {
+			break
 		}
+		// Go waits for a free place among the answers running, so the answer asks again whether
+		// the pass goes on once it has one: a limit in force by then, or an answer that has
+		// stopped the pass, starts nothing more.
+		answers.Go(func() error {
+			if !goOn() || !r.verify(ctx, writer, request) {
+				stopped.Store(true)
+			}
+			return nil
+		})
+	}
+	_ = answers.Wait()
+	if stopped.Load() {
+		return
 	}
 	for _, request := range reads {
 		if !goOn() || !r.read(ctx, writer, request) {
@@ -215,7 +262,9 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	}
 	pull := pullHead{token: token, scope: scope, owner: head.Owner, repo: head.Repo, number: head.Number, sha: head.SHA, statuses: statuses}
 	// The count is the caller's own: the pass's pace and its line are no part of it, and an
-	// unpaced count leaves no gap between requests (pace).
+	// unpaced count leaves no pass's gap between requests (pace); each of its requests waits for
+	// the verify loop's next start instead, which every answer running at once shares
+	// (paceVerify).
 	answer, err = r.readWhole(ctx, pull, c)
 	if err != nil {
 		if at := stopAt(err, scope); at != nil {
@@ -259,10 +308,33 @@ func failure(failures *map[string]verifyFailure, key string, failed verifyFailur
 
 // verify answers one verify request (Verify), and reports whether the pass goes on to the next:
 // false when a limit on the App's budget stopped it, or the pass ended.
+//
+// It answers the head's newest request, which it looks up first, before anything else of the
+// answer and so before the head's GitHub read begins (cistore.Writer.VerifyRequest, as the watch
+// holds it now, with no wait). A request the watch no longer holds -- answered by the other
+// process, or withdrawn by the listener -- needs nothing: the head is not read, and nothing is
+// written. A request the listener wrote again since the listing is answered in place of the one
+// listed, and its revision and episode are what the backoff, the stamp (MarkVerified) and the
+// delete (DoneVerifying) go by. While the watch does not follow its bucket, the request is
+// answered as listed. Up to verifyAnswerConcurrency answers run at once (answer), each of a head
+// of its own, so the head's failures are read and written under verifyMu.
 func (r *Reconciler) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) bool {
+	switch newest, holds, err := writer.VerifyRequest(request.Head); {
+	case err != nil:
+		// The watch does not follow its bucket now: it says nothing newer than the listing.
+	case !holds:
+		head := request.Head
+		r.Logger.Debug("ci verify read nothing for a verify request answered or withdrawn since its listing",
+			"repository", head.Owner+"/"+head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision)
+		return true
+	default:
+		request = newest
+	}
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
+	r.verifyMu.Lock()
 	failed, held := r.verifyFailed[key]
+	r.verifyMu.Unlock()
 	if held && failed.episode != request.Episode {
 		// A new settlement episode of the head is asked afresh, whatever the last one met.
 		held, failed = false, verifyFailure{}
@@ -278,7 +350,9 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	}
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
 	fail := func(what string, err error) {
+		r.verifyMu.Lock()
 		failed, retry := failure(&r.verifyFailed, key, failed, request.Episode, request.Revision, now, err)
+		r.verifyMu.Unlock()
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up an episode: no later read of the head mends its failure",
 				append(fields, "reason", what, "failures", failed.failures, "error", err)...)
@@ -306,7 +380,9 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
 		failed.failures = 0
 		failed.retryAt = now.Add(verifyRetry)
+		r.verifyMu.Lock()
 		remember(&r.verifyFailed, key, failed)
+		r.verifyMu.Unlock()
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head", append(fields, "suite", suite)...)
 		return true
 	}
@@ -314,7 +390,9 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		fail("the answer was not written", err)
 		return true
 	}
+	r.verifyMu.Lock()
 	delete(r.verifyFailed, key)
+	r.verifyMu.Unlock()
 	r.doneVerifying(ctx, writer, request)
 	return true
 }

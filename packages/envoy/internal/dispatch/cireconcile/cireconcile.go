@@ -39,7 +39,9 @@
 //     doubling wait while it stays so (cistore's read requests), and the verify loop reads such a
 //     head whole.
 //   - A head whose settlement the listener holds until a GitHub read (Verify, verify requests,
-//     ENVOY_CI_VERIFY on): the verify loop reads it whole and stamps the record's VerifiedRev.
+//     ENVOY_CI_VERIFY on): the verify loop reads it whole, at the head's newest request as the
+//     loop's watch holds it just before that read, and stamps the record's VerifiedRev with that
+//     request's revision.
 //
 // No pass lists a repository's open pull requests: the open heads are Dispatch's own rows, kept
 // by the `pull_request` events, and a head is read only for one of the three reasons above. So two
@@ -67,7 +69,11 @@
 // head it reads, with a limit in force ending the pass where it stands and leaving the heads it did
 // not reach for the pass after it. Once an hour a pass also compares the repositories
 // projects default to with the App's installations, and names at WARN each one the App is missing
-// from (checkApp).
+// from (checkApp). The verify loop's answers to verify requests are the one exception to reading
+// serially: a listener holds a settlement on each, so a verify pass answers up to
+// verifyAnswerConcurrency of them at once, each head's own read still one request after another,
+// and the loop starts its requests VerifyRequestPace apart across all of them (Verify,
+// paceVerify).
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
@@ -91,6 +97,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -171,6 +178,10 @@ type Reconciler struct {
 	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
 	// nothing.
 	Pace time.Duration
+	// VerifyPace is the least time between the starts of two of the verify loop's requests to
+	// GitHub, across every answer it runs at once (VerifyRequestPace, paceVerify). Zero waits for
+	// nothing.
+	VerifyPace time.Duration
 	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
 	// runs the pass on. A pass that has not taken up every head it set out to take up by then ends
 	// where it stands, logs its one line and leaves the rest for the next pass. Zero is unbounded.
@@ -208,15 +219,24 @@ type Reconciler struct {
 	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
 	// is every Reconciler but a test's.
 	now func() time.Time
-	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
+	// passClock owns pass deadlines and pacing gaps, the verify loop's starts among them
+	// (paceVerify). Nil uses clock.Real.
 	passClock clock.Clock
+	// verifyStartAt is the earliest moment the verify loop's next request to GitHub may start
+	// (paceVerify), read and moved under verifyPaceMu by every answer the loop runs at once.
+	verifyPaceMu  sync.Mutex
+	verifyStartAt time.Time
 
 	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
 	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
 	// episode failed, when the loop reads the head again and whether it gave the episode up
 	// (Verify, verifyRetryAfter, permanentVerifyFailure); readFailed is the same of the read
 	// requests, whose episode is always zero. Only Verify touches them, never a pass, and a head is
-	// forgotten verifyForget after its last failure.
+	// forgotten verifyForget after its last failure. A pass answers up to verifyAnswerConcurrency
+	// verify requests at once, each of its own head, so verifyFailed is read and written under
+	// verifyMu; the read requests are answered one at a time after them, and forgetVerifyFailures
+	// takes verifyMu for both maps.
+	verifyMu     sync.Mutex
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
 	// headWaits is the heads the pass left to read again on purpose: a head whose read
