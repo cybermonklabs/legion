@@ -24,6 +24,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
      "edited-migrations-base.sh fetches the base through it, and the clone gate's test copies it beside that script"),
+    (GH_READ, f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
+              "fetch-depth-if-shallow.sh fetches the base through its gh_read, and the clone gate's test copies it beside that script"),
     (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "
                                           f"and {DISPATCH_UI_PROGRAMS} runs that census, which fails unless they are exactly the programs whose files it holds"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is

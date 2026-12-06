@@ -13,8 +13,9 @@
  * clone. Every row but the `workflow_dispatch` and merge-group ones takes the head commit as the
  * ratchet's base, so only the scan and the marks decide it; those rows commit a baseline that grew
  * and read their base from the event, the merge-group row through
- * .github/scripts/edited-migrations-base.sh and the fetch it runs, copied into its repository
- * beside the gate.
+ * .github/scripts/edited-migrations-base.sh, the fetch it runs
+ * (.github/scripts/fetch-depth-if-shallow.sh) and the gh_read that fetch sources
+ * (.github/scripts/gh-read.sh), copied into its repository beside the gate.
  */
 import { expect, test } from "bun:test";
 import { chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -26,7 +27,8 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 
 const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
 const GATE = join(PACKAGE_DIR, "web", "scripts", "clone-gate.ts");
-/** The repository's own .github/scripts, whose base script the merge-group row copies. */
+/** The repository's own .github/scripts, whose base script the merge-group row copies, with the
+ *  fetch that script runs and the gh_read that fetch sources. */
 const SCRIPTS = resolve(PACKAGE_DIR, "..", "..", ".github", "scripts");
 const START = "jscpd:ignore-start";
 const END = "jscpd:ignore-end";
@@ -392,7 +394,7 @@ test("a merge group behind another holds the ratchet to main's commit under it, 
   if (GIT === null) throw new Error("this host has no git");
   const repo = repository();
   const root = resolve(repo.dispatch, "..", "..");
-  for (const script of ["edited-migrations-base.sh", "fetch-depth-if-shallow.sh"]) {
+  for (const script of ["edited-migrations-base.sh", "fetch-depth-if-shallow.sh", "gh-read.sh"]) {
     const into = join(root, ".github", "scripts", script);
     mkdirSync(dirname(into), { recursive: true });
     copyFileSync(join(SCRIPTS, script), into);

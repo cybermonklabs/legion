@@ -81,3 +81,12 @@ No revision in the reading holds that combined command, so its limit is the new-
 fallback, below this job's 17 minutes less 1 (.github/ci-notes/step-limits.md#the-reading).
 STEP_TIMEOUT_MINUTES is also 5, so gh-read.sh ends its attempts by the step's limit less 30 s.
 The job's 17-minute ceiling is unchanged.
+
+The merge-group CLI test leaves `--base` unset so it exercises the gate's default base resolution.
+Its isolated repository copies these scripts:
+
+- .github/scripts/edited-migrations-base.sh
+- .github/scripts/fetch-depth-if-shallow.sh
+- .github/scripts/gh-read.sh
+
+The `dispatch_ui` filter includes all three scripts because the clone step and its test execute them.
