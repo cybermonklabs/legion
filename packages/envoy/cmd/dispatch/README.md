@@ -3149,6 +3149,8 @@ Its census answers `0`.
 
 A nonempty `merge_after` is written only for an issue whose repository `DISPATCH_MERGE_WINDOW_REPOS` names and whose merge window's rules observation is enforced (`mergewindow.CoverageOf`): a known read of the window's exact trunk, at most 15 minutes old, requiring `merge-window` bound to the App the window's active check writer posts as.
 Anything less is `409 MERGE_ORDER_UNAVAILABLE`, which changes neither list; a change of an issue's repository or parent, or of its project's default repository, that moves an open issue holding an order to such a repository is refused the same way, and a closed issue's order, which holds no merge, refuses no move.
+A reopen of an issue holding an order, through a `PATCH` or a status change, is refused the same way where its repository's window does not enforce the order, and the refusal changes nothing; a closed issue takes `merge_after: []`, alone or beside the reopening status, so that reopen is one write away.
+A reopen that finds the issue closed holding an order after the write began is `409 ISSUE_CHANGED`, and the caller sends it again: every judgement of a merge order runs under the dependency lock, which such a write did not take before its owner lock.
 The observation comes from the window's Dispatch reconcile through `mergewindow.RulesSource` and `mergewindow.TrunkSource` (`api.DepsInput.MergeWindowRules`, `MergeWindowTrunks`); until a build wires them, every repository reads unread and every nonempty merge order is refused.
 
 Migration `20261130035513_merge_window_issue_receipts` creates `merge_window_issue_receipts` and `merge_order_attention` (dispatch://INFRA-6597); its census answers `0`.

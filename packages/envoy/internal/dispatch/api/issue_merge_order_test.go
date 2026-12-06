@@ -522,10 +522,10 @@ func TestMergeOrderRequiresEnforcedWindow(t *testing.T) {
 		}
 	})
 
-	// A closed issue merges nothing more, and its relation lists take no write (409
-	// ISSUE_CLOSED), so a move that carries a closed holder of an order away from the enforcing
-	// window is taken, and its links stand as they were. While the holder is open, the same move
-	// is refused.
+	// A closed issue merges nothing more, so a move that carries a closed holder of an order away
+	// from the enforcing window is taken, and its links stand as they were; its order is judged
+	// again when it reopens (TestMergeOrderDoesNotReturnToLifeOutsideTheWindow). While the holder
+	// is open, the same move is refused.
 	t.Run("a move above a closed holder", func(t *testing.T) {
 		t.Parallel()
 		rig := newMergeOrderRig(t, mergeOrderRepo, "acme/elsewhere")
@@ -621,6 +621,199 @@ func TestMergeOrderDoesNotReturnToLifeOutsideTheWindow(t *testing.T) {
 		rig.send(t, http.MethodPut, "/api/v1/projects/SIDE/default-repository", map[string]any{"repo": "acme/elsewhere"})
 		reopen(rig, t, holder.Key)
 		liveOutside(t, rig, holder.Key, "a close, a change of its project's default to acme/elsewhere and a reopen")
+	})
+
+	// The reopen is refused while the issue holds its order there, and a clear of the order, which
+	// the closed issue takes alone or beside the reopen, lets it reopen. closedElsewhere closes a
+	// holder of an order under an open parent and moves the parent to acme/elsewhere, which the
+	// rig's window does not name, and answers the predecessor and the holder.
+	closedElsewhere := func(t *testing.T, rig mergeOrderRig) (predecessor, holder mergeOrderIssue) {
+		t.Helper()
+		predecessor = rig.create(t, "CORE", "Predecessor", nil)
+		parent := rig.create(t, "CORE", "An open parent", nil)
+		holder = rig.create(t, "CORE", "A child holding an order", map[string]any{
+			"parent": parent.Key, "merge_after": []string{predecessor.Key},
+		})
+		closeIssue(t, rig.handler, holder.Key)
+		if response := rig.patch(t, parent.Key, map[string]any{"repo": "acme/elsewhere"}); response.Code != http.StatusOK {
+			t.Fatalf("a move of the open parent above the done holder: status=%d body=%s", response.Code, response.Body.String())
+		}
+		return predecessor, holder
+	}
+
+	t.Run("a move of its parent, then a reopen, which is refused and changes nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor, holder := closedElsewhere(t, rig)
+		refused := rig.patch(t, holder.Key, map[string]any{"status": "todo"})
+		refusedWithCode(t, "a reopen of the holder in acme/elsewhere", refused, http.StatusConflict, "MERGE_ORDER_UNAVAILABLE")
+		// The refusal names the order and the write that clears it beside the status.
+		for _, named := range []string{predecessor.Key, "merge_after: []"} {
+			if !strings.Contains(refused.Body.String(), named) {
+				t.Fatalf("the refusal %s does not name %q", refused.Body.String(), named)
+			}
+		}
+		if read := rig.send(t, http.MethodGet, "/api/v1/issues/"+holder.Key, nil); !strings.Contains(read.Body.String(), `"status":"done"`) {
+			t.Fatalf("after the refused reopen %s reads %s, want it still done", holder.Key, read.Body.String())
+		}
+		if read := rig.read(t, holder.Key); len(read.BlockedBy) != 0 || !slices.Equal(read.MergeAfter, []string{predecessor.Key}) {
+			t.Fatalf("after the refused reopen %s has %s, want no blocked_by and merge_after=[%s]", holder.Key, read.both(), predecessor.Key)
+		}
+	})
+
+	t.Run("a move of its parent, then a clear of the order alone, then a reopen", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		_, holder := closedElsewhere(t, rig)
+		if response := rig.patch(t, holder.Key, map[string]any{"merge_after": []string{}}); response.Code != http.StatusOK {
+			t.Fatalf("a clear of the done holder's order: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if read := rig.send(t, http.MethodGet, "/api/v1/issues/"+holder.Key, nil); !strings.Contains(read.Body.String(), `"status":"done"`) {
+			t.Fatalf("after the clear %s reads %s, want it still done", holder.Key, read.Body.String())
+		}
+		if read := rig.read(t, holder.Key); len(read.BlockedBy) != 0 || len(read.MergeAfter) != 0 {
+			t.Fatalf("after the clear %s has %s, want neither list", holder.Key, read.both())
+		}
+		if response := rig.patch(t, holder.Key, map[string]any{"status": "todo"}); response.Code != http.StatusOK {
+			t.Fatalf("a reopen of the holder whose order was cleared: status=%d body=%s", response.Code, response.Body.String())
+		}
+		liveOutside(t, rig, holder.Key, "a close, a move of its parent to acme/elsewhere, a clear of its order and a reopen")
+	})
+
+	t.Run("a move of its parent, then a reopen that clears the order", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		_, holder := closedElsewhere(t, rig)
+		if response := rig.patch(t, holder.Key, map[string]any{"status": "todo", "merge_after": []string{}}); response.Code != http.StatusOK {
+			t.Fatalf("a reopen that clears the order: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if read := rig.send(t, http.MethodGet, "/api/v1/issues/"+holder.Key, nil); !strings.Contains(read.Body.String(), `"status":"todo"`) {
+			t.Fatalf("after the reopen %s reads %s, want it open at todo", holder.Key, read.Body.String())
+		}
+		if read := rig.read(t, holder.Key); len(read.BlockedBy) != 0 || len(read.MergeAfter) != 0 {
+			t.Fatalf("after the reopen %s has %s, want neither list", holder.Key, read.both())
+		}
+	})
+
+	// The control: where the window enforces the order, the reopen is taken and keeps it.
+	t.Run("a reopen where the window enforces the order, which keeps it", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor := rig.create(t, "CORE", "Predecessor", nil)
+		holder := rig.create(t, "CORE", "An issue holding an order", map[string]any{"merge_after": []string{predecessor.Key}})
+		closeIssue(t, rig.handler, holder.Key)
+		if response := rig.patch(t, holder.Key, map[string]any{"status": "todo"}); response.Code != http.StatusOK {
+			t.Fatalf("a reopen in %s, whose window enforces the order: status=%d body=%s", mergeOrderRepo, response.Code, response.Body.String())
+		}
+		if read := rig.send(t, http.MethodGet, "/api/v1/issues/"+holder.Key, nil); !strings.Contains(read.Body.String(), `"status":"todo"`) {
+			t.Fatalf("after the reopen %s reads %s, want it open at todo", holder.Key, read.Body.String())
+		}
+		if read := rig.read(t, holder.Key); len(read.BlockedBy) != 0 || !slices.Equal(read.MergeAfter, []string{predecessor.Key}) {
+			t.Fatalf("after the reopen %s has %s, want no blocked_by and merge_after=[%s]", holder.Key, read.both(), predecessor.Key)
+		}
+	})
+
+	// A closed issue takes a clear of its order and no other write of it: a nonempty merge_after,
+	// alone or beside the reopen, waits for a reopen, even where the window enforces it.
+	t.Run("a nonempty merge order on the closed issue, which is refused", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor := rig.create(t, "CORE", "Predecessor", nil)
+		other := rig.create(t, "CORE", "Another predecessor", nil)
+		holder := rig.create(t, "CORE", "An issue holding an order", map[string]any{"merge_after": []string{predecessor.Key}})
+		closeIssue(t, rig.handler, holder.Key)
+		refusedWithCode(t, "a nonempty merge order on the closed issue", rig.patch(t, holder.Key, map[string]any{
+			"merge_after": []string{other.Key},
+		}), http.StatusConflict, "ISSUE_CLOSED")
+		refusedWithCode(t, "a nonempty merge order beside the reopen", rig.patch(t, holder.Key, map[string]any{
+			"status": "todo", "merge_after": []string{other.Key},
+		}), http.StatusConflict, "ISSUE_CLOSED")
+		if read := rig.send(t, http.MethodGet, "/api/v1/issues/"+holder.Key, nil); !strings.Contains(read.Body.String(), `"status":"done"`) {
+			t.Fatalf("after the refusals %s reads %s, want it still done", holder.Key, read.Body.String())
+		}
+		if read := rig.read(t, holder.Key); len(read.BlockedBy) != 0 || !slices.Equal(read.MergeAfter, []string{predecessor.Key}) {
+			t.Fatalf("after the refusals %s has %s, want no blocked_by and merge_after=[%s]", holder.Key, read.both(), predecessor.Key)
+		}
+	})
+
+	// A reopen of a holder runs under the dependency lock every move takes, so a move and the
+	// reopen cannot each judge the other's old state: while another transaction holds the lock,
+	// the reopen waits, and it is judged once the lock is free.
+	t.Run("a reopen of the closed holder, which waits for the dependency lock", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		_, holder := closedElsewhere(t, rig)
+		gate, err := rig.database.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gate.Rollback(context.Background())
+		if err := lockDeploymentIssueDependencies(context.Background(), gate); err != nil {
+			t.Fatal(err)
+		}
+		request := newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]any{"status": "todo"}, "alice")
+		answers := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			answers <- response
+		}()
+		waitForDatabaseLocks(t, gate, 1)
+		select {
+		case response := <-answers:
+			t.Fatalf("the reopen was answered while the dependency lock was held: status=%d body=%s", response.Code, response.Body.String())
+		default:
+		}
+		if err := gate.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		refusedWithCode(t, "the reopen once the dependency lock is free", awaitResponse(t, answers), http.StatusConflict, "MERGE_ORDER_UNAVAILABLE")
+	})
+
+	// A reopen that read its issue open took no dependency lock, and cannot take it behind its
+	// owner lock: an issue closed holding an order after that read is refused 409 ISSUE_CHANGED,
+	// to be sent again, even where the window enforces the order.
+	t.Run("a close after the reopen began, which refuses the reopen as a changed issue", func(t *testing.T) {
+		t.Parallel()
+		rig := newMergeOrderRig(t)
+		rig.observe(t, enforcedCoverage(mergeOrderRepo))
+		predecessor := rig.create(t, "CORE", "Predecessor", nil)
+		holder := rig.create(t, "CORE", "An issue holding an order", map[string]any{"merge_after": []string{predecessor.Key}})
+		gate, err := rig.database.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gate.Rollback(context.Background())
+		if err := lockPatchOwners(context.Background(), gate, holder.Key); err != nil {
+			t.Fatal(err)
+		}
+		request := newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]any{"status": "todo"}, "alice")
+		answers := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			answers <- response
+		}()
+		waitForDatabaseLocks(t, gate, 1)
+		if _, err := gate.Exec(context.Background(), `update issues set status = 'done', closed_at = now() where key = $1`, holder.Key); err != nil {
+			t.Fatalf("close %s under its owner lock: %v", holder.Key, err)
+		}
+		if err := gate.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		refusedWithCode(t, "the reopen of an issue closed after it began", awaitResponse(t, answers), http.StatusConflict, "ISSUE_CHANGED")
+		if read := rig.send(t, http.MethodGet, "/api/v1/issues/"+holder.Key, nil); !strings.Contains(read.Body.String(), `"status":"done"`) {
+			t.Fatalf("after the refused reopen %s reads %s, want it still done", holder.Key, read.Body.String())
+		}
+		if read := rig.read(t, holder.Key); !slices.Equal(read.MergeAfter, []string{predecessor.Key}) {
+			t.Fatalf("after the refused reopen %s has %s, want merge_after=[%s]", holder.Key, read.both(), predecessor.Key)
+		}
 	})
 }
 

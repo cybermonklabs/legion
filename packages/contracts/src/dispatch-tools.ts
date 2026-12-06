@@ -1528,7 +1528,7 @@ export const dispatchToolSpecs = [
       merge_after: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_MERGE_AFTER })
         .describe(
-          "Replacement list of issue keys whose merge must complete before this issue's merge enters the merge queue, of any project; [] clears it and leaves blocked_by as it stands. It holds no start. Dispatch refuses a nonempty list with 409 MERGE_ORDER_UNAVAILABLE unless the issue's repository runs a merge window whose required check enforces merge order, and refuses a cycle through blocked_by, merge_after and parent links. To turn a blocked_by link into a merge order, send both lists with expected_sequence in one call."
+          "Replacement list of issue keys whose merge must complete before this issue's merge enters the merge queue, of any project; [] clears it and leaves blocked_by as it stands. It holds no start. Dispatch refuses a nonempty list with 409 MERGE_ORDER_UNAVAILABLE unless the issue's repository runs a merge window whose required check enforces merge order, and refuses a cycle through blocked_by, merge_after and parent links. A reopen of an issue that holds a merge order is refused the same way where no merge window enforces it. [] clears the order on a closed issue too, beside the reopening status or alone. To turn a blocked_by link into a merge order, send both lists with expected_sequence in one call."
         )
         .optional(),
       expected_sequence: z

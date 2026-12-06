@@ -105,8 +105,8 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 // change of the default moves each issue of the project that inherits it to another repository,
 // and one holding a merge order the new repository's window does not enforce refuses the write
 // (refuseUnenforcedMove). The issues read for that are the project's open ones alone, as
-// readMergeOrderMove reads them: a closed issue merges nothing more, and its relation lists take
-// no write, so no refusal names one.
+// readMergeOrderMove reads them: a closed issue merges nothing more, so no refusal names one, and
+// its order is judged again when it reopens (refuseUnenforcedReopen).
 func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
 	var ordered []string
 	if err := tx.QueryRow(ctx, `

@@ -145,7 +145,7 @@ They can conflict with each other, and dependent slices run in sequence.
 A child that needs a sibling's finished work before it can start is released with `--blocked-by` that sibling, and Legion holds its start until the sibling is `done`.
 A child that must only merge after a sibling is released with `--blocked-by` that sibling too, unless the repository's merge window enforces merge order.
 Where it does, the child is released with `--merge-after` that sibling instead: Legion starts it at once, and the repository's `merge-window` check holds only its merge until the sibling's merge completes.
-Dispatch takes `--merge-after` only for a repository whose merge window enforces merge order, and answers `409 MERGE_ORDER_UNAVAILABLE` elsewhere, changing nothing.
+Dispatch takes `--merge-after` only for a repository whose merge window enforces merge order, and answers `409 MERGE_ORDER_UNAVAILABLE` elsewhere, changing nothing, even to the reopen of a closed issue that holds one.
 A list order alone is no wait, and needs no link.
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
