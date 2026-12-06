@@ -131,9 +131,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	fillTextVersionsPast(t, database, cut)
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-	if _, err := database.Pool.Exec(ctx, `drop index public.embeddings_cosine`); err != nil {
-		t.Fatalf("drop embeddings_cosine before the load: %v", err)
-	}
+	dropAsOfSyntheticVectorIndexes(t, database)
 	loadCutReadsWindows(t, database, corpus, embedder.Identity())
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	for _, table := range []string{"events", "search_text_versions"} {
@@ -244,9 +242,7 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 		t.Fatalf("set every issue's updated_at after the cut: %v", err)
 	}
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-	if _, err := database.Pool.Exec(ctx, `drop index public.embeddings_cosine`); err != nil {
-		t.Fatalf("drop embeddings_cosine before the load: %v", err)
-	}
+	dropAsOfSyntheticVectorIndexes(t, database)
 	loadCutReadsWindows(t, database, corpus, embedder.Identity())
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	for _, table := range []string{"events", "search_text_versions", "issues"} {
