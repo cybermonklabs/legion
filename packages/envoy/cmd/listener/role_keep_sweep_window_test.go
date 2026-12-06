@@ -19,10 +19,12 @@ import (
 )
 
 // The sweep's own readings, by the harness's series names for the listener's
-// envoy_role_kept_sweep_walked_total and envoy_role_kept_sweep_hold_age_seconds, and the line a
-// pass writes when its walk is held at a copy two hours old or older.
+// envoy_role_kept_sweep_walked_total, envoy_role_kept_sweep_passes_total and
+// envoy_role_kept_sweep_hold_age_seconds, and the line a pass writes when its walk is held at a copy
+// two hours old or older.
 const (
 	sweepWalkedSeries  = "test_role_kept_sweep_walked"
+	sweepPassesSeries  = "test_role_kept_sweep_passes"
 	sweepHoldAgeSeries = "test_role_kept_sweep_hold_age"
 	sweepHeldBackLine  = "listener kept role sweep's walk is held back at a copy two hours old or older"
 )
@@ -839,4 +841,142 @@ func TestTheSweepWarnsOfTheCopyHoldingItsWalkOnceThatCopyIsTwoHoursOld(t *testin
 	if age := holdAge(); age != int64(warned/time.Second) {
 		t.Fatalf("%s is %d after the next pass, want %d, the held copy's age", sweepHoldAgeSeries, age, int64(warned/time.Second))
 	}
+}
+
+// sweepPasses is harness's envoy_role_kept_sweep_passes_total: 0 before a pass raised it, as a
+// counter writes no sample until it is raised (counterValue's -1).
+func sweepPasses(t *testing.T, harness listenerDeliveryHarness) int64 {
+	t.Helper()
+	return max(0, counterValue(t, metricsBody(t, harness), sweepPassesSeries))
+}
+
+// sweepWalkFailedLine is the line a pass writes at WARN when its walk could not read the kept
+// copies while its context was live (sweepKeptRoleLanes).
+const sweepWalkFailedLine = "listener kept role sweep could not read the kept copies"
+
+// walkLostWithItsConnection is a harness whose client reaches the server through a proxy
+// (testnats.StartProxy), with one copy, kept just now on role's lane and passed by its cursor, and
+// the state of a sweep loop (keptRoleSweep) whose first pass has returned after its walk failed with
+// the pass's context live. That pass walks from the stream's first kept copy: the proxy holds back
+// the walk's read of that copy (bus.Client.NextStoredMessage on bus.KeptRoleSubject(">")), and the
+// client reconnects in place while the read waits, so the read fails with its connection lost
+// (bus.ErrRequestLostWithConnection, which the read's error names as a read made while NATS
+// reconnects when the reconnect has not ended yet). The proxy lets the read go only once the pass
+// has returned, over the connection the reconnect closed, so no answer reaches the walk. It fails
+// the test unless the pass logged at WARN that its walk could not read the kept copies, so a row on
+// it cannot pass on a pass that never walked.
+func walkLostWithItsConnection(t *testing.T, role string) (listenerDeliveryHarness, *keptRoleSweep) {
+	t.Helper()
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, proxy.URL()))
+	kept := keepUnended(t, harness.client, role)
+	writeCursor(t, harness.client, role, bus.KeptRoleCursor{Kept: kept}, 0)
+	// The read's body is JSON as encoding/json writes it, which writes the subject's ">" as \u003e.
+	subject, err := json.Marshal(bus.KeptRoleSubject(">"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":`+string(subject))
+	t.Cleanup(read.Release)
+	t.Logf("role %s's copy at %d is under a minute old by the pass's clock, and its cursor passed it; the first pass walks from the stream's first kept copy, and its read of that copy waits at the proxy", role, kept)
+	sweep := newKeptRoleSweep()
+	ctx := testwait.Context(t)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		sweepPassEnded(ctx, harness.config, sweep)
+	}()
+	testwait.Receive(t, "the pass's walk to send its read of the first kept copy", read.Held())
+	if err := harness.client.Connection().ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the listener's connection in place while the walk's read waits: %v", err)
+	}
+	testwait.Receive(t, "the pass whose walk lost its read with its connection to return", returned)
+	read.Release()
+	lines := linesIn(harness.logs.String(), sweepWalkFailedLine, nil)
+	if len(lines) != 1 || lines[0]["level"] != "WARN" {
+		t.Fatalf("the pass logged %v, want one WARN that its walk could not read the kept copies", lines)
+	}
+	t.Logf("the pass's walk failed with its context live: %v", lines[0]["error"])
+	return harness, sweep
+}
+
+// The sweep counts each pass it completes on envoy_role_kept_sweep_passes_total: a pass whose
+// bounded walk read to its end and whose context did not end (keptRoleSweep.advance), so a reader
+// can tell a sweep that completes its passes from one whose walks only read copies, which
+// envoy_role_kept_sweep_walked_total counts either way. Each row runs on a harness of its own, with
+// one copy kept just now on a lane whose cursor passed it, so the copy is under a minute old by the
+// pass's clock and no pass starts a handover; the first pass of each row's sweep loop walks from
+// the stream's first kept copy. A pass whose walk fails - its read of that copy lost with its
+// connection while its context is live (walkLostWithItsConnection) - counts none, nor does a pass
+// whose context ends at the barrier between its walk and its lane-head reads: its read of the
+// takeover records (takenRoles, passRecords, holdsConsumerGrant), which comes after walkKeptCopies
+// and before the lane loop. The next completed pass of the loop counts again, with no restart.
+func TestTheSweepCountsEachPassItCompletes(t *testing.T) {
+	t.Parallel()
+	t.Run("a completed pass counts one, and the next completed pass one more", func(t *testing.T) {
+		t.Parallel()
+		harness := newListenerDeliveryHarness(t)
+		const role = "sweep-pass-completed"
+		kept := keepUnended(t, harness.client, role)
+		writeCursor(t, harness.client, role, bus.KeptRoleCursor{Kept: kept}, 0)
+		sweep := newKeptRoleSweep()
+
+		t.Logf("role %s's copy at %d is under a minute old by the pass's clock, and its cursor passed it; the first pass walks from the stream's first kept copy", role, kept)
+		sweepAgain(t, harness.config, sweep)
+		if passes := sweepPasses(t, harness); passes != 1 {
+			t.Fatalf("%s is %d after the first pass, which walked the copy at %d to the walk's end, want 1", sweepPassesSeries, passes, kept)
+		}
+
+		t.Logf("the next pass walks from %d, past the copy at %d, and reads no copy", sweep.from, kept)
+		sweepAgain(t, harness.config, sweep)
+		if passes := sweepPasses(t, harness); passes != 2 {
+			t.Fatalf("%s is %d after the second pass, which completed a walk that read no copy, want 2", sweepPassesSeries, passes)
+		}
+	})
+	t.Run("a pass whose walk failed counts none", func(t *testing.T) {
+		t.Parallel()
+		harness, _ := walkLostWithItsConnection(t, "sweep-pass-walk-failed")
+		if passes := sweepPasses(t, harness); passes != 0 {
+			t.Errorf("%s is %d after a pass whose walk failed with its context live, want 0", sweepPassesSeries, passes)
+		}
+	})
+	t.Run("a pass whose context ended between its walk and its lane-head reads counts none", func(t *testing.T) {
+		t.Parallel()
+		harness := newListenerDeliveryHarness(t)
+		const role = "sweep-pass-cancelled"
+		kept := keepUnended(t, harness.client, role)
+		writeCursor(t, harness.client, role, bus.KeptRoleCursor{Kept: kept}, 0)
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		cfg := harness.config
+		barrier := &atomic.Bool{}
+		cfg.consumerGrant = answeredBy(func(context.Context) bool {
+			if barrier.CompareAndSwap(false, true) {
+				t.Logf("the pass reads the takeover records after its walk and before its lane-head reads: its context ends here")
+			}
+			cancel()
+			return false
+		})
+
+		t.Logf("role %s's copy at %d is under a minute old by the pass's clock, and its cursor passed it; the pass walks from the stream's first kept copy", role, kept)
+		sweepPassEnded(ctx, cfg, newKeptRoleSweep())
+		if !barrier.Load() {
+			t.Fatalf("the pass never read the takeover records between its walk and its lane-head reads, so its context never ended there")
+		}
+		if walked := counterValue(t, metricsBody(t, harness), sweepWalkedSeries); walked != 1 {
+			t.Fatalf("%s is %d after the pass, want 1: its walk read the copy at %d before its context ended", sweepWalkedSeries, walked, kept)
+		}
+		if passes := sweepPasses(t, harness); passes != 0 {
+			t.Errorf("%s is %d after a pass whose context ended between its walk and its lane-head reads, want 0", sweepPassesSeries, passes)
+		}
+	})
+	t.Run("a completed pass after a failed walk counts one, with no restart", func(t *testing.T) {
+		t.Parallel()
+		harness, sweep := walkLostWithItsConnection(t, "sweep-pass-after-failed-walk")
+		t.Logf("the next pass of the same loop, with nothing held at the proxy, walks from %d", sweep.from)
+		sweepAgain(t, harness.config, sweep)
+		if passes := sweepPasses(t, harness); passes != 1 {
+			t.Errorf("%s is %d after a failed walk and the completed pass after it, want 1", sweepPassesSeries, passes)
+		}
+	})
 }

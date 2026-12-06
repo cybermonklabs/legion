@@ -745,7 +745,10 @@ restore during the pass can still leave a copy the loop does not walk again.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
 holds it back; a pass held at a copy two hours old or older names the role whose lane holds it at
-WARN (`listener kept role sweep's walk is held back at a copy two hours old or older`). A walk that
+WARN (`listener kept role sweep's walk is held back at a copy two hours old or older`).
+`envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk read
+through its bound and whose context did not end, so copies walked with no pass counted are walks
+that failed or were cut off. A walk that
 finds no live holder ends each copy whose hour ended and stops at the first copy inside its hour,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the

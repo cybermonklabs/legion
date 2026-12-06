@@ -146,7 +146,8 @@ func newKeptRoleSweep() *keptRoleSweep {
 // waiting inside its hour keeps about an hour and one interval behind the stream's end. A pass that
 // cannot settle its start reads nothing more, and the next pass reads again. A walk that fails is
 // reported at WARN and its copies are handed over all the same, and only a pass that completed
-// moves the start (keptRoleSweep.advance).
+// moves the start and is counted on envoy_role_kept_sweep_passes_total (keptRoleSweep.advance), so
+// a sweep whose walks fail, or whose passes ctx ends, counts copies walked and no pass.
 //
 // The pass waits for a slot of sweep's pool, which its loop shares across passes, before it takes a
 // role's guard: a pass whose pool is full waits for the sweep's work on a role to end, or for ctx,
@@ -474,8 +475,8 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 }
 
 // advance moves from and mark after a pass that completed its bounded walk and whose context
-// did not end. It applies their rules (keptRoleSweep.from, keptRoleSweep.mark) to walk and hold:
-// from to hold's copy when there is one,
+// did not end, and counts that pass (envoy_role_kept_sweep_passes_total). It applies their rules
+// (keptRoleSweep.from, keptRoleSweep.mark) to walk and hold: from to hold's copy when there is one,
 // past the walk's last copy otherwise, and nowhere when the walk read none; mark to the newest of
 // itself, that copy and the cursor hold rests on. It sets the age of the copy the next walk is held
 // at, by the listener's clock against the time the stream stored it, 0 when no copy holds it
@@ -500,6 +501,7 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 		age = max(0, cfg.now().Sub(hold.kept.stored))
 	}
 	cfg.roleKeptSweepHoldAge.Set(int64(age / time.Second))
+	cfg.roleKeptSweepPasses.Inc()
 	if age >= roleKeepSweepHoldWarnAge {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk is held back at a copy two hours old or older",
 			slog.String("role", hold.role),
