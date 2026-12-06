@@ -12,7 +12,17 @@
 // A state the listener refuses a role publish for, because no live session holds the role, is
 // listed here before the listener gives it: the listener raises the refusal's exception only for a
 // reason IsNoHolderReason accepts.
+//
+// It also holds how long and how often a role with no live holder is waited for (KeptRoleWindow,
+// MaxRoleKeeps), which the listener and Dispatch both read, so Dispatch reaches them through a
+// package outside the envoy module's internal tree: the listener forwards a kept role copy for
+// KeptRoleWindow (cmd/listener, roleKeepWindow), Dispatch retries a refused role-marked send for
+// as long (internal/dispatch/api, roleHolderWait), its outbox keeps one event's copy for a role at
+// most MaxRoleKeeps times (internal/dispatch/outbox, maxRoleKeeps), and the description of
+// Dispatch's ask answer route names both.
 package roleholder
+
+import "time"
 
 // Unclaimed is the refusal of a publish to a role no claim names.
 const Unclaimed = "unclaimed"
@@ -27,3 +37,9 @@ const HolderLapsed = "holder_lapsed"
 func IsNoHolderReason(reason string) bool {
 	return reason == Unclaimed || reason == HolderLapsed
 }
+
+// KeptRoleWindow bounds forwarding a kept role copy and retries of a refused role-marked send.
+const KeptRoleWindow = time.Hour
+
+// MaxRoleKeeps is the most times Dispatch can keep a copy for one role, including its first keep.
+const MaxRoleKeeps = 3

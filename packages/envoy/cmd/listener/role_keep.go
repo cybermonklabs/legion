@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // roleKeepWindow is a kept copy's hour: how old it may be, counted from the time the stream stored
@@ -47,7 +48,7 @@ import (
 // still inside it stores nothing new (storeKeptRoleCopy). At its end the first walk that reads the
 // copy drops it, whether or not any session holds the role, and sends its sender a dead letter
 // (judgeKeptRoleCopy).
-const roleKeepWindow = bus.KeptRoleWindow
+const roleKeepWindow = roleholder.KeptRoleWindow
 
 // keptCopyHourEnd is when the hour of a copy the stream stored at stored ends: stored plus
 // roleKeepWindow. It is the one rule for that end. The keep's answer names it (keptRoleCopy.until,

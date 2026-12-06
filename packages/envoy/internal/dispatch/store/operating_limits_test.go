@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/oplimit"
+	"github.com/sjawhar/envoy/oplimit"
 )
 
 func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -202,7 +202,7 @@ var settings = []setting{
 		Description: "Nkey seed of the NATS user Dispatch connects as; unset, it connects with no credential. A set but unusable seed refuses startup." +
 			" The seed file takes precedence. Dispatch trims its contents. If NATS does not answer at startup or " +
 			"rejects the credential, Dispatch still serves. Its NATS clients connect in the background and keep " +
-			"retrying. " + fmt.Sprintf("Each client logs a rejected credential at ERROR at most once per %g-minute interval. ", bus.ReconnectErrorInterval.Minutes()) +
+			"retrying. " + fmt.Sprintf("Each client logs a rejected credential at ERROR at most once per %g-minute interval. ", natsconn.ReconnectErrorInterval.Minutes()) +
 			"Dispatch refuses an empty " +
 			"path, a file it cannot read, and a file that contains no valid user seed. For a read error it " +
 			"reports the variable and the reason, not the path. For an invalid file it has read, it also gives " +

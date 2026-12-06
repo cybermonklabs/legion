@@ -460,7 +460,7 @@ packages/envoy:
       - internal/buildversion
       - internal/bus/bustest
       - internal/docnumbers
-      - internal/oplimit
+      - oplimit
       - internal/dpopproof
       - internal/fixtureenv
       - internal/githubappjwt
