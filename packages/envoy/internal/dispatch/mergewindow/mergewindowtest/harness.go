@@ -96,9 +96,10 @@ type GitHub struct {
 	servePulls bool
 	pullReads  []PullRead
 	pullGates  map[int]chan struct{}
-	// queueFailures and queuePullsHidden are FailQueueReads' and HideQueuePulls'.
+	// queueFailures and queuePullsHidden are FailQueueReads' and HideQueuePulls', and staleSearch
+	// is StaleSearch's.
 	queueFailures                                  int
-	queuePullsHidden                               bool
+	queuePullsHidden, staleSearch                  bool
 	checkCreateFault                               *CheckCreateFault
 	publicationReads                               int
 	publicationReadStatus, publicationReadFailures int
@@ -119,6 +120,15 @@ func (g *GitHub) HideQueuePulls() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.queuePullsHidden = true
+}
+
+// StaleSearch makes each later search of approved open pull requests answer no pull request at
+// all, as a search index that trails every approval does. The reconcile reads the list of open
+// pull requests, which this leaves as it is, so only a reconcile that searches misses them.
+func (g *GitHub) StaleSearch() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.staleSearch = true
 }
 
 // SetPull makes p the pull request the fake answers by p.Number.
@@ -1059,7 +1069,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(body.Query, "search("):
 		var nodes []any
 		for _, p := range g.sorted() {
-			if p.approved() {
+			if p.approved() && !g.staleSearch {
 				nodes = append(nodes, p.node(writersOnly))
 			}
 		}
