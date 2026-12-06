@@ -449,6 +449,12 @@ Each item below names a script, then what it proves.
   The proof holds no word of any prompt, so a changed sentence or heading of a part passes it.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git` and `jj` 0.38 or later, and no model route; no cluster, no Claude Code and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it
 
+- `codegraph-text.sh`
+
+  a real Oh My Pi role session and its `deep-worker` see the CodeGraph warm-up rule and no index maintenance advice in the plugin's prompt, tool definition or results.
+  The role session queries a scratch index after one source file changes, and the proof checks that the answers still report the change and that `node` returns the current source.
+  Needs a Legion issue pod or a host with the same profile, pinned Oh My Pi and CodeGraph CLI; the model stand-in needs no model key.
+
 - `late-completion.sh`
 
   a completion the `legion` tool sends after the issue moved on is answered for the phase the role left (dispatch://INFRA-3146), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, a `nats-server` of the run's own and the real Dispatch server this checkout builds, with three real `omp --mode rpc` panes under the real `legion worker-shim`, each answered by a model stand-in of the driver's own that calls the `legion` tool's `handoff_complete` with a `tool_use` block, so every completion is the request the shipped plugin builds:
@@ -471,7 +477,7 @@ Each item below names a script, then what it proves.
 
 - `live-rig-smoke.sh`
 
-  the rig the daemon's live proofs run on ([`packages/daemon/internal/daemon/RIG.md`](../../packages/daemon/internal/daemon/RIG.md)) boots, and its parts work together, one step each, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, with the Envoy listener release production pins, built from its own commit and run with production's 5-minute session age, a `nats-server` of the run's own with the grants production renders, two real `legion worker-shim` processes around real Oh My Pi sessions with this checkout's two plugins, an implementer and the project's controller, and a scratch Dispatch that publishes its events on the rig's NATS:
+  the rig the daemon's live proofs run on ([`packages/daemon/internal/daemon/RIG.md`](../../packages/daemon/internal/daemon/RIG.md)) boots, and its parts work together, one step each, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, with the Envoy listener release production pins, built from its own commit and run with production's configured session age, a `nats-server` of the run's own with the grants production renders, two real `legion worker-shim` processes around real Oh My Pi sessions with this checkout's two plugins, an implementer and the project's controller, and a scratch Dispatch that publishes its events on the rig's NATS:
   the listener is the pinned build, and the implementer's session registers with it and holds its role;
   each process reaches NATS as its own user, and a client that presents no credential is refused a publish to a role's subject;
   the daemon reads the claim ready through the real shim, its task answered by the model the run took;
@@ -669,6 +675,14 @@ Each item below names a script, then what it proves.
   after the daemon is booted again at the arm `b`, `register_plan` on a third issue is answered `409 PLAN_NOT_TAKEN` at both sends, its run starts at `planning`, the project's default steps, and the first two issues keep the arm `a`;
   `dispatch steps --issue <KEY>` prints `Experiment planning: variant b.` above the third issue's steps and `Experiment planning: variant a.` above the first's.
   No GitHub, no cluster
+
+- `delivery-rank.sh`
+
+  Dispatch ranks the daemon's waiting line, including returns, prerequisites and inputs the caller cannot see.
+  The proof changes project settings while daemons run, holds and refuses rank reads, and checks mixed releases and `legion rank-readers`.
+  No Docker, model, GitHub App or deployed Dispatch.
+
+  See [delivery-rank.sh](#delivery-ranksh).
 
 - `plan-pointer-drive.sh`
 
@@ -1908,7 +1922,8 @@ Each failure is printed as its message, then as the annotation `::error title=ta
 A step that fails before the verdict, such as an `apt-get update` that fails, prints its own message and annotation the same way.
 
 The pin moves in one commit: paste the three lines a failed run prints over the three `ARG TAR_` lines of `worker.Dockerfile`, and a run of this proof at that branch then passes.
-The tar stage's `sha256sum --check --strict` fails a commit that moves one line without the others.
+The same commit sets `ARG UBUNTU_SNAPSHOT` to that commit's UTC time, the Snapshot ID at which the tar stage's second address fetches the two files of the new version.
+The tar stage's `sha256sum --check --strict` fails a commit that moves one of the three `ARG TAR_` lines without the other two.
 `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` reads the pocket again at any time.
 
 `lib/tar-pin-verdict.test.ts` holds the verdict to each of those rows, and holds `tar_pin_parse` to the real `worker.Dockerfile` and to the three lines a newer version prints, on fixtures of the script's reads under `lib/testdata/tar-pin/`, each with a header line that says how it was made;
@@ -3088,6 +3103,28 @@ What the proof stands in for lies outside the rule, and is what [`claim-compacti
 `ROLE_PROMPT_RULE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own and the driver's output;
 the run's work directory, the driver binary among it, is under `TMPDIR` too.
 
+## codegraph-text.sh
+
+```sh
+bash scripts/e2e/codegraph-text.sh --tree /path/to/node_modules/@bopstack/pi-codegraph
+bash scripts/e2e/codegraph-text.sh --installed
+```
+
+This live proof checks the text that the CodeGraph plugin sends to a real Oh My Pi session and its `deep-worker` subagent.
+It checks the plugin's guidelines alongside the parent's role prompt, the tool definition each agent sees, and the output of the real plugin and CodeGraph CLI.
+Both agents must see the launcher's warm-up rule, and no checked text may tell them to maintain the index.
+The parent queries a three-file scratch project after one indexed file changes, checks that the queries report the change or return the current source, and checks that the force guards refuse calls without advertising example calls.
+
+Run it in a Legion issue pod or on a host laid out like the worker image, with `LEGION_OMP_PATH` naming the pinned Oh My Pi, the checkout's Bun dependencies installed, and the image's CodeGraph CLI at `/opt/codegraph/bin/codegraph`.
+`--tree` links an installed `@bopstack/pi-codegraph` directory into a scratch copy of the `legion` profile.
+`--installed` copies the deployed plugin registration and uses its existing link to the installed plugin; it does not link a tree from the checkout.
+The driver writes its profile, workspace, index and file-backed sessions under `$TMPDIR`, which must be set to an absolute directory outside `/tmp`, `HOME`, the repository checkout and `LEGION_WORKSPACE`.
+It keeps the pod's settings overlays and appends one that routes both agents to a loopback stand-in, so no model key or live session database is needed.
+
+Each check prints `ok` or `fail`, naming what it read and any offending line.
+The exit status is 0 if all checks pass, 1 if setup or a check fails, and 2 for bad arguments.
+Pass `--keep` to keep the scratch directory and its `requests.json` transcript; the driver prints the path.
+
 ## late-completion.sh
 
 ```sh
@@ -3280,7 +3317,7 @@ It starts the scratch Dispatch, and takes either model (`rigModelEither`).
 
 | step | read back as |
 | :--- | :--- |
-| `the-listener-is-the-pinned-release-with-productions-session-age` | the listener's `/healthz` reads `healthy` with `session_max_age` `5m0s`; the binary's Go build information names `testenvoy.PinnedRevision` with `vcs.modified=false`; and a NATS connection of the listener's user carries `legion@<PinnedRevision>` in its name; the note names the release and both commits |
+| `the-listener-is-the-pinned-release-with-productions-session-age` | the listener's `/healthz` reads `healthy` with `session_max_age` `2h0m0s`; the binary's Go build information names `testenvoy.PinnedRevision` with `vcs.modified=false`; and a NATS connection of the listener's user carries `legion@<PinnedRevision>` in its name; the note names the release and both commits |
 | `the-session-registers-and-holds-its-role` | within 3 minutes the implementer claim's session has a row of the listener's own session list (`GET /v1/sessions?include=unresponsive`), `live` and seen since the daemon's boot, where a list the listener does not answer counts as no row, and `GET /v1/roles/<token>` names that session the role's live holder; the note quotes the row |
 | `each-part-is-on-nats-as-its-own-user` | `/connz` with its users: within 3 minutes each session the daemon holds, the implementer claim's and the controller's, has its own connection (`omp-<session> …`) as `members`, every other pane's connection is `members`, and the listener, the daemon and the scratch Dispatch each its own user; a client that presents no credential is refused a publish to `notifications.role.legion-rig-probe` as a permissions violation; the note names each session's connection and `nats-server --version` |
 | `the-daemon-reads-the-claim-ready-through-the-real-shim` | the claim `ready` or `idle` with its session; its launch ran `legion worker-shim`; the relay carried a connection of that launch whose `hello` the daemon answered with a `hello_ack`; on the stand-in, the stand-in answered a turn of the task, and on the gateway no stand-in runs and the transcript's reply names the gateway's provider and model; the note names `omp --version` |
@@ -4437,6 +4474,42 @@ Two things are stood in for, beside what [`step-records.sh`](#step-recordssh) st
 
 `OWNER_STEPS_CLIENT_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
 
+## delivery-rank.sh
+
+```sh
+LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector>' bash scripts/e2e/delivery-rank.sh [--base-commit <rev>]
+```
+
+This proof drives Dispatch and the whole daemon through real API calls and JetStream events.
+Each step uses fresh projects and isolated databases.
+The daemon runs with a fake claim runtime, or with the OMP stand-in when the proof starts the archived `legion` executable.
+The compatibility steps start a local Envoy listener so Dispatch receives the actual state messages on JetStream.
+No agent, Docker, live GitHub App or deployed Dispatch is required.
+
+Run it on Linux with Go, git, jj, tmux, jq, awk, tar, Python 3 and libpq.
+The PostgreSQL role must be able to create and drop databases.
+The harness starts its own `nats-server` with JetStream.
+Set `LEGION_E2E_NATS_BIN` to use an installed server instead of building the pinned version.
+
+`--base-commit` selects a commit before the reader release.
+It defaults to the merge base with `origin/main`.
+The proof fetches main without blobs if the checkout is shallow or lacks `origin/main`.
+If the merge base already contains the reader, the proof uses the newest first-parent commit of main without it.
+The archived base costs two serial Go builds, one for `legion` and one for Dispatch, plus the disk space for the extracted tree.
+The proof pays that cost once per run that selects steps requiring a base.
+
+Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
+For example, `DELIVERY_RANK_STEPS=c-order,c-unread-move` selects the return-order cases, both holder comparisons, and the waiting issue moved during a read.
+`DELIVERY_RANK_STEPS=c-unread-link,c-scope-expiry` selects the link added during a read and the timed reread for hidden inputs.
+`DELIVERY_RANK_STEPS=c-order-holders-priority-first,c-order-holders-board-rank-alone,c-unread-holder` selects the three slot-holder steps.
+The first two check that a holder inherits its dependent's rank without becoming a P0 holder.
+The third checks that a holder's board move makes the daemon discard an answer that was still in flight.
+`DELIVERY_RANK_STEPS=c-unread-waiting` selects the step in which a prerequisite finishes during a read, so one more issue waits for a slot.
+It checks that the daemon discards the answer in flight and that the slots line then names that issue as the first waiter.
+The script stops at the first failure.
+`DELIVERY_RANK_EVIDENCE_DIR` keeps the transcript, driver output, and NATS, daemon and Dispatch logs.
+If unset, the script creates and prints a directory under `TMPDIR`.
+
 ## experiment.sh
 
 ```sh
@@ -4740,7 +4813,12 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `SESSION_DELIVERY_SETTLE_S`, `SESSION_DELIVERY_HOLD_S` | `60`, `15` | the per-window waits above; window e waits 60 s longer, the outbox's claim window |
 | `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt`, `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, both listeners, Dispatch, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files and sockets) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts) |
 
-No `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `LEGION_*`, `CLAUDE_*`, `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE` variable of the caller reaches anything the run starts.
+The run isolates caller variables for Dispatch, Envoy, NATS, Oh My Pi, Legion, Claude Code and PostgreSQL.
+In `--serve` only, it passes `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`, `DISPATCH_RUM_SITE`, `DISPATCH_RUM_ENV` and `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to the local Dispatch process.
+Use fixture values and set `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to the origin of a loopback HTTP capture.
+The browser sends its batches to Dispatch; Dispatch sends the test batches to the capture.
+If any RUM setting is present without a capture origin, `--serve` exits 2 before setup.
+The shell trace does not include the RUM values.
 `ANTHROPIC_BASE_URL` reaches the sessions alone, and `BUN_INSTALL_CACHE_DIR`, when the caller sets it, reaches `bunx`.
 On any exit the run stops everything it started by the pid it was started as (a session or proxy by its process group, and each keeper after the servers) and drops its database.
 Exit status: 0 pass, or the negative control holds;
@@ -5446,7 +5524,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and `tar-pin.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -5471,8 +5549,8 @@ A run a signal ends never reaches that statement, so the mark alone keeps it fro
 The lib sets no signal trap, and a script needs none for this rule.
 bash runs a trapped signal's handler only once the foreground command returns, and a proof runs its driver in the foreground for up to an hour, so a trap would make a killed proof wait for its driver:
 measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a 6 s `sleep`, against 1217 ms with no trap.
-`dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
-`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other six trap each to their teardown with it.
+`dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
+`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other seven trap each to their teardown with it.
 A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
 
 Each item below names a function, then what it does.

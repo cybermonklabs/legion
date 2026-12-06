@@ -206,10 +206,7 @@ callers:
   - {<<: [*checkout, *w3], job: dispatch-builds-superseded, step: 'uses:actions/checkout#1'}
   - {<<: [*gh, *w3], job: dispatch-builds-superseded, step: "name:Delete this Dispatch build's entries older than main's, and every other ref's", evidence: "`.github/workflows/ci-caches.yaml#Delete this Dispatch build's entries older than main's, and every other ref's`", research_rows: [40, 41]}
   - {<<: [*checkout, *w3], job: elan, step: 'uses:actions/checkout#1'}
-  - &w4 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-airlock-lean.yaml, events: &ci_events [pull_request, merge_group, workflow_dispatch, schedule, pull_request_review], job: airlock-lean, step: 'uses:actions/checkout#1'}
-  - {<<: [*setup_go, *w4], job: airlock-lean, step: 'uses:actions/setup-go#1'}
-  - {<<: [*report, *w4], job: airlock-lean, step: 'uses:./.github/actions/ci-ok-report#1'}
-  - &w5 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-broker-client.yaml, events: *ci_events, job: broker-client, step: 'uses:actions/checkout#1'}
+  - &w5 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-broker-client.yaml, events: &ci_events [pull_request, merge_group, workflow_dispatch, schedule, pull_request_review], job: broker-client, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_bun, *w5], job: broker-client, step: 'uses:./.github/actions/setup-bun#1'}
   - {<<: [*report, *w5], job: broker-client, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w6 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-broker-multiprocess.yaml, events: *ci_events, job: broker-multiprocess, step: 'uses:actions/checkout#1'}
@@ -224,10 +221,8 @@ callers:
   - {<<: [*report, *w8], job: ci-images, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w9 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-claude-envoy.yaml, events: *ci_events, job: claude-envoy, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_bun, *w9], job: claude-envoy, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w9], job: claude-envoy, step: 'uses:./.github/actions/private-names-packed-plugin#1', route: directory input reads the locally packed tarball; the artifact download is skipped, evidence: "`.github/actions/private-names-packed-plugin/action.yml#if: inputs.artifact != ''`"}
   - {<<: [*report, *w9], job: claude-envoy, step: 'uses:./.github/actions/ci-ok-report#1'}
-  - {<<: [*checkout, *w9], job: private-names, step: 'uses:actions/checkout#1'}
-  - {<<: [*artifact, *w9], job: private-names, step: 'uses:./.github/actions/private-names-packed-plugin#1'}
-  - {<<: [*report, *w9], job: private-names, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w10 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-conflicts-script.yaml, events: *ci_events, job: conflicts-script, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_bun, *w10], job: conflicts-script, step: 'uses:./.github/actions/setup-bun#1'}
   - {<<: [*report, *w10], job: conflicts-script, step: 'uses:./.github/actions/ci-ok-report#1'}
@@ -329,6 +324,13 @@ callers:
   - {<<: [*docker_build, *w28], job: envoy-smoke, step: 'uses:docker/build-push-action#1'}
   - {<<: [*docker_build, *w28], job: envoy-smoke, step: 'uses:docker/build-push-action#2'}
   - {<<: [*report, *w28], job: envoy-smoke, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - &w68 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-formal-models.yaml, events: *ci_events, job: formal-models, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w68], job: formal-models, step: 'uses:actions/setup-go#1'}
+  - {<<: [*report, *w68], job: formal-models, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w68], job: formal-models-legs, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w68], job: formal-models-legs, step: 'uses:actions/setup-go#1'}
+  - {<<: [*setup_bun, *w68], job: formal-models-legs, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*report, *w68], job: formal-models-legs, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w29 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-lint.yaml, events: *ci_events, job: lint, step: 'uses:actions/checkout#1'}
   - {<<: [*artifact, *w29], job: lint, step: 'uses:actions/download-artifact#1'}
   - {<<: [*setup_go, *w29], job: lint, step: 'id:setup-go'}
@@ -416,6 +418,8 @@ callers:
   - {<<: [*report, *w44], job: typecheck, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w46 {<<: [*checkout, *base], workflow: .github/workflows/ci-results.yaml, events: [push, schedule], job: go-checks, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_go, *w46], job: go-checks, step: 'id:setup-go'}
+  - {<<: [*checkout, *w46], job: formal-models, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w46], job: formal-models, step: 'id:setup-go'}
   - &w47 {<<: [*checkout, *base], workflow: .github/workflows/ci.yaml, events: *ci_events, job: changes, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_bun, *w47], job: changes, step: 'uses:./.github/actions/setup-bun#1'}
   - {<<: [*paths, *w47], job: changes, step: 'id:filter'}
@@ -433,13 +437,15 @@ callers:
   - {<<: [*gh, *w47], job: ci-ok, step: 'name:Hold a failing verdict until this group is the front of the queue', evidence: "`.github/workflows/ci.yaml#Hold a failing verdict until this group is the front of the queue`", research_rows: [17]}
   - {<<: [*gh, *w47], job: ci-ok, step: "name:Set every other ci-ok on this head to this job's conclusion", evidence: "`.github/workflows/ci.yaml#Set every other ci-ok on this head to this job's conclusion`", research_rows: [18, 19]}
   - &w48 {<<: [*checkout, *base], workflow: .github/workflows/codeql.yaml, events: [pull_request, push, schedule], job: analyze, step: 'uses:actions/checkout#1'}
-  - {<<: [*setup_go, *w48], job: analyze, step: 'uses:actions/setup-go#1'}
+  - {<<: [*setup_go, *w48], job: analyze, step: 'id:setup-go'}
   - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/init#1'}
   - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/analyze#1'}
   - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/upload-sarif#1'}
   - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/upload-sarif#2'}
   - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/upload-sarif#3'}
   - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/upload-sarif#4'}
+  - {<<: [*checkout, *w48], job: gomod-superseded, step: 'uses:actions/checkout#1', events: [push]}
+  - {<<: [*gh, *w48], job: gomod-superseded, step: "name:Delete this ref's codeql-gomod entries the new one supersedes", events: [push], evidence: "`.github/workflows/codeql.yaml#Delete this ref's codeql-gomod entries the new one supersedes`", research_rows: []}
   - &w49 {<<: [*checkout, *base], workflow: .github/workflows/dispatch-browser-nightly.yaml, events: [schedule, workflow_dispatch], job: re-record, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_go, *w49], job: re-record, step: 'id:setup-go'}
   - {<<: [*setup_bun, *w49], job: re-record, step: 'uses:./.github/actions/setup-bun#1'}
@@ -479,7 +485,7 @@ callers:
   - {<<: [*artifact, *w50], job: merge, step: 'id:download-blobs'}
   - {<<: [*gh, *w50], job: merge, step: 'name:Reading one, the rows', evidence: "`.github/workflows/dispatch-browser.yaml#Reading one, the rows`", research_rows: [32]}
   - {<<: [*report, *w50], job: merge, step: 'uses:./.github/actions/ci-ok-report#1'}
-  - &w51 {<<: [*checkout, *base], workflow: .github/workflows/dispatch-unit-repeat.yaml, events: [schedule, workflow_dispatch, pull_request], job: repeat, step: 'uses:actions/checkout#1'}
+  - &w51 {<<: [*checkout, *base], workflow: .github/workflows/dispatch-unit-repeat.yaml, events: [schedule, workflow_dispatch], job: repeat, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_bun, *w51], job: repeat, step: 'uses:./.github/actions/setup-bun#1'}
   - &w52 {<<: [*checkout, *base], workflow: .github/workflows/docs-pages.yaml, events: [push, workflow_dispatch], job: site_names, step: 'uses:actions/checkout#1'}
   - {<<: [*artifact, *w52], job: site_names, step: 'uses:actions/download-artifact#1'}
@@ -491,9 +497,6 @@ callers:
   - {<<: [*setup_node, *w53], job: build, step: 'uses:actions/setup-node#1'}
   - {<<: [*setup_go, *w53], job: build, step: 'id:setup-go'}
   - {<<: [*report, *w53], job: build, step: 'uses:./.github/actions/ci-ok-report#1'}
-  - {<<: [*checkout, *w53], job: private-names, step: 'uses:actions/checkout#1'}
-  - {<<: [*artifact, *w53], job: private-names, step: 'uses:actions/download-artifact#1'}
-  - {<<: [*report, *w53], job: private-names, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w54 {<<: [*checkout, *base], workflow: .github/workflows/e2e.yaml, events: [workflow_dispatch, pull_request, schedule], job: select, step: 'uses:actions/checkout#1'}
   - {<<: [*checkout, *w54], job: head-worker-image, step: 'uses:actions/checkout#1', events: [workflow_dispatch]}
   - {<<: [*gh, *w54], job: head-worker-image, step: "name:Build this head's worker image", events: [workflow_dispatch], evidence: "`.github/workflows/e2e.yaml#Build this head's worker image`", additional_evidence: "`.github/scripts/dispatch-worker-image.sh#gh_wait_reset`", research_rows: []}

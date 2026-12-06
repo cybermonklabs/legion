@@ -807,6 +807,30 @@ root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
 check "a 404 on a digest no row holds changes nothing" "$(is "$status" 0)"
 
+echo "case: a matrix flag can select one literal service image or no service"
+for variant in pinned unpinned opaque; do
+  root=$(fixture "conditional-service-$variant")
+  case "$variant" in
+    pinned) expr="\${{ matrix.model.postgres && '$REGISTRY@$NATS' || '' }}" ;;
+    unpinned) expr="\${{ matrix.model.postgres && '$REGISTRY@$UNKNOWN' || '' }}" ;;
+    opaque) expr="\${{ matrix.model.postgres && matrix.model.image || '' }}" ;;
+  esac
+  sed -i "s~image: $REGISTRY@$NATS~image: ${expr//&/\\&}~" "$root/.github/workflows/ci.yaml"
+  run_check tree "$root"
+  case "$variant" in
+    pinned) check "the pinned literal passes" "$(is "$status" 0)" ;;
+    unpinned)
+      check "an unlisted digest fails" "$(is "$status" 1)"
+      check "the service literal is checked against the image rows" \
+        "$(contains "$out" "the nats service's image names a digest no row of .github/ci-images.yaml holds")"
+      ;;
+    opaque)
+      check "any other expression fails" "$(is "$status" 1)"
+      check "it names the unreadable service image" "$(contains "$out" "the nats service's image is .*which this check cannot read")"
+      ;;
+  esac
+done
+
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'

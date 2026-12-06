@@ -163,11 +163,12 @@ Each workflow defines the recorder's action and inputs once, with `github-token:
 Jobs that share the whole step use `*api-record`; matrix expressions are evaluated for the job using the alias.
 The image workflows anchor their build's `uses` and `with` values instead, so attest jobs reuse them without a build step's checkout condition.
 The CI cancel job reuses the action and inputs the same way to add its own trace environment without changing other jobs.
+CodeQL's `gomod-superseded` job reuses the analyze job's action and inputs the same way, without the analyze job's trace environment.
 These forms use YAML aliases, not merge keys, which GitHub Actions does not support.
 Those attest jobs check out `.github/actions/api-record/` alone, with sparse cone mode disabled.
 The image-trigger check lists this Node action as non-building because it records requests and builds no image.
 
-CodeQL and the two cancel jobs, `.github/workflows/ci.yaml#cancel-started` and `.github/workflows/merge-group-removed.yaml#cancel-removed-group`, set `API_RECORD_TRACE: '1'` on their recorder step.
+CodeQL's analyze job and the two cancel jobs, `.github/workflows/ci.yaml#cancel-started` and `.github/workflows/merge-group-removed.yaml#cancel-removed-group`, set `API_RECORD_TRACE: '1'` on their recorder step.
 The recorder opens their independent gh tap and its post part prints the trace, so those jobs need no trace-printing step.
 Their cancel scripts, permissions and conditions stay unchanged.
 The Pages recorder does not set this flag: its dedicated final step owns the trace output, so the post part does not print it again.
@@ -467,6 +468,9 @@ The offline SDK probe sends no GitHub request, and both anonymous compare script
 The expanded census also includes each no-call checkout, setup-node, setup-bun, setup-go, buildx, path-context Docker build and tokenless artifact download with its pinned-source evidence.
 Main's `1b5ea0a0` moved `.github/workflows/worker-image.yaml#build` from pull requests to merge groups, and its rows' events follow.
 It also added `.github/workflows/e2e.yaml#head-worker-image`, whose dispatch caller postdates the research and so names no research row.
+Main's `8e961beb` moved airlock-lean's steps into `.github/workflows/ci-job-formal-models.yaml`, whose `formal-models` and `formal-models-legs` jobs each open the recorder after their checkout, and their rows replace airlock-lean's.
+It folded the private-name jobs of `.github/workflows/docs-site.yaml` and `.github/workflows/ci-job-claude-envoy.yaml` into their build jobs, so the packed-plugin check's row moved to the `claude-envoy` job, and it dropped the `pull_request` trigger of `.github/workflows/dispatch-unit-repeat.yaml`, whose rows' events follow.
+It also added `.github/workflows/codeql.yaml#gomod-superseded`, whose cache-delete caller postdates the research and so names no research row.
 
 ## Adding or changing a caller
 
