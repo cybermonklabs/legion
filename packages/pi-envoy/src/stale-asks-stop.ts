@@ -172,11 +172,8 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     }
     // Only a turn that settled normally (`stopReason: "stop"`) is continued, as the run-end
     // self-check nudges only a run that settled normally and Claude Code runs no `Stop` hook on an
-    // API error. A provider refusal (an OpenAI `cyber_policy` refusal, which pi-legion's ladder
-    // continues on this same stop), an error, a truncation, an abort or a reply ending on a tool
-    // call ends no normal turn; and where both answer one stop, the host joins the reminder onto
-    // the ladder's rung in one hidden message, which the ladder's match of its own continuation
-    // then misses, so its hold never ends. The asks stay due, and the next normal stop names them.
+    // API error. A provider refusal, an error, a truncation, an abort or a reply ending on a tool
+    // call ends no normal turn. The asks stay due, and the next normal stop names them.
     if (!settledNormally(event.last_assistant_message)) return undefined;
     const sessionID = context.sessionManager.getSessionId();
     if (sessionID === "" || hasUpdateAnswered(sessionID)) return undefined;

@@ -6,10 +6,6 @@ message from Dispatch's Agents page as that person's own turn.
 
 ## Architecture
 
-- `.mcp.json` launches the built bundle `dist/envoy-channel.js` (built from
-  `bin/envoy-channel.ts`; see "The bundle" below). It reaches the model through this plugin's
-  Claude Code mod (`hooks/mod.ts`); it also exposes the Envoy messaging
-  tools through that same MCP server.
 - `bin/dispatch` is the `dispatch` command, which Claude Code puts on the Bash tool's `PATH` while
   the plugin is enabled; it runs the built bundle `dist/dispatch.js`. Agents reach Dispatch
   through it (see "Dispatch" below).
@@ -71,9 +67,6 @@ message from Dispatch's Agents page as that person's own turn.
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
   and continues the turn once when any is due (below, "Turn-end stale-ask check").
-- The channel server subscribes one NATS subject, the session's relay subject; it receives from no
-  other subscription. It renders every envelope with the
-  shared `@legion/envoy-client/delivery` renderer and never exposes raw envelope bytes.
 - The session's messages come from a durable consumer the listener keeps for it on
   Envoy's notification stream and relays on `notifications.envoy.deliver.<session_id>`, which
   the server subscribes before it registers: the session's own subject, the stored copies of role

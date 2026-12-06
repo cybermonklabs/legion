@@ -218,7 +218,9 @@ and drops a connection that leaves two pings unanswered, so a connection that st
 without closing is left within 30 seconds and redialed, and the listener restarts the relay at
 the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
-runs nothing. What the consumer does not hold: anything older than 72 hours, anything published
+runs nothing. If the relay already received a side question but closed before it could start,
+the original session posts one refusal instead. That question does not return as a card.
+What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
 fails to show three times is replaced by one card naming it and saying how to read it. The
@@ -258,10 +260,31 @@ Envoy inbound is unavailable nor that it is restored.
 A person's Send or Aside becomes the session's own user turn only through `acceptUserTurn`
 (`@legion/pi-shared/accept-user-turn`), which claude-envoy runs too. Only Dispatch's 200 to the
 accept makes a turn, and the turn runs the stored body that answer carries, never the frame's own
-text; every other frame, and every accept that fails, times out or is refused, stays a card. The
-record of handled attempts keys on the attempt a frame names, so a client on the bus that reads
-the `message.created` event and names that attempt first spends it, and the person's own frame
-then stays a card: that is the record's limit, which `acceptUserTurn`'s doc comment explains.
+text. Other messages stay cards unless the recipient check stops an accept for a command
+candidate. The attempt record keys on the attempt a frame names. A client on the bus that
+reads the `message.created` event and names that attempt first can prevent the person's turn.
+
+If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
+from the original session. The message can still appear as a card when that session resumes,
+without a second accept.
+
+If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
+clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
+not returned at the deadline and Pi is still running, the original session replies that the
+command did not run. A later return neither runs it nor posts another reply.
+
+When the relay closes before a confirmed `/` reaches the host, the original session replies
+that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
+after the relay closes, Pi replies as soon as the accept succeeds. Pi still refuses a command
+on return if the recipient check stopped its first accept POST. When a `!` accept answers after
+the host has left, Pi replies that it did not run and never runs it on return. A host without
+`sendUserInput` treats `!` lines as ordinary text and still refuses slash commands.
+
+If Pi stops during or after shell launch without delivering a result, it does not run the
+command again on return. The Dispatch reply says the result is unknown. If Dispatch already
+stored a reply, that reply stands. A reply still in flight across a session switch can finish
+before Pi settles the returned frame. The agent does not receive the raw line of a command
+Pi handles as a command on return.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page
@@ -275,6 +298,17 @@ the session handled that Dispatch message (`handledMessages` in
 `@legion/pi-shared/dispatch-user-turn`); a `!command` report, which the host never writes as a
 turn, is not read back, and the page shows the person's line and the session's reply from
 Dispatch's store instead.
+
+## Stop a turn from Dispatch
+
+Select **Stop** in the live view to end the running turn without closing Oh My Pi or changing
+sessions. The request names that turn, so a late request cannot stop the next one. Dispatch
+confirms the stop when the turn ends. A build that does not let the plugin abort a turn reports
+that Stop is unavailable.
+
+Stop does not remove queued messages. A queued Send starts a new turn when the stopped turn
+ends. A queued follow-up waits for the next turn. You can also send a new message to the same
+session after a stop.
 
 ## The live view after a restart
 
@@ -430,6 +464,26 @@ parse is strict because a false WAITING has the agent page a person for nothing,
 PROCEEDING is only silence. A Legion-driven session, a `task` subagent and a run with no UI
 context are never checked.
 
+The self-check is on by default.
+Either switch turns it off:
+
+- Set `ENVOY_ASK_NUDGE=off` in the session's environment.
+- Set `"askNudge": { "enabled": false }` in the session's own `envoy.json`.
+  A checkout's `.envoy/envoy.json` cannot set this switch.
+
+Either form turns the check off, even if the other setting enables it.
+Disabled sessions make no open-asks query for this check, start no hidden side turn, and send no reminder.
+Dispatch, Envoy and AskGate keep their own settings.
+The plugin reads both settings once at startup.
+A change takes effect after Oh My Pi restarts.
+An unset, empty or `on` environment value and a missing file or section leave the check on.
+The environment value is trimmed.
+An unknown value produces a startup warning naming the variable, value and accepted values.
+An invalid file setting produces a startup warning naming the file and `askNudge.enabled`.
+Each warning says the check stays on only when neither form disables it.
+Otherwise, it says which form turns the check off.
+A checkout's `askNudge` section is ignored with a startup notice naming the section and file.
+
 ## The turn-end stale-ask check
 
 When a main agent's turn settles, the plugin's `session_stop` handler reads the session's open
@@ -438,7 +492,8 @@ least one open ask is at least 24 hours old and no reminder has named it within 
 the handler continues the turn once with a reminder listing the session's open asks with their
 ages, links and per-case instructions (whether a person replied, an approval moved, or a question
 or approval is waiting). `ENVOY_STALE_ASK_HOURS` sets the threshold and cooldown in hours, and
-`0` turns the check off.
+`0` turns the check off. The run-end self-check's switches (`ENVOY_ASK_NUDGE`,
+`askNudge.enabled`) do not turn this check off.
 
 The cooldown is written to the session transcript (`envoy-stale-asks-prompted`, keyed by session
 id) only when the continuation's run starts (`agent_start`), after an `agent_end` said the host
@@ -459,9 +514,7 @@ starts, and skips `task` subagents, headless runs (`!hasUI`) and continuation st
 (`stop_hook_active`). It continues only a turn that settled normally (the last reply's
 `stopReason` is `stop`): a stop after a provider refusal or other error, a truncation, an abort,
 a reply ending on a tool call, or no reply at all makes no read, and its asks stay due for the
-next normal stop. In a Legion pane, pi-legion's `cyber_policy` ladder continues a refused turn's
-stop itself, and a reminder the host joined onto its continuation would keep the ladder from
-matching it.
+next normal stop.
 
 ## Development install
 

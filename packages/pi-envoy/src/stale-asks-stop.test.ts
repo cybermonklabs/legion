@@ -554,9 +554,9 @@ test("each guard ends the stop before any Dispatch read", async () => {
   }
 });
 
-// A provider refusal (the `error` row: pi-legion's `cyber_policy` ladder continues that same
-// stop), a truncation, an abort, a reply ending on a tool call and a pass with no reply of its own
-// end no normal turn, so the check reads and continues none of them, and their asks stay due.
+// A provider refusal (the `error` row), a truncation, an abort, a reply ending on a tool call and a
+// pass with no reply of its own end no normal turn, so the check reads and continues none of them,
+// and their asks stay due.
 test("a stop whose turn did not settle normally makes no read and stamps nothing, and the next normal stop prompts", async () => {
   const cases: readonly { readonly name: string; readonly last: unknown }[] = [
     {
