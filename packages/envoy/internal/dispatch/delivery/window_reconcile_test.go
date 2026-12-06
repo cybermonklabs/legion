@@ -920,35 +920,41 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 }
 
 // The reconcile reads GitHub's own answers as TestWindowReconcileLive captured them from
-// cybermonklabs/legion (testdata/window_*.json): its merge queue, a captured search page served as
-// the last page of the open pull request list, a direct read of a merged pull request, and its
-// branch rules. Each listed pull request with an approval at any commit is recorded at its head
-// with each of its opinionated reviews; one with none gets no facts row unless queued. Each queue
+// cybermonklabs/legion (testdata/window_*.json): its merge queue, the first page of its open pull
+// request list served as the last page, a direct read of a merged pull request, and its branch
+// rules. Each listed pull request with an approval at any commit is recorded at its head with
+// each of its opinionated reviews; one with none gets no facts row unless queued. Each queue
 // entry is queued and its head a merge group, the rules give ci-ok, pr-title and the CodeQL tool,
 // and the merged pull request leaves the retained set.
 func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	_, queue := windowCapture(t, "queue")
-	_, searched := windowCapture(t, "search")
+	_, open := windowCapture(t, "open")
 	directVariables, direct := windowCapture(t, "direct")
 	_, rules := windowCapture(t, "rules")
-	var page struct {
-		Data struct {
-			Search struct {
-				Nodes []windowGitHubPull `json:"nodes"`
-			} `json:"search"`
-			RateLimit any `json:"rateLimit"`
-		} `json:"data"`
+	var listed struct {
+		Data windowOpenRead `json:"data"`
 	}
-	if err := json.Unmarshal(searched, &page); err != nil {
+	if err := json.Unmarshal(open, &listed); err != nil || listed.Data.Repository == nil || listed.Data.Repository.PullRequests == nil {
+		t.Fatalf("decode the captured open pull request list: %v", err)
+	}
+	pulls := listed.Data.Repository.PullRequests.Nodes
+	// The capture is the list's first page, which GitHub said has more. The page served is the
+	// capture with only hasNextPage false, so the reconcile reads it as the last page.
+	var lastPage map[string]any
+	if err := json.Unmarshal(open, &lastPage); err != nil {
 		t.Fatal(err)
 	}
-	lastPage := map[string]any{"data": map[string]any{
-		"repository": map[string]any{"nameWithOwner": "cybermonklabs/legion",
-			"pullRequests": map[string]any{"pageInfo": windowPage{}, "nodes": page.Data.Search.Nodes}},
-		"rateLimit": page.Data.RateLimit,
-	}}
+	object := lastPage
+	for _, key := range []string{"data", "repository", "pullRequests", "pageInfo"} {
+		next, ok := object[key].(map[string]any)
+		if !ok {
+			t.Fatalf("the captured open pull request list has no %s object", key)
+		}
+		object = next
+	}
+	object["hasNextPage"] = false
 	var queued struct {
 		Data struct {
 			Repository struct {
@@ -983,8 +989,8 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err := json.Unmarshal(direct, &directAnswer); err != nil || directAnswer.Data.Repository["p0"] == nil {
 		t.Fatalf("decode the captured direct read: %v", err)
 	}
-	if len(page.Data.Search.Nodes) == 0 || len(queued.Data.Repository.Queue.Entries.Nodes) == 0 {
-		t.Fatalf("the captures hold %d listed and %d queued pull requests, want some of each", len(page.Data.Search.Nodes), len(queued.Data.Repository.Queue.Entries.Nodes))
+	if len(pulls) == 0 || len(queued.Data.Repository.Queue.Entries.Nodes) == 0 {
+		t.Fatalf("the captures hold %d listed and %d queued pull requests, want some of each", len(pulls), len(queued.Data.Repository.Queue.Entries.Nodes))
 	}
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
@@ -1043,7 +1049,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass over the captured answers: %v", err)
 	}
-	for _, pull := range page.Data.Search.Nodes {
+	for _, pull := range pulls {
 		if pull.Reviews.PageInfo.HasNextPage {
 			t.Fatalf("the captured #%d has a second page of reviews, which this test does not serve", pull.Number)
 		}

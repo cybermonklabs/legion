@@ -10,7 +10,7 @@ import (
 
 // GitHub names a bot reviewer two ways: the pull_request_review webhook's review.user.login is
 // "legion-reviewer[bot]" (REST spelling), and GraphQL's author.login is "legion-reviewer" (the
-// reconcile's list; testdata/window_search.json holds such reviews of cybermonklabs/legion).
+// reconcile's list; testdata/window_open.json holds such reviews of cybermonklabs/legion).
 // The bot is one row whichever path wrote it, so its later request for changes replaces its
 // approval, and the pull request is not ready.
 func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
