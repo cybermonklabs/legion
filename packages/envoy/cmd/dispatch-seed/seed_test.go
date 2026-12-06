@@ -976,11 +976,14 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 }
 
 // assertEveryAskHasItsOpeningEvent holds every seeded ask to the identity event a read of it
-// resolves. api.attachOpenedEventIDs runs events.OpenedEventIDs over every ask it is about to
-// answer with and fails the whole request when one has no event, so an ask without one answers
-// 500 on GET /api/v1/issues/{key}/asks, GET /api/v1/artifacts/{id}/asks, GET /api/v1/asks/{id},
-// the Inbox and the issue read's open_asks. The check calls that same function rather than
-// restating its query, so a change to which types establish an ask's identity is followed here.
+// resolves. Every read of an ask fails the whole request when the ask has none: GET
+// /api/v1/asks/{id} resolves it in the ask's own row statement (events.AskOpenedEventIDSQL,
+// through api's loadAsk), and GET /api/v1/issues/{key}/asks, GET /api/v1/artifacts/{id}/asks, the
+// Inbox and the issue read's open_asks resolve it for all their asks in one statement of their
+// batch (events.QueueOpenedEventIDs, through api's queueAskDetails), so an ask without one answers
+// 500 on each of them. The check calls events.OpenedEventIDs, which runs the statement those
+// batches queue and reads the event types events.AskOpenedEventIDSQL reads, rather than restating
+// a query, so a change to which types establish an ask's identity is followed here.
 func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

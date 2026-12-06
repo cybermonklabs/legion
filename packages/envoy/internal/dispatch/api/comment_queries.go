@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -632,16 +633,18 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	s.writeRefreshed(w, r, status, stored, comment)
 }
 
-// Both tables can have rows without a match in the other. Keep them separate so an attempt
-// neither duplicates a mention nor needs one to be returned.
+// commentSideTablesQuery reads the mentions and the delivery attempts of the comments $1 names, in
+// one statement. Both tables can have rows without a match in the other. Keep them separate so an
+// attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
+// commentDeliveryColumns and a mention's commentMentionColumns, and each ends with its kind, the
+// column named mention, false for an attempt and true for a mention, which scanCommentSideTables
+// finds by that name.
 const commentSideTablesQuery = `
-	select ` + commentDeliveryColumns + `
+	select ` + commentDeliveryColumns + `, false as mention
 	from comment_deliveries
 	where comment_id = any($1::uuid[])
 	union all
-	select comment_id::text, target, null::integer, delivery, resolved_session_id,
-	       null::text, null::boolean, null::text, null::text, null::text, null::text,
-	       null::timestamptz
+	select ` + commentMentionColumns + `, true
 	from comment_mentions
 	where comment_id = any($1::uuid[])
 	order by comment_id, target, attempt
@@ -652,16 +655,33 @@ type commentSideRows struct {
 	deliveries []model.CommentDelivery
 }
 
+// scanCommentSideTables reads commentSideTablesQuery's rows into each comment's mentions and
+// delivery attempts. It reads each row's kind first, from the column it finds by the name mention,
+// and then the row as that kind: a mention's comment id, target, delivery and resolved session id
+// from commentMentionColumns, or an attempt by scanCommentDelivery, whose nil extra destination
+// skips the kind after commentDeliveryColumns. pgx's Scan decodes the row Next read each time it
+// is called and skips a nil destination, so one row is scanned twice.
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
-	// attempt is the third column in commentDeliveryColumns: NULL for mentions, never for deliveries.
-	const attemptColumn = 2
+	fields := rows.FieldDescriptions()
+	kindColumn := slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == "mention" })
+	var isMention bool
+	kind := make([]any, len(fields))
+	if kindColumn >= 0 {
+		kind[kindColumn] = &isMention
+	}
 	sides := make(map[string]commentSideRows)
 	for rows.Next() {
-		if rows.RawValues()[attemptColumn] == nil {
+		if kindColumn < 0 {
+			return nil, errors.New("read comment side tables: no column is named mention")
+		}
+		if err := rows.Scan(kind...); err != nil {
+			return nil, err
+		}
+		if isMention {
 			var commentID string
 			var mention model.Mention
 			if err := rows.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-				nil, nil, nil, nil, nil, nil, nil); err != nil {
+				nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
 				return nil, err
 			}
 			side := sides[commentID]
@@ -669,7 +689,7 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 			sides[commentID] = side
 			continue
 		}
-		delivery, err := scanCommentDelivery(rows)
+		delivery, err := scanCommentDelivery(rows, nil)
 		if err != nil {
 			return nil, err
 		}

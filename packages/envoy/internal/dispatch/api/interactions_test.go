@@ -1213,10 +1213,11 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 
 // TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent: a legacy open anchored ask whose
 // ask.opened event has been pruned is still readable through GET /api/v1/asks/{id}
-// (attachOpenedEventIDs falls back across ask.opened/answered/resolved/edited), and the
-// anchor-refresh cascade must find it the same way: a stricter ask.opened-only lookup there would
+// (loadAsk's events.AskOpenedEventIDSQL falls back across ask.opened/answered/resolved/edited), and
+// the anchor-refresh cascade must find it the same way: a stricter ask.opened-only lookup there would
 // abort the whole document mutation with a load error when that row's anchor needs refreshing.
-// Both paths share attachOpenedEventIDs's fallback (events.OpenedEventIDs).
+// The cascade resolves it with events.OpenedEventIDs, which takes the lowest id among the same
+// event types as events.AskOpenedEventIDSQL.
 func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

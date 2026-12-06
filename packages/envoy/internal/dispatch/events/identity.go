@@ -54,15 +54,6 @@ func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, int
 // Keep the type list aligned with the partial index events_ask_payload_id (migration 0030).
 const openedEventTypes = `('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`
 
-const openedEventIDFrom = `
-		from events e
-		where e.type in ` + openedEventTypes + `
-		  and e.payload->>'id'`
-
-const openedEventIDSelect = `min(e.id)` + openedEventIDFrom
-
-const openedEventIDGroup = `group by e.payload->>'id'`
-
 // AskOpenedEventIDSQL selects the identity of the ask aliased a at the cut ctx
 // carries, or at the present, and returns SQL NULL if no event qualifies.
 // Group by ask id so the planner can aggregate the matching rows instead of
@@ -72,20 +63,30 @@ func AskOpenedEventIDSQL(ctx context.Context) string {
 		return `(select min(e.id)
 			from ` + asof.AskEventsAtCut("array[a.id::text]", cut.Literal()) + `
 			where e.type in ` + openedEventTypes + `
-			` + openedEventIDGroup + `)`
+			group by e.payload->>'id')`
 	}
-	return `(select ` + openedEventIDSelect + ` = a.id::text
-		` + openedEventIDGroup + `)`
+	return `(select min(e.id)
+		from events e
+		where e.type in ` + openedEventTypes + `
+		  and e.payload->>'id' = a.id::text
+		group by e.payload->>'id')`
 }
 
 // AskOpenedEventExistsSQL checks for a qualifying event for the ask aliased a
 // without selecting its id. The write path only reads at the present.
-const AskOpenedEventExistsSQL = `exists (select 1` + openedEventIDFrom + ` = a.id::text)`
+const AskOpenedEventExistsSQL = `exists (select 1
+		from events e
+		where e.type in ` + openedEventTypes + `
+		  and e.payload->>'id' = a.id::text)`
 
 // openedEventIDsStatement is the query both halves run at the present, $1 the ask ids.
 const openedEventIDsStatement = `
-		select e.payload->>'id', ` + openedEventIDSelect + ` = any($1)
-		` + openedEventIDGroup
+		select e.payload->>'id', min(e.id)
+		from events e
+		where e.type in ` + openedEventTypes + `
+		  and e.payload->>'id' = any($1)
+		group by e.payload->>'id'
+	`
 
 // openedEventIDsQuery is the query both halves run under ctx, $1 the ask ids:
 // openedEventIDsStatement at the present. At the cut that ctx carries, it reads the asks' events
@@ -100,7 +101,8 @@ func openedEventIDsQuery(ctx context.Context) string {
 		select e.payload->>'id', min(e.id)
 		from ` + asof.AskEventsAtCut("$1::text[]", cut.Literal()) + `
 		where e.type in ` + openedEventTypes + `
-		` + openedEventIDGroup
+		group by e.payload->>'id'
+	`
 }
 
 // scanOpenedEventIDs reads the rows openedEventIDsQuery's statement returns into result, keyed by
