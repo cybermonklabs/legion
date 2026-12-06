@@ -34,9 +34,9 @@
 # RUNNER_TEMP of this harness's own, never the RUNNER_TEMP of the job running it (harnesses run
 # side by side there), and the two files exist only for the one run a case writes them for: each
 # run removes them, so every other case is judged with neither file, as a run with no replacement
-# is. The replacement cases write the lines ci-ok-replace.sh writes for each state of
-# .github/ci-notes/ci.md#the-work-and-its-states and assert the verdict ci-ok.sh reaches on them:
-# whether it passes, the result it prints for the job, and the error it fails with.
+# is. Most replacement cases write the lines ci-ok-replace.sh writes for each state of
+# .github/ci-notes/ci.md#the-work-and-its-states; the unknown-base cases run the real producer.
+# Each asserts whether ci-ok.sh passes, the result it prints for the job, and its error.
 #
 # Run from anywhere: .github/scripts/ci-ok.test.sh
 # CI runs it in ci.yaml's test job.
@@ -1519,18 +1519,93 @@ no_replacement_case "GitHub refused the dispatch" \
   'GitHub refused the dispatch: 422 Unexpected inputs provided: ["replaces-run"]'
 no_replacement_case "changes succeeded with no changes-outputs artifact" \
   'changes succeeded and run 41 has no changes-outputs artifact'
-no_replacement_case "changes succeeded with no base output" \
-  'changes succeeded on run 41 with no base output, so the base it measured against is unknown'
-# The four unknown states of the run's changes-base (WK4), each a cause of its own in
-# ci-ok-replace-work.sh's replace_work_cause, in its words for run 41.
-no_replacement_case "the read of the run's artifact list failed" \
-  "the read of run 41's artifacts failed, so whether changes committed its base is unknown"
-no_replacement_case "a listed changes-base failed to download at every attempt" \
-  "the download of run 41's changes-base artifact failed, so the base changes committed is unknown"
-no_replacement_case "the changes-base holds no base file" \
-  "run 41's changes-base artifact holds no changes-base.txt, so the base changes committed is unknown"
-no_replacement_case "the changes-base's base file holds no commit sha" \
-  "the changes-base.txt of run 41 holds no commit sha, so the base changes committed is unknown"
+
+# unknown_base_producer <state>: run the real verdict on the work library's recorded jobs and
+# transport stand-ins, isolated from this harness's variables and stand-ins. Print its lines
+# unchanged, and keep its status, run id, states, dispatch count and record presence for checks.
+unknown_base_producer() (
+  wk_dir=$script_dir
+  wk_root=$work/base-writer/$1
+  # shellcheck source=.github/scripts/ci-ok-replace-work-test-lib.sh
+  source "$wk_dir/ci-ok-replace-work-test-lib.sh"
+  wk_case "unknown base: $1" > /dev/null
+  if [ "$1" = outputs-base ]; then
+    # Stated mutation: successful changes selected test, but its output base is empty.
+    wk_before small
+    wk_serve "$wk_fa"
+    wk_before_artifact test=true base=
+  else
+    wk_changes_lost
+    case $1 in
+      base-read)
+        # Stated mutation: every read of the artifact list answers HTTP 502.
+        touch "$wk_root/gh/artifacts/$wk_run_id.refused"
+        ;;
+      base-download)
+        # Stated mutation: the listed unexpired artifact's zip is refused at every attempt.
+        wk_base_artifact 900201 2026-12-01T22:04:08Z "$wk_changes_base"
+        rm "$wk_root/gh/zips/900201.zip"
+        ;;
+      base-file)
+        # Stated mutation: the listed zip holds base.txt, not changes-base.txt.
+        printf '%s\n' "$wk_changes_base" > "$wk_root/base.txt"
+        wk_listed "$wk_run_id" 900201 changes-base 2026-12-01T22:04:08Z "$wk_root/base.txt" base.txt
+        ;;
+      base-sha)
+        # Stated mutation: the listed base file holds no 40-character lower-case hex sha.
+        wk_base_artifact 900201 2026-12-01T22:04:08Z not-a-commit
+        ;;
+    esac
+  fi
+  wk_verdict
+  printf '%s\n' "$wk_out"
+  printf '%s\n' "$wk_run_id" "$wk_status|$(wk_states)|$(wk_posts)|$(
+    if [ -e "$wk_root/state/merge-group-work/merge-group-work.json" ]; then echo present; else echo absent; fi
+  )" > "$work/base-proof"
+)
+
+# unknown_base_case <state> <description>: feed the producer's actual lines to ci-ok.sh, without
+# translating their names, states or causes. Successful changes owes test; lost changes owns
+# every judged job, so its own line must carry the failure into the consumer.
+unknown_base_case() {
+  local state=$1 run proof cause job=changes consumer_needs=$lost_changes
+  local selected_by=$selected_by pull_request_only=$pull_request_only
+  echo "case: no-replacement from writer to ci-ok: $2"
+  unknown_base_producer "$state" > "$work/base-lines"
+  {
+    read -r run
+    read -r proof
+  } < "$work/base-proof"
+  case $state in
+    outputs-base)
+      cause="changes succeeded on run $run with no base output, so the base it measured against is unknown"
+      job=test
+      selected_by='{"test": "test"}'
+      pull_request_only='[]'
+      consumer_needs=$(needs success '{"test": "true"}' success test=cancelled)
+      ;;
+    base-read) cause="the read of run $run's artifacts failed, so whether changes committed its base is unknown" ;;
+    base-download) cause="the download of run $run's changes-base artifact failed, so the base changes committed is unknown" ;;
+    base-file) cause="run $run's changes-base artifact holds no changes-base.txt, so the base changes committed is unknown" ;;
+    base-sha) cause="the changes-base.txt of run $run holds no commit sha, so the base changes committed is unknown" ;;
+  esac
+  check "the producer exits 0 with only no-replacement lines, no dispatch and no record" \
+    "$(is "$proof" '0|no-replacement|0|absent')"
+  mkdir -p "$work/runner-temp/ci-ok-replace"
+  cp "$work/base-lines" "$work/runner-temp/ci-ok-replace/replacements"
+  run_ci_ok "$consumer_needs" merge_group
+  check "the consumer fails" "$(is "$status" 1)"
+  check "the consumer judges $job a failure with the producer's cause" \
+    "$(has_line "$out" "::error::$job is a failure of this group, and no replacement run will judge it: $cause")"
+  check "prints no pass line" "$(is "$(has_line "$out" "$pass_line")" false)"
+  check "passes no job as a replacement" "$(is "$(contains "$out" 'the result of replacement run')" false)"
+}
+unknown_base_case outputs-base "changes succeeded with no base output"
+unknown_base_case base-read "the read of the run's artifact list failed"
+unknown_base_case base-download "a listed changes-base failed to download at every attempt"
+unknown_base_case base-file "the changes-base holds no base file"
+unknown_base_case base-sha "the changes-base's base file holds no commit sha"
+
 # WK13b: the run before lost changes, and its replacement's changes succeeded with no
 # changes-outputs artifact, so every judged job's line is `no-replacement` and no replaced-changes
 # file is written.

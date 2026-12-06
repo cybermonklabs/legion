@@ -7,11 +7,11 @@
 # file's command); each change a case makes to one is named beside it as a stated mutation, and no
 # fixture file is edited.
 #
-# Sourced, never run, by ci-ok-replace-work.test.sh, before the case files it sources, which use it
-# too. The caller sets wk_dir to its .github/scripts directory and wk_root to a scratch directory of
-# its own, and has sourced test-lib.sh (check, is, contains). Sourcing writes the stand-in programs
-# and the tree under wk_root and sets no trap and no shell option; the caller removes wk_root. With
-# WK_DEBUG set, wk_verdict and wk_wait also print each read's status, stderr and lines on stderr.
+# Sourced, never run, by ci-ok-replace-work.test.sh and its case files, and in a subshell by
+# ci-ok.test.sh's producer-to-consumer cases. The caller sets wk_dir to its .github/scripts
+# directory and wk_root to scratch of its own, and has sourced test-lib.sh (check, is, contains).
+# Sourcing writes the stand-ins and tree under wk_root and sets no trap or shell option; the
+# caller removes wk_root. WK_DEBUG makes wk_verdict and wk_wait print each read on stderr.
 
 wk_fixtures=$wk_dir/../../tests/ci/ci-ok-replace
 

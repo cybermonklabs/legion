@@ -408,14 +408,7 @@ _runner_shutdown_log_file() {
       echo "::warning::runner-shutdown.sh could not keep the log of job $id in $RUNNER_SHUTDOWN_CACHE, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi
-    # One read of the log into the file, for gh_read's ladder to repeat, as a constant program that
-    # bash runs with the repository, the job id and the file as its positional arguments, and with
-    # no variable of this shell in its text: any runner of gh_read's command can start a program,
-    # a `timeout` among them, which cannot run a shell function. Its stderr is kept in <file>.err
-    # and copied to its own stderr. GitHub's 404 is its answer that it holds no log, and no
-    # refusal: the read prints `404` and succeeds, so the ladder takes it at once. The gh it runs is
-    # the first gh on PATH, gh-read.sh's own under gh_wait_reset, so the ladder still reads each
-    # answer for a rate limit.
+    # Keep the bash -c program constant; pass values as positional arguments.
     if ! answer=$(gh_read bash -c 'status=0
       gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" > "$3" 2> "$3.err" || status=$?
       cat "$3.err" >&2

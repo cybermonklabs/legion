@@ -87,10 +87,10 @@
 #                        The script finds no base of its own. Four states are unknown, no proof
 #                        that changes committed no base, and write no record: the work's lines
 #                        are no-replacement with the cause base-read (the read of the list
-#                        failed), base-download (a listed changes-base whose zip GitHub refused
-#                        at every attempt, or that is no zip), base-file (its zip holds no
-#                        changes-base.txt) or base-sha (that file holds no commit sha) of
-#                        replace_work_cause.
+#                        failed), base-download (a listed changes-base is expired or has no URL,
+#                        so no download is requested; its download failed at every attempt; or its
+#                        zip is no zip), base-file (its zip holds no changes-base.txt) or base-sha
+#                        (that file holds no commit sha) of replace_work_cause.
 #                        A successful changes whose outputs hold no base, missing or empty, is
 #                        also unknown: outputs-base gives no replacement and writes no record.
 #                        `event_base_sha` is the merge_group event's base, BASE_SHA, which changes
@@ -503,10 +503,11 @@ _replace_work_classes() {
 #                    artifacts for the run and not for an attempt, so one a later attempt
 #                    uploaded is never read. It prints its changes-outputs.json, an object of
 #                    strings, or `null` where the file is missing or holds no such object.
-#   changes-base     any one the complete list holds, whenever it was made and expired or not,
-#                    and whatever the step that uploads it concluded, which is never read: the
-#                    list is the boundary (.github/ci-notes/ci.md#the-callers-contract). It takes
-#                    no job. It prints the commit its changes-base.txt holds, as a JSON string.
+#   changes-base     any one the complete list holds, whenever it was made and whatever the step
+#                    that uploads it concluded, which is never read: the list is the boundary
+#                    (.github/ci-notes/ci.md#the-callers-contract). It takes no job. An expired one
+#                    or one with no URL gives return 3 without a download request; otherwise it
+#                    prints the commit its changes-base.txt holds, as a JSON string.
 # Returns 1 when GitHub refused the list at every attempt gh-read.sh made, and 3 when it refused
 # the zip at every attempt, the zip is no zip that could be read, or a listed changes-base is
 # expired or has no download URL; for changes-base, 4 when the zip holds no changes-base.txt,
@@ -528,8 +529,7 @@ _replace_work_artifact() {
           and ((.created_at | rw_epoch) as $t | $t >= $from and $t <= $to))] | first end' \
     -s -c --argjson job "$changes" --arg name "$name" <<<"$list") || return 1
   url=$(jq -r '.archive_download_url // empty' <<<"$artifact") || return 1
-  # Only no listed artifact proves absence. Expiry and a missing URL are known download failures,
-  # even when a stand-in or a stale service could still serve bytes for the expired artifact.
+  # A listed changes-base that is expired or has no URL is the download state (3), not absence.
   if [ "$name" = changes-base ] && [ "$artifact" != null ]; then
     if [ "$(jq -r '.expired == true' <<<"$artifact")" = true ]; then
       echo "::warning::the changes-base artifact of run $run is expired" >&2
@@ -545,8 +545,7 @@ _replace_work_artifact() {
     return 0
   fi
   zip=$_rw_tmp/$name-$run.zip
-  # A constant program with positional arguments can run under a command runner such as timeout;
-  # gh remains the first gh on PATH, so gh_read's shim still reads the answer for a rate limit.
+  # Keep the bash -c program constant; pass values as positional arguments.
   if ! gh_read bash -c 'gh api "$1" > "$2"' replace-work-zip "$url" "$zip" > /dev/null; then
     echo "::warning::GitHub refused the $name artifact of run $run at every attempt gh-read.sh made" >&2
     return 3
@@ -696,10 +695,9 @@ _replace_work_no() {
 # replace_verdict's scope: WK1, WK4, then WK5 and WK6; WK3 is read just before the dispatch
 # itself. Its result goes to this read's results, or its dispatch waits in `posts`. Where changes
 # did not succeed, the run's changes-base artifact is read once, before the record is written. A
-# complete list that holds none is `none`; a read of the list that failed, a listed changes-base
-# whose zip could not be read, one with no changes-base.txt and one whose file holds no commit sha
-# are each unknown, no proof that changes committed no base, so the work then has no replacement,
-# with that state's own cause, and no record is written.
+# complete list that holds none is `none`; a failed list read, a listed changes-base that is
+# expired, has no URL or whose zip could not be read, one with no changes-base.txt and one whose
+# file holds no commit sha are unknown, so each gives its own no-replacement cause and no record.
 _replace_work_first() {
   local work=$1 ids=$2 state=$3 cause='' upload_outcome record base=null base_status=0
   record=$(jq -r '.record // false' <<<"$state")

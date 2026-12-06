@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The c-base-capture rows: read changes' steps from the checkout's ci.yaml with yq, evaluate
+# The base-capture cases: read changes' steps from the checkout's ci.yaml with yq, evaluate
 # their conditions through ci_router_outputs.py, run the base step in a local fixture repository,
 # and store the capture action's actual input file under its actual artifact name. Four stopped
 # jobs give only those stored artifacts to the real verdict and read merge-group-work.json.
 # A fifth row gives the writer the recorded cancelled job and GitHub's unchanged artifact list
 # and zip; its expected base comes from the recorded base-step log, never a sha in this test.
 #
-# Sourced by ci-ok-replace-work.test.sh after test-lib.sh and ci-ok-replace-work-test-lib.sh.
+# Sourced, never run, by ci-ok-replace-work.test.sh after test-lib.sh and ci-ok-replace-work-test-lib.sh.
 # Uses their wk_dir, wk_root, stand-in gh, checks and counters; makes no network request.
 # These rows prove the producer and writer, not the selector or replacement of a none record.
 
@@ -278,13 +278,6 @@ for wkb_invalid in no-url expired; do
   jq -c "$wkb_mutation" "$wk_root/gh/artifacts/$wk_run_id.json" > "$wk_root/gh/artifacts.next"
   mv "$wk_root/gh/artifacts.next" "$wk_root/gh/artifacts/$wk_run_id.json"
   wk_base_unknown "the download of run $wk_run_id's changes-base artifact failed, so the base changes committed is unknown" "$wkb_warning"
-  if [ -e "$wk_root/state/merge-group-work/merge-group-work.json" ]; then
-    wkb_recorded_source=$(jq -r .base_source "$wk_root/state/merge-group-work/merge-group-work.json")
-  else
-    wkb_recorded_source=absent
-  fi
-  check "$wkb_invalid: no record for invalid listed evidence (got $wkb_recorded_source)" \
-    "$(is "$wkb_recorded_source" absent)"
   check "$wkb_invalid: no artifact download request" \
     "$(is "$(contains "$(cat "$wk_root/gh/calls")" 'artifacts/900401/zip')" false)"
 done

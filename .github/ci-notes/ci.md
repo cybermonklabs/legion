@@ -4694,10 +4694,12 @@ The step follows these rules:
 - Its limit is 2 minutes, with `STEP_TIMEOUT_MINUTES: 2` for gh-read.sh.
   The job keeps its 40-minute limit, with `JOB_TIMEOUT_MINUTES: 40` for gh-read.sh, and that limit binds: the limits of the steps that run on an event may sum to more, and no setup limit is shortened to fund the cancel.
   The sums, read through ci_router_outputs.py's reader of each step's condition: a pull request 39, and an approval's `pull_request_review` run 40, where the output record runs.
-  A merge group 39: it skips the 3-minute base-finding step and runs the cancel's 2 and the output record's 1.
-  A scheduled run and a dispatch of main 31, and a dispatch of another branch 40.
-  A queue dispatch that names `attempt` and no `replaces-run` skips the cancel, 40; the router's harness holds that case, and a copy without the `replaces-run` term runs the step there.
-  A replacement run 42: the base-finding step, the cancel and the output record all run.
+  A merge group 43: the base-finding step's 3, the cancel's 2, the base capture's 1 and the output record's 1 all run.
+  A scheduled run, a dispatch of main and an `every-job` dispatch each sum to 31.
+  A dispatch of another branch that selects by its diff sums to 41.
+  A queue dispatch that names `attempt` and no `replaces-run` skips the cancel, 41.
+  The router's harness holds that guard: a copy without the `replaces-run` term runs the cancel step there.
+  A replacement queue dispatch sums to 43: the base-finding step, the cancel, the base capture and the output record all run.
   The output-record call has a 1-minute limit and `continue-on-error`, so a slow write or upload cannot consume the whole job.
   No replacement run is made while ci.yaml declares no `replaces-run` or `job` input: WK1 refuses each dispatch.
   The captured merge-group job 144766717418 ran for 53 seconds, with 2 seconds each for Go and Bun setup, 6 for dependency installation and 30 for filter generation.
@@ -4873,7 +4875,7 @@ The folded run must still finish, and its failure still fails the group.
 | WK2 | Another judged original job failed, or `pr-title` failed: main's ruleset requires it, though no work owes it. | Fail the group with `the group fails already: <job> failed`; dispatch nothing. A `pr-title` that succeeded, was skipped or still runs stops nothing, and one cancelled from outside is WK18's. |
 | WK1 | The tree declares no `replaces-run`, `job` or `attempt` input. | Name the missing inputs and make no request. |
 | WK3 | The queue branch no longer names the recorded head. | Make no request. |
-| WK4 | Original `changes` succeeded without its attempt-1 output artifact, or that artifact holds no base output (missing or empty); or it did not succeed, and its `changes-base` is in one of four unknown states: the read of the run's artifact list failed, a listed `changes-base` failed to download at every attempt (a zip GitHub refused, or one that is no zip), its zip holds no `changes-base.txt`, or that file holds no commit sha. | Fail with that state's own cause: the missing artifact, the missing output base, the failed list read, the failed download, the missing base file or the missing sha; write no record. |
+| WK4 | Original `changes` succeeded without its attempt-1 output artifact, or that artifact holds no base output (missing or empty); or it did not succeed, and its `changes-base` is in one of four unknown states: the read of the run's artifact list failed, a listed `changes-base` cannot be downloaded (expired or no URL, with no request; failed at every attempt; or no zip), its zip holds no `changes-base.txt`, or that file holds no commit sha. | Fail with that state's own cause: the missing artifact, the missing output base, the failed list read, the unavailable or failed download, the missing base file or the missing sha; write no record. |
 | WK5–WK6 | The record needs uploading, or its upload failed. | Request the upload; on failure, fail without a dispatch. |
 | WK7 | The upload succeeded and the dispatch returns a run id. | Record one request and wait for that run. |
 | WK8–WK10 | The answer has no id, is 5xx or is lost. | Wait for the matching bot-created run; never repeat the request. A 4xx refusal is terminal. |
@@ -4932,7 +4934,7 @@ A `changes-outputs` artifact counts for attempt 1 only when its creation time is
 
 - `changes-outputs` where the original `changes` succeeded: its nonempty output `base`, which the artifact `changes-outputs` carries.
 - `changes-base` where it did not succeed: the commit that its artifact `changes-base` holds, which the step right after its `base` step uploads (below).
-- `none`, with a null `base_sha`, where a complete read of the run's artifact list holds no `changes-base`: `changes` was lost before it committed a base, and the script finds no base of its own.
+- `none`, with a null `base_sha`, where a complete read of the run's artifact list holds no `changes-base`, including an upload that failed before publishing: `changes` published no base, even if it found and used one, and the script finds no base of its own.
 
 A successful `changes` whose `changes-outputs` holds no `base`, missing or empty, is unknown too: the script writes no record and makes no dispatch, and the work's lines are `no-replacement` with the cause `changes succeeded on run <id> with no base output, so the base it measured against is unknown` (WK4).
 It never writes a null `base_sha` with `base_source` `changes-outputs`.
@@ -4940,11 +4942,11 @@ It never writes a null `base_sha` with `base_source` `changes-outputs`.
 The script reads `changes-base` only where `changes` did not succeed, once, before it writes the record.
 The list is the boundary: a `changes-base` that a complete read of the run's artifact list holds is the committed base, whenever it was made and whatever the step that uploads it concluded, and the script reads neither that step's conclusion nor the artifact's time.
 Where the list holds several, which attempt 1 does not make, the newest by `created_at` is read.
-An expired one counts as listed, and its download then fails.
+An expired one, or one with no download URL, counts as listed too: the script requests no download and gives the `base-download` cause.
 Four states are unknown, and none of them proves that `changes` committed no base:
 
 - the read of the run's artifact list failed at every attempt, with the cause `the read of run <id>'s artifacts failed, so whether changes committed its base is unknown`;
-- a listed `changes-base` failed to download at every attempt, or its zip is no zip, with the cause `the download of run <id>'s changes-base artifact failed, so the base changes committed is unknown`;
+- a listed `changes-base` is expired or has no download URL (no download is requested), its download failed at every attempt, or its zip is no zip, with the cause `the download of run <id>'s changes-base artifact failed, so the base changes committed is unknown`;
 - its zip holds no `changes-base.txt`, with the cause `run <id>'s changes-base artifact holds no changes-base.txt, so the base changes committed is unknown`;
 - that file holds no commit sha, anything but exactly one 40-character lower-case hex sha with an optional newline after it, with the cause `the changes-base.txt of run <id> holds no commit sha, so the base changes committed is unknown`.
 
@@ -4975,8 +4977,9 @@ The probe always uses the event's own base and head, so a prior group's probe li
   It runs on no pull-request run: neither on `pull_request` nor on `pull_request_review`, the event a large pull request's approval calls ci.yaml under.
   The `base` step writes the sha to `changes-base.txt` under the runner's temporary directory, beside its output `sha`.
   The upload comes before every step that selects on that base: the cache restore keyed on it, the filter generation and the filter step.
-  So a `changes` lost after this step has committed the base it selected, though it has no `changes-outputs`, whose upload is its last step; the record then takes `base_sha` from `changes-base` (#the-callers-contract).
-  The step has a 1-minute timeout and `continue-on-error: true`: an upload that fails leaves no listed `changes-base`, so the record holds `base_source` `none`, and it never fails `changes`.
+  Publication commits the base: once the run's artifact list holds `changes-base`, a lost `changes` leaves that base for the record even without `changes-outputs`, whose upload is its last step (#the-callers-contract).
+  The step has a 1-minute timeout and `continue-on-error: true`: its conclusion or position alone proves no publication, and a later step can use the base even if the upload failed before publishing.
+  For `changes` that did not succeed, a complete artifact list with no `changes-base` gives the record `base_source` `none`; the failed upload never fails `changes`.
 
 - The last step of `changes`, after the slow-suite statement, calls .github/actions/changes-outputs on every event but `pull_request`.
   Its environment is a YAML alias of the job's output map, so GitHub evaluates the same expressions over the same preceding steps.

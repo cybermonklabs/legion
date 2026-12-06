@@ -777,14 +777,8 @@ fq_served() {
 echo "case: class: CL8 form 2 of the probe's capture F-q"
 # F-q as corrected, job 145804728034 of run 47561861623: the runner the probe ended on a hosted
 # runner, its step 3 `cancelled`, the step after it `skipped`, the cancel's own line its one
-# annotation, and its log's shutdown line, which runner-shutdown.sh reads as form 2.
-fq_served
-expect probe CL8 outside
-
-echo "case: class: a lost runner whose log the cold cache must read is CL8 through the real reader"
-# F-q as corrected (fq_served), classed by the real `classify` with a RUNNER_SHUTDOWN_CACHE of the
-# case's own that starts empty, as the verdict job's cache does on a run with no wait. Form 2 needs
-# the log, so runner-shutdown.sh reads it through gh-read.sh's gh_read, once, into that cache.
+# annotation, and its log's shutdown line. The shared cache starts empty, so the real classifier
+# and reader must read the log through gh-read.sh's gh_read.
 fq_served
 cold=$work/cold-cache
 rm -rf "$cold"

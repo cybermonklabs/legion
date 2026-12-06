@@ -1384,8 +1384,8 @@ wk_tick
 wk_verdict success
 check "and no further dispatch on a later read" "$(is "$(wk_posts) $(wk_states)" '2 no-replacement')"
 
-# The cases of dispatch-browser's shards and merge job, of a producer and its consumers, and of
-# matrix instances, lost legs and the image builds, on the same helpers.
+# The cases of dispatch-browser's shards and merge job, of a producer and its consumers, of matrix
+# instances, lost legs and image builds, and of base capture and unknown listed bases, on the same helpers.
 # shellcheck source=.github/scripts/ci-ok-replace-browser-cases.sh
 source "$wk_dir/ci-ok-replace-browser-cases.sh"
 # shellcheck source=.github/scripts/ci-ok-replace-consumer-cases.sh

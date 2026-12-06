@@ -6,6 +6,16 @@ GATE = harness("ci_ok_test", "Test ci-ok's verdict", f"{SCRIPTS}/ci-ok.test.sh",
      "`.github/scripts/ci-ok.sh#$script_dir/runner-shutdown.sh` sources it, and the harness drives it with a stand-in gh: it is what reads "
      "a failure the platform caused off this run's jobs, annotations and logs"),
     (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/runner-shutdown.sh#pwd)/gh-read.sh` sources it for its bounded gh reads"),
+    (f"{SCRIPTS}/ci-ok-replace-work-test-lib.sh",
+     "`.github/scripts/ci-ok.test.sh#unknown_base_producer` sources it in a subshell for the real writer's "
+     "recorded jobs, transport stand-ins and artifact helpers"),
+    (f"{SCRIPTS}/ci-ok-replace.sh",
+     "`.github/scripts/ci-ok-replace-work-test-lib.sh#wk_verdict` runs its real verdict for each unknown base state"),
+    (f"{SCRIPTS}/ci-ok-replace-work.sh",
+     "`.github/scripts/ci-ok-replace.sh#ci-ok-replace-work.sh` sources the record writer and artifact reader"),
+    (f"{SCRIPTS}/changes-outputs.sh",
+     "`.github/scripts/ci-ok-replace-work-test-lib.sh#wk_writer` writes the successful changes outputs "
+     "whose empty base must refuse replacement"),
     ("tests/ci/ci-ok-replace/**",
      "ci-ok.test.sh reads the captured job records, annotations and logs for the three lost-runner forms"),
     (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok.test.sh#ci-ok-classes.sh` reads ci-ok's classes off ci.yaml through it "
