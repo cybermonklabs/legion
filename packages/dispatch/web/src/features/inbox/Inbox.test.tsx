@@ -2490,14 +2490,21 @@ const viewOwnSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
 );
 
 /** The pointer travelling over the list, inside the rows' own root, a move every 50 ms, well inside
- *  the motion hold's settle time (`useMotionHold`), so the hold keeps the rows it drew. The call it
- *  returns stops the pointer and has it leave the list, so the hold adopts the read it kept back. */
-function travelOverList(): () => void {
-  travel();
-  const moving = setInterval(travel, 50);
-  return () => {
+ *  the motion hold's settle time (`useMotionHold`), so the hold keeps the rows it drew. Each move
+ *  settles inside async act: a commit it flushes can start the next card's recipients read. The
+ *  returned call waits for every move, then leaves the list so the hold adopts the read it kept. */
+async function travelOverList(): Promise<() => Promise<void>> {
+  await act(async () => travel());
+  let travelled = Promise.resolve();
+  const moving = setInterval(() => {
+    travelled = travelled.then(async () => {
+      await act(async () => travel());
+    });
+  }, 50);
+  return async () => {
     clearInterval(moving);
-    rest();
+    await travelled;
+    await act(async () => rest());
   };
 }
 
@@ -2579,7 +2586,7 @@ async function ownSendThrough(
         // until it has settled, and then leaves the list. `answer` holds its read-back, which
         // answers at `read-back dropping X`.
         const settle =
-          timing === "later" && step !== "answer" && listShown ? travelOverList() : null;
+          timing === "later" && step !== "answer" && listShown ? await travelOverList() : null;
         try {
           if (step === "read-back dropping X") {
             await act(async () => readBack?.resolve());
@@ -2598,7 +2605,7 @@ async function ownSendThrough(
             await afterFrameAndTasks();
           }
         } finally {
-          settle?.();
+          await settle?.();
         }
       }
       if (readBack === undefined) await waitFor(() => expect(queryClient.isFetching()).toBe(0));
