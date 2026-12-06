@@ -14,6 +14,12 @@ bazel/test-inventory.sh                                            # check every
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 `ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
+
+`//BUILD.bazel`'s `gazelle:build_tags` list makes Gazelle include tagged Go files in their targets' `srcs`; it does not enable those tags when compiling a target.
+`rules_go` still applies each file's `//go:build` constraints.
+The list includes `natsv2_10_29` so the two version-only bus tests belong to `bus_test`, but ordinary builds against linked NATS 2.15.1 leave that tag unset.
+The `//packages/envoy/scripts:forced_order_bus_v2_10_29_test` harness enables it with `natslive` for its host Go build against NATS 2.10.29; this host-Go-only tag has no Bazel configuration.
+
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails).
 CI runs every test that may be sandboxed under linux-sandbox, and nowhere else (`.bazelrc`'s `test:ci --strategy=TestRunner=linux-sandbox,local`; "Every Bazel test runs under linux-sandbox, and the host go reads a full module cache" below): the file system is read-only there but for the test's own directories (`$TEST_TMPDIR`, an empty `/tmp`) and the job's Go build cache, and the test reaches the network unless it carries `block-network`.
 A Go test that runs the host go in the checkout (`testcheckout`, `cmdtest`) runs there too: its go reads the module cache the job filled (`.github/actions/setup-bazel`'s `go-modules`) with `GOPROXY=off`, so it names a module the cache lacks rather than download it.

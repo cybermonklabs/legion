@@ -18,7 +18,7 @@ The rules below are for the containers tests still start.
 
 - A test binary that starts itself again as a helper process links no testcontainers-go.
   That library's package init reads every process on the machine, which cost 7.6 to 11.5 s and 600 to 910 MB of allocation at each start of `internal/daemon`'s test binary on a box that ran 13,000 to 20,000 processes, and the binary pays it at each of its starts.
-  Such a test drives its container through the docker CLI, with `--cpus` and `--memory` on the command that starts it, as `packages/daemon/internal/ompsessions` does for the PostgreSQL 16 and PgBouncer it starts.
+  Such a test drives its container through the docker CLI, with `--cpus` and `--memory` on the command that starts it.
   `TestThisTestBinaryLinksNoTestcontainers` in the daemon's `cmd/legion`, `internal/daemon` and `internal/testnats` calls `internal/testbinary`'s `LinksNoTestcontainers`, which fails when the library is linked again;
   `.github/scripts/testcontainers_links.py` holds every command and every self-starting test binary of both modules to the same rule in CI and names the import chain.
   A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:
