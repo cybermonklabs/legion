@@ -25,9 +25,10 @@ package legionfacts
 // "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. Two recordings wrote the
 // same bytes.
 //
-// One statement of the file is not 6fe28d84's: legionProjects' read (scope.go's
-// legionProjectsQuery), which main rewrote after 6fe28d84 in #7062 (dispatch://INFRA-7788), is
-// main's text from that change, put in the place of 6fe28d84's when main merged into this change.
+// Two statements of the file are not 6fe28d84's, each put in the place of 6fe28d84's text when the
+// change that rewrote it met this file: legionProjects' read (scope.go's legionProjectsQuery), which
+// main rewrote after 6fe28d84 in #7062 (dispatch://INFRA-7788), and the server registry's read
+// (processes.Live), to which dispatch://INFRA-7808 adds the column excerpts_owed_by_document.
 
 import (
 	"bytes"

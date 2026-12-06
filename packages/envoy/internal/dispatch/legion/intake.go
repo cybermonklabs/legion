@@ -235,6 +235,9 @@ type Intake struct {
 	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
 	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
 	stateOptions []Option
+	// afterTakeOver, when set, runs at the end of each take-over's callback (takenOver), after its
+	// Queue of the settings read. Nil in a program; a test learns from it that the callback ran.
+	afterTakeOver func()
 
 	mu sync.Mutex
 	// reported is when each line of reportEvery was last logged for each project, for the lines
@@ -435,13 +438,16 @@ func (in *Intake) subscribing() {
 
 // takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
 // bound the durable, its first creation included, it queues SettingsChanged on settingsKey's
-// runner. The callback runs on the durable's run loop, which waits for it, so it only queues the
-// settings read and does not make it. It starts no state of the new subscription's
-// (subscription): the durable delivers to that subscription before the callback runs, so the
-// state starts before the subscription is sent (subscribing) and at the subscription's first
-// message (messageKey, subscriptionState).
+// runner, then runs afterTakeOver where a test set it. The callback runs on the durable's run
+// loop, which waits for it, so it only queues the settings read and does not make it. It starts no
+// state of the new subscription's (subscription): the durable delivers to that subscription before
+// the callback runs, so the state starts before the subscription is sent (subscribing) and at the
+// subscription's first message (messageKey, subscriptionState).
 func (in *Intake) takenOver() {
 	in.durable.Queue(settingsKey, in.SettingsChanged)
+	if in.afterTakeOver != nil {
+		in.afterTakeOver()
+	}
 }
 
 // startingPoint reads project's daemon whole where its observations have no starting point
