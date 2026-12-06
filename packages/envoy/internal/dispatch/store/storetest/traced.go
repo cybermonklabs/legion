@@ -145,7 +145,10 @@ func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window 
 	}
 }
 
-// StatementRecorder records the SQL of every statement run on the pool it traces (Traced).
+// StatementRecorder records the SQL of every statement run on the pool it traces (Traced): each
+// statement sent on its own, and each statement of a batch, in the batch's order, when the batch
+// is sent (pgx.BatchTracer). A tracer that is a pgx.QueryTracer alone sees no statement of a
+// batch, such as the lock store.ExecLockWait takes and the statement_timeout statements around it.
 type StatementRecorder struct {
 	mu  sync.Mutex
 	sql []string
@@ -160,7 +163,25 @@ func (r *StatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 
 func (r *StatementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// Statements is the SQL of every statement r has recorded, in the order they started.
+// TraceBatchStart records every statement of the batch, under one lock, so another statement
+// of the pool falls before or after the batch's and never among them.
+func (r *StatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil {
+		return ctx
+	}
+	r.mu.Lock()
+	for _, queued := range data.Batch.QueuedQueries {
+		r.sql = append(r.sql, queued.SQL)
+	}
+	r.mu.Unlock()
+	return ctx
+}
+
+func (r *StatementRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *StatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// Statements is the SQL of every statement r has recorded, in the order they were sent.
 func (r *StatementRecorder) Statements() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

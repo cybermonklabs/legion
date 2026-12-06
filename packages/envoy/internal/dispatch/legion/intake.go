@@ -282,6 +282,13 @@ func LeaseCallers() []string {
 	return delivery.DurableLeaseCallers(bus.DispatchLegionStateDurable)
 }
 
+// Duties returns the database lease and hold of the Legion state intake: the consumer lease its
+// take-over runs under and its hold, each of bus.DispatchLegionStateDurable
+// (delivery.DurableDuties).
+func Duties() []string {
+	return delivery.DurableDuties(bus.DispatchLegionStateDurable)
+}
+
 // ReserveLeases reserves the intake's callers of the lease pool: three, as every held durable's
 // (delivery.ReserveDurableLeases) - the consumer lease its take-over runs under, its hold's
 // statements and its hold's renewal, each of bus.DispatchLegionStateDurable.

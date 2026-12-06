@@ -63,6 +63,18 @@ func IntakeLeaseCallers() []string {
 	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), DurableLeaseCallers(bus.DispatchJobDurable)...)
 }
 
+// DurableDuties returns the database lease and hold of one durable intake, in that order: the
+// consumer lease a take-over of the durable runs under (consumerLease) and the durable's hold
+// (intakeHoldName). cmd/dispatch's jobs table reads them from here.
+func DurableDuties(durable string) []string {
+	return []string{consumerLease(durable), intakeHoldName(durable)}
+}
+
+// IntakeDuties returns the database leases and holds of both delivery intakes.
+func IntakeDuties() []string {
+	return append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchJobDurable)...)
+}
+
 // ReserveIntakeLeases reserves the connections of the lease pool the intakes can be inside at the
 // same moment, three per durable: the consumer lease a take-over of that durable runs under
 // (consumerLease), the statements of its hold the intake's own goroutine runs (duty.TryHold,

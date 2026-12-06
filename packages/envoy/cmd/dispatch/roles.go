@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -81,7 +80,8 @@ var jobs = [...]struct {
 	name    string
 	roles   roles.Set
 	callers []string
-	// duties are the database lease and hold names, not pool reservations.
+	// duties are the database lease and hold names, not pool reservations. A durable intake's
+	// come from the package that holds them (delivery.IntakeDuties, legion.Duties), as its callers do.
 	duties []string
 }{
 	jobListenerHub:                    {"listener hub", roles.All, nil, nil},
@@ -122,8 +122,8 @@ var jobs = [...]struct {
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
 	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
-	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), []string{"delivery-consumer-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-consumer-" + bus.DispatchJobDurable, "delivery-intake-" + bus.DispatchJobDurable}},
-	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), []string{"delivery-consumer-" + bus.DispatchLegionStateDurable, "delivery-intake-" + bus.DispatchLegionStateDurable}},
+	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
+	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
 	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},

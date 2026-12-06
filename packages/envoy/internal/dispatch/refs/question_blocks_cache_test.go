@@ -102,6 +102,19 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	cache := NewQuestionBlocksCache()
 	sent := &storetest.SentStatements{}
 	watched := storetest.SentStore(t, database, sent)
+	// The watched pool opens its connection at its first use, and the connection sends one
+	// statement as it opens: store's connect hook, which records the session's default
+	// statement_timeout for a later lock wait to read (recordDefaultStatementTimeout). That
+	// statement is no part of a read. So the connection opens here, before the first read, and
+	// each read's window below holds that read's own statements alone.
+	opened, err := watched.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("open the watched pool's connection: %v", err)
+	}
+	opened.Release()
+	if opening := sent.Statements(); len(opening) != 1 || opening[0].Failed || len(sent.Blind()) != 0 {
+		t.Fatalf("the watched pool's connection sent %v as it opened, blind to %v; want the one statement of store's connect hook, run", opening, sent.Blind())
+	}
 
 	readMap := func(c *QuestionBlocksCache, q Queryer, docID string) (QuestionMapMeta, int64, int64, []storetest.SentStatement) {
 		t.Helper()

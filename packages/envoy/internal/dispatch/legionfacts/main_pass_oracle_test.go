@@ -29,6 +29,13 @@ package legionfacts
 // change that rewrote it met this file: legionProjects' read (scope.go's legionProjectsQuery), which
 // main rewrote after 6fe28d84 in #7062 (dispatch://INFRA-7788), and the server registry's read
 // (processes.Live), to which dispatch://INFRA-7808 adds the column excerpts_owed_by_document.
+//
+// One statement main's pass sent on its own is now sent in a batch: the cursors' lock
+// (lockCursors), which store.ExecLockWait sends between the statements that lift the session's
+// default statement_timeout for it and give its transaction the bound in force before. The
+// comparison takes each run of the statements lockCursors sends as the one lock main sent
+// (foldedCursorsLocks). A recording in a copy of 6fe28d84 records lockCursors' one statement, so
+// there the fold changes nothing.
 
 import (
 	"bytes"
@@ -354,8 +361,14 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 // where one of main's four (mainStatementsDir) still is. A recording takes main's four out instead,
 // and fails unless main's pass sent each exactly as its file holds it.
 //
-// Its control: the recorded statements with one token of one of them changed must make the
-// comparison fail.
+// The traced pool records every statement the pass sends, each statement of a batch included
+// (storetest.StatementRecorder). Each run of the statements lockCursors sends, read from
+// lockCursors itself (cursorsLockSent), counts as the cursors' lock alone (foldedCursorsLocks),
+// and each of those statements that stands in no such run counts as itself.
+//
+// Its controls: the recorded statements with one token of one of them changed, and the pass's
+// statements without its cursors' lock, with that lock twice, or with the statements around the
+// lock and not the lock, must each make the comparison fail.
 func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	mains := map[string]string{}
 	for _, name := range mainStatementFiles {
@@ -371,10 +384,8 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
 	narrowPass(t, run, cases)
 	sent := recorder.Statements()
-	normalized := make([]string, len(sent))
-	for index, statement := range sent {
-		normalized[index] = normalizedSQL(statement)
-	}
+	lock := cursorsLockSent(t, run, recorder)
+	normalized := normalizedPass(sent, lock)
 
 	if os.Getenv(recordMainPass) == "1" {
 		taken := []string{}
@@ -416,6 +427,96 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	if statementsDifference(rest, perturbed) == "" {
 		t.Errorf("the comparison finds the pass's statements equal to the recorded ones with a token of %q changed, so it compares nothing", want[0])
 	}
+	at := -1
+	for index := range sent {
+		if runAt(sent, lock, index) {
+			at = index
+			break
+		}
+	}
+	if at < 0 {
+		t.Fatalf("the narrow pass sent the cursors' lock as lockCursors sends it (%q) nowhere, so the fold's controls have none to change", lock)
+	}
+	after := at + len(lock)
+	lockAt := at + slices.Index(lock, cursorsLock)
+	for _, control := range []struct {
+		name       string
+		statements []string
+	}{
+		{"without its cursors' lock", slices.Concat(sent[:at], sent[after:])},
+		{"with its cursors' lock twice", slices.Concat(sent[:after], lock, sent[after:])},
+		{"with the statements around its cursors' lock, not the lock", slices.Concat(sent[:lockAt], sent[lockAt+1:])},
+	} {
+		if statementsDifference(statementsWithout(normalizedPass(control.statements, lock), headStatements), want) == "" {
+			t.Errorf("the comparison finds the pass's statements %s equal to the recorded ones, so the fold of the lock's statements hides it", control.name)
+		}
+	}
+}
+
+// cursorsLock is the cursors' lock (lockCursors) as main sent it at 6fe28d84, on its own, and as
+// mainPassFile holds it.
+const cursorsLock = `lock table issue_facts_cursor in share row exclusive mode`
+
+// cursorsLockSent is every statement lockCursors sends, in order, as recorder records them on the
+// pass's traced pool, in a transaction the test rolls back: the lock between the statements
+// store.ExecLockWait sends around it in one batch, or the lock alone at 6fe28d84. It fails the
+// test unless they hold the cursors' lock once.
+func cursorsLockSent(t *testing.T, run *consumer, recorder *storetest.StatementRecorder) []string {
+	t.Helper()
+	tx, err := run.deps.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that takes the cursors' lock: %v", err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	before := len(recorder.Statements())
+	if err := lockCursors(t.Context(), tx); err != nil {
+		t.Fatalf("take the cursors' lock: %v", err)
+	}
+	lock := recorder.Statements()[before:]
+	locks := 0
+	for _, statement := range lock {
+		if statement == cursorsLock {
+			locks++
+		}
+	}
+	if locks != 1 {
+		t.Fatalf("lockCursors sent %q, which holds the cursors' lock %d times, want once", lock, locks)
+	}
+	return lock
+}
+
+// normalizedPass is sent with each run of lock, the statements lockCursors sends
+// (cursorsLockSent), taken as the cursors' lock alone (foldedCursorsLocks), and each statement
+// normalized (normalizedSQL).
+func normalizedPass(sent, lock []string) []string {
+	folded := foldedCursorsLocks(sent, lock)
+	normalized := make([]string, len(folded))
+	for index, statement := range folded {
+		normalized[index] = normalizedSQL(statement)
+	}
+	return normalized
+}
+
+// foldedCursorsLocks is sent with each run of lock in it replaced by the cursors' lock alone, the
+// one statement main sent in its place. A statement of lock that stands anywhere but in such a run
+// is kept.
+func foldedCursorsLocks(sent, lock []string) []string {
+	folded := make([]string, 0, len(sent))
+	for index := 0; index < len(sent); {
+		if runAt(sent, lock, index) {
+			folded = append(folded, cursorsLock)
+			index += len(lock)
+			continue
+		}
+		folded = append(folded, sent[index])
+		index++
+	}
+	return folded
+}
+
+// runAt is whether statements holds run, statement for statement, from index on.
+func runAt(statements, run []string, index int) bool {
+	return len(run) > 0 && index+len(run) <= len(statements) && slices.Equal(statements[index:index+len(run)], run)
 }
 
 // normalizedSQL is a statement with each run of whitespace one space and none at either end.
