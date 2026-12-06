@@ -105,3 +105,36 @@ The name holds the upload run's own attempt beside the uploaded run's, so a re-r
 The step runs after a failed upload too, since the requests of a failed upload were sent, and cost, all the same.
 An upload that stops before it opens the bucket leaves no record and keeps no artifact: one that stops at the run, its attempt, its compare with main or its artifact list (a fork's run, a run or attempt it refuses, a compare GitHub did not answer, an attempt with no invocation artifacts), and one that finds no AWS credentials.
 An upload that opens the bucket keeps its record, an empty one where it sent no request, as when it refused every invocation artifact of the attempt.
+
+## The drill reader compares statuses and input keys
+
+`bazel-cache ran DIR...` reads invocation directories through `bep.ReadInvocation`.
+Each DIR is one invocation's directory, a results directory or the native `bep.json` and `execution-log.binpb.zst` pair, or a job's downloaded `bazel-results-*` artifact.
+A job's artifact stands for each invocation directory in it, with or without `--diff`; the reader does not read the job's request record, `s3-requests.jsonl`, at its root.
+The reader refuses truncated logs and files from different invocations.
+Without `--diff`, it retains the target statuses and `--compare LIST` behavior described by `tools/bazelci/cmd/bazel-cache/ran.go#newRan`.
+
+For a same-head comparison, repeat `--diff BASE_DIR` for every job artifact or invocation directory of the baseline run.
+Give the current run's job artifacts or invocation directories as positional arguments:
+
+```sh
+bazel-cache ran --diff baseline/job-a --diff baseline/job-b current/job-a current/job-b
+```
+
+The comparison checks every compact-log spawn, including build actions, served actions, retries and configurations.
+It uses `tools/bazelci/execlog/execlog.go#InputKey`, not action-cache digests or target statuses.
+Arguments remain ordered.
+Environment variables, platform properties and typed inputs use the canonical key's sorted encoding.
+Environment values appear only as SHA-256 digests, never as their raw values.
+Each changed argument, property or typed input names its target, mnemonic and output paths, with JSON-encoded `old` and `new` values.
+A typed input retains its kind, path and value.
+`null` means that the argument or record is absent.
+
+The reader groups spawns by target, mnemonic and output paths, which distinguish configurations.
+It cancels equal keys with their occurrence counts before comparing a unique remaining pair.
+Several unmatched actions have no unique pairing.
+The reader prints them as missing or extra, with their counts and encoded key parts, rather than pairing them by log order.
+Invocation order does not change the result.
+Equal keys and counts exit 0.
+A difference exits 1, so the command can gate the same-head comparison.
+`--diff` and `--compare` are separate modes and cannot be combined.

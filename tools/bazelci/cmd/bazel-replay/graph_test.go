@@ -94,34 +94,3 @@ func TestKeysFollowTheContentOfTheFilesATargetReads(t *testing.T) {
 		}
 	}
 }
-
-func TestDefaultPlanSplitsSortedLabelsInContiguousRuns(t *testing.T) {
-	g := capturedGraph(t)
-	required := []requiredTarget{
-		{"//:timeout_test", archX86, ""}, {"//:pass_test", archX86, ""}, {"//:fail_test", archX86, ""},
-		{"//:flaky_test", archX86, ""}, {"//:gen", archX86, ""},
-		{"//:sharded_test", archArm, ""},
-		{"//:reports_test", archX86, "browser-visual"},
-	}
-	jobs, err := DefaultPlan(required, g, 2, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, j := range jobs {
-		got = append(got, j.Name+"("+j.Arch+"): "+strings.Join(j.Targets, " "))
-	}
-	// Five x86-64 labels over two shards: three, then two; one arm64 label uses one of four.
-	want := []string{
-		"shard-x64-0(x86_64): //:fail_test //:flaky_test //:gen",
-		"shard-x64-1(x86_64): //:pass_test //:timeout_test",
-		"shard-arm64-0(arm64): //:sharded_test",
-		"browser-visual(x86_64): //:reports_test",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("jobs\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	if _, err := DefaultPlan([]requiredTarget{{"//:absent", archX86, ""}}, g, 6, 4); err == nil {
-		t.Error("a label the graph does not hold is planned")
-	}
-}

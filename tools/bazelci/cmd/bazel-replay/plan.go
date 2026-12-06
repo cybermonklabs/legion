@@ -6,29 +6,96 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"slices"
+	"path/filepath"
 	"strings"
 )
 
-// Job is one job of a run after the change: a shard or browser job, its runner's architecture
-// and cores, its fixed cost (from its start to Bazel's first action, analysis included), and its
-// targets, in the order Bazel takes them.
+// Job is one job of a run after the change: one entry of the shard plan's shard, browser or lint
+// matrix. After its fixed cost (from its start to Bazel's first action, analysis included) it runs
+// its groups one after another, as bazel-shards run does, each on as many workers as its runner
+// has cores.
 type Job struct {
-	Name    string   `json:"name"`
-	Arch    string   `json:"architecture"`
-	Targets []string `json:"targets"`
-	Cores   int      `json:"-"`
-	Fixed   float64  `json:"-"`
+	// Name is the entry's matrix and the entry's name (shard-x86-64-1, browser-alone), or the
+	// matrix alone where the entry is named after it (lint). The fixed costs and the output
+	// name a job by it.
+	Name string
+	// Arch is the runner's architecture, archX86 or archArm.
+	Arch   string
+	Groups []Group
+	Cores  int
+	Fixed  float64
 }
 
+// Group is one Bazel invocation of a job: the labels of one configuration, in the plan's order,
+// and its command, test, or build for targets that compile and run nothing.
+type Group struct {
+	Configuration, Command string
+	Labels                 []string
+}
+
+// Configured is one configured target: a Bazel label as one named configuration of one
+// architecture runs it. The plan holds each once. One label can be several configured targets
+// (in two configurations, or on both architectures), and each has its own times, sizes, spawns
+// and cache entries.
+type Configured struct {
+	Arch, Configuration, Label string
+}
+
+func (c Configured) String() string {
+	return fmt.Sprintf("%s (%s, %s)", c.Label, c.Configuration, c.Arch)
+}
+
+// The replay's architecture names, which the fixed costs' cores name.
 const (
 	archX86 = "x86_64"
 	archArm = "arm64"
 )
 
-// shardPlan is the --shard-plan file: {"jobs": [{"name", "architecture", "targets"}, ...]}.
-type shardPlan struct {
-	Jobs []Job `json:"jobs"`
+// planArchitectures maps the shard plan's architecture names to the replay's.
+var planArchitectures = map[string]string{"x86-64": archX86, "arm64": archArm}
+
+// ShardPlan is a read --shard-plan: the commit it was planned at, and its jobs in the plan's
+// order (the shard entries, the browser entries, lint).
+type ShardPlan struct {
+	Head string
+	Jobs []Job
+}
+
+// planFile is the --shard-plan file as bazel-shards plan writes it: the package doc of
+// tools/bazelci/cmd/bazel-shards gives each field. The replay reads the three matrices. It
+// declares the other fields so that a field the producer does not write is refused.
+type planFile struct {
+	Head              string        `json:"head"`
+	CIBaseSHA         string        `json:"ci_base_sha"`
+	RegistryMode      string        `json:"registry_mode"`
+	TwoBuildsPrevious *planPrevious `json:"two_builds_previous,omitempty"`
+	QuerySeconds      float64       `json:"query_seconds"`
+	Shard             []planEntry   `json:"shard"`
+	Browser           []planEntry   `json:"browser"`
+	Lint              []planEntry   `json:"lint"`
+}
+
+type planPrevious struct {
+	Named  string `json:"named"`
+	Commit string `json:"commit"`
+	SHA256 string `json:"sha256"`
+}
+
+type planEntry struct {
+	Entry        string      `json:"entry"`
+	Architecture string      `json:"architecture"`
+	RunsOn       string      `json:"runs_on"`
+	Groups       []planGroup `json:"groups"`
+}
+
+type planGroup struct {
+	Configuration string   `json:"configuration"`
+	Command       string   `json:"command"`
+	StartupFlags  []string `json:"startup_flags"`
+	Flags         []string `json:"flags"`
+	RunUnder      string   `json:"run_under,omitempty"`
+	LabelsFile    string   `json:"labels_file"`
+	Count         int      `json:"count"`
 }
 
 func readJSON(path string, v any) error {
@@ -44,49 +111,76 @@ func readJSON(path string, v any) error {
 	return nil
 }
 
-// ReadShardPlan reads a --shard-plan file.
-func ReadShardPlan(path string) ([]Job, error) {
-	var p shardPlan
-	if err := readJSON(path, &p); err != nil {
+// ReadShardPlan reads a --shard-plan file and the label file of each of its groups. A label file
+// is relative to the plan's directory, and its count of labels must be the group's count, as
+// bazel-shards run reads them. A configured target that the plan holds twice is refused. One
+// label in two configurations, or on both architectures, is two configured targets.
+func ReadShardPlan(path string) (*ShardPlan, error) {
+	var f planFile
+	if err := readJSON(path, &f); err != nil {
 		return nil, err
 	}
-	seen := map[string]string{}
-	for _, j := range p.Jobs {
-		if j.Name == "" || j.Arch != archX86 && j.Arch != archArm {
-			return nil, fmt.Errorf("%s: job %q: a name and an architecture (%s or %s) are needed", path, j.Name, archX86, archArm)
-		}
-		for _, t := range j.Targets {
-			if other, dup := seen[t]; dup {
-				return nil, fmt.Errorf("%s: %s is in jobs %s and %s", path, t, other, j.Name)
+	p := &ShardPlan{Head: f.Head}
+	jobOf := map[string]bool{}
+	placed := map[Configured]string{}
+	for _, m := range []struct {
+		matrix  string
+		entries []planEntry
+	}{{"shard", f.Shard}, {"browser", f.Browser}, {"lint", f.Lint}} {
+		for _, e := range m.entries {
+			name := jobName(m.matrix, e.Entry)
+			arch, ok := planArchitectures[e.Architecture]
+			if e.Entry == "" || !ok {
+				return nil, fmt.Errorf("%s: %s entry %q: an entry name and an architecture (x86-64 or arm64) are needed, and it gives %q", path, m.matrix, e.Entry, e.Architecture)
 			}
-			seen[t] = j.Name
+			if jobOf[name] {
+				return nil, fmt.Errorf("%s: two entries make the job %s", path, name)
+			}
+			jobOf[name] = true
+			j := Job{Name: name, Arch: arch}
+			for _, g := range e.Groups {
+				if g.Configuration == "" || g.Command != "test" && g.Command != "build" {
+					return nil, fmt.Errorf("%s: job %s: a group needs a configuration and the command test or build, and it gives %q and %q", path, name, g.Configuration, g.Command)
+				}
+				labels, err := groupLabels(path, g)
+				if err != nil {
+					return nil, err
+				}
+				for _, l := range labels {
+					c := Configured{arch, g.Configuration, l}
+					if other, dup := placed[c]; dup {
+						return nil, fmt.Errorf("%s: %s is in the jobs %s and %s", path, c, other, name)
+					}
+					placed[c] = name
+				}
+				j.Groups = append(j.Groups, Group{Configuration: g.Configuration, Command: g.Command, Labels: labels})
+			}
+			p.Jobs = append(p.Jobs, j)
 		}
 	}
-	return p.Jobs, nil
+	return p, nil
 }
 
-// requiredTarget is one line of the --required file: a label, its architecture, and the job
-// that runs it where the plan's rule does not decide it (a browser job).
-type requiredTarget struct {
-	Label, Arch, Job string
+// jobName is the job of an entry of a matrix. The plan gives no job name: this is the replay's.
+func jobName(matrix, entry string) string {
+	if entry == matrix {
+		return matrix
+	}
+	return matrix + "-" + entry
 }
 
-// ReadRequired reads a --required file: one target a line, "<label> <x86_64|arm64> [<job>]";
-// blank lines and lines from "#" are skipped.
-func ReadRequired(path string) ([]requiredTarget, error) {
-	var out []requiredTarget
-	err := eachLine(path, func(n int, f []string) error {
-		if len(f) < 2 || len(f) > 3 || f[1] != archX86 && f[1] != archArm {
-			return fmt.Errorf("line %d: %q is no \"<label> <%s|%s> [<job>]\"", n, strings.Join(f, " "), archX86, archArm)
-		}
-		t := requiredTarget{Label: f[0], Arch: f[1]}
-		if len(f) == 3 {
-			t.Job = f[2]
-		}
-		out = append(out, t)
-		return nil
-	})
-	return out, err
+// groupLabels reads a group's label file, which labels_file names relative to the plan's
+// directory, and refuses a file that disagrees with the group's count.
+func groupLabels(planPath string, g planGroup) ([]string, error) {
+	text, err := os.ReadFile(filepath.Join(filepath.Dir(planPath), filepath.FromSlash(g.LabelsFile)))
+	if err != nil {
+		return nil, err
+	}
+	labels := strings.Fields(string(text))
+	if len(labels) != g.Count {
+		return nil, fmt.Errorf("%s: %s holds %d labels, and the plan says %d", planPath, g.LabelsFile, len(labels), g.Count)
+	}
+	return labels, nil
 }
 
 // ReadLabels reads a file of labels, one a line (the --held-back file).
@@ -121,68 +215,6 @@ func eachLine(path string, fn func(n int, fields []string) error) error {
 	return sc.Err()
 }
 
-// The browser job that takes each target tagged exclusive, where no line names its job.
-const browserAlone = "browser-alone"
-
-// DefaultPlan is the shard plan's rule: each target a line of --required names a job for goes to
-// that job; each target tagged exclusive goes to the browser job alone; the other labels of each
-// architecture, sorted, are split over its shards in contiguous runs of equal count, the first
-// ones one longer.
-func DefaultPlan(required []requiredTarget, g *Graph, shardsX86, shardsArm int) ([]Job, error) {
-	named := map[string]*Job{}
-	var order []string
-	byArch := map[string][]string{}
-	for _, t := range required {
-		_, tags, ok := g.Rule(t.Label)
-		if !ok {
-			return nil, fmt.Errorf("the graph holds no rule %s", t.Label)
-		}
-		job := t.Job
-		if job == "" && slices.Contains(tags, "exclusive") {
-			job = browserAlone
-		}
-		if job == "" {
-			byArch[t.Arch] = append(byArch[t.Arch], t.Label)
-			continue
-		}
-		j, ok := named[job]
-		if !ok {
-			j = &Job{Name: job, Arch: t.Arch}
-			named[job] = j
-			order = append(order, job)
-		}
-		if j.Arch != t.Arch {
-			return nil, fmt.Errorf("job %s holds %s targets and %s, an %s target", job, j.Arch, t.Label, t.Arch)
-		}
-		j.Targets = append(j.Targets, t.Label)
-	}
-	var jobs []Job
-	for _, a := range []struct {
-		arch, prefix string
-		n            int
-	}{{archX86, "shard-x64", shardsX86}, {archArm, "shard-arm64", shardsArm}} {
-		labels := byArch[a.arch]
-		slices.Sort(labels)
-		used := min(a.n, len(labels))
-		for leg := 1; leg <= used; leg++ {
-			base, extra := len(labels)/used, len(labels)%used
-			start := (leg-1)*base + min(leg-1, extra)
-			n := base
-			if leg <= extra {
-				n++
-			}
-			jobs = append(jobs, Job{Name: fmt.Sprintf("%s-%d", a.prefix, leg-1), Arch: a.arch, Targets: labels[start : start+n]})
-		}
-	}
-	slices.Sort(order)
-	for _, name := range order {
-		j := named[name]
-		slices.Sort(j.Targets)
-		jobs = append(jobs, *j)
-	}
-	return jobs, nil
-}
-
 // fixedCost is one job's entry of the --fixed-costs file.
 type fixedCost struct {
 	StartToFirstAction float64 `json:"start_to_first_action_seconds"`
@@ -201,7 +233,12 @@ type fixedCost struct {
 //	  }
 //	}
 //
-// "changes" is the first job's whole time. A job with no entry of its own takes "default".
+// "changes" is the first job's whole time. A job is named as Job.Name says (shard-x86-64-1,
+// browser-alone, lint), and one with no entry of its own takes "default". A job's fixed cost is
+// charged once, however many groups it runs; analysis_seconds is part of that interval, not
+// added to it. Later invocations use their own BEP start-to-first-action measurements.
+// The cores are by the replay's architecture names: the plan's x86-64 is x86_64.
+// An architecture with no entry takes 4 cores.
 type FixedCosts struct {
 	Upload float64              `json:"upload_seconds"`
 	Cores  map[string]int       `json:"cores"`
@@ -223,7 +260,7 @@ func ReadFixedCosts(path string) (*FixedCosts, error) {
 // changes is the changes job's time.
 func (c *FixedCosts) changes() float64 {
 	f := c.Jobs["changes"]
-	return f.StartToFirstAction + f.Analysis
+	return f.StartToFirstAction
 }
 
 // apply sets each job's fixed cost and cores.
@@ -236,7 +273,7 @@ func (c *FixedCosts) apply(jobs []Job) error {
 				return fmt.Errorf("the fixed costs name no job %s and no default", j.Name)
 			}
 		}
-		j.Fixed = f.StartToFirstAction + f.Analysis
+		j.Fixed = f.StartToFirstAction
 		j.Cores = c.Cores[j.Arch]
 		if j.Cores == 0 {
 			j.Cores = 4

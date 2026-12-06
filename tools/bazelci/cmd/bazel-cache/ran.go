@@ -41,13 +41,30 @@ var rank = map[string]int{statusServed: 0, statusLocal: 1, statusRan: 2, statusF
 
 func newRan(stdout io.Writer) *cobra.Command {
 	var compare string
+	var baseline []string
 	cmd := &cobra.Command{
-		Use:   "ran [--compare LIST] DIR...",
-		Short: "Print, for each target the invocations requested, whether it failed, ran, was served or was a local cache hit; compare the targets that were not served with a list",
+		Use:   "ran [--compare LIST | --diff BASE_DIR ...] DIR...",
+		Short: "Read target statuses or compare the input keys of two runs",
 		Long: "Each DIR is one invocation's directory, a results directory or the invocation's bep.json and execution-log.binpb.zst as Bazel left them on the runner, or a job's downloaded bazel-results-* artifact, each of whose directories is one invocation's.\n" +
-			"With --compare, LIST holds one label a line (# starts a comment): each listed target that was served or not requested is printed as missing, each target that was not served (failed, ran or local) and is not listed as unexpected, and either fails.",
+			"Without --diff, print whether each requested target failed, ran, was served or was a local cache hit.\n" +
+			"With --compare, LIST holds one label a line (# starts a comment): each listed target that was served or not requested is printed as missing, each target that was not served (failed, ran or local) and is not listed as unexpected, and either fails.\n" +
+			"With repeatable --diff BASE_DIR, each a DIR of the baseline run, compare those baseline invocations with the current DIR invocations. Print each differing argument, environment digest, platform property or typed input with its old/new encoded values. Missing or extra spawns and counts also fail. Unordered sections and invocation order do not affect the comparison.",
 		Args: usageArgs(cobra.MinimumNArgs(1)),
 		RunE: func(_ *cobra.Command, dirs []string) error {
+			if len(baseline) > 0 {
+				if compare != "" {
+					return usageError{fmt.Errorf("--diff and --compare cannot be used together")}
+				}
+				before, err := ranInvocations(baseline)
+				if err != nil {
+					return err
+				}
+				after, err := ranInvocations(dirs)
+				if err != nil {
+					return err
+				}
+				return diffRan(stdout, before, after)
+			}
 			status, err := readRan(dirs)
 			if err != nil {
 				return err
@@ -62,6 +79,7 @@ func newRan(stdout io.Writer) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&compare, "compare", "", "a file of the labels that must run, one a line")
+	cmd.Flags().StringArrayVar(&baseline, "diff", nil, "a baseline invocation directory or job's bazel-results-* artifact to compare with DIR (repeat for each)")
 	return cmd
 }
 
@@ -74,13 +92,9 @@ func readRan(dirs []string) (map[string]string, error) {
 			status[label] = s
 		}
 	}
-	var invocations []string
-	for _, dir := range dirs {
-		found, err := invocationDirs(dir)
-		if err != nil {
-			return nil, err
-		}
-		invocations = append(invocations, found...)
+	invocations, err := ranInvocations(dirs)
+	if err != nil {
+		return nil, err
 	}
 	for _, dir := range invocations {
 		a, err := bep.ReadInvocation(dir)
@@ -123,6 +137,21 @@ func readRan(dirs []string) (map[string]string, error) {
 		}
 	}
 	return status, nil
+}
+
+// ranInvocations answers the invocation directories that dirs stand for, in order: a directory
+// that holds no bep.json, a job's results root, stands for each invocation directory in it
+// (invocationDirs), and the root's request record is no invocation.
+func ranInvocations(dirs []string) ([]string, error) {
+	var invocations []string
+	for _, dir := range dirs {
+		found, err := invocationDirs(dir)
+		if err != nil {
+			return nil, err
+		}
+		invocations = append(invocations, found...)
+	}
+	return invocations, nil
 }
 
 // compareRan prints the difference between the targets that were not served and the list, and

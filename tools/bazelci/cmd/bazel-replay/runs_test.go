@@ -71,50 +71,140 @@ func TestRunsReadTheCapturedPages(t *testing.T) {
 }
 
 func TestTimesReadTheCapturedBuildEvents(t *testing.T) {
-	// A directory laid out as downloaded artifacts, holding captured build events: cold (each
-	// test executed), sharded (two shards), flaky (two attempts of one shard) and remote-hit
-	// (each test served from bazel-remote).
+	// D keeps each invocation under <configuration>-<ordinal>. These captured streams keep
+	// their separate profiles, even where cold and remote-hit ran the same Bazel label.
 	dir := t.TempDir()
+	var groups []Group
 	for _, shape := range []string{"cold", "sharded", "flaky", "remote-hit"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "bazel", shape, "bep.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		sub := filepath.Join(dir, "bazel-results-"+shape+"-ci-0000-1")
+		sub := filepath.Join(dir, shape+"-0000")
 		if err := os.MkdirAll(sub, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(sub, "bep.json"), data, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		groups = append(groups, Group{Configuration: shape, Command: "test"})
 	}
-	times, sizes, logs, read, err := ReadResults(dir)
+	jobs := []Job{{Arch: archX86, Groups: groups}}
+	times, sizes, logs, read, err := ReadResults(dir, jobs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// These directories hold no manifest.json and no compact log, so no size.
-	if read.Streams != 4 || read.Manifests != 0 || read.Logs != 0 || read.Several != 0 || len(sizes) != 0 || len(logs.spawns) != 0 {
-		t.Errorf("%+v, sizes %v and %d spawns, want 4 streams, no manifest, no log and no shard executed twice", read, sizes, len(logs.spawns))
+	if read.Streams != 4 || len(read.Unused) != 0 || read.Manifests != 0 || read.Logs != 0 || read.Several != 0 || len(sizes) != 0 || len(logs.spawns) != 0 {
+		t.Errorf("%+v, sizes %v and %d spawns, want four associated streams, no manifest or log", read, sizes, len(logs.spawns))
 	}
-	for label, want := range map[string][]float64{
-		"//:pass_test":      {0.288},
-		"//:reports_test":   {0.430},
-		"@@ext+//:ext_test": {0.303},
-		"//:sharded_test":   {0.292, 0.375},
-		"//:flaky_test":     {0.372 + 0.254},
+	for c, want := range map[Configured][]float64{
+		{archX86, "cold", "//:pass_test"}:          {0.288},
+		{archX86, "cold", "//:reports_test"}:       {0.430},
+		{archX86, "cold", "@@ext+//:ext_test"}:     {0.303},
+		{archX86, "sharded", "//:sharded_test"}:    {0.292, 0.375},
+		{archX86, "flaky", "//:flaky_test"}:        {0.372 + 0.254},
+		{archX86, "remote-hit", "//:reports_test"}: {0.430},
 	} {
-		if got := times[label]; !slices.EqualFunc(got, want, near) {
-			t.Errorf("%s: %v s, want %v", label, got, want)
+		if got := times[c]; !slices.EqualFunc(got, want, near) {
+			t.Errorf("%s: %v s, want %v", c, got, want)
 		}
 	}
-	// A shard only a cache served takes the time its result records.
-	served := filepath.Join(dir, "bazel-results-remote-hit-ci-0000-1")
-	times, _, _, _, err = ReadResults(served)
+}
+
+func TestResultsIdentifyMissingAndAmbiguousProvenance(t *testing.T) {
+	for _, tc := range []struct {
+		name, configuration, reason string
+		jobs                        []Job
+	}{
+		{"no invocation", "flat", "no <configuration>-<ordinal>", []Job{{Arch: archX86, Groups: []Group{{Configuration: "ci"}}}}},
+		{"unknown configuration", "other-0000", "no configuration other", []Job{{Arch: archX86, Groups: []Group{{Configuration: "ci"}}}}},
+		{"ambiguous architecture", "ci-0000", "no manifest names the architecture", []Job{
+			{Arch: archX86, Groups: []Group{{Configuration: "ci"}}},
+			{Arch: archArm, Groups: []Group{{Configuration: "ci"}}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), tc.configuration)
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "bazel", "cold", "bep.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "bep.json"), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			times, sizes, logs, read, err := ReadResults(dir, tc.jobs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(read.Unused) != 1 || !strings.Contains(read.Unused[0], tc.reason) || len(times) != 0 || len(sizes) != 0 || len(logs.spawns) != 0 {
+				t.Fatalf("unassociated input: read %+v, times %v, sizes %v, spawns %d", read, times, sizes, len(logs.spawns))
+			}
+		})
+	}
+}
+
+func TestResultsKeepManifestProfilesSeparate(t *testing.T) {
+	var groups []Group
+	for _, name := range []string{"executed", "served", "audit", "sharded", "retry"} {
+		groups = append(groups, Group{Configuration: name, Command: "test"})
+	}
+	times, sizes, logs, read, err := ReadResults(filepath.Join("..", "..", "testdata", "artifacts"), []Job{{Arch: archX86, Groups: groups}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := times["//:reports_test"]; !slices.EqualFunc(got, []float64{0.430}, near) {
-		t.Errorf("served //:reports_test: %v s, want 0.430", got)
+	if read.Streams != 5 || len(read.Unused) != 0 || read.Manifests != 5 || read.Logs != 5 {
+		t.Fatalf("manifest provenance: %+v", read)
+	}
+	for _, name := range []string{"executed", "served", "audit"} {
+		c := Configured{archX86, name, "//:pass_test"}
+		if len(times[c]) != 1 || len(sizes[c]) != 1 || sizes[c][0].Bytes <= 0 || len(logs.testSpawns(c, 1)) == 0 {
+			t.Errorf("profile %s lost: time %v, size %v, spawns %v", c, times[c], sizes[c], logs.testSpawns(c, 1))
+		}
+	}
+	if len(times) != 11 || len(sizes) != 11 {
+		t.Fatalf("profiles merged: %d times, %d sizes, want 11 each", len(times), len(sizes))
+	}
+}
+
+func TestResultsReadInvocationsBesideJobRequestRecords(t *testing.T) {
+	dir := t.TempDir()
+	// The job's results root holds one request record. Only invocation directories contain
+	// measurements. The record's contents must not be parsed as BEP or manifest data.
+	if err := os.WriteFile(filepath.Join(dir, "s3-requests.jsonl"), []byte("not build-event data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var groups []Group
+	for _, configuration := range []string{"executed", "served"} {
+		invocation := filepath.Join(dir, configuration+"-0000")
+		if err := os.Mkdir(invocation, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range []string{"bep.json", "manifest.json", "execution-log.binpb.zst"} {
+			data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "artifacts", configuration, "results", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(invocation, file), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		groups = append(groups, Group{Configuration: configuration, Command: "test"})
+	}
+	times, sizes, logs, read, err := ReadResults(dir, []Job{{Arch: archX86, Groups: groups}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Streams != 2 || read.Manifests != 2 || read.Logs != 2 || len(read.Unused) != 0 || len(times) != 6 || len(sizes) != 6 {
+		t.Fatalf("job results layout: read %+v, times %d, sizes %d", read, len(times), len(sizes))
+	}
+	for _, configuration := range []string{"executed", "served"} {
+		c := Configured{archX86, configuration, "//:pass_test"}
+		if len(times[c]) != 1 || len(sizes[c]) != 1 || len(logs.testSpawns(c, 1)) == 0 {
+			t.Errorf("invocation provenance lost for %s", c)
+		}
 	}
 }
 

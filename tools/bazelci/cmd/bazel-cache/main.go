@@ -3,16 +3,18 @@
 //   - upload writes one ci.yaml run's attempt into the bucket after the run, from each job's
 //     paired results and cache artifacts and the invocation directories in them, which it reads
 //     from GitHub's API as data (upload.go says what it writes and in which order);
-//   - ran reads a run's invocation directories and prints, for each target an invocation
-//     requested, whether it failed, ran or a cache served it, and compares the targets that were
-//     not served with a list (ran.go);
+//   - ran reads a run's invocation directories, or a job's results artifact for each invocation
+//     directory in it, and prints, for each target an invocation requested, whether it failed,
+//     ran or a cache served it, and compares the targets that were not served with a list
+//     (ran.go); with --diff it instead compares the spawn input keys of a baseline run's
+//     invocations with the current run's (ran_diff.go);
 //   - bundle collects one invocation's build events, compact log, reports and disk cache into
 //     its results and cache directories with bep.Bundle (bundle.go);
 //   - daily reads the invocation directories of a daily audit-mode run and compares each test
 //     spawn with the entry the cache holds for its inputs (daily.go).
 //
-// Exit codes: 0 done, 1 a failure (for ran --compare, a difference; for daily, a difference or a
-// missing comparison), 2 a usage error.
+// Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
+// difference or a missing comparison), 2 a usage error.
 package main
 
 import (
