@@ -90,6 +90,22 @@ func WithScanIdleAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.idleAfter = after }
 }
 
+// WithBeforeApply has the watcher call before with a read (Read) before it applies each entry that
+// read's scan delivers: on that read's consume goroutine, once for each record taken while the scan
+// is under way, before the record reaches the cache (Cache.Apply), and never for one taken after
+// the scan's end. The entry counts as the scan's last, for its idle wait, from the moment before
+// returns. It is a test seam that no deployment sets. A before that blocks holds the read's apply,
+// and so, once nats.go's buffer of the watcher's updates is full, nats.go's handler of the read's
+// subscription, while the connection's reads go on: the server stops sending past its flow-control
+// window until nats.go answers it, which nats.go does from its read loop at the server's next idle
+// heartbeat when the handler has not caught up, and what the server sends meanwhile waits in the
+// subscription's pending messages. So a test holds a read under way at an entry it chooses, and the
+// server's idle heartbeats still reach the read's subscription, which nats.go's heartbeat check
+// reads as activity. Unset, the watcher calls nothing.
+func WithBeforeApply(before func(Read)) Option {
+	return func(w *Watcher) { w.beforeApply = before }
+}
+
 // WithNow sets the clock the stale episode (Servable), the age of the latest stream confirmation
 // (streamConfirmMaxAge) and the time since a scan's last entry (idleExpired) are measured on,
 // time.Now by default, so a test moves past the stale bound, or a scan's idle timeout, without

@@ -5,18 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -425,34 +424,44 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // (architect's) gives its holder the role, since a read of a recreated bucket drops the fence.
 //
 // The holder's claim is the last of thousands, and the routes are asked while the read is held,
-// so how fast the read runs decides nothing. The registry is rewatched onto a connection whose
-// reads stop at points (readHolds): at each such hold the connection's next read waits until the
-// test lets it go, and both routes are asked. The routes read the registry's copies and the
-// session registry, which reads on a connection of its own, so a hold changes what they answer
-// only by where the read stands. An ask landed during the read when no completed read of the
-// bucket is recorded once it was answered (store.Registry.RoleClaimRepair), and the row fails when
-// none did, unless nats.go replaced the old watcher's held consumer (below).
+// so how fast the read runs decides nothing. The registry's role claim watcher hands a stand-in
+// (applyHolds) the read of each entry it is about to apply while that read's scan is under way
+// (kvwatch.WithBeforeApply), on the read's own consume goroutine. The stand-in counts the entries
+// of the reads of the new bucket, and at two of them it waits until the row lets it go, while the
+// row asks both routes: the read's first entry, architect's claim, and the last filler's, the
+// entry before reviewer's, which is the read's last. So every hold falls after the read has begun,
+// since the watcher calls the stand-in for a read only once its watch has installed that read, and
+// before the read completes, since a read completes only once its scan has delivered its last
+// entry and the watcher has applied it. The routes read the registry's copies and the session
+// registry, which reads on a connection of its own, so a hold changes what they answer only by
+// where the read stands. An ask landed during the read when no completed read of the bucket is
+// recorded once it was answered (store.Registry.RoleClaimRepair), and the row fails when none did,
+// unless nats.go replaced the old watcher's held consumer (below).
 //
-// The read under test, the Rewatch's watch on that connection, waits on three things in turn: the
-// server's answer to the watch's create, which nats.go waits 5 s for (the JetStream request wait,
-// bus.KeyValue.WatchKeys); the end of its scan, nats.go's nil after the last record; then its read
-// of the bucket's stream, which the watcher makes once the scan has ended (kvwatch's completeRead)
-// and waits 10 s for (bus.RequestTimeout). Both limits run on the machine's clock, the second since
-// no bus client owns the connection, so no hold falls in front of either answer. The first hold
-// falls a stride past the first flow-control window (flowControlWindow), so past that window's
-// records and the create's answer (below): the stride is a margin for bytes the window does not
-// count, since the server counts a record otherwise than the wire bytes a hold counts, and the
-// holds count the replies to the Rewatch's earlier requests too. A hold before the create's answer
-// would pace nothing anyway: a record read before the watch was installed is applied at once. The
-// holds then fall a stride apart, a stride being a tenth of the bytes the filler claims alone
-// take, and the last at or before those bytes: every filler record carries its claim, and
-// reviewer's record comes after them, so the connection takes more than those bytes before the
-// read's last record has arrived. At that last hold the row lets the read go unheld
-// (readHolds.disarm), so no hold falls in front of the stream read. The scan's idle wait
-// (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's role watch arms it through a
-// watcherWaits the row never fires (kvwatch.WithScanIdleAfterFunc), so however long the row takes
-// at a hold the scan does not time out, and a scan that never ends fails the row at the give-up,
-// which names the end of the read it waited for.
+// A hold holds the read's apply and nothing else. The connection goes on reading: the records the
+// server sends meanwhile wait in nats.go's subscription, and the server's idle heartbeats reach
+// that subscription, which nats.go's heartbeat check (js.go, activityCheck, every two of the
+// consumer's 5 s heartbeat intervals) reads as activity, so the check resets no consumer of the
+// read however long the row takes at a hold. The read is some 3,000 records of claims of about 100
+// bytes, far inside the subscription's pending limits (natsgo.DefaultSubPendingMsgsLimit and
+// DefaultSubPendingBytesLimit, 500,000 messages and 64 MiB), so nats.go drops none as a slow
+// consumer.
+//
+// The read under test, the Rewatch's watch on a connection of the row's own, waits on four things
+// in turn: the server's answer to the watch's create, which nats.go waits 5 s for (the JetStream
+// request wait, bus.KeyValue.WatchKeys); each release of the stand-in; the end of its scan,
+// nats.go's nil after the last record; then its read of the bucket's stream, which the watcher
+// makes once the scan has ended (kvwatch's completeRead) and waits 10 s for (bus.RequestTimeout).
+// Both limits run on the machine's clock, the second since no bus client owns the connection, and
+// no hold falls in front of either answer: the create has been answered before the watch installs
+// the read, and the stream read is sent only once the scan has ended. The row's waits name these
+// in turn. The scan's idle wait (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
+// role watch arms it through a watcherWaits the row never fires (kvwatch.WithScanIdleAfterFunc). A
+// hold does not count toward that wait, since the watcher takes an entry as the scan's last from
+// the moment the stand-in returns, but a scan whose records stopped coming would time out, and the
+// watcher would read the bucket again 5 s later, a read that replaces the one under test. Held, the
+// wait leaves a scan that never ends to fail the row at the give-up, which names the end of the
+// read it waited for.
 //
 // The registry's role claim watcher as it runs before the Rewatch, the old watcher, must not read
 // the new bucket by itself: such a read, completed, would take planner's claim out of the copy
@@ -462,28 +471,26 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // replaces its lost consumer, which the hold's idle heartbeats keep the check from doing. Those
 // heartbeats are the test's own timers, so a stall of the test past a whole check can still let
 // nats.go replace it; ConsumerHold.Replaced says whether it did, and the row requires an ask
-// during the read only where it did not. The watcher arms no stream probe
-// (kvwatch.WithStreamProbeInterval), which would find the recreated bucket within 2 s and read it,
-// and its scheduled read, due a minute after each read that completed (kvwatch.WithScheduledRead),
-// is kept on kvwatchtest.Waits and never fired (kvwatch.WithAfterFunc). Waits hands the watcher's
-// shorter waits to time.AfterFunc, and with the stream probe off a re-read's is the one left,
-// which the old watcher does not arm once its read has completed and nothing more is delivered to
-// it. A scan's idle wait never reaches Waits: the role watch arms it through the row's
-// watcherWaits (above). setupSessionsTest's own registry is ended first (store.Registry.EndWatch),
-// which unsubscribes its watchers and deletes their consumers, so nats.go makes no consumer again
-// for its role claim watcher once the bucket is deleted, and the role stream carries no consumer
-// but the old watcher's for the hold to take.
+// during the read only where it did not. Where it did, the old watcher may read the new bucket
+// too, and the stand-in counts the entries of that read with the Rewatch's. The watcher arms no
+// stream probe (kvwatch.WithStreamProbeInterval), which would find the recreated bucket within 2 s
+// and read it, and its scheduled read, due a minute after each read that completed
+// (kvwatch.WithScheduledRead), is kept on kvwatchtest.Waits and never fired
+// (kvwatch.WithAfterFunc). Waits hands the watcher's shorter waits to time.AfterFunc, and with the
+// stream probe off a re-read's is the one left, which the old watcher does not arm once its read
+// has completed and nothing more is delivered to it. A scan's idle wait never reaches Waits: the
+// role watch arms it through the row's watcherWaits (above). setupSessionsTest's own registry is
+// ended first (store.Registry.EndWatch), which unsubscribes its watchers and deletes their
+// consumers, so nats.go makes no consumer again for its role claim watcher once the bucket is
+// deleted, and the role stream carries no consumer but the old watcher's for the hold to take.
 //
-// The server may send the read's records before its answer to the watch's create, and a record
-// the connection read before the watch was installed is applied at once from nats.go's buffer,
-// past every hold. So the read's records outweigh twice the first flow-control window of the
-// watch's consumer (flowControlWindow): the server sends at most that window, and one record past
-// it, before nats.go answers its flow-control request, and nats.go answers it only once its
-// handler has taken the records before it, which the KV watcher's handler does only after the
-// create has returned (jetstream.WatchFiltered holds the watcher's lock across the create, and the
-// handler takes it first). The rest of the read reaches the connection after the install, and the
-// holds fall in it, from a stride past the window (above). The filler claims carry that weight in
-// their grant ids, which the view does not read.
+// A stall of the machine past a whole heartbeat check can still let nats.go reset the read's own
+// consumer, as it can any ordered consumer's. So the row follows the role stream's consumer
+// creates from before the Rewatch (testnats.FollowConsumerCreates), and a row that fails logs each
+// create that replaced the read's consumer: a create by start sequence after the read's own create
+// by last per subject, which is how nats.go makes an ordered consumer again (js.go,
+// resetOrderedConsumer). A run that waits until the give-up then shows whether nats.go reset the
+// read.
 func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T) {
 	t.Parallel()
 	const (
@@ -491,36 +498,28 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		filler = "ses_recreated_roles_filler"
 		target = "ses_recreated_roles_target"
 		claims = 3000
-		// holdPoints is how many strides the filler claims' own bytes make: every filler record
-		// the read takes carries its claim, so the read's bytes span at least this many strides,
-		// and the holds fall in those past the first flow-control window and one stride more.
-		holdPoints = 10
-		// flowControlWindow is the first window of a push consumer with flow control, as the
-		// watch's ordered consumer is (nats.OrderedConsumer): nats-server sets its pending bytes to
-		// JsFlowControlMaxPending/16 (consumer.go, setMaxPendingBytes), and stops delivering past
-		// them until the subscriber answers its flow-control request.
-		flowControlWindow = natsserver.JsFlowControlMaxPending / 16
+		// entries is how many entries a read of the new bucket delivers: architect's claim, the
+		// filler claims and reviewer's claim, in the order they are stored.
+		entries = claims + 2
 	)
 	client := setupPublishTestClient(t)
 	// The session rows and the interest rows are setupSessionsTest's. Its registry's watchers are
 	// ended at once (store.Registry.EndWatch), and nothing reads that registry again. The routes
 	// read a registry of the test's own on the same account, whose role claim watcher arms no
 	// stream probe, keeps its scheduled read on reads and its scans' idle waits on idleWaits, none
-	// of them fired, and whose first read of the interest bucket takes both rows into its copy.
+	// of them fired, hands the read of each entry of a scan to applies before it applies the entry,
+	// and whose first read of the interest bucket takes both rows into its copy.
 	seeding, sessions := setupSessionsTest(t,
 		map[string][]string{holder: nil, target: nil},
 		[]string{holder, target})
 	seeding.EndWatch(testwait.Context(t))
-	holds := &readHolds{}
-	held, err := natsgo.Connect(testnats.URL(t), natsgo.SetCustomDialer(holds), natsgo.NoReconnect())
-	if err != nil {
-		t.Fatalf("connect the connection the registry is rewatched onto: %v", err)
-	}
-	t.Cleanup(held.Close)
+	rewatchConn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(rewatchConn.Close)
+	applies := newApplyHolds(t, 1, entries-1)
 	reads, idleWaits := &kvwatchtest.Waits{}, &watcherWaits{}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
 		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(reads.After),
-			kvwatch.WithScanIdleAfterFunc(idleWaits.after)))
+			kvwatch.WithScanIdleAfterFunc(idleWaits.after), kvwatch.WithBeforeApply(applies.before)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -600,11 +599,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	fillerClaim, err := json.Marshal(store.RoleClaim{HolderSessionID: filler, ClaimedAt: time.Now().UnixMilli(),
-		GrantID: strings.Repeat("g", 2*flowControlWindow/claims+1)})
-	if err != nil {
-		t.Fatalf("encode the filler claim: %v", err)
-	}
+	fillerClaim := storedClaim(t, filler)
 	acks := make([]natsgo.PubAckFuture, 0, claims)
 	for i := range claims {
 		ack, err := burst.PublishAsync(fmt.Sprintf("$KV.%s.filler-%04d", bus.RoleClaimBucket, i), fillerClaim)
@@ -650,92 +645,88 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		return entryAnswered && listAnswered
 	}
 
-	// The holds count bytes from before the Rewatch, the replies to its earlier requests among
-	// them, so a hold falls in the read no later than its offset says. The first hold falls a
-	// stride past the first flow-control window, and the last at or before the bytes the filler
-	// claims alone take, where the row disarms the holds rather than release that one (above):
-	// planned is how many holds fall from the first to that one, and the loop counts its holds to
-	// find it. The Rewatch runs on a goroutine of its own, since the read can reach a hold before
-	// the Rewatch returns. The read of the new bucket has begun once the role view's epoch has
-	// risen (store.Registry.RoleViewEpoch), which the watch onto the recreated bucket raises before
-	// it applies that read's first record, so a hold is counted without waiting for the Rewatch's
-	// goroutine to return. The Rewatch's return is a sign too, since it returns once its watch has
-	// installed the read: where nats.go replaced the old watcher's held consumer and the old
-	// watcher began a read of the new bucket before the epoch below was taken, the Rewatch's watch
-	// finds the stream the watcher already reads and raises no epoch, and the loop ends on that
-	// return instead. The read's completion is the first completed read the registry records after
-	// it, and the Rewatch's error is read once the holds are done.
-	fillers := claims * len(fillerClaim)
-	stride := fillers / holdPoints
-	first := flowControlWindow + stride
-	if first > fillers {
-		t.Fatalf("the first hold falls %d bytes after the arm, past the %d bytes the filler claims take: no hold would fall between the create's answer and the read's last record", first, fillers)
-	}
-	planned := (fillers-first)/stride + 1
-	t.Logf("the holds fall %d bytes after the arm and every %d bytes after that, %d of them, the last %d bytes after the arm", first, stride, planned, first+(planned-1)*stride)
+	// The Rewatch runs on a goroutine of its own, and the row learns that the read under test has
+	// begun from the stand-in alone, which the watcher calls for that read only once its watch has
+	// installed it. A Rewatch that failed ends the row at once, not at the give-up of a wait for a
+	// read that never began. The read's completion is the first completed read the registry records
+	// after the Rewatch began, and the Rewatch's error is read once the read has completed.
 	completed := registry.RoleClaimRepair().Completed
-	epoch := registry.RoleViewEpoch()
-	holds.arm(first, stride)
-	t.Cleanup(holds.disarm)
+	creates := testnats.FollowConsumerCreates(t, admin, roleStream)
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		ownCreate, resets := false, 0
+		for _, create := range creates.Take(t) {
+			switch {
+			case create.DeliverPolicy == "last_per_subject":
+				ownCreate = true
+			case ownCreate && create.DeliverPolicy == "by_start_sequence":
+				resets++
+				t.Logf("nats.go replaced the consumer of the read of the new bucket: %s, by start sequence at %d, filter %q", create.Subject, create.OptStartSeq, create.FilterSubject)
+			}
+		}
+		if resets == 0 {
+			t.Logf("no consumer create on %s replaced the consumer of the read of the new bucket", roleStream)
+		}
+	})
 	rewatched := make(chan error, 1)
-	go func() { rewatched <- registry.Rewatch(testwait.Context(t), held) }()
-	installed := false
+	go func() { rewatched <- registry.Rewatch(testwait.Context(t), rewatchConn) }()
+	returned := false
 	rewatchReturned := func() bool {
-		if !installed {
+		if !returned {
 			select {
 			case err := <-rewatched:
 				if err != nil {
 					t.Fatalf("Rewatch: %v", err)
 				}
-				installed = true
+				returned = true
 			default:
 			}
 		}
-		return installed
+		return returned
 	}
-	readBegun := func() bool { return registry.RoleViewEpoch() > epoch || rewatchReturned() }
 	readCompleted := func() bool { return registry.RoleClaimRepair().Completed > completed }
-	stops, refilling := 0, 0
-	for {
-		waitFor := fmt.Sprintf("the read of the new bucket to stop at hold %d of %d, or to complete", stops+1, planned)
-		if stops == planned {
-			waitFor = "the read of the new bucket, past its last hold, to complete: the end of its scan, then its read of the bucket's stream"
+	var heldAt []int
+	refilling := 0
+	for i, at := range applies.holds {
+		waitFor := fmt.Sprintf("the read of the new bucket, once the server has answered its watch's create, to reach entry %d of its %d at the stand-in, or to complete", at.entry, entries)
+		if i > 0 {
+			waitFor = fmt.Sprintf("the read of the new bucket, let go at entry %d, to reach entry %d of its %d at the stand-in, or to complete", applies.holds[i-1].entry, at.entry, entries)
 		}
-		at := testwait.Until(t, waitFor, func() (heldRead, bool) {
-			at := heldRead{stopped: holds.parked(), begun: readBegun()}
-			at.completed = at.begun && readCompleted()
-			return at, at.stopped || at.completed
+		got := testwait.Until(t, waitFor, func() (heldRead, bool) {
+			rewatchReturned()
+			got := heldRead{held: at.reached(), completed: readCompleted()}
+			return got, got.held || got.completed
 		})
-		if !at.stopped {
+		if !got.held {
 			break
 		}
-		stops++
-		under := readBegun() && !readCompleted()
+		heldAt = append(heldAt, at.entry)
 		ask()
-		if under && !readCompleted() {
+		if !readCompleted() {
 			refilling++
 		}
-		if stops == planned {
-			// The read goes on unheld from its last hold, so no hold falls in front of its read of
-			// the bucket's stream after the scan (above).
-			holds.disarm()
-		} else {
-			holds.release()
-		}
+		at.release()
 	}
-	holds.disarm()
-	if !installed {
+	applies.releaseAll()
+	last := applies.holds[len(applies.holds)-1].entry
+	testwait.Until(t, fmt.Sprintf("the read of the new bucket, let go at entry %d, to complete: the end of its scan, nats.go's nil after its last record, then its read of the bucket's stream", last), func() (string, bool) {
+		report := registry.RoleClaimRepair()
+		return fmt.Sprintf("%d reads of the role bucket completed, %d of them before the Rewatch", report.Completed, completed), report.Completed > completed
+	})
+	if !rewatchReturned() {
 		if err := testwait.Receive(t, "the Rewatch onto the new bucket to return", rewatched); err != nil {
 			t.Fatalf("Rewatch: %v", err)
 		}
 	}
 	testwait.Eventually(t, "both session routes to answer "+holder+" with its roles once the read of the new bucket completed", ask)
-	t.Logf("the read of the new bucket stopped at %d holds; at %d of them, with the read still under way, the session routes answered the copy the view had, or the bus-unavailable 503", stops, refilling)
+	t.Logf("the read of the new bucket was held at entries %v of its %d; at %d of those holds, with the read still under way, the session routes answered the copy the view had, or the bus-unavailable 503", heldAt, entries, refilling)
 	switch {
 	case hold.Replaced(t):
 		t.Logf("nats.go replaced the old watcher's held consumer, so the old watcher may have read the new bucket before the Rewatch: the row does not judge how many holds landed during the read")
 	case refilling == 0:
-		t.Fatalf("none of the %d holds landed while the read of the new bucket was under way: the session routes were never asked during the read", stops)
+		t.Fatalf("none of the %d holds landed while the read of the new bucket was under way: the session routes were never asked during the read", len(heldAt))
 	}
 	if got := decodeSessionInfo(t, sessionEntryRoute(t, state, target)).Roles; !slices.Equal(got, []string{"architect"}) {
 		t.Fatalf("after the refill GET /v1/registry/%s reports roles %v, want [architect]: the old bucket's revision fenced out the new bucket's claim", target, got)
@@ -745,118 +736,87 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 }
 
-// heldRead is where the read of a held connection stands, as the recreated bucket's row reads it
-// between two holds.
+// heldRead is where the read of the new bucket stands, as the recreated bucket's row reads it while
+// it waits for the read's next hold.
 type heldRead struct {
-	stopped, begun, completed bool
+	held, completed bool
 }
 
 func (r heldRead) String() string {
-	return fmt.Sprintf("stopped at a hold: %v, the new bucket's read begun: %v, read completed: %v", r.stopped, r.begun, r.completed)
+	return fmt.Sprintf("held at the stand-in: %v, read completed: %v", r.held, r.completed)
 }
 
-// readHolds dials the one connection a test hands the code under test (natsgo.SetCustomDialer)
-// and stops that connection's reads where the test says: once armed with a first offset and a
-// stride, the connection's next read after that many bytes, and after every stride bytes past each
-// stop the test releases, waits until the test lets it go. nats.go reads a connection on one
-// goroutine, its read loop, so a stop holds everything the server sends that connection, a watch's
-// records among them, at that byte, while the code above goes on with what it already took. The
-// bytes and their order are the server's: a stop changes when a byte is read, never which byte.
-// Writes are not held.
-type readHolds struct {
-	mu sync.Mutex
-	// stride is how many bytes the connection reads between two stops, 0 while it stops nowhere.
-	stride int
-	// left is how many bytes it reads before its next stop.
-	left int
-	// stopped is the channel a read waiting at a stop waits on, nil while none waits.
-	stopped chan struct{}
+// applyHolds stands in, for the recreated bucket's row, for the hook a KV watcher calls before it
+// applies each entry of a read's scan (kvwatch.WithBeforeApply). It counts the entries of the reads
+// of the new bucket, the reads past epoch 0: the watcher read the old bucket at its first epoch,
+// and its epoch moves only when a watch installs onto a recreated bucket (kvwatch.Read.Epoch). At
+// each entry the row chose, it waits until the row lets it go. The watcher calls it on the read's
+// consume goroutine, so a hold holds that read's apply and not the connection's reads.
+type applyHolds struct {
+	// holds are the entries it waits at, in the order the row takes them.
+	holds []*applyHold
+	// ended ends a wait the row never let go: the row's give-up, or its end (testwait.Context).
+	ended <-chan struct{}
+	// entries counts the entries of the reads of the new bucket it was called for.
+	entries atomic.Int64
 }
 
-// Dial is natsgo.CustomDialer's: it dials as nats.go would and hands back the held connection.
-func (h *readHolds) Dial(network, address string) (net.Conn, error) {
-	conn, err := net.Dial(network, address)
-	if err != nil {
-		return nil, err
+// applyHold is one entry an applyHolds waits at.
+type applyHold struct {
+	// entry is the entry it waits at, counted from 1 among the entries of the reads of the new
+	// bucket.
+	entry int
+	// arrived is closed once the stand-in has come to entry and waits there, and released is
+	// closed by the row to let it go on.
+	arrived, released chan struct{}
+	releaseOnce       sync.Once
+}
+
+// newApplyHolds returns the stand-in that waits at each of entries.
+func newApplyHolds(t *testing.T, entries ...int) *applyHolds {
+	h := &applyHolds{ended: testwait.Context(t).Done()}
+	for _, entry := range entries {
+		h.holds = append(h.holds, &applyHold{entry: entry, arrived: make(chan struct{}), released: make(chan struct{})})
 	}
-	return &readHeldConn{Conn: conn, holds: h}, nil
+	return h
 }
 
-// arm stops the connection's next read after first bytes from now, and the read after every stride
-// bytes past each stop the test releases.
-func (h *readHolds) arm(first, stride int) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.stride, h.left = stride, first
-}
-
-// parked reports whether a read waits at a stop.
-func (h *readHolds) parked() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.stopped != nil
-}
-
-// release lets the read waiting at a stop go, up to the next stop a stride later.
-func (h *readHolds) release() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.stopped != nil {
-		h.left = h.stride
-		close(h.stopped)
-		h.stopped = nil
+// before is the hook the watcher calls with the read of each entry it is about to apply.
+func (h *applyHolds) before(read kvwatch.Read) {
+	if read.Epoch == 0 {
+		return
 	}
-}
-
-// disarm lets a read waiting at a stop go and stops no read again.
-func (h *readHolds) disarm() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.stride = 0
-	if h.stopped != nil {
-		close(h.stopped)
-		h.stopped = nil
+	entry := int(h.entries.Add(1))
+	for _, hold := range h.holds {
+		if hold.entry != entry {
+			continue
+		}
+		close(hold.arrived)
+		select {
+		case <-hold.released:
+		case <-h.ended:
+		}
 	}
 }
 
-// wait waits at a stop while the connection has read its stride since the last one, and returns
-// how many bytes the read after it may take, 0 for no limit.
-func (h *readHolds) wait() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for h.stride > 0 && h.left <= 0 {
-		stopped := make(chan struct{})
-		h.stopped = stopped
-		h.mu.Unlock()
-		<-stopped
-		h.mu.Lock()
-	}
-	if h.stride == 0 {
-		return 0
-	}
-	return h.left
-}
-
-// took counts n bytes read toward the next stop.
-func (h *readHolds) took(n int) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.stride > 0 {
-		h.left -= n
+// releaseAll lets the stand-in go on from every entry it waits at or will come to.
+func (h *applyHolds) releaseAll() {
+	for _, hold := range h.holds {
+		hold.release()
 	}
 }
 
-// readHeldConn is a connection readHolds dialed.
-type readHeldConn struct {
-	net.Conn
-	holds *readHolds
+// reached reports whether the stand-in has come to the hold's entry.
+func (h *applyHold) reached() bool {
+	select {
+	case <-h.arrived:
+		return true
+	default:
+		return false
+	}
 }
 
-func (c *readHeldConn) Read(p []byte) (int, error) {
-	if limit := c.holds.wait(); limit > 0 && len(p) > limit {
-		p = p[:limit]
-	}
-	n, err := c.Conn.Read(p)
-	c.holds.took(n)
-	return n, err
+// release lets the stand-in go on from the hold's entry, or past it once it comes to it.
+func (h *applyHold) release() {
+	h.releaseOnce.Do(func() { close(h.released) })
 }

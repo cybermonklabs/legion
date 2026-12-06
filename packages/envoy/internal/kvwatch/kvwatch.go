@@ -150,6 +150,9 @@ type Watcher struct {
 	// itself. idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
 	after     AfterFunc
 	idleAfter AfterFunc
+	// beforeApply is called with the read before each entry the read's scan delivers is applied
+	// (consume): nil, for no call, unless WithBeforeApply set it.
+	beforeApply func(Read)
 
 	mu sync.RWMutex
 	// kv is the handle the store reads and writes through: first, until a watch moves it together
@@ -657,7 +660,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 // watcher with a re-read backoff retires it at once instead (retire). A watcher that ends before its
 // scan's nil completes nothing either: the cache removes nothing for a read it cannot vouch for. A
 // record delivered after the read completed waits for a read of the bucket's stream when the latest
-// confirmation of it is too old to vouch for the record (applyCurrent).
+// confirmation of it is too old to vouch for the record (applyCurrent). While the scan is under way,
+// a watcher given a hook (WithBeforeApply) first hands it the read of each entry, and the entry is
+// the scan's last from the moment the hook returns.
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
@@ -692,6 +697,9 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		}
 		entry := JetStreamEntry(delivered)
 		if scanning {
+			if w.beforeApply != nil {
+				w.beforeApply(read)
+			}
 			scan.count(entry)
 			last = w.now()
 		}
