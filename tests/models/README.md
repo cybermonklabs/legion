@@ -422,7 +422,8 @@ go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
 ### Build Jobs
 
 Run the exhaustive stage in CI or in an approved Kubernetes build namespace.
-For models with input families at `deep`, dispatch `ci.yaml` with `formal-models-deep` to run the CI deep leg with `MODELS_JAVA=1`.
+No workflow at this commit runs the models with input families at `deep`: `ci.yaml` has no `formal-models` job and no `formal-models-deep` input.
+Pull request #7284 adds both; once it merges, a dispatch of `ci.yaml` on a branch with `formal-models-deep=true` runs those models at `deep`, with `MODELS_JAVA=1` for a model that needs Java.
 The `job` command refuses those models at `deep`.
 For other exhaustive runs, `job` prints a Job manifest without contacting Kubernetes.
 Use the digest-pinned Debian image shown by `job --help` or in the `NOTRUN` line:
