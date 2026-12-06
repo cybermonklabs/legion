@@ -249,6 +249,17 @@ func projectsTourSteps() []tourStep {
 			},
 		},
 		{
+			// The tour's window serves tourWindowRepo with no queue cap, so the plan lists
+			// nothing and says why (refused). {owner}/{repo} names no object Dispatch stores, so the
+			// step names no missing object: a repository the window does not serve is a refusal
+			// (tourRefusals).
+			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/merge-window-tail", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				owner, repo, _ := strings.Cut(tourWindowRepo, "/")
+				return tourRequest{Path: map[string]string{"owner": owner, "repo": repo}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/priorities", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.priority(t)

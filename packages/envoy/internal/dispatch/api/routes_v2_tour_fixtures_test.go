@@ -55,6 +55,10 @@ type routeTour struct {
 	keys atomic.Int32
 }
 
+// tourWindowRepo is the repository the tour's merge window serves, with no queue cap, so its tail
+// read answers a plan that lists nothing (GET /api/v2/repositories/{owner}/{repo}/merge-window-tail).
+const tourWindowRepo = "tour/window"
+
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
 // on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
 // broker that decides a broker-issued token and the store of the dashboard builds' files faked.
@@ -74,14 +78,15 @@ func newRouteTour(t *testing.T) *routeTour {
 	stream := agentstream.NewMemory()
 	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks:       true,
-		envoyURL:        listenerURL,
-		agentStream:     stream,
-		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
-		githubAPIBase:   githubURL,
-		agentSecretsURL: secrets.server.URL,
-		brokerTokens:    stubBrokerTokens(t, brokerTokens),
-		dashboardAssets: holdingSourceMap(tourSourceMap),
+		testHooks:        true,
+		envoyURL:         listenerURL,
+		agentStream:      stream,
+		app:              &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		githubAPIBase:    githubURL,
+		agentSecretsURL:  secrets.server.URL,
+		brokerTokens:     stubBrokerTokens(t, brokerTokens),
+		dashboardAssets:  holdingSourceMap(tourSourceMap),
+		mergeWindowRepos: []string{tourWindowRepo},
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {

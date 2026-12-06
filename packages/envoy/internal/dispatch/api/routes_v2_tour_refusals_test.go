@@ -117,6 +117,9 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 	},
+	"GET /api/v2/repositories/{owner}/{repo}/merge-window-tail": {
+		{Name: "a repository the merge window does not serve", Change: refusalPath("repo", "not-served"), Code: apicode.NotFound},
+	},
 	"GET /api/v2/reference-targets": {
 		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
 	},

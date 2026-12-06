@@ -469,53 +469,61 @@ func TestCurlBudgetRefundsOnlyActualUnchargedOutcomes(t *testing.T) {
 
 func TestAGitChildsDirectCredentialHelperCannotBypassTheConfiguredSessionBudget(t *testing.T) {
 	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	env[ghconfig.SessionRESTBudgetVariable] = "1"
-	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
-	// Model the environment inherited by a git child of gh, then use the same shim to run
-	// its !legion helper directly. Only the test's curl path is added back after filtering.
-	environ := make([]string, 0, len(env))
-	for name, value := range env {
-		environ = append(environ, name+"="+value)
-	}
-	child := environmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
-	if child[ghconfig.SessionRESTBudgetVariable] != "1" {
-		t.Fatal("gh did not retain the configured budget for its git child")
-	}
-	child[ghRoutedDirVar], child["GH_CONFIG_DIR"] = env["GH_CONFIG_DIR"], t.TempDir()
-	child[testCurlEnv] = env[testCurlEnv]
-	child["LEGION_TEST_SHIM_CREDENTIAL"] = "1"
-	proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
-	for i := range 2 {
-		_, wait := ghShim(t, t.TempDir(), "", child, forkRequest("outside-author/sample-project.git"), "get")
-		run := wait()
-		if i == 0 {
-			if run.code != 0 || run.stdout != "username=x-access-token\npassword=ghs_acme_write\n" {
+	ghBudgetWithinOneHour(t, func() func() {
+		env, proxy := ghRelayRig(t)
+		env[ghconfig.SessionRESTBudgetVariable] = "1"
+		env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
+		// Model the environment inherited by a git child of gh, then use the same shim to run
+		// its !legion helper directly. Only the test's curl path is added back after filtering.
+		environ := make([]string, 0, len(env))
+		for name, value := range env {
+			environ = append(environ, name+"="+value)
+		}
+		child := environmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
+		if child[ghconfig.SessionRESTBudgetVariable] != "1" {
+			t.Fatal("gh did not retain the configured budget for its git child")
+		}
+		child[ghRoutedDirVar], child["GH_CONFIG_DIR"] = env["GH_CONFIG_DIR"], t.TempDir()
+		child[testCurlEnv] = env[testCurlEnv]
+		child["LEGION_TEST_SHIM_CREDENTIAL"] = "1"
+		proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
+		var runs []ghShimRun
+		for i := range 2 {
+			_, wait := ghShim(t, t.TempDir(), "", child, forkRequest("outside-author/sample-project.git"), "get")
+			run := wait()
+			if i == 0 && (run.code != 0 || run.stdout != "username=x-access-token\npassword=ghs_acme_write\n") {
 				t.Fatalf("direct helper did not answer its first read: exit %d, stdout %q, stderr %q", run.code, run.stdout, run.stderr)
 			}
-			ghRelayWantTotals(t, run.lines(t), 1, 0, 0)
-		} else {
-			if run.code == 0 || run.stdout != "" || !strings.Contains(run.stderr, "budget of 1") || strings.Contains(run.stderr, "ghs_acme_write") {
-				t.Errorf("direct helper bypassed or leaked on refusal: exit %d, stdout %q, stderr %q", run.code, run.stdout, run.stderr)
-			}
-			ghRelayWantTotals(t, run.lines(t), 0, 0, 1)
+			runs = append(runs, run)
 		}
-		credentialLines := 0
-		for _, line := range run.lines(t) {
-			if line["command"] == "git-credential" {
-				credentialLines++
-				if line["owner"] != "acme" || line["session"] != env["DISPATCH_SESSION_ID"] || line["repository"] != "outside-author/sample-project" {
-					t.Errorf("direct helper lost its attribution: %v", line)
+		return func() {
+			for i, run := range runs {
+				if i == 0 {
+					ghRelayWantTotals(t, run.lines(t), 1, 0, 0)
+				} else {
+					if run.code == 0 || run.stdout != "" || !strings.Contains(run.stderr, "budget of 1") || strings.Contains(run.stderr, "ghs_acme_write") {
+						t.Errorf("direct helper bypassed or leaked on refusal: exit %d, stdout %q, stderr %q", run.code, run.stdout, run.stderr)
+					}
+					ghRelayWantTotals(t, run.lines(t), 0, 0, 1)
+				}
+				credentialLines := 0
+				for _, line := range run.lines(t) {
+					if line["command"] == "git-credential" {
+						credentialLines++
+						if line["owner"] != "acme" || line["session"] != env["DISPATCH_SESSION_ID"] || line["repository"] != "outside-author/sample-project" {
+							t.Errorf("direct helper lost its attribution: %v", line)
+						}
+					}
+				}
+				if credentialLines != 1 {
+					t.Errorf("direct helper wrote %d credential lines, want exactly one", credentialLines)
 				}
 			}
+			if requests := proxy.relayTake(); len(requests) != 1 {
+				t.Errorf("direct helper sent %d requests, want one", len(requests))
+			}
 		}
-		if credentialLines != 1 {
-			t.Errorf("direct helper wrote %d credential lines, want exactly one", credentialLines)
-		}
-	}
-	if requests := proxy.relayTake(); len(requests) != 1 {
-		t.Errorf("direct helper sent %d requests, want one", len(requests))
-	}
+	})
 }
 
 func TestRealGhRevalidatesWithoutChargeInTheNextBudgetHour(t *testing.T) {

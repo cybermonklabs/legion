@@ -181,7 +181,7 @@ var (
 	// UploadKindMismatch is an upload under the name of an artifact of another kind.
 	UploadKindMismatch = Condition{"upload of another kind than its artifact"}
 	// RoleDocumentName is a file, or a document with no content, under the name of an issue's
-	// plan, Verification document or decisions document, or a title giving another document one.
+	// plan or Verification document, or a title giving another document one.
 	RoleDocumentName = Condition{"name of a role document"}
 	// ArtifactNameInvalid is a title that is empty or past its bound.
 	ArtifactNameInvalid = Condition{"artifact name invalid"}
@@ -628,6 +628,10 @@ var (
 	RepositoryPathInvalid = Condition{"repository path invalid"}
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
+	// MergeWindowRepositoryNotServed is the {owner}/{repo} of GET
+	// /api/v2/repositories/{owner}/{repo}/merge-window-tail that names no repository the merge
+	// window serves in the answering process (DISPATCH_MERGE_WINDOW_REPOS).
+	MergeWindowRepositoryNotServed = Condition{"merge window repository not served"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
