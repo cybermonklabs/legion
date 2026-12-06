@@ -11,10 +11,10 @@ import type { InboxRow, SessionAskCount } from "../../api/types";
 export type NeedsYouBySession = ReadonlyMap<string, number>;
 
 /** Open asks a session authored, tallied by that session's id, over the Inbox's rows, each over
- *  the rows it counts (`keep`, every row by default): the rule the server's by-session read
- *  applies to the same rows for both card numbers (`sessionAskCounts` in the server's
- *  `api/inbox_counts.go`), which `inbox-counts.test.ts` holds to the table of cases that read is
- *  held to. */
+ *  the rows it counts (`keep`, every row by default). No page draws it: it is the browser-side
+ *  statement of the rule the server's by-session read applies for both card numbers
+ *  (`sessionAskCounts` in the server's `api/inbox_counts.go`), and `inbox-counts.test.ts` holds
+ *  both to the table of cases that read is held to. */
 export function tallyBySession(
   asks: readonly InboxRow[],
   keep: (ask: InboxRow) => boolean = () => true
@@ -27,17 +27,17 @@ export function tallyBySession(
   return counts;
 }
 
-/** What the Agents page and a machine page draw for each session, keyed by its id. */
+/** What the Agents page draws for each session, keyed by its id. */
 export interface SessionTallies {
   /** Every issue key an open ask by the session names, the Agents page's search field. */
   readonly issueKeys: ReadonlyMap<string, readonly string[]>;
   /** Its open asks whose turn is the session's, on anybody's issue, snoozes ignored. */
-  readonly waitingOnAgent: NeedsYouBySession;
+  readonly waitingOnAgent: ReadonlyMap<string, number>;
   /** Its open asks waiting on the reader (`waitingOnYou`'s rule). */
   readonly waitingOnYou: NeedsYouBySession;
 }
 
-/** The by-session count read's answer (`sessionAskCountsQuery`) as the pages look it up. A
+/** The by-session count read's answer (`sessionAskCountsQuery`) as the Agents page looks it up. A
  *  session the answer does not list wrote no ask the Inbox lists: it has no count and no key. */
 export function sessionTallies(sessions: readonly SessionAskCount[]): SessionTallies {
   return {

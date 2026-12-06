@@ -72,7 +72,12 @@ const pinnedKey = ["issues", "pinned"] as const;
  *  approval request, a decision block's repair, an issue's close or reopen, an assignee or a
  *  project default moved from or to the viewer, the viewer's snooze, and an issue event of a type
  *  no branch routes. */
-const WAITING_COUNTS: RefreshTarget = { queryKey: myAsksKey };
+const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
+
+/** The Inbox and the reader's ask counts, pushed together, in this order, by the rules whose
+ *  event can move an ask the Inbox lists: an ask that leaves or joins the Inbox, or whose turn or
+ *  snooze moves, moves the counts too. */
+const INBOX_AND_ASK_COUNTS: readonly RefreshTarget[] = [{ queryKey: inboxKey }, ASK_COUNTS];
 
 /** An id as Dispatch stores it and every read of it writes it, a post's or a document's: a uuid,
  *  canonical and in lower case. */
@@ -1006,7 +1011,7 @@ function issueWriteTargets(
     !created &&
     (closed || moved("closed_at") || (moved("assignee") && namesViewer(event, viewer)))
   ) {
-    targets.push(WAITING_COUNTS);
+    targets.push(ASK_COUNTS);
   }
 
   // The Reply-thread card draws a question's Asked-of badge from its thread (`["ask-thread", id]`,
@@ -1380,7 +1385,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     appendCommentReads(targets, event);
   }
   if (movesInboxRows(event)) {
-    targets.push({ queryKey: inboxKey }, WAITING_COUNTS);
+    targets.push(...INBOX_AND_ASK_COUNTS);
   }
   if (movesOpenAsks(event)) {
     targets.push({ queryKey: projectsKey });
@@ -1456,7 +1461,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       askThreadsDecidedByDefault(event.payload.project),
     ];
     if (movesInboxThreads(event, viewer)) {
-      targets.push({ queryKey: inboxKey }, WAITING_COUNTS, { queryKey: myRepliesKey });
+      targets.push(...INBOX_AND_ASK_COUNTS, { queryKey: myRepliesKey });
     }
     return targets;
   }
@@ -1491,7 +1496,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ exact: true, queryKey: pinnedKey });
     }
     if (changed?.includes("snoozed") === true) {
-      targets.push({ queryKey: inboxKey }, WAITING_COUNTS);
+      targets.push(...INBOX_AND_ASK_COUNTS);
     }
     return targets;
   }
@@ -1701,8 +1706,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
       { queryKey: ["asks", key] },
-      { queryKey: inboxKey },
-      WAITING_COUNTS
+      ...INBOX_AND_ASK_COUNTS
     );
     if (event.payload.ask_id !== null) {
       targets.push(
@@ -1735,7 +1739,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isAskEvent(event)) {
-    targets.push({ queryKey: inboxKey }, WAITING_COUNTS);
+    targets.push(...INBOX_AND_ASK_COUNTS);
     appendAskReads(targets, event);
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
@@ -1760,8 +1764,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["asks", key] },
       { queryKey: projectsKey },
-      { queryKey: inboxKey },
-      WAITING_COUNTS,
+      ...INBOX_AND_ASK_COUNTS,
       pinnedRow(key)
     );
     return targets;
@@ -1772,7 +1775,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // block reads its turn from that list rather than from the Inbox. The Conversation's card
     // for that ask carries the reply itself.
     if (payloadString(event, "ask_id") !== undefined) {
-      targets.push({ queryKey: ["asks", key] }, { queryKey: inboxKey }, WAITING_COUNTS);
+      targets.push({ queryKey: ["asks", key] }, ...INBOX_AND_ASK_COUNTS);
     }
     const document = eventDocument(event);
     if (document !== undefined) {
@@ -1839,12 +1842,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   // The branches above name every type an issue owns, so only a type added later reaches here,
   // and it refreshes what any issue write could have moved.
-  targets.push(
-    { queryKey: ["issue"] },
-    { queryKey: projectsKey },
-    { queryKey: inboxKey },
-    WAITING_COUNTS
-  );
+  targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
   return targets;
 }
 

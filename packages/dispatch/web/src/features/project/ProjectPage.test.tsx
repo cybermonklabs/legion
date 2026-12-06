@@ -17,6 +17,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { projectAsksWaitingCountQuery } from "../../api/queries";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -134,6 +135,7 @@ function renderPage(
     listIssues,
     listProjectArtifacts,
     listProjects,
+    queryClient,
     restore,
     view,
     whoAmI,
@@ -302,8 +304,8 @@ test("renders header, tabs, and the Issues panel; /documents selects Documents",
   }
 });
 
-// R2 of dispatch://INFRA-8052: the pill draws the project's own count read, by the waiting
-// count's rule over the project's asks, and the page reads no Inbox for it.
+// The pill draws the project's own count read, by the waiting count's rule over the project's
+// asks, and the page reads no Inbox for it.
 test("shows a compact blocker link only when asks await the viewer", async () => {
   const waiting = renderPage("/projects/CORE", undefined, "alice", 1);
   try {
@@ -322,6 +324,14 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
   try {
     await screen.findByRole("heading", { name: "Core" });
     await waitFor(() => expect(clear.getProjectAsksWaitingCount).toHaveBeenCalledWith("CORE"));
+    // The count has answered (zero) and the page has drawn it: a pill that drew a zero would show
+    // now.
+    await waitFor(() =>
+      expect(
+        clear.queryClient.getQueryState(projectAsksWaitingCountQuery("CORE").queryKey)?.status
+      ).toBe("success")
+    );
+    await act(async () => {});
     expect(screen.queryByRole("link", { name: /Blocked on you/ })).not.toBeInTheDocument();
   } finally {
     clear.restore();

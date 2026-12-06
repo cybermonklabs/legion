@@ -3,9 +3,8 @@ import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/
 import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
-
-import { statesOf } from "../../__tests__/agent-states";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import {
@@ -17,10 +16,11 @@ import {
 import { roleHolders } from "./role-holders";
 
 /**
- * The registry poller's state table (`agent-registry.ts`), one row each: which read the page sends,
- * with which names, and where each reader's states come from. Each row runs on the fake clock with
- * TanStack taking the run for a browser, which the test preload does not (it imports TanStack
- * before it registers happy-dom, so TanStack would schedule no poll at all).
+ * The registry poller's state table, which the plan of dispatch://INFRA-8052 holds (its task
+ * `web-states`), one row each, against `agent-registry.ts`: which read the page sends, with which
+ * names, and where each reader's states come from. Each row runs on the fake clock with TanStack
+ * taking the run for a browser, which the test preload does not (it imports TanStack before it
+ * registers happy-dom, so TanStack would schedule no poll at all).
  */
 
 const NOW = Date.parse("2026-12-06T12:00:00Z");
@@ -84,8 +84,9 @@ function Navigator(): ReactNode {
   return null;
 }
 
-/** Mounts `children` beside the shell's poller on a fake clock, with the listener listing
- *  `listed()` at each read; `fail` makes the states reads it names fail. */
+/** The shell's poller on a fake clock, with the listener listing `listed()` at each read: `show`
+ *  draws the readers it is given beside the poller, and `failWith` makes each states read fail
+ *  with that error from then on, or answer again once it is given none. */
 function page(listed: () => readonly Agent[]) {
   const wasServer = environmentManager.isServer();
   environmentManager.setIsServer(() => false);
@@ -159,7 +160,7 @@ test("a states reader mounts: its chunk is read once, then polled each 15 s", as
   }
 });
 
-test("a second reader names another id: only the last chunk's request changes, the first id first", async () => {
+test("a second reader names another id: the chunk's request names both, the first id first, and the old request is polled no more", async () => {
   const listed = [session("s-1"), session("s-2")];
   const view = page(() => listed);
   try {
@@ -268,18 +269,29 @@ test("the route changes: the set starts again from the names the page draws now"
   }
 });
 
-test("101 ids are read in two chunks: the first of 100, the second of one", async () => {
-  const ids = Array.from({ length: 101 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
+test("101 ids are read in two chunks, the first of 100 and the second of one, and a 102nd id changes only the last chunk's request", async () => {
+  const ids = Array.from({ length: 102 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
   const listed = ids.map((id) => session(id));
+  const first = ids.slice(0, 101);
   const view = page(() => listed);
   try {
-    await view.show(<Reader name="all" sessions={ids} shown={["s-000", "s-100"]} />);
+    await view.show(<Reader name="all" sessions={first} shown={["s-000", "s-100"]} />);
     expect(view.reads.map(({ sessions }) => sessions.length)).toEqual([100, 1]);
     expect(view.reads[0]?.sessions).toEqual(ids.slice(0, 100));
     expect(view.reads[1]?.sessions).toEqual(["s-100"]);
     expect(text("all")).toBe("s-000:running:- s-100:running:-");
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads.slice(2).map(({ sessions }) => sessions.length)).toEqual([100, 1]);
+    // A reader names a 102nd id: it joins the second chunk, whose request alone is read anew.
+    const polled = view.reads.length;
+    await view.show(
+      <>
+        <Reader name="all" sessions={first} shown={["s-000", "s-100"]} />
+        <Reader name="last" sessions={["s-101"]} />
+      </>
+    );
+    expect(view.reads.slice(polled).map(({ sessions }) => sessions)).toEqual([["s-100", "s-101"]]);
+    expect(text("last")).toBe("s-101:running:-");
   } finally {
     view.end();
   }
@@ -327,10 +339,10 @@ test("a full-list reader mounts: the full list is polled, no chunk is, and every
 test("a chunk's read fails: that chunk's states are unknown, and its failure is kept until it reads again", async () => {
   const listed = [session("s-1")];
   const view = page(() => listed);
-  function Failure(): ReactNode {
+  function Failure({ name = "failure" }: { readonly name?: string }): ReactNode {
     const registry = useAgentRegistry({ sessions: ["s-1"] });
     return (
-      <p data-testid="failure">
+      <p data-testid={name}>
         {registry.refilling ? "refilling" : registry.isError ? "unreachable" : "listed"}
       </p>
     );
@@ -350,7 +362,6 @@ test("a chunk's read fails: that chunk's states are unknown, and its failure is 
     expect(text("a")).toBe("s-1:unknown:-");
     expect(text("failure")).toBe("refilling");
     // A later read goes out and is not answered yet: the failure stands while it is out.
-    view.failWith(undefined);
     const held = Promise.withResolvers<AgentStateRow[]>();
     view.states.mockImplementation(() => held.promise);
     await tick(AGENT_REGISTRY_POLL_MS);
@@ -362,9 +373,11 @@ test("a chunk's read fails: that chunk's states are unknown, and its failure is 
         <Reader name="a" sessions={["s-1"]} />
         <Failure />
         <Reader name="late" sessions={["s-1"]} />
+        <Failure name="late-failure" />
       </>
     );
     expect(text("late")).toBe("s-1:unknown:-");
+    expect(text("late-failure")).toBe("refilling");
     // That read succeeds, and ends it.
     await act(async () => {
       held.resolve(await statesOf(listed)(["s-1"], []));

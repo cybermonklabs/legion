@@ -15,11 +15,12 @@ import (
 // Every /api/v2 read whose answer is JSON is a conditional GET (RFC 9110 §13.1.2): its answer
 // carries a strong ETag, and a read whose If-None-Match still names that tag is answered
 // 304 Not Modified with no body (§15.4.5). So is each /api/v1 read whose row names why its
-// /api/v1 mount is one too (routeShape.TaggedAtV1): a list a page reads again and again while it
-// is unchanged, GET /api/v1/agents, /api/v1/inbox and /api/v1/credential-requests among them,
-// whose bytes stay what each /api/v1 reader has always read. tagAnswers does this for every such
-// route in one place, mounted by routeHandler around each route apiRoute.tagsItsAnswers names, so
-// a handler takes part without computing a validator of its own.
+// /api/v1 mount is one too (routeShape.TaggedAtV1): a read a page makes again and again, GET
+// /api/v1/agents, /api/v1/inbox and /api/v1/credential-requests among them, whose bytes stay what
+// each /api/v1 reader has always read and which answers 304 for as long as those bytes do not
+// change. tagAnswers does this for every such route in one place, mounted by routeHandler around
+// each route apiRoute.tagsItsAnswers names, so a handler takes part without computing a validator
+// of its own.
 //
 // The tag is the SHA-256 of the bytes the answer sends. A collision-resistant hash of a
 // representation's bytes is a strong validator (§8.8.1), and one layer that hashes what each route

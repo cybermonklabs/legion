@@ -38,7 +38,7 @@ const DOCUMENT = "11111111-2222-4333-8444-555555555555";
 
 /** An event of `type` on CORE-1, with `payload`, by bob unless `actor` says otherwise. */
 function issueEvent(
-  type: string,
+  type: DispatchEvent["type"],
   payload: Record<string, unknown> = {},
   actor: { readonly id: string; readonly kind: string } = { id: "bob", kind: "user" }
 ): DispatchEvent {
@@ -53,17 +53,23 @@ function issueEvent(
     seq: 1,
     type,
   };
-  // The feed's event union is wider than this test needs; this is the shape its reader reads.
-  return event as unknown as DispatchEvent;
+  // Each event type carries a payload of its own; this is the shape the refresh rules read.
+  return event as DispatchEvent;
 }
 
 /** An event of `type` on a project document of CORE, which belongs to no issue. */
-function documentEvent(type: string, payload: Record<string, unknown> = {}): DispatchEvent {
+function documentEvent(
+  type: DispatchEvent["type"],
+  payload: Record<string, unknown> = {}
+): DispatchEvent {
   return { ...issueEvent(type, payload), artifact_id: DOCUMENT, issue_key: null } as DispatchEvent;
 }
 
 /** An event of `type` that belongs to no issue and no document: a person's or a project's. */
-function ownerlessEvent(type: string, payload: Record<string, unknown>): DispatchEvent {
+function ownerlessEvent(
+  type: DispatchEvent["type"],
+  payload: Record<string, unknown>
+): DispatchEvent {
   return { ...issueEvent(type, payload), issue_key: null } as DispatchEvent;
 }
 
@@ -77,28 +83,18 @@ function issueWrite(
   return issueEvent(type, { ancestors: [], changed, key: "CORE-1", ...fields }, actor);
 }
 
-/** Which of the count reads alice's refresh for `event` reaches, each tested as the refresh
- *  tests it: by its key, and by its data where a target tests that. */
+/** Which of the count reads alice's refresh for `event` marks to be read again, through the
+ *  refresh the event feed runs (`refreshQueries`), which tests each target as it does a page's. */
 function countsRefreshed(event: DispatchEvent): readonly (readonly unknown[])[] {
   const client = new QueryClient();
   for (const key of COUNT_KEYS) {
     client.setQueryData(key, key.at(-1) === "by-session" ? [] : 0);
   }
-  const reached = new Set<string>();
-  for (const target of eventRefreshTargets(event, "alice")) {
-    for (const query of client.getQueryCache().findAll({
-      exact: target.exact,
-      queryKey: target.queryKey,
-    })) {
-      if (target.when === undefined || target.when(query.state.data, query, client)) {
-        reached.add(query.queryHash);
-      }
-    }
-  }
-  return COUNT_KEYS.filter((key) => reached.has(hashKey(key)));
+  refreshQueries(client, eventRefreshTargets(event, "alice"));
+  return COUNT_KEYS.filter((key) => client.getQueryState(key)?.isInvalidated === true);
 }
 
-const ASK_EVENTS: readonly [string, Record<string, unknown>][] = [
+const ASK_EVENTS: readonly [DispatchEvent["type"], Record<string, unknown>][] = [
   ["ask.opened", { anchor: null, id: "ask-1" }],
   ["ask.anchor_refreshed", { anchor: null, id: "ask-1" }],
   ["ask.edited", { anchor: null, id: "ask-1" }],
@@ -119,7 +115,7 @@ test("every ask event refreshes the count reads", () => {
   }
 });
 
-const COMMENT_LIKE_EVENTS = [
+const COMMENT_LIKE_EVENTS: readonly DispatchEvent["type"][] = [
   "comment.created",
   "comment.delivery",
   "comment.answered",
@@ -142,21 +138,21 @@ test("a comment-like event in an ask's thread refreshes the count reads, and one
 });
 
 test("a review of an approval request refreshes the count reads", () => {
-  for (const type of ["artifact.approved", "artifact.changes_requested"]) {
+  for (const type of ["artifact.approved", "artifact.changes_requested"] as const) {
     const review = issueEvent(type, { artifact_id: DOCUMENT, ask_id: "ask-1" });
     expect({ refreshed: countsRefreshed(review), type }).toEqual({ refreshed: COUNT_KEYS, type });
   }
 });
 
 test("a decision block's repair or invalidation refreshes the count reads, as the Inbox", () => {
-  for (const type of ["block.repaired", "block.invalid"]) {
+  for (const type of ["block.repaired", "block.invalid"] as const) {
     const block = issueEvent(type, { block_id: "b-1" });
     expect({ refreshed: countsRefreshed(block), type }).toEqual({ refreshed: COUNT_KEYS, type });
   }
 });
 
 test("a project document's event that moves the Inbox's rows refreshes the count reads, and one that moves none does not", () => {
-  const moving: readonly [string, Record<string, unknown>][] = [
+  const moving: readonly [DispatchEvent["type"], Record<string, unknown>][] = [
     ["ask.opened", { anchor: null, id: "ask-1" }],
     ["comment.created", { anchor: null, ask_id: "ask-1", id: "comment-1" }],
     ["artifact.approved", { artifact_id: DOCUMENT, ask_id: "ask-1" }],

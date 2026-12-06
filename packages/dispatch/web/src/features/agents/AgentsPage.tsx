@@ -14,7 +14,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
+import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
@@ -41,7 +41,6 @@ import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { useIsHuman } from "../../hooks/useIsHuman";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -70,6 +69,7 @@ import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/Targ
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
+import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
@@ -1321,9 +1321,8 @@ export function AgentsPage(): ReactNode {
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
   // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys: a
-  // count read of their own, with no ask row, asked only for a person, whose sign-in holds the
-  // scope it needs.
-  const sessionCounts = useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() }).data;
+  // count read of their own, with no ask row (`useSessionAskCounts`).
+  const sessionCounts = useSessionAskCounts();
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
   // in the person's other browsers at once.

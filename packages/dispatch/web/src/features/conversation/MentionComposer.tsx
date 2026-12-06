@@ -36,6 +36,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { useSettled } from "../../hooks/useSettled";
 import {
   dangerHoverBorder,
   hoverToDangerText,
@@ -68,6 +69,7 @@ import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
+import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import {
   retriesUnderItsKey,
   SendExpiredError,
@@ -1126,10 +1128,16 @@ export function MentionComposer({
   // row comes from. The rows a pick offers are the picker's own read (`useRefPicker`).
   const readsAgents = composerReadsAgents(suppliedAgents, owner);
   useAgentRows(readsAgents && pickerOpen);
-  const parties = useAgentStates(
-    addressNames(effectiveTargetsOf(owner, replyTo, sendParties)),
-    readsAgents
-  );
+  // The registry reads the parties' addresses as the draft last rested on them (`useSettled`, as
+  // the pills read the draft): an address typed a letter at a time is named once it stops
+  // changing, not once for each prefix on the way, and an emptied draft lets its parties go at
+  // once. They are a draft's names (`keep: false`), held only while the draft names them, so an
+  // address edited away leaves the page's set with it.
+  const targets = effectiveTargetsOf(owner, replyTo, sendParties).join("\n");
+  const namedTargets = useSettled(targets, targets === "" ? 0 : SEARCH_DEBOUNCE_MS);
+  const parties = useAgentStates(addressNames(namedTargets.split("\n")), readsAgents, {
+    keep: false,
+  });
   const agents = suppliedAgents ?? parties.agents;
   const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);

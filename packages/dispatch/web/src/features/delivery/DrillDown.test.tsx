@@ -3,9 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { stateRow } from "../../__tests__/agent-states";
+import { seedChunk } from "../../__tests__/registry-states";
 import type { Agent, DeliveryPR } from "../../api/types";
-import { agentStatesQuery } from "../refs/agent-registry";
+import { namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DrillDown } from "./DrillDown";
 
@@ -54,12 +54,7 @@ function renderDrillDown(sessions: readonly string[], row = pr) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The page's states read of the sessions it draws, as the shell's poller last read it: only the
   // helper is running.
-  if (sessions.length > 0) {
-    queryClient.setQueryData(
-      agentStatesQuery(sessions.map((session) => `session:${session}`)).queryKey,
-      [stateRow(helper)]
-    );
-  }
+  if (sessions.length > 0) seedChunk(queryClient, namesValues({ sessions }), [helper]);
   render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>

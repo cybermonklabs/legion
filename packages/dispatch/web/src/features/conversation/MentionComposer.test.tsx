@@ -12,8 +12,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { statesOf } from "../../__tests__/agent-states";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -24,6 +22,7 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
   issueCollaborators,
@@ -44,6 +43,7 @@ import type {
 import { useSending } from "../../hooks/useSending";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
+import { useAgentRegistry } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
@@ -163,6 +163,8 @@ interface ComposerOptions {
   /** The host's copy of the post `replyTo` answers, as its read holds it now. */
   replyParent?: ReplyParent;
   inMain?: boolean;
+  /** Drawn beside the composer, inside its providers: the page's other readers. */
+  beside?: ReactNode;
 }
 
 /** The box a host passing these props would be, in the order the composer reads its own write
@@ -179,7 +181,7 @@ function boxFor(props: ComposerOptions): DispatchWritingBox {
 
 /** Renders the composer, and hands back `rerender` for a host that changes its props on the live
  *  instance - an Agents row's owner and seed when the reader picks an issue. `inMain` draws it in
- *  the shell's main content, as the app shell draws it. */
+ *  the shell's main content, as the app shell draws it, and `beside` draws the page around it. */
 function renderComposer(options: ComposerOptions = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -215,6 +217,7 @@ function renderComposer(options: ComposerOptions = {}) {
     return (
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
         <QueryClientProvider client={queryClient}>
+          {props.beside}
           {props.inMain ? <main>{field}</main> : field}
         </QueryClientProvider>
       </MemoryRouter>
@@ -675,7 +678,7 @@ test("a key that is the words of a reference's link gets no pill of its own", as
 // will, though the draft wrote the name the session had when the channel seeded it.
 test("a mention's pill reads as @ and the party's current name", async () => {
   // The registry's states read the pill reads names the session as it is called now.
-  const listAgents = spyOn(api, "listAgentStates").mockImplementation(
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([{ ...planner, title: "Planner renamed" }])
   );
   const { view } = renderComposer({
@@ -692,20 +695,20 @@ test("a mention's pill reads as @ and the party's current name", async () => {
     );
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 
 /** The registry names the planner as it is called now, while `text` is read as a draft and as
  *  the stored comment (`expectPillsAsStored`). */
 async function expectPlannerPillAsStored(text: string, name: string): Promise<void> {
-  const listAgents = spyOn(api, "listAgentStates").mockImplementation(
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([{ ...planner, title: "Planner renamed" }])
   );
   try {
     await expectPillsAsStored(text, [{ href: "/agents/A/live", name }]);
   } finally {
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 }
 
@@ -730,7 +733,7 @@ test("a mention's link whose words are code reads as the words written in its pi
 // the issue the draft is written on (`RecordIssue`), so it reads the same way: as `@` and the
 // role's token, linked to the role's page, rather than as the words the draft wrote.
 test("a stopped role the issue records reads as its token in its pill, as on the stored comment", async () => {
-  const listAgents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   collaboratorsRead.mockResolvedValue(
     issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
   );
@@ -739,7 +742,7 @@ test("a stopped role the issue records reads as its token in its pill, as on the
       { href: "/agents?role=legion-p-core-1-reviewer", name: "@legion-p-core-1-reviewer" },
     ]);
   } finally {
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 
@@ -1645,10 +1648,7 @@ test("a draft naming a session and a role while no picker is open sends in the m
     session_id: "C",
     title: "Reviewer",
   };
-  const states = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([session, worker, reviewer])
-  );
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([session, worker, reviewer]);
+  const { listAgentStates: states, listAgents } = answerRegistry([session, worker, reviewer]);
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const { view } = renderComposer({
     seedMentions: [
@@ -1682,6 +1682,56 @@ test("a draft naming a session and a role while no picker is open sends in the m
     states.mockRestore();
     listAgents.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+// An address typed by hand is a draft's name: the registry reads it once the typing rests on it
+// (`useSettled`, as the pills read the draft), not once for each prefix the address passes
+// through, and the draft holds it only while it names it (`keep: false`). Once the draft lets
+// it go, nothing of it stays in the page's set: the next chunk the page reads names only what the
+// page itself draws. The clock is the test's, so no keystroke can fall behind the rest by chance.
+test("a role typed a letter at a time is read once, as the typing left it, and nothing of it stays in the page's set once the draft lets it go", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const reads: { readonly roles: readonly string[]; readonly sessions: readonly string[] }[] = [];
+  const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+    reads.push({ roles: [...roles], sessions: [...sessions] });
+    return statesOf([planner])(sessions, roles);
+  });
+  function PageNames({ sessions }: { readonly sessions: readonly string[] }): null {
+    useAgentRegistry({ sessions });
+    return null;
+  }
+  const { rerender, view } = renderComposer({ beside: <PageNames sessions={["A"]} /> });
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    await tick(20);
+    expect(reads).toEqual([{ roles: [], sessions: ["A"] }]);
+    await user.click(field);
+    await user.keyboard("dispatch://role/implementer");
+    await settleRefPickerSearch("fake");
+    await tick(20);
+    expect(reads.filter(({ roles }) => roles.length > 0)).toEqual([
+      { roles: ["implementer"], sessions: ["A"] },
+    ]);
+    await user.clear(field);
+    await tick(20);
+    // The page names one more session: its chunk's read names the set as it stands now.
+    rerender({
+      beside: (
+        <>
+          <PageNames sessions={["A"]} />
+          <PageNames sessions={["Z"]} />
+        </>
+      ),
+    });
+    await tick(20);
+    expect(reads.at(-1)).toEqual({ roles: [], sessions: ["A", "Z"] });
+  } finally {
+    realClock();
+    view.unmount();
+    states.mockRestore();
   }
 });
 

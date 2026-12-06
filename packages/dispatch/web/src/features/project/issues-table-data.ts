@@ -118,10 +118,8 @@ export function useIssueTableItems(
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
-  const registry = useAgentRegistry(
-    { sessions: readsRegistry ? claimHolders(all) : [] },
-    readsRegistry
-  );
+  const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
+  const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
   const missingParents = useMemo(() => {
     const keys = new Set(all.map((issue) => issue.key));
     return [

@@ -6,7 +6,7 @@ import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import { whoAmIQuery } from "../api/queries";
+import { asksWaitingCountQuery, whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
   IssueSummary,
@@ -117,6 +117,7 @@ function renderSidebar(
   // and the rail reads no Inbox row (a read of `/api/v1/inbox` reaches the network, which fails
   // the row).
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount");
+  railSpies.push(getAsksWaitingCount);
   if (waiting instanceof Error) {
     getAsksWaitingCount.mockRejectedValue(waiting);
   } else {
@@ -176,6 +177,7 @@ function renderSidebar(
     listIssues,
     listPriorities,
     listProjects,
+    queryClient,
     view,
   };
 }
@@ -195,7 +197,6 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -220,7 +221,6 @@ test("sidebar counts a pending credential request in the Inbox count, beside the
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -261,7 +261,6 @@ test("sidebar leaves an expired credential request out of the Inbox count", asyn
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -277,7 +276,6 @@ test("sidebar marks the current project", async () => {
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -295,7 +293,6 @@ test("sidebar never requests the full issue list", async () => {
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -334,7 +331,6 @@ for (const [unread, name] of [
     } finally {
       sidebar.view.unmount();
       sidebar.getCredentialPending.mockRestore();
-      sidebar.getAsksWaitingCount.mockRestore();
       sidebar.getIssue.mockRestore();
       sidebar.listIssues.mockRestore();
       sidebar.listProjects.mockRestore();
@@ -368,7 +364,6 @@ test("the rail draws no Inbox number while a read it adds up is out, and the sum
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -391,7 +386,6 @@ test("the rail draws no Inbox number after the credential list's first read fail
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -454,7 +448,6 @@ test("the rail's Priorities entry opens the page and counts both faults as one n
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -473,16 +466,15 @@ test("the rail's Priorities entry carries no number where no priority exists", a
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
   }
 });
 
-// R2 of dispatch://INFRA-8052: the rail shows on every page, and reads no Inbox for its number.
-// The asks part is the count read's alone, added to the credential requests and the unread
-// threads; the Inbox read itself is spied through, so a call reaches the network and fails too.
+// The rail shows on every page, and reads no Inbox for its number. The asks part is the count
+// read's alone, added to the credential requests and the unread threads; the Inbox read itself is
+// spied through, so a call reaches the network and fails too.
 test("the rail's Inbox number is the count read's, and the rail reads no Inbox", async () => {
   const getInbox = spyOn(api, "getInbox");
   const sidebar = renderSidebar("/", undefined, undefined, 1, 4);
@@ -497,7 +489,6 @@ test("the rail's Inbox number is the count read's, and the rail reads no Inbox",
     sidebar.view.unmount();
     getInbox.mockRestore();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -518,13 +509,18 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
   try {
     await screen.findByRole("link", { name: /CORE.*Core/ });
     await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
+    // The count's read has failed, so what the rail draws now is its answer to that failure.
+    await waitFor(() =>
+      expect(sidebar.queryClient.getQueryState(asksWaitingCountQuery().queryKey)?.status).toBe(
+        "error"
+      )
+    );
     expect(screen.getByRole("link", { name: "Inbox" }).textContent).toBe("Inbox");
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
     expect(screen.queryByText("Could not load navigation.")).not.toBeInTheDocument();
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getAsksWaitingCount.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();

@@ -204,7 +204,6 @@ test("useMarginItems orders found and missing document anchors", () => {
       comment("C", "m-c", "2026-09-09T00:02:00Z", true),
     ]
   );
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
 
   const view = render(
@@ -259,7 +258,6 @@ test("useMarginItems groups replies flat under their root and separates resolved
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(
     ["artifact", artifact.id, "comments"],
@@ -290,7 +288,6 @@ function renderDocumentMargin(comments: Comment[]) {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["artifact", artifact.id, "comments"], comments);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   return renderHook(
     () =>
@@ -522,7 +519,7 @@ const DOCUMENT_OWNER: MarginOwner = {
 };
 
 function OpenAsks({ closed, owner }: { closed?: boolean; owner: MarginOwner }): ReactNode {
-  const { asksPending, needsYou } = useMarginItems(
+  const { answeredAsksPending, needsYou } = useMarginItems(
     owner,
     "comments",
     owner.kind === "issue" ? artifact : { ...artifact, issue_key: null, slug: "design-notes" },
@@ -534,7 +531,7 @@ function OpenAsks({ closed, owner }: { closed?: boolean; owner: MarginOwner }): 
   return createElement(
     "output",
     { "aria-label": "Open asks" },
-    asksPending ? "pending" : needsYou.map((ask) => ask.id).join(" ")
+    answeredAsksPending ? "pending" : needsYou.map((ask) => ask.id).join(" ")
   );
 }
 
@@ -585,9 +582,8 @@ async function openAsksOf(
   }
 }
 
-// R2 of dispatch://INFRA-8052: the margin shows today's open asks from its owner's own list, which
-// it reads already, and reads no Inbox. The Inbox listed every open ask of an open issue, wherever
-// it is anchored.
+// The margin shows its owner's open asks from the owner's own list, which it reads already, and
+// reads no Inbox: every open ask of an open issue, wherever it is anchored.
 test("an open issue's margin lists its unanchored open ask and one anchored to another document, from its own list", async () => {
   const asks = [
     issueAskRow("ask-unanchored", { created_at: "2026-09-09T09:00:00Z" }),
@@ -711,7 +707,6 @@ function renderActionButtons() {
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(["comments", "CORE-1"], []);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   // Each write refetches the issue's comments, which the seeded cache holds none of: the
   // refetch answers the same empty set, so no optimistic update is dropped.
@@ -989,7 +984,6 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(commentsKey, [open]);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   // Each read of the comments, listed as it calls its function: a read the resolve holds is
   // listed before it waits, and one that is not held has asked by then.
@@ -1093,7 +1087,6 @@ test("a comment somebody else writes while a resolve is out shows once the resol
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(commentsKey, [open]);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   // Each read of the comments, listed as it calls its function: a read the resolve holds is
   // listed before it waits, and one that is not held has asked by then.
@@ -1285,7 +1278,6 @@ function renderDecisionItems(document: Artifact) {
   });
   queryClient.setQueryData(["comments", "CORE-1"], []);
   queryClient.setQueryData(["asks", "CORE-1"], []);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   return render(
     createElement(

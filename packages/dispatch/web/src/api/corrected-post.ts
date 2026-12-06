@@ -260,6 +260,8 @@ export const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
  */
 export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agent-artifacts": "a session's files and their names",
+  "agent-states":
+    "the state rows of the sessions and roles a page draws: titles, places, roles and capabilities",
   "agent-tokens": "the reader's agent tokens: names, scopes and times",
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",

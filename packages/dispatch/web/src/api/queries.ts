@@ -284,7 +284,7 @@ export const myRepliesCountQuery = () =>
 
 /** The prefix the reader's ask counts share: the asks waiting on them, over the whole Inbox and
  *  over one project, and each session's counts. They hold no row for a refresh rule to test, so
- *  `api/event-refresh.ts` refreshes this one prefix (`WAITING_COUNTS`) on each event that can
+ *  `api/event-refresh.ts` refreshes this one prefix (`ASK_COUNTS`) on each event that can
  *  move one of them. */
 export const myAsksKey = ["me", "asks"] as const;
 

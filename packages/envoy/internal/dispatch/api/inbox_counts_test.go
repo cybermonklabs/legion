@@ -16,24 +16,21 @@ import (
 )
 
 // inboxCountsCase is one case of testdata/inbox-counts.json, the one table of cases the server's
-// count reads (asksWaitingOn, sessionAskCounts) and the browser's rules are held to:
-// TestTheInboxCountRulesMatchTheSharedTable reads it here, and
+// count reads (asksWaitingOn, sessionAskCounts) and the browser-side statement of their rules are
+// held to: TestTheInboxCountRulesMatchTheSharedTable reads it here, and
 // packages/dispatch/web/src/features/inbox/inbox-counts.test.ts applies waitingOnYou, needsYou,
-// tallyBySession and sessionIssueKeys to the same rows. Asks are rows as GET /api/v1/inbox lists
-// them, open asks only, and credential_requests rows as GET /api/v1/credential-requests answers
-// them. waiting_count, sidebar and sessions are the answers, over the asks of project alone
-// where the case names one.
+// inboxNumber, tallyBySession and sessionIssueKeys to the same rows. Asks are rows as GET
+// /api/v1/inbox lists them, open asks only. waiting_count and sessions are the answers this test
+// reads, over the asks of project alone where the case names one; the case's credential requests,
+// unread threads and sidebar are the browser's sum, which only the web half reads.
 type inboxCountsCase struct {
-	Name               string                 `json:"name"`
-	Viewer             string                 `json:"viewer"`
-	Now                time.Time              `json:"now"`
-	Project            string                 `json:"project"`
-	Asks               []inboxCountsTableAsk  `json:"asks"`
-	CredentialRequests []inboxCountsTableGate `json:"credential_requests"`
-	Unread             int                    `json:"unread"`
-	WaitingCount       int                    `json:"waiting_count"`
-	Sidebar            int                    `json:"sidebar"`
-	Sessions           []sessionAskCount      `json:"sessions"`
+	Name         string                `json:"name"`
+	Viewer       string                `json:"viewer"`
+	Now          time.Time             `json:"now"`
+	Project      string                `json:"project"`
+	Asks         []inboxCountsTableAsk `json:"asks"`
+	WaitingCount int                   `json:"waiting_count"`
+	Sessions     []sessionAskCount     `json:"sessions"`
 }
 
 // inboxCountsTableAsk is one ask of the table: the fields the count rules read (inboxCountRow),
@@ -59,26 +56,10 @@ func (ask inboxCountsTableAsk) project() string {
 	return ""
 }
 
-// inboxCountsTableGate is one credential request of the table, as the broker lists it: a row with
-// no state is from a broker older than the field, and is pending.
-type inboxCountsTableGate struct {
-	RecordID    string  `json:"record_id"`
-	State       *string `json:"state"`
-	RequestedAt string  `json:"requested_at"`
-}
-
-// awaitsDecision is the browser's rule of the same name (@legion/contracts): every credential
-// request but an expired one waits on a decision.
-func (request inboxCountsTableGate) awaitsDecision() bool {
-	return request.State == nil || *request.State != "expired"
-}
-
 // TestTheInboxCountRulesMatchTheSharedTable holds the server's two count rules to the shared table
 // (c-count step 1 and c-session-counts step 1, whose web half reads the same file): for each case,
 // over its asks, narrowed to its project where it names one, asksWaitingOn answers waiting_count
-// and sessionAskCounts answers sessions, field for field and in its order. The table's sidebar is
-// its waiting_count, the credential requests that await a decision and its unread threads, which
-// is the sum the browser draws, so a case that miscounts it fails here too.
+// and sessionAskCounts answers sessions, field for field and in its order.
 func TestTheInboxCountRulesMatchTheSharedTable(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/inbox-counts.json")
@@ -112,16 +93,6 @@ func TestTheInboxCountRulesMatchTheSharedTable(t *testing.T) {
 		}
 		if string(got) != string(want) {
 			t.Errorf("%s: sessionAskCounts = %s, want %s", row.Name, got, want)
-		}
-		pending := 0
-		for _, request := range row.CredentialRequests {
-			if request.awaitsDecision() {
-				pending++
-			}
-		}
-		if sum := row.WaitingCount + pending + row.Unread; sum != row.Sidebar {
-			t.Errorf("%s: the table's sidebar is %d, want %d: its waiting_count %d, the %d credential requests that await a decision and its %d unread threads",
-				row.Name, row.Sidebar, sum, row.WaitingCount, pending, row.Unread)
 		}
 	}
 }

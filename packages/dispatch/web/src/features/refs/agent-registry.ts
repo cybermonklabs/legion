@@ -3,6 +3,7 @@ import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
 import {
   hashKey,
   type Query,
+  type QueryCache,
   type QueryClient,
   type QueryStatus,
   queryOptions,
@@ -11,12 +12,12 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
 
 import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
-import { partyOfAddress } from "./party-mention";
+import { partyOfAddress, sessionOfAddress } from "./party-mention";
 import { roleHolders } from "./role-holders";
 
 /**
@@ -26,11 +27,13 @@ import { roleHolders } from "./role-holders";
  * The states read (`GET /api/v1/agents/states`) is the one every page sends: each states reader
  * names the sessions and the roles it draws (`useAgentRegistry`, `useAgentStates`, the names
  * `useAgentText` resolves), and the page's set keeps every one of them in the order it was first
- * named while the page stays at its route, and starts again at a route change (`RegistryPage`). The
- * set is asked in chunks of at most `KNOWN_SESSIONS_MAX` values, the first chunk filled first, so a
- * new name changes only the last chunk's request, and a list that mounts and unmounts rows as it
- * scrolls changes none. Its answer holds a live session's state with no `last_seen`, so a
- * heartbeat changes no answer.
+ * named while the page stays at its route, and starts again at a route change (`RegistryPage`).
+ * A draft's names are held only while the draft names them (`DraftNaming`, `keep: false`), so a
+ * party typed a letter at a time leaves nothing of its prefixes in the set. The set is asked in
+ * chunks of at most `KNOWN_SESSIONS_MAX` values, the first chunk filled first, so a new name
+ * changes only the last chunk's request, and a list that mounts and unmounts rows as it scrolls
+ * changes none. Its answer holds a live session's state with no `last_seen`, so a heartbeat
+ * changes no answer.
  *
  * The full list (`GET /api/v1/agents`, `useAgentRows`) is read only by a reader of every session -
  * the Agents page, the machines' pages, the pickers and the compose dialogs - and only while it is
@@ -118,18 +121,29 @@ export const agentsQuery = () =>
 const SESSION = "session:";
 const ROLE = "role:";
 
-/** One chunk of the page's set, its values each a party's address (`session:<id>`,
- *  `role:<token>`), read as the states of those sessions and of the holders of those roles. */
+/** The sessions and the roles a chunk's values name, each value a party's address
+ *  (`session:<id>`, `role:<token>`): `namesValues` read back. */
+export function chunkNames(values: readonly string[]): {
+  readonly roles: string[];
+  readonly sessions: string[];
+} {
+  const sessions: string[] = [];
+  const roles: string[] = [];
+  for (const value of values) {
+    const session = sessionOfAddress(value);
+    if (session !== undefined) sessions.push(session);
+    else roles.push(value.slice(ROLE.length));
+  }
+  return { roles, sessions };
+}
+
+/** One chunk of the page's set, its values each a party's address, read as the states of the
+ *  sessions and of the holders of the roles they name (`chunkNames`). */
 export const agentStatesQuery = (values: readonly string[]) =>
   queryOptions({
     queryKey: ["agent-states", values],
     queryFn: () => {
-      const sessions: string[] = [];
-      const roles: string[] = [];
-      for (const value of values) {
-        if (value.startsWith(SESSION)) sessions.push(value.slice(SESSION.length));
-        else roles.push(value.slice(ROLE.length));
-      }
+      const { roles, sessions } = chunkNames(values);
       return api.listAgentStates(sessions, roles);
     },
     staleTime: 10_000,
@@ -145,7 +159,7 @@ function chunkValues(queryKey: readonly unknown[]): readonly string[] | undefine
  *  refuse - empty, or longer than a reference's target may be, as `GET /api/v1/agents/known`
  *  refuses too - would fail every read of its chunk, so it is never sent and its state stays
  *  unknown. */
-function namesValues(names: RegistryNames): readonly string[] {
+export function namesValues(names: RegistryNames): readonly string[] {
   const values = new Set<string>();
   const add = (prefix: string, name: string | null | undefined) => {
     if (name && referenceTargetFits(name)) values.add(prefix + name);
@@ -227,60 +241,102 @@ class Subscribed {
   }
 }
 
+/** How many readers of one kind a page holds, as a store of whether it holds any: it tells its
+ *  listeners only when the first one comes or the last one goes, so a reader that reads nothing
+ *  else of the page is not told of each name its set gains. */
+class ReaderCount extends Subscribed {
+  #count = 0;
+
+  /** Whether a reader of the kind is mounted. */
+  readonly any = (): boolean => this.#count > 0;
+
+  adjust(by: number): void {
+    const was = this.any();
+    this.#count += by;
+    if (this.any() !== was) this.notify();
+  }
+}
+
+/** Takes one off `value`'s count, and the value out of `counts` at none. */
+function countDown(counts: Map<string, number>, value: string): void {
+  const count = (counts.get(value) ?? 1) - 1;
+  if (count > 0) counts.set(value, count);
+  else counts.delete(value);
+}
+
 /**
  * The page's set of names and its readers, one per query client. Every value a mounted reader
- * names is held while it is mounted; every value named since the route started is kept, in the
- * order it was first named, so a reader that unmounts takes nothing out of a chunk's request.
- * `restart` (a route change) keeps only what a mounted reader holds, in the same order.
+ * names is held while it is mounted. A value named to be kept stays once its last reader lets it
+ * go, until the route changes, so a reader that unmounts takes nothing out of a chunk's request; a
+ * value only drafts name (`keep: false`) leaves the set with its last naming, so a party typed a
+ * letter at a time leaves no prefix behind. The set holds its values in the order they were first
+ * named. `restart` (a route change) keeps only what a mounted reader holds, in the same order.
+ *
+ * A change to the set is cut into chunks at the next read of them (`chunksOf`, `pollState`), and
+ * the listeners are told of it once, in a microtask, however many names one commit's readers add.
  */
 class RegistryPage extends Subscribed {
+  /** How many mounted namings hold each value, and how many of those keep it. */
   readonly #held = new Map<string, number>();
-  #kept: string[] = [];
+  readonly #keeping = new Map<string, number>();
+  /** The values named to be kept since the route started, which stay past their last release. */
+  #kept = new Set<string>();
+  /** The set, in the order its values were first named, and each value's place in it. */
+  #values: string[] = [];
   #at = new Map<string, number>();
   #chunks: readonly (readonly string[])[] = [];
-  /** The chunks holding a reader's values, by what picks them out (`chunksOf`), so a reader
-   *  reads the same array until one of its chunks changes. */
+  /** The set changed since `#chunks` was cut from it. */
+  #stale = false;
+  /** The listeners are to be told of a change to the set, in a microtask queued for it. */
+  #telling = false;
+  /** The chunks holding a reader's values, by the places of those chunks, so a reader reads the
+   *  same array until the set's chunks change (`#cut` starts the views again). */
   #views = new Map<string, readonly (readonly string[])[]>();
+  /** The full-list readers, a store of their own: a reader that asks only whether one is mounted
+   *  subscribes to it alone. */
+  readonly full = new ReaderCount();
   #statesReaders = 0;
-  #fullReaders = 0;
   #poll: PollState = { chunks: [], full: false, states: false };
 
-  /** Whether a full-list reader is mounted. */
-  readonly fullWanted = (): boolean => this.#fullReaders > 0;
+  readonly pollState = (): PollState => {
+    this.#cut();
+    return this.#poll;
+  };
 
-  readonly pollState = (): PollState => this.#poll;
-
-  /** Holds `values` until the answer is called, adding each one the set does not keep yet. */
-  name(values: readonly string[]): () => void {
+  /** Holds `values` until the answer is called, adding each one the set does not hold yet;
+   *  `keep`, each stays in the set after that until the route changes. */
+  name(values: readonly string[], keep: boolean): () => void {
     let grew = false;
     for (const value of values) {
       this.#held.set(value, (this.#held.get(value) ?? 0) + 1);
+      if (keep) {
+        this.#keeping.set(value, (this.#keeping.get(value) ?? 0) + 1);
+        this.#kept.add(value);
+      }
       if (!this.#at.has(value)) {
-        this.#at.set(value, this.#kept.length);
-        this.#kept.push(value);
+        this.#at.set(value, this.#values.length);
+        this.#values.push(value);
         grew = true;
       }
     }
-    if (grew) this.#rechunk();
+    if (grew) this.#changed();
     let released = false;
     return () => {
       if (released) return;
       released = true;
       for (const value of values) {
-        const count = (this.#held.get(value) ?? 1) - 1;
-        if (count > 0) this.#held.set(value, count);
-        else this.#held.delete(value);
+        countDown(this.#held, value);
+        if (keep) countDown(this.#keeping, value);
       }
+      this.#hold((value) => this.#held.has(value) || this.#kept.has(value));
     };
   }
 
-  /** A route change: the set starts again from what the mounted readers hold. */
+  /** A route change: the set starts again from what the mounted readers hold, and keeps past
+   *  their release only what a mounted reader names to be kept. */
   restart(): void {
-    const kept = this.#kept.filter((value) => this.#held.has(value));
-    if (kept.length === this.#kept.length) return;
-    this.#kept = kept;
-    this.#at = new Map(kept.map((value, index) => [value, index]));
-    this.#rechunk();
+    this.#kept = new Set(this.#keeping.keys());
+    this.#hold((value) => this.#held.has(value));
   }
 
   /** Counts a reader of `kind` until the answer is called. */
@@ -294,15 +350,21 @@ class RegistryPage extends Subscribed {
     };
   }
 
+  /** Whether the set holds `value` now. */
+  holds(value: string): boolean {
+    return this.#at.has(value);
+  }
+
   /** The chunks holding any of `values`, in the set's order: the same array while they stay. */
   chunksOf(values: readonly string[]): readonly (readonly string[])[] {
+    this.#cut();
     const indices = new Set<number>();
     for (const value of values) {
       const at = this.#at.get(value);
       if (at !== undefined) indices.add(Math.floor(at / KNOWN_SESSIONS_MAX));
     }
     const ordered = [...indices].sort((left, right) => left - right);
-    const view = ordered.map((index) => `${index}:${this.#chunks[index]?.length ?? 0}`).join(",");
+    const view = ordered.join(",");
     let chunks = this.#views.get(view);
     if (chunks === undefined) {
       chunks = ordered.map((index) => this.#chunks[index] ?? []);
@@ -311,33 +373,50 @@ class RegistryPage extends Subscribed {
     return chunks;
   }
 
-  #adjust(kind: "full" | "states", by: number): void {
-    if (kind === "full") this.#fullReaders += by;
-    else this.#statesReaders += by;
-    const full = this.#fullReaders > 0;
-    const states = this.#statesReaders > 0;
-    if (full !== this.#poll.full || states !== this.#poll.states) this.#publish();
+  /** Keeps in the set only the values `stays` holds, in their order. */
+  #hold(stays: (value: string) => boolean): void {
+    const values = this.#values.filter(stays);
+    if (values.length === this.#values.length) return;
+    this.#values = values;
+    this.#at = new Map(values.map((value, index) => [value, index]));
+    this.#changed();
   }
 
-  #rechunk(): void {
+  #adjust(kind: "full" | "states", by: number): void {
+    if (kind === "full") this.full.adjust(by);
+    else this.#statesReaders += by;
+    const full = this.full.any();
+    const states = this.#statesReaders > 0;
+    if (full === this.#poll.full && states === this.#poll.states) return;
+    this.#poll = { chunks: this.#poll.chunks, full, states };
+    this.notify();
+  }
+
+  #changed(): void {
+    this.#stale = true;
+    if (this.#telling) return;
+    this.#telling = true;
+    queueMicrotask(() => {
+      this.#telling = false;
+      this.notify();
+    });
+  }
+
+  /** Cuts the set into its chunks again where it changed, keeping each chunk whose values stay. */
+  #cut(): void {
+    if (!this.#stale) return;
+    this.#stale = false;
     const chunks: (readonly string[])[] = [];
-    for (let at = 0; at < this.#kept.length; at += KNOWN_SESSIONS_MAX) {
-      const next = this.#kept.slice(at, at + KNOWN_SESSIONS_MAX);
+    for (let at = 0; at < this.#values.length; at += KNOWN_SESSIONS_MAX) {
+      const next = this.#values.slice(at, at + KNOWN_SESSIONS_MAX);
       const previous = this.#chunks[chunks.length];
       chunks.push(previous !== undefined && sameValues(previous, next) ? previous : next);
     }
+    const kept = chunks.length === this.#chunks.length;
+    if (kept && chunks.every((chunk, index) => chunk === this.#chunks[index])) return;
     this.#chunks = chunks;
     this.#views = new Map();
-    this.#publish();
-  }
-
-  #publish(): void {
-    this.#poll = {
-      chunks: this.#chunks,
-      full: this.#fullReaders > 0,
-      states: this.#statesReaders > 0,
-    };
-    this.notify();
+    this.#poll = { ...this.#poll, chunks };
   }
 }
 
@@ -352,6 +431,36 @@ interface StatesEntry {
    *  time passes: a view that mounts or draws again in that window names the same reason as the
    *  views around it. */
   readonly failure: Error | undefined;
+}
+
+/** The row `rows` lists for one value of the set: the session a `session:` value names, or the
+ *  holder of the role a `role:` value names (`roleHolders`). */
+function valueRow<Row extends AgentRow>(
+  rows: readonly Row[] | undefined,
+  value: string
+): Row | undefined {
+  if (rows === undefined) return undefined;
+  const session = sessionOfAddress(value);
+  return session === undefined
+    ? roleHolders(rows).get(value.slice(ROLE.length))
+    : registeredAgent(rows, session);
+}
+
+/** Whether two state rows say the same of their session, field by field: a list that is null
+ *  draws as an empty one. */
+function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return (
+    left.session_id === right.session_id &&
+    left.title === right.title &&
+    left.dir === right.dir &&
+    left.machine_id === right.machine_id &&
+    left.host === right.host &&
+    left.state === right.state &&
+    left.last_seen === right.last_seen &&
+    sameValues(left.roles ?? [], right.roles ?? []) &&
+    sameValues(left.capabilities ?? [], right.capabilities ?? [])
+  );
 }
 
 /** What the states reads settled for each value, as one immutable snapshot per change. */
@@ -374,8 +483,8 @@ class StatesSnapshot {
     if (this.#titles === undefined) {
       const titles = new Map<string, string>();
       for (const [value, entry] of this.entries) {
-        if (!value.startsWith(SESSION)) continue;
-        const sessionId = value.slice(SESSION.length);
+        const sessionId = sessionOfAddress(value);
+        if (sessionId === undefined) continue;
         const row = registeredAgent(entry.rows, sessionId);
         if (row !== undefined) titles.set(sessionId, row.title);
       }
@@ -390,15 +499,23 @@ class StatesSnapshot {
  * value it named, kept by value rather than by query, so a value whose chunk's request changes - a
  * new name in its chunk, a route change - keeps what the last read naming it said until the next
  * one answers. A read's failure is kept for each value it named until a read naming it succeeds.
+ * A value's entry goes once the cache holds no read naming it and the page's set no longer holds
+ * it (`forget`).
  */
 class StatesLedger extends Subscribed {
   #snapshot = new StatesSnapshot(new Map());
 
   readonly snapshot = (): StatesSnapshot => this.#snapshot;
 
+  /** A read naming `values` answered `rows`. A value whose entry is current, with no failure,
+   *  keeps that entry while the answer's row of it is the same field by field: every reader of
+   *  an entry reads only the value's own row (`valueRow`), so it has nothing new to draw. */
   answered(values: readonly string[], rows: readonly AgentStateRow[]): void {
-    this.#settle(values, (previous) =>
-      previous?.rows === rows && previous.current && previous.failure === undefined
+    this.#settle(values, (previous, value) =>
+      previous?.current === true &&
+      previous.failure === undefined &&
+      (previous.rows === rows ||
+        sameStateRow(valueRow(previous.rows, value), valueRow(rows, value)))
         ? previous
         : { current: true, failure: undefined, rows }
     );
@@ -412,14 +529,27 @@ class StatesLedger extends Subscribed {
     );
   }
 
+  /** Drops the entry of each of `values`. */
+  forget(values: readonly string[]): void {
+    let entries: Map<string, StatesEntry> | undefined;
+    for (const value of values) {
+      if (!this.#snapshot.entries.has(value)) continue;
+      entries ??= new Map(this.#snapshot.entries);
+      entries.delete(value);
+    }
+    if (entries === undefined) return;
+    this.#snapshot = new StatesSnapshot(entries);
+    this.notify();
+  }
+
   #settle(
     values: readonly string[],
-    next: (previous: StatesEntry | undefined) => StatesEntry
+    next: (previous: StatesEntry | undefined, value: string) => StatesEntry
   ): void {
     let entries: Map<string, StatesEntry> | undefined;
     for (const value of values) {
       const previous = this.#snapshot.entry(value);
-      const entry = next(previous);
+      const entry = next(previous, value);
       if (entry === previous) continue;
       entries ??= new Map(this.#snapshot.entries);
       entries.set(value, entry);
@@ -464,28 +594,45 @@ function settleQuery(registry: ClientRegistry, query: Query, settled: "error" | 
   }
 }
 
+/** Drops from `registry`'s memory each value the chunk query `removed` named that no chunk query
+ *  `cache` still holds names and that the page's set no longer holds: once the cache has let every
+ *  read naming a value go, so does its memory, but a value a mounted reader names keeps what the
+ *  reads last said of it until the next one answers, whichever query the cache dropped. */
+function forgetUnnamed(registry: ClientRegistry, cache: QueryCache, removed: Query): void {
+  const values = chunkValues(removed.queryKey);
+  if (values === undefined) return;
+  const named = new Set<string>();
+  for (const query of cache.getAll()) {
+    for (const value of chunkValues(query.queryKey) ?? []) named.add(value);
+  }
+  registry.ledger.forget(
+    values.filter((value) => !named.has(value) && !registry.page.holds(value))
+  );
+}
+
 /**
  * The registry of `client`: the page's set and the reads' memory. Made at the first read of it,
  * with one listener on the client's query cache, never removed: the cache holds it, so it lives
  * as long as the client. Each failure and each success of either read, as the query takes them,
  * goes into the memory of that read, so what it keeps is the latest answer whichever views were
- * mounted when it came; what the cache already holds when the listener is installed is kept as
- * well, so a page or a case without the poller, or one that put an answer in the cache itself,
+ * mounted when it came, until the cache removes the last read naming a value the page's set no
+ * longer holds. What the cache already holds when the listener is installed is kept as well - a
+ * query's answer, then its failure where it holds one, so the rows of a read before a failed one
+ * stay - so a page or a case without the poller, or one that put an answer in the cache itself,
  * reads it too.
  */
 function registryOf(client: QueryClient): ClientRegistry {
-  let registry = registries.get(client);
+  const registry = registries.get(client);
   if (registry !== undefined) return registry;
   const made: ClientRegistry = { ledger: new StatesLedger(), page: new RegistryPage() };
-  registry = made;
   registries.set(client, made);
   const cache = client.getQueryCache();
   for (const query of cache.getAll()) {
-    if (query.state.status === "success" || query.state.status === "error") {
-      settleQuery(made, query, query.state.status);
-    }
+    if (Array.isArray(query.state.data)) settleQuery(made, query, "success");
+    if (query.state.status === "error") settleQuery(made, query, "error");
   }
   cache.subscribe((event) => {
+    if (event.type === "removed") forgetUnnamed(made, cache, event.query);
     if (event.type !== "updated") return;
     const { action, query } = event;
     if (action.type === "error" || action.type === "success") settleQuery(made, query, action.type);
@@ -550,20 +697,26 @@ function useNamedValues(names: RegistryNames): readonly string[] {
   return kept.current;
 }
 
-/** Keeps `values` in the page's set while the caller is mounted, and counts the caller as a
- *  states reader while it is `counted` and names anything, so the shell's poller refreshes the
- *  chunks holding them. Registered after the commit, so every reader a commit mounts is in the
- *  set before the first chunk is read. */
-function useRegistryPolling(page: RegistryPage, values: readonly string[], counted: boolean): void {
+/** Holds `values` in the page's set while the caller is mounted - past that, until the route
+ *  changes, where it `keep`s them - and counts the caller as a states reader while it is
+ *  `counted` and names anything, so the shell's poller refreshes the chunks holding them.
+ *  Registered after the commit, so every reader a commit mounts is in the set before the first
+ *  chunk is read. */
+function useRegistryPolling(
+  page: RegistryPage,
+  values: readonly string[],
+  counted: boolean,
+  keep: boolean
+): void {
   useEffect(() => {
     if (values.length === 0) return;
-    const release = page.name(values);
+    const release = page.name(values, keep);
     const uncount = counted ? page.count("states") : undefined;
     return () => {
       uncount?.();
       release();
     };
-  }, [counted, page, values]);
+  }, [counted, keep, page, values]);
 }
 
 /** Reads the chunks holding `values` while `enabled`: a first load only, as a reader never
@@ -651,9 +804,7 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
     failure ??= entry?.failure;
     if (entry?.rows === undefined) continue;
     answered = true;
-    const row = value.startsWith(SESSION)
-      ? registeredAgent(entry.rows, value.slice(SESSION.length))
-      : roleHolders(entry.rows).get(value.slice(ROLE.length));
+    const row = valueRow(entry.rows, value);
     if (row !== undefined && !listed.has(row.session_id)) {
       listed.add(row.session_id);
       rows.push(row);
@@ -677,19 +828,37 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
   };
 }
 
+/** Whether the names drawn inside are a draft's, which its writer may still be typing: each
+ *  registry reader inside holds them in the page's set only while it names them (`keep: false`),
+ *  as a draft's pills draw their references (`DraftPills`). */
+export const DraftNaming = createContext(false);
+
+/** How a registry reader holds its names in the page's set: `keep: false` only while it names
+ *  them, as a draft's parties are held; unset, as `DraftNaming` says, which keeps them past the
+ *  reader until the route changes everywhere but inside a draft. */
+export interface Naming {
+  readonly keep?: boolean;
+}
+
 /**
- * Reads the registry for the sessions and roles `names` draws. It keeps them in the page's set
- * while mounted, and, `enabled`, reads the chunks holding them (a first load only: the shell's
- * poller refreshes them) and counts with the poller as a states reader; disabled, it reads only
- * what the client already holds, so its states stay `unknown` until a read naming them lands.
- * While a full-list reader is open, every state comes from the full list once it has answered.
+ * Reads the registry for the sessions and roles `names` draws. It holds them in the page's set
+ * while mounted (`naming` says how long past that), and, `enabled`, reads the chunks holding them
+ * (a first load only: the shell's poller refreshes them) and counts with the poller as a states
+ * reader; disabled, it reads only what the client already holds, so its states stay `unknown`
+ * until a read naming them lands. While a full-list reader is open, every state comes from the
+ * full list once it has answered.
  */
-export function useAgentRegistry(names: RegistryNames, enabled = true): AgentRegistry {
+export function useAgentRegistry(
+  names: RegistryNames,
+  enabled = true,
+  naming: Naming = {}
+): AgentRegistry {
   const client = useQueryClient();
   const { ledger, page } = registryOf(client);
   const values = useNamedValues(names);
-  useRegistryPolling(page, values, enabled);
-  const full = useSyncExternalStore(page.subscribe, page.fullWanted, page.fullWanted);
+  const draft = useContext(DraftNaming);
+  useRegistryPolling(page, values, enabled, naming.keep ?? !draft);
+  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
   useStatesReads(page, values, enabled && !full);
   const { data, error, errorUpdateCount, status } = useQuery({
     ...agentsQuery(),
@@ -742,9 +911,13 @@ function failureText(isError: boolean, failure: Error | undefined): string | und
 }
 
 /** The rows of the sessions and roles `names` draws, as a list (`useAgentRegistry` says how they
- *  are read). */
-export function useAgentStates(names: RegistryNames, enabled = true): AgentList<AgentRow> {
-  const registry = useAgentRegistry(names, enabled);
+ *  are read and how `naming` holds them). */
+export function useAgentStates(
+  names: RegistryNames,
+  enabled = true,
+  naming: Naming = {}
+): AgentList<AgentRow> {
+  const registry = useAgentRegistry(names, enabled, naming);
   return useMemo(
     () => ({
       agents: registry.rows ?? EMPTY_AGENTS,
@@ -810,12 +983,13 @@ class TextNames {
     if (!this.#held.has(sessionId)) this.#pending.add(sessionId);
   };
 
-  hold(page: RegistryPage): void {
+  /** Holds each name named since the last call, kept past its release where `keep`. */
+  hold(page: RegistryPage, keep: boolean): void {
     if (this.#pending.size === 0) return;
     const sessions = [...this.#pending];
     this.#pending.clear();
     for (const session of sessions) this.#held.add(session);
-    this.#releases.push(page.name(namesValues({ sessions })));
+    this.#releases.push(page.name(namesValues({ sessions }), keep));
   }
 
   /** Lets every name go, to be held again by a mount that follows (StrictMode's second one). */
@@ -830,11 +1004,12 @@ class TextNames {
 /**
  * The titles the page's source holds - the full list while it is read, else what the states reads
  * last listed for each session named by id - and `name`, which puts a session a text resolves
- * into the page's set: collected while rendering and registered after the commit, so a session a
- * page names only in text keeps its current title. It reads nothing itself and is no states reader
- * of the poller's: the chunk that holds the name is read with the page's other names, so a session
- * named only in text is read only while a states reader is mounted on the page (a name's
- * `AgentName`, a claim chip, a reference), which is what makes the poller read the chunks.
+ * into the page's set (held there as `DraftNaming` says): collected while rendering and
+ * registered after the commit, so a session a page names only in text keeps its current title. It
+ * reads nothing itself and is no states reader of the poller's: the chunk that holds the name is
+ * read with the page's other names, so a session named only in text is read only while a states
+ * reader is mounted on the page (a name's `AgentName`, a claim chip, a reference), which is what
+ * makes the poller read the chunks.
  */
 export function useAgentTitles(): {
   readonly name: (sessionId: string) => void;
@@ -845,11 +1020,12 @@ export function useAgentTitles(): {
   const named = useRef<TextNames | null>(null);
   named.current ??= new TextNames();
   const names = named.current;
+  const keep = !useContext(DraftNaming);
   useEffect(() => {
-    names.hold(page);
+    names.hold(page, keep);
   });
   useEffect(() => () => names.release(), [names, page]);
-  const full = useSyncExternalStore(page.subscribe, page.fullWanted, page.fullWanted);
+  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
   const listed = useQuery({ ...agentsQuery(), enabled: false }).data;
   const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
   const registry = useMemo(
@@ -878,8 +1054,9 @@ export function AgentRegistryPoller(): null {
   const client = useQueryClient();
   const { page } = registryOf(client);
   const { pathname } = useLocation();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger, not a read
   useEffect(() => {
-    if (pathname !== "") page.restart();
+    page.restart();
   }, [page, pathname]);
   const { chunks, full, states } = useSyncExternalStore(
     page.subscribe,

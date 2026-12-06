@@ -1,8 +1,12 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 
-import { asksWaitingCountQuery, myRepliesCountQuery } from "../../api/queries";
-import type { CredentialPendingRow } from "../../api/types";
+import {
+  asksWaitingCountQuery,
+  myRepliesCountQuery,
+  sessionAskCountsQuery,
+} from "../../api/queries";
+import type { CredentialPendingRow, SessionAskCount } from "../../api/types";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useCredentialRequests } from "../credentials/pending";
 
@@ -14,6 +18,14 @@ import { useCredentialRequests } from "../credentials/pending";
  *  first read that failed. Its own module, so the shell reads it without loading the Inbox. */
 export function useUnreadThreadCount(): number | undefined {
   return useQuery({ ...myRepliesCountQuery(), enabled: useIsHuman() }).data;
+}
+
+/** Each session's counts of the open asks it wrote that the Inbox lists, and their issue keys
+ *  (`GET /api/v1/me/asks/by-session`), which the Agents page and a machine page draw: a count
+ *  read with no ask row, asked only for a person, whose sign-in holds the scope it needs.
+ *  Undefined until it answers, and after a first read that failed. */
+export function useSessionAskCounts(): readonly SessionAskCount[] | undefined {
+  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() }).data;
 }
 
 /** The one number the Inbox entry carries: the open asks waiting on the reader (`waiting`, the

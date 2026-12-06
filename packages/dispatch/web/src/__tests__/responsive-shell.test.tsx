@@ -7,8 +7,8 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
-import { statesOf } from "./agent-states";
 import { jump, onFakeClock } from "./fake-clock";
+import { statesOf } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
@@ -251,13 +251,11 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
 
-// The count read answers the questions waiting on the reader alone - here one, where a question
-// whose turn is the agent's is not counted - and the compact header draws it with the threads
-// she has not read (none here) as its one number.
-test("compact top bar shows only asks waiting on the viewer", async () => {
+// The count read answers the asks waiting on the reader - here one - and the compact header draws
+// that number with the threads she has not read (none here) as its one number.
+test("compact top bar draws the count read's number", async () => {
   renderShellAt(800, 1);
 
-  // One number now: the asks waiting on the reader and the threads they have not read.
   expect(await screen.findByText("Inbox 1")).not.toBeNull();
 });
 

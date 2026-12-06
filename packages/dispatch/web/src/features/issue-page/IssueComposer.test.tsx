@@ -5,8 +5,6 @@ import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file into the box, which user-event's paste cannot carry
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
-import { statesOf } from "../../__tests__/agent-states";
 import {
   endAsAReload,
   newQueryClient,
@@ -15,6 +13,7 @@ import {
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -39,6 +38,7 @@ import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
@@ -162,18 +162,15 @@ function renderPage(
  *  the listener's answer for its sessions and roles, as the shell poller's next poll of the page's
  *  set would give it. */
 async function listen(client: QueryClient, agents: readonly Agent[]): Promise<void> {
-  const answer = statesOf([...agents]);
-  (api.listAgents as unknown as Mock<typeof api.listAgents>).mockResolvedValue([...agents]);
-  (api.listAgentStates as unknown as Mock<typeof api.listAgentStates>).mockImplementation(answer);
+  answerRegistry([...agents], {
+    listAgentStates: api.listAgentStates as unknown as Mock<typeof api.listAgentStates>,
+    listAgents: api.listAgents as unknown as Mock<typeof api.listAgents>,
+  });
   await act(async () => {
-    client.setQueryData(["agents"], agents);
+    client.setQueryData(agentsQuery().queryKey, [...agents]);
     for (const query of client.getQueryCache().findAll({ queryKey: ["agent-states"] })) {
       const [, values] = query.queryKey as [string, readonly string[]];
-      const named = (prefix: string) =>
-        values
-          .filter((value) => value.startsWith(prefix))
-          .map((value) => value.slice(prefix.length));
-      client.setQueryData(query.queryKey, await answer(named("session:"), named("role:")));
+      seedChunk(client, values, agents);
     }
   });
 }

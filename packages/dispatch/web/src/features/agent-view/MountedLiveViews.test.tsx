@@ -5,14 +5,13 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
-import { statesOf } from "../../__tests__/agent-states";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -178,10 +177,11 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
     read_through: input.read_through ?? undefined,
     unread_replies: 0,
   }));
+  const { listAgentStates, listAgents } = answerRegistry(() => registry);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
-    spyOn(api, "listAgents").mockImplementation(async () => registry),
-    spyOn(api, "listAgentStates").mockImplementation(statesOf(() => registry)),
+    listAgents,
+    listAgentStates,
     spyOn(api, "listAgentMessages").mockImplementation(async (session) => threads[session] ?? []),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     putAgentState

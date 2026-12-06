@@ -95,7 +95,7 @@ end`
 // and the decisions read (api/decisions.go). The other six write it into a statement of their
 // own: the Inbox read's person filter (?assignee=, listInbox in api/inbox.go), the count reads'
 // one statement, which selects it and narrows the waiting count by it (inboxCountRowsStatement and
-// inboxCountsOfCaller in api/inbox_counts.go), the author's read behind `dispatch open-asks` (the
+// inboxCountRowsOfCaller in api/inbox_counts.go), the author's read behind `dispatch open-asks` (the
 // active CTE of listOpenAsks in api/asks.go), the open ask the Replies list leaves out, since the
 // Inbox already lists it (myRepliesOwner in api/replies.go), the read the hand-on route takes
 // before it writes, which is whom the question waited on until then (putAskAskedOf in

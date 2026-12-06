@@ -3,9 +3,8 @@ import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { Fragment, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { stateRow, statesOf } from "../../__tests__/agent-states";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent, AgentStateRow } from "../../api/types";
@@ -16,7 +15,7 @@ import {
   type AgentRegistry,
   AgentRegistryPoller,
   agentRegistryPollMs,
-  agentStatesQuery,
+  namesValues,
   useAgentRegistry,
   useAgentRows,
 } from "./agent-registry";
@@ -318,9 +317,11 @@ test("names that mount on a failed registry read cost one run of tries, not one 
     );
     expect(statesState(client)?.fetchStatus).toBe("idle");
     expect(agents).toHaveBeenCalledTimes(oneRun);
-    for (const node of view.container.querySelectorAll("[data-agent-name]")) {
-      expect(node.getAttribute("data-agent-state")).toBe("unknown");
-    }
+    expect(
+      [...view.container.querySelectorAll("[data-agent-name]")].map((node) =>
+        node.getAttribute("data-agent-state")
+      )
+    ).toEqual(["unknown", "unknown", "unknown"]);
   } finally {
     view.unmount();
     agents.mockRestore();
@@ -548,16 +549,12 @@ test("the text API names agents by the titles the client holds and fetches nothi
   const flagId = "3456789abcdef012";
   const skinToneId = "456789abcdef0123";
   // What an earlier states read of the page answered for these sessions.
-  client.setQueryData(
-    agentStatesQuery([LISTED_ID, emojiId, flagId, skinToneId].map((id) => `session:${id}`))
-      .queryKey,
-    [
-      listed(LISTED_ID, "Planner Bot"),
-      listed(emojiId, "🚀 rocket planner"),
-      listed(flagId, "🇫🇷 Paris ops"),
-      listed(skinToneId, "👍🏽 Go team"),
-    ].map(stateRow)
-  );
+  seedChunk(client, namesValues({ sessions: [LISTED_ID, emojiId, flagId, skinToneId] }), [
+    listed(LISTED_ID, "Planner Bot"),
+    listed(emojiId, "🚀 rocket planner"),
+    listed(flagId, "🇫🇷 Paris ops"),
+    listed(skinToneId, "👍🏽 Go team"),
+  ]);
   const owned: Actor = { id: LISTED_ID, kind: "session", owner: "alice" };
   function Texts(): ReactNode {
     const text = useAgentText();
@@ -593,8 +590,7 @@ test("the text API names agents by the titles the client holds and fetches nothi
 });
 
 // A session a page names only in text - a title, a dialog's sentence - is named in the page's
-// states read with the names the page draws, so its text says its current title, as the full
-// list's cache said it before.
+// states read with the names the page draws, so its text says its current title.
 test("a session named only through useAgentText gets its current title from a states read that names it", async () => {
   const textOnly = "0f0f0f0f0f0f0f0f";
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -628,7 +624,7 @@ function FullListReader(): ReactNode {
 
 // The state mark from either read (R6): a running session drawn from the states read shows no
 // seen time, since its row carries none; drawn while a reader of every session reads the full
-// list, it shows its seen time as before; an unresponsive one shows its seen time from either.
+// list, it shows its seen time; an unresponsive one shows its seen time from either.
 test("the state mark: running shows no seen time from a states read and its seen time from the full list; unresponsive shows it from either", async () => {
   const stalledId = "5a5a5a5a5a5a5a5a";
   const rows: Agent[] = [

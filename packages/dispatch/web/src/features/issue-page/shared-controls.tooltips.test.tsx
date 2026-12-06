@@ -6,10 +6,9 @@ import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import * as ts from "typescript";
-
-import { statesOf } from "../../__tests__/agent-states";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -761,7 +760,6 @@ const MOUNTS: readonly Mount[] = [
   {
     name: "AgentName and ClaimChip, with no registry read",
     node: () => {
-      stubs.listAgents.mockRejectedValue(new Error("Envoy listener unreachable"));
       stubs.listAgentStates.mockRejectedValue(new Error("Envoy listener unreachable"));
       return (
         <>
@@ -1442,9 +1440,11 @@ function titlesOf(elements: readonly Element[]): string[] {
   });
 }
 
-/** What `main`'s `title`s say again and again: a running session's state mark as the states read
- *  draws it, with no seen time (its row carries none), an unresponsive one's three minutes after
- *  its heartbeat (`listed`), what a claim is, and why a route's vacancy may pass. */
+/** What `main`'s `title`s say again and again: a running session's state mark, an unresponsive
+ *  one's three minutes after its heartbeat (`listed`), what a claim is, and why a route's vacancy
+ *  may pass. The running mark is the one intended difference from `main`: the states read's row
+ *  carries no seen time for a live session, so it reads `Running` alone (R6), where `main` added
+ *  when it was seen. */
 const RUNNING_READING = "Running";
 const UNRESPONSIVE_READING =
   "Unresponsive · seen 3 minutes ago · it has missed its heartbeats without ending: it keeps its roles and claims, and messages are stored for it";
@@ -1455,7 +1455,8 @@ const VACANCY =
 
 /**
  * Every `title` each mount carries on `main`, in document order, as `main`'s files write them
- * (read at the merge-base), and none for a mount whose files set none. The three mounts of
+ * (read at the merge-base), and none for a mount whose files set none, but for the running mark
+ * (`RUNNING_READING`), which draws no seen time from the states read. The three mounts of
  * `MOUNTS` whose instants move with the clock are read here through their twins at fixed
  * instants.
  */
@@ -2701,7 +2702,8 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     ]);
   });
 
-  // `AgentName`'s state mark is named by its whole reading, not by its state alone.
+  // `AgentName`'s state mark is named by its whole reading, not by its state alone: the
+  // unresponsive mark says when the session was last seen, which only its title said on `main`.
   await readDrawn(agentsAtHeartbeat, "inside", (view) => {
     const scope = within(view.container);
     expect(scope.getAllByRole("img").map((mark) => mark.getAttribute("aria-label"))).toEqual([

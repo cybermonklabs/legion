@@ -10,8 +10,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
-import { statesOf } from "../../__tests__/agent-states";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import {
@@ -33,6 +31,7 @@ import {
   createQueryClient,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -45,7 +44,7 @@ import type {
   ArtifactVersionText,
   Ask,
   GraphReferences,
-  InboxRow,
+  IssueAskRow,
   IssueCoverage,
   IssueDetails,
   IssueReferences,
@@ -218,9 +217,11 @@ function issueWithExternalLink(url: string): IssueDetails {
  *  one of its documents the same document the test stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
+/** Answers the issue page's reads of `nextIssue`, `asks` the issue's own ask list, which the
+ *  margin reads, and answers what puts them back. */
 function stubIssuePage(
   nextIssue: IssueDetails,
-  inbox: InboxRow[] = [],
+  asks: IssueAskRow[] = [],
   subscribers: Subscriber[] = [],
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   agents: Agent[] = []
@@ -232,7 +233,6 @@ function stubIssuePage(
   const originalListComments = api.listComments;
   const originalListIssueMessages = api.listIssueMessages;
   const originalListHandoffs = api.listHandoffs;
-  const originalGetInbox = api.getInbox;
   const originalGetMyState = api.getMyState;
   const originalListAgents = api.listAgents;
   const originalListAgentStates = api.listAgentStates;
@@ -240,12 +240,11 @@ function stubIssuePage(
   const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
   api.getIssue = async () => nextIssue;
-  api.getInbox = async () => inbox;
   api.getMyState = async () => ({ "CORE-1": state });
   api.getIssueEvents = async () => [];
   // The Conversation builds its list from the issue's own asks, comments, messages and handoffs;
   // it asks the ask list for each thread, where the margin reads the same route without one.
-  api.listIssueAsks = async () => [];
+  api.listIssueAsks = async () => asks;
   api.listIssueAskThreads = async () => [];
   api.listComments = async () => [];
   api.listIssueMessages = async () => [];
@@ -260,7 +259,6 @@ function stubIssuePage(
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
-    api.getInbox = originalGetInbox;
     api.getMyState = originalGetMyState;
     api.getIssueEvents = originalGetIssueEvents;
     api.listIssueAsks = originalListIssueAsks;
@@ -1728,27 +1726,7 @@ test("IssuePage continues to unfurl GitHub issues through the issues endpoint", 
 });
 
 test("IssuePage opens the Spec tab and leaves open asks out of the main column", async () => {
-  const restore = stubIssuePage(issue, [
-    {
-      ...openIssueAsk,
-      last_reply: null,
-      priority: issue.priority,
-      priority_from: issue.priority_from,
-      resolved_priority: issue.resolved_priority,
-      snoozed_until: null,
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-    },
-  ]);
+  const restore = stubIssuePage(issue, [{ ...openIssueAsk, last_reply: null }]);
   const view = renderIssuePage("/issues/CORE-1");
 
   try {
@@ -2402,7 +2380,6 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   };
   const originalGetIssue = api.getIssue;
   const originalGetIssueEvents = api.getIssueEvents;
-  const originalGetInbox = api.getInbox;
   const originalGetMyState = api.getMyState;
   const originalGetIssueSubscribers = api.getIssueSubscribers;
   const originalListIssueAsks = api.listIssueAsks;
@@ -2418,7 +2395,6 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
 
   try {
     api.getIssue = async (key: string) => (key === "CORE-2" ? secondIssue : issue);
-    api.getInbox = async () => [];
     api.getMyState = async () => ({
       "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
       "CORE-2": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
@@ -2474,7 +2450,6 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   } finally {
     api.getIssue = originalGetIssue;
     api.getIssueEvents = originalGetIssueEvents;
-    api.getInbox = originalGetInbox;
     api.getMyState = originalGetMyState;
     api.getIssueSubscribers = originalGetIssueSubscribers;
     api.listIssueAsks = originalListIssueAsks;
