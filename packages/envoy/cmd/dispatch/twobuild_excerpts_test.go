@@ -1967,6 +1967,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 // the comparison with the twin both fail. Were this build to set the rows null with the gate off,
 // the stamps read before the rollback would be null, and that check fails.
 func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 
