@@ -154,7 +154,18 @@
 // values of these forms that hold no text, the walk fails at a send that is a statement, whose texts
 // would write it two ways, and passes one that reads no table, since such a value holds no name.
 //
-// A package-level variable is read only where nothing in the walk's input writes it (findWrites).
+// Package-level constants remain readable. A package-level string variable, including a named
+// type whose underlying type is string, is refused unless its initializer is proved beyond linker
+// -X (packageValueReason): it calls an actual function declared in the walked source, a function
+// literal included, or reads another package variable (beyondLinkerX). A conversion of a constant
+// is not such a call, and an unclassified initializer proves nothing. A variable with no
+// initializer is refused too. Every input of an allowed initializer is read under these same
+// rules, so a cached builder does not hide a replaceable string. A //go: line in either doc
+// comment group of a variable declaration refuses that variable whatever its type: //go:embed,
+// //go:linkname and other directives can give it a value outside the source. Collections with no
+// directive keep the finite, read-only rules above.
+//
+// Any other package-level variable is read only where nothing in the walk's input writes it (findWrites).
 // The walk finds each write by its place in every function body and package-level value of every
 // file it reads, whatever holds it: a function declaration, an init function, a function literal at
 // any depth or a package-level initializer, of the variable's package or of another. It counts a
@@ -312,6 +323,8 @@ func Walk(root, table string, methods ...string) (Result, error) {
 		packageVars:     map[string]bool{},
 		packageVarShort: map[string]string{},
 		varTypes:        map[string]ast.Expr{},
+		directives:      map[string]*ast.Comment{},
+		varDecls:        map[string]*ast.Ident{},
 		written:         map[string][]packageWrite{},
 		types:           map[string]ast.Expr{},
 		typeShort:       map[string]string{},
@@ -423,7 +436,7 @@ type walker struct {
 	// name, a string variable declared with none its "" among them; short and constPkg key them by
 	// the package's last path element, as another package names them (record.X), and constPkg is
 	// the package a short key's value is of. constImports is the imports of the file that declares
-	// each, which its value is read with (constScope).
+	// each value or type, used to resolve its expressions and named types (constScope, stringTypeIn).
 	constants    map[string]ast.Expr
 	short        map[string]ast.Expr
 	constPkg     map[string]string
@@ -444,6 +457,10 @@ type walker struct {
 	packageVarShort map[string]string
 	varTypes        map[string]ast.Expr
 	written         map[string][]packageWrite
+	// directives is the first //go: line in each variable declaration's doc comment groups.
+	// varDecls holds the identifier that declares each package variable.
+	directives map[string]*ast.Comment
+	varDecls   map[string]*ast.Ident
 	// types is each package-level type's declared type by package and name, and typeShort that key
 	// by the package's last path element and name (isStringType).
 	types     map[string]ast.Expr
@@ -562,7 +579,7 @@ func (w *walker) parse(root string) error {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		file, err := parser.ParseFile(w.files, path, nil, parser.SkipObjectResolution)
+		file, err := parser.ParseFile(w.files, path, nil, parser.SkipObjectResolution|parser.ParseComments)
 		if err != nil {
 			return err
 		}
@@ -807,6 +824,7 @@ func (w *walker) declare(file sourceFile) {
 				case *ast.TypeSpec:
 					w.types[pkg+"."+spec.Name.Name] = spec.Type
 					w.typeShort[last+"."+spec.Name.Name] = pkg + "." + spec.Name.Name
+					w.constImports[pkg+"."+spec.Name.Name] = file.imports
 				case *ast.ValueSpec:
 					values, typ := spec.Values, spec.Type
 					if d.Tok == token.CONST {
@@ -818,9 +836,21 @@ func (w *walker) declare(file sourceFile) {
 					given := w.givenBy(pkg, len(spec.Names), values)
 					for i, name := range spec.Names {
 						w.varTypes[pkg+"."+name.Name] = typ
+						w.constImports[pkg+"."+name.Name] = file.imports
 						if d.Tok == token.VAR {
 							w.packageVars[pkg+"."+name.Name] = true
 							w.packageVarShort[last+"."+name.Name] = pkg + "." + name.Name
+							w.varDecls[pkg+"."+name.Name] = name
+							for _, group := range []*ast.CommentGroup{d.Doc, spec.Doc} {
+								if group == nil {
+									continue
+								}
+								for _, comment := range group.List {
+									if strings.HasPrefix(comment.Text, "//go:") && w.directives[pkg+"."+name.Name] == nil {
+										w.directives[pkg+"."+name.Name] = comment
+									}
+								}
+							}
 						}
 						var value ast.Expr
 						switch {
@@ -831,7 +861,6 @@ func (w *walker) declare(file sourceFile) {
 						}
 						if value != nil {
 							w.constants[pkg+"."+name.Name] = value
-							w.constImports[pkg+"."+name.Name] = file.imports
 							w.short[last+"."+name.Name] = value
 							w.constPkg[last+"."+name.Name] = pkg
 						}
@@ -3292,7 +3321,8 @@ func (w *walker) text(s *scope, arg sent, templates []template, r *reading) (str
 // cannot read it writes {name}, and keeps the first that can hold any text (part). It fails past
 // maxDepth, where a value is read again inside itself, where a local it reads takes a value of a
 // form the walk does not read as an expression and cannot be written as one part (writable), and
-// where a package-level variable it reads is one the walk's input writes (written).
+// where a package-level variable it reads can come from outside the source (packageValueReason)
+// or is one the walk's input writes (written).
 func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, error) {
 	if depth > maxDepth {
 		return "", tooDeep
@@ -3318,6 +3348,9 @@ func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, er
 			return left + right, err
 		}
 		// Only + gives a text; any other operator gives a number or a boolean.
+		if err := w.packageInputs(s, x, depth+1, visited{}); err != nil {
+			return "", err
+		}
 		return "{" + exprName(e) + "}", nil
 	case *ast.Ident:
 		if values, key := s.valuesFor(x); len(values) > 0 {
@@ -3370,6 +3403,9 @@ func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, er
 			}
 			return "{" + x.Name + "}", nil
 		}
+		if err := w.packageValueReason(s.fn.pkg + "." + x.Name); err != nil {
+			return "", err
+		}
 		if key := s.fn.pkg + "." + x.Name; len(w.written[key]) > 0 {
 			return w.writtenText(key, x.Name, r)
 		}
@@ -3384,6 +3420,9 @@ func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, er
 		if pkg, ok := x.X.(*ast.Ident); ok && s.fn.declOf[pkg] == nil {
 			if key := w.externalConstant(s, x); key != "" {
 				return w.textOf(w.constScope(key), w.constants[key], depth+1, r)
+			}
+			if err := w.packageValueReason(w.packageVariable(s.fn, x)); err != nil {
+				return "", err
 			}
 			if key := w.packageVarShort[pkg.Name+"."+x.Sel.Name]; len(w.written[key]) > 0 {
 				return w.writtenText(key, exprName(x), r)
@@ -3452,6 +3491,8 @@ func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, er
 		}
 		if !w.nonTextCall(s, x) {
 			r.cannotRead(&part{name: "{" + exprName(x.Fun) + "()}", form: "a call whose text the walk does not read", at: x})
+		} else if err := w.packageInputs(s, x, depth+1, visited{}); err != nil {
+			return "", err
 		}
 		return "{" + exprName(x.Fun) + "()}", nil
 	case *resultOf:
@@ -3943,6 +3984,9 @@ func (w *walker) findWrites() {
 // source is proved read-only. String elements do not themselves expose mutable references.
 // Other collection shapes remain unread rather than assuming their nested values are immutable.
 func (w *walker) packageElements(key, name string, at ast.Expr, depth int, r *reading, seen map[openValue]bool) ([]element, error) {
+	if err := w.packageValueReason(key); err != nil {
+		return nil, err
+	}
 	pkg := key[:strings.LastIndex(key, ".")]
 	lit, ok := ast.Unparen(w.constants[key]).(*ast.CompositeLit)
 	var typ ast.Expr
@@ -4351,6 +4395,236 @@ func (w *walker) writtenReason(name string, write packageWrite, why string) erro
 	position := w.files.Position(write.at.Pos())
 	return unreadable(fmt.Sprintf("that reads the package-level variable %s, which %s %s gives a value the walk does not read at %s:%d%s",
 		name, write.fn.pkg, write.fn.name, position.Filename, position.Line, why))
+}
+
+// packageValueReason refuses any variable with a //go: directive, and a string variable whose
+// initializer is not proved beyond linker -X. Existing write diagnostics take precedence over -X.
+func (w *walker) packageValueReason(key string) error {
+	if directive := w.directives[key]; directive != nil {
+		position := w.files.Position(directive.Pos())
+		return unreadable(fmt.Sprintf("that reads the package-level variable %s, whose declaration carries %s at %s:%d, so its value can come from outside the source",
+			key, directive.Text, position.Filename, position.Line))
+	}
+	if w.packageVars[key] && len(w.written[key]) == 0 && w.packageString(key, 0) &&
+		!w.beyondLinkerX(w.constScope(key), w.constants[key]) {
+		position := w.files.Position(w.varDecls[key].Pos())
+		return unreadable(fmt.Sprintf("that reads the package-level string variable %s declared at %s:%d, whose initializer is not proved beyond linker -X; use a constant for source-only text",
+			key, position.Filename, position.Line))
+	}
+	return nil
+}
+
+// packageString identifies a string or named-string package value without evaluating its text.
+// An inferred type follows the initializer; an explicit type takes precedence over its value.
+func (w *walker) packageString(key string, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	s := w.constScope(key)
+	if typ := w.varTypes[key]; typ != nil {
+		return w.stringTypeIn(s, typ)
+	}
+	return w.stringValue(s, w.constants[key], depth+1)
+}
+
+// stringTypeIn resolves a named string type using each declaration's imports, including aliases.
+func (w *walker) stringTypeIn(s *scope, typ ast.Expr) bool {
+	pkg, imports := s.fn.pkg, s.fn.imports
+	for depth := 0; depth <= maxDepth; depth++ {
+		var key string
+		switch x := ast.Unparen(typ).(type) {
+		case *ast.Ident:
+			if x.Name == "string" {
+				return true
+			}
+			key = pkg + "." + x.Name
+		case *ast.SelectorExpr:
+			p, ok := x.X.(*ast.Ident)
+			if !ok {
+				return false
+			}
+			path := imports[p.Name]
+			switch {
+			case path == w.module:
+				pkg = "."
+			case strings.HasPrefix(path, w.module+"/"):
+				pkg = strings.TrimPrefix(path, w.module+"/")
+			default:
+				return false
+			}
+			key = pkg + "." + x.Sel.Name
+		default:
+			return false
+		}
+		typ, imports = w.types[key], w.constImports[key]
+	}
+	return false
+}
+
+// stringValue identifies the string-valued expressions the text readers can evaluate.
+func (w *walker) stringValue(s *scope, e ast.Expr, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.BasicLit:
+		return x.Kind == token.STRING
+	case *ast.Ident:
+		return w.packageString(s.fn.pkg+"."+x.Name, depth+1)
+	case *ast.SelectorExpr:
+		if key := w.externalConstant(s, x); key != "" {
+			return w.packageString(key, depth+1)
+		}
+		if key := w.packageVariable(s.fn, x); key != "" {
+			return w.packageString(key, depth+1)
+		}
+		if pkg, ok := x.X.(*ast.Ident); ok {
+			if _, ok := w.short[pkg.Name+"."+x.Sel.Name]; ok {
+				return w.packageString(w.constPkg[pkg.Name+"."+x.Sel.Name]+"."+x.Sel.Name, depth+1)
+			}
+		}
+	case *ast.BinaryExpr:
+		return x.Op == token.ADD && (w.stringValue(s, x.X, depth+1) || w.stringValue(s, x.Y, depth+1))
+	case *ast.TypeAssertExpr:
+		return w.stringTypeIn(s, x.Type)
+	case *ast.CallExpr:
+		if w.stringTypeIn(s, x.Fun) {
+			return true
+		}
+		if literal, ok := ast.Unparen(x.Fun).(*ast.FuncLit); ok {
+			fields := resultFields(literal.Type)
+			return len(fields) == 1 && w.isStringType(s.fn.pkg, fields[0].typ, 0)
+		}
+		if found := w.callees(s, x); len(found) == 1 {
+			fields := resultFields(found[0].decl.Type)
+			return len(fields) == 1 && w.isStringType(found[0].pkg, fields[0].typ, 0)
+		}
+		if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+			if p, ok := sel.X.(*ast.Ident); ok {
+				name := s.fn.imports[p.Name] + "." + sel.Sel.Name
+				return name == "fmt.Sprintf" || stdFunctions[name] &&
+					name != "strings.Contains" && name != "strings.HasPrefix" && name != "strings.HasSuffix"
+			}
+		}
+	case *resultOf:
+		if found := w.callees(s, x.CallExpr); len(found) == 1 {
+			fields := resultFields(found[0].decl.Type)
+			return x.index < len(fields) && w.isStringType(found[0].pkg, fields[x.index].typ, 0)
+		}
+	}
+	return false
+}
+
+// beyondLinkerX proves an initializer cannot be replaced by -X only from an actual function
+// call declared in the walked source (a literal included), or a read of another package variable.
+// Conversions and unclassified expressions prove nothing. Inputs remain subject to their own reads.
+func (w *walker) beyondLinkerX(s *scope, e ast.Expr) bool {
+	if e == nil {
+		return false
+	}
+	beyond := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if beyond {
+			return false
+		}
+		expr, ok := n.(ast.Expr)
+		if !ok {
+			return true
+		}
+		if w.packageVariable(s.fn, expr) != "" {
+			beyond = true
+			return false
+		}
+		switch x := expr.(type) {
+		case *ast.CallExpr:
+			_, literal := ast.Unparen(x.Fun).(*ast.FuncLit)
+			beyond = literal || len(w.callees(s, x)) > 0
+		case *ast.SelectorExpr:
+			// Sel is a field or imported name, not a bare name of the current package.
+			beyond = w.beyondLinkerX(s, x.X)
+			return false
+		}
+		return !beyond
+	})
+	return beyond
+}
+
+// packageInputs checks dependencies whose numeric or boolean text otherwise stays a placeholder.
+// A conversion, comparison or len must not hide a refused package value. Unknown local values
+// remain placeholders; only their package inputs are checked, without choosing text alternatives.
+func (w *walker) packageInputs(s *scope, e ast.Expr, depth int, seen visited) error {
+	if depth > maxDepth {
+		return tooDeep
+	}
+	if e == nil || seen[e] {
+		return nil
+	}
+	seen[e] = true
+	switch x := e.(type) {
+	case *unread:
+		for _, from := range x.from {
+			if err := w.packageInputs(s, from, depth+1, seen); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *elementOf:
+		return w.packageInputs(s, x.Expr, depth+1, seen)
+	case *resultOf:
+		return w.packageInputs(s, x.CallExpr, depth+1, seen)
+	}
+	var err error
+	ast.Inspect(e, func(n ast.Node) bool {
+		if err != nil {
+			return false
+		}
+		expr, ok := n.(ast.Expr)
+		if !ok {
+			return true
+		}
+		if key := w.packageVariable(s.fn, expr); key != "" {
+			err = w.packageValueReason(key)
+			if writes := w.written[key]; err == nil && len(writes) > 0 && !w.nonTextVar(key) {
+				err = w.writtenReason(key, writes[0], "")
+			}
+			if err == nil {
+				err = w.packageInputs(w.constScope(key), w.constants[key], depth+1, seen)
+			}
+			return false
+		}
+		switch x := expr.(type) {
+		case *ast.Ident:
+			if arg, ok := s.args[x.Name]; ok {
+				if err = w.packageInputs(s.caller, arg, depth+1, seen); err != nil {
+					return false
+				}
+			}
+			for _, v := range s.valuesOf(x.Name) {
+				if err = w.packageInputs(s.in(v), v.expr, depth+1, seen); err != nil {
+					break
+				}
+			}
+		case *ast.SelectorExpr:
+			err = w.packageInputs(s, x.X, depth+1, seen)
+			return false
+		case *ast.CallExpr:
+			for _, f := range w.callees(s, x) {
+				if seen[f] {
+					continue
+				}
+				seen[f] = true
+				for i := range resultFields(f.decl.Type) {
+					for _, returned := range w.resultsAt(f, i) {
+						if err = w.packageInputs(w.scopeOf(f), returned, depth+1, seen); err != nil {
+							return false
+						}
+					}
+				}
+			}
+		}
+		return err == nil
+	})
+	return err
 }
 
 // writtenText is the text of the package-level variable key, read as name, which the walk's input
@@ -5294,6 +5568,9 @@ func (w *walker) sequenceOf(s *scope, e ast.Expr, depth int, r *reading) ([]stri
 		return out, true, nil
 	}
 	packaged := func(key string) ([]string, bool, error) {
+		if err := w.packageValueReason(key); err != nil {
+			return nil, false, err
+		}
 		value, ok := w.constants[key]
 		if !ok || w.packageCollectionWritten(key) != nil {
 			return nil, false, nil
@@ -6145,13 +6422,18 @@ func (in *interpreter) value(fr *iframe, e ast.Expr, peek bool) ivalue {
 func (in *interpreter) global(key string) ivalue {
 	w := in.w
 	value, ok := w.constants[key]
-	if !ok || len(w.written[key]) > 0 || w.functions[key] != nil {
+	if !ok || w.packageValueReason(key) != nil || len(w.written[key]) > 0 || w.functions[key] != nil {
 		in.stop()
 	}
 	pkg, reader := key[:strings.LastIndex(key, ".")], in.giving
 	in.giving = pkg
 	v := in.eval(&iframe{pkg: pkg, imports: w.constImports[key], vars: map[*ast.Ident]*islot{}}, value)
 	in.giving = reader
+	// A value the interpreter proves to be a string meets the same -X rule, even where its
+	// inferred type was not known to the source reader.
+	if v.kind == iText && w.packageVars[key] && !w.beyondLinkerX(w.constScope(key), value) {
+		in.stop()
+	}
 	if v.kind == iList && w.packageVars[key] && !w.heldAt(key, reader) {
 		in.stop()
 	}

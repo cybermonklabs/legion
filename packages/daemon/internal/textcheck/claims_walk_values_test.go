@@ -107,7 +107,7 @@ import (
 )
 
 const selection = fragment.Selection
-var alias = selection
+const alias = selection
 
 type querier interface {
 	Query(any, string, ...any) (any, error)
@@ -2475,7 +2475,7 @@ func matched(ctx any, tx querier, j job) {
 // beside a local of its name whose type has a value-receiver method of the call's name
 // (shadowedPair), which fails at that call and not at the := after it. A call of a value-receiver
 // method of its declared type (valueMethod) and a package-level function literal that only reads
-// it (readInLiteral) leave it its one value.
+// it (readInLiteral) do not write it, but its constant initializer still permits linker -X.
 //
 // A local takes each value an assignment gives it, in a function literal too (assignedLocal), and
 // each element a range gives it with = (rangedLocal). A send that reads it fails where the code
@@ -2624,12 +2624,16 @@ var Where clause = " where token = $1"
 func describe() string { return Where.String() }
 
 ` + manyClause,
-			texts: map[string][]string{"internal/store many 1": {"select token from claims where token = $1"}},
+			want: func(store, _ func(string) string) []string {
+				return []string{"internal/store many sends at " + store("tx.Query"), "package-level string variable internal/store.Where declared at " + store("var Where"), "linker -X"}
+			},
 		},
 		{
 			name:   "readInLiteral",
 			source: where + "var whereLength = func() int { return len(Where) }()\n\n" + many,
-			texts:  map[string][]string{"internal/store many 1": {"select token from claims where token = $1"}},
+			want: func(store, _ func(string) string) []string {
+				return []string{"internal/store many sends at " + store("tx.Query"), "package-level string variable internal/store.Where declared at " + store("var Where"), "linker -X"}
+			},
 		},
 		{
 			name: "assignedLocal",
@@ -2766,6 +2770,279 @@ func one(ctx any, tx querier) {
 				if wanted := slices.Sorted(slices.Values(want)); !slices.Equal(texts, wanted) {
 					t.Errorf("the walk read %s as\n\t%s\nwant\n\t%s", key, strings.Join(texts, "\n\t"), strings.Join(wanted, "\n\t"))
 				}
+			}
+		})
+	}
+}
+
+// Package string variables are not source-only text: embeddedString is filled by //go:embed,
+// constantInitializer can be set by linker -X despite its constant initializer, uninitialized
+// has no initializer, and namedString has a named type whose underlying type is string.
+// stringConversion and namedConversion are conversions of constants, not function calls that
+// put an initializer beyond -X. Unclassified initializers provide no such proof either.
+// namedNoInitializer and importedNamedString cover zero-valued named strings and an imported type
+// reached through aliases. variableInitializer and functionBuiltReadsReplaceable check recursive
+// inputs; unclassifiedInitializer and formattedInitializer prove no exemption for outside calls.
+// lengthOfString, numericFunction and numericDirective keep numeric placeholders from hiding
+// reads of a refused string variable or a non-string variable with a directive.
+// Each refuses the send, including a read through a fragment, helper, collection or builder.
+// linkedCollection and linkedJoin read a non-string //go:linkname variable; specDirective and
+// declarationDirective cover both doc comment groups and an arbitrary //go: directive.
+func TestTheClaimsWalkRefusesToolchainPackageValues(t *testing.T) {
+	t.Parallel()
+	const head = `package store
+
+import (
+	_ "embed"
+	format "fmt"
+	kind "example/internal/kinds"
+	"strings"
+	"strconv"
+	_ "unsafe"
+)
+
+type querier interface{ Query(any, string, ...any) (any, error) }
+
+`
+	for _, tc := range []struct {
+		name, declaration, body string
+	}{
+		{
+			name: "embeddedString",
+			declaration: `//go:embed planted.sql
+var query string
+`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
+		},
+		{
+			name:        "constantInitializer",
+			declaration: `var query = "select token from claims"`,
+			body:        `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
+		},
+		{
+			name:        "uninitialized",
+			declaration: `var query string`,
+			body:        `func many(ctx any, tx querier) { tx.Query(ctx, "select token from claims"+query) }`,
+		},
+		{
+			name:        "stringConversion",
+			declaration: `var query = string("select token from claims")`,
+			body:        `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
+		},
+		{
+			name: "namedConversion",
+			declaration: `type sqlText string
+var query = sqlText("select token from claims")`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
+		},
+		{
+			name: "namedNoInitializer",
+			declaration: `type sqlText string
+var query sqlText`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
+		},
+		{
+			name: "importedNamedString",
+			declaration: `type sqlText kind.Text
+var query sqlText = "select token from claims"`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
+		},
+		{
+			name: "variableInitializer",
+			declaration: `var replaceable = "select token from claims"
+var query = replaceable`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
+		},
+		{
+			name: "functionBuiltReadsReplaceable",
+			declaration: `var replaceable = "select token from claims"
+func build() string { return replaceable }
+var query = build()`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
+		},
+		{
+			name:        "unclassifiedInitializer",
+			declaration: `var query string = strings.Join([]string{"select token from claims"}, "")`,
+			body:        `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
+		},
+		{
+			name:        "formattedInitializer",
+			declaration: `var query = format.Sprintf("%s", "select token from claims")`,
+			body:        `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
+		},
+		{
+			name:        "lengthOfString",
+			declaration: `var query = "select token from claims"`,
+			body:        `func many(ctx any, tx querier) { tx.Query(ctx, "select token from claims limit "+strconv.Itoa(len(query))) }`,
+		},
+		{
+			name: "numericFunction",
+			declaration: `var query = "select token from claims"
+func width() int { return len(query) }`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, "select token from claims limit "+strconv.Itoa(width())) }`,
+		},
+		{
+			name: "numericDirective",
+			declaration: `//go:linkname query example/elsewhere.limit
+var query int`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, "select token from claims limit "+strconv.Itoa(query)) }`,
+		},
+		{
+			name: "namedString",
+			declaration: `type sqlText string
+var query sqlText = "select token from claims"`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
+		},
+		{
+			name:        "throughFragment",
+			declaration: `var query = "select token from claims"`,
+			body: `func fragment() string { return query }
+func many(ctx any, tx querier) { tx.Query(ctx, fragment()) }`,
+		},
+		{
+			name:        "throughHelper",
+			declaration: `var query = "select token from claims"`,
+			body: `func helper(ctx any, tx querier, text string) { tx.Query(ctx, text) }
+func many(ctx any, tx querier) { helper(ctx, tx, query) }`,
+		},
+		{
+			name:        "throughCollection",
+			declaration: `var query = "select token from claims"`,
+			body: `func many(ctx any, tx querier) {
+	for _, text := range []string{query} { tx.Query(ctx, text) }
+}`,
+		},
+		{
+			name:        "throughBuilder",
+			declaration: `var query = "select token from claims"`,
+			body: `func built() string {
+	parts := make([]string, 1)
+	parts[0] = query
+	return strings.Join(parts, "")
+}
+func many(ctx any, tx querier) { tx.Query(ctx, built()) }`,
+		},
+		{
+			name:        "constantLookingExpression",
+			declaration: `var query = " or true"`,
+			body:        `func many(ctx any, tx querier) { tx.Query(ctx, "select token from claims where token = $1"+(query+"")) }`,
+		},
+		{
+			name: "linkedCollection",
+			declaration: `//go:linkname query example/elsewhere.queries
+var query []string
+`,
+			body: `func many(ctx any, tx querier) {
+	for _, text := range query { tx.Query(ctx, text) }
+}`,
+		},
+		{
+			name: "linkedJoin",
+			declaration: `//go:linkname query example/elsewhere.queries
+var query = []string{"select token from claims"}
+`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, strings.Join(query, "")) }`,
+		},
+		{
+			name: "specDirective",
+			declaration: `var (
+	//go:linkname query example/elsewhere.queries
+	query = []string{"select token from claims"}
+)`,
+			body: `func many(ctx any, tx querier) {
+	for _, text := range query { tx.Query(ctx, text) }
+}`,
+		},
+		{
+			name: "declarationDirective",
+			declaration: `// A directive can appear after other documentation.
+//go:custom query
+var query = []string{"select token from claims"}
+`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, strings.Join(query, "")) }`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := head + tc.declaration + "\n\n" + tc.body + "\n"
+			root, path := plantStore(t, source)
+			plantFile(t, root, filepath.Join("internal", "kinds", "kinds.go"), "package kinds\n\ntype Text string\n")
+			plantFile(t, root, filepath.Join("internal", "store", "planted.sql"), "select token from claims")
+			result, err := claimwalk.Walk(root, "claims")
+			if err == nil {
+				t.Fatalf("the walk accepted a toolchain-supplied package value and listed %v", result.Statements)
+			}
+			marker := "tx.Query"
+			if tc.name == "throughHelper" {
+				marker = "helper(ctx, tx, query)"
+			}
+			at := plantedAt(t, source, path, marker)
+			if !strings.Contains(err.Error(), "many sends at "+at) {
+				t.Errorf("the walk refused with %v, want the send in many at %s", err, at)
+			}
+			var unread *claimwalk.UnreadUses
+			if errors.As(err, &unread) {
+				t.Errorf("the walk refused only an unread use, not the send: %v", err)
+			}
+		})
+	}
+}
+
+// Package constants remain readable, whether plainConstant is a string constant or namedConstant
+// has a named string type. Both sends must be listed with the same complete SQL text.
+func TestTheClaimsWalkReadsPackageStringConstants(t *testing.T) {
+	t.Parallel()
+	root, _ := plantStore(t, `package store
+
+type querier interface{ Query(any, string, ...any) (any, error) }
+type sqlText string
+
+const plainConstant string = "select token from claims"
+const namedConstant sqlText = "select token from claims"
+
+func plain(ctx any, tx querier) { tx.Query(ctx, plainConstant) }
+func named(ctx any, tx querier) { tx.Query(ctx, string(namedConstant)) }
+`)
+	result, err := claimwalk.Walk(root, "claims")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, statement := range result.Statements {
+		got[statement.Key()] = statement.Text
+	}
+	want := map[string]string{
+		"internal/store plain 1": "select token from claims",
+		"internal/store named 1": "select token from claims",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the walk listed %v, want %v", got, want)
+	}
+}
+
+// A source function call, a function literal and a read of another function-built package
+// variable each prove an initializer beyond -X. Their cached SQL stays readable.
+func TestTheClaimsWalkReadsCachedFunctionBuiltStrings(t *testing.T) {
+	t.Parallel()
+	for _, declaration := range []string{
+		`func build() string { return "select token from claims" }
+var query = build()`,
+		`var query = func() string { return "select token from claims" }()`,
+		`func build() string { return "select token from claims" }
+var built = build()
+var query = built`,
+	} {
+		t.Run(declaration, func(t *testing.T) {
+			t.Parallel()
+			root, _ := plantStore(t, "package store\n\ntype querier interface{ Query(any, string, ...any) (any, error) }\n\n"+
+				declaration+"\n\nfunc many(ctx any, tx querier) { tx.Query(ctx, query) }\n")
+			result, err := claimwalk.Walk(root, "claims")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Statements) != 1 || result.Statements[0].Key() != "internal/store many 1" ||
+				result.Statements[0].Text != "select token from claims" {
+				t.Errorf("the walk listed %v, want many's complete cached SQL", result.Statements)
 			}
 		})
 	}

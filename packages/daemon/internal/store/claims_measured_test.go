@@ -185,6 +185,8 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 // -dump-statements=<file>`. Where the walk of main's tree fails only on uses of claims text it
 // read into no statement (claimwalk.UnreadUses), the dump is still written, whole, and logs each
 // unread use; a readable use elsewhere hides none. Any other failure of the walk writes no file.
+// The file for main 8684184e55 was made by the walk at a68109f6b4, the last walk that reads that
+// tree whole; since then the walk refuses main's tree, which reads package variables the linker can set.
 // So the test is evidence for that change's measurement, not a lasting rule: main moves on, and
 // a later change that measures writes the file again. It runs beside the measurement and skips
 // without LEGION_CLAIMS_MEASURE, as TestClaimsStatementsAtTenTimesProduction does.
