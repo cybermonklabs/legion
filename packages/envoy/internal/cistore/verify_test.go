@@ -263,8 +263,9 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 // again, as it does when its read of the head takes longer than verifyTimeout. The answer lands
 // within the same claim, on the record the claim was taken on, and settles the head, whose newest
 // run is the merge window's own `merge-window` check run, whether that run succeeded or failed:
-// the settlement names both runs, each with GitHub's conclusion of it. A head with a run still in
-// progress when the same late answer lands gets no settlement from it.
+// the settlement names both runs, each with GitHub's conclusion of it. The loop neither settles nor
+// claims a head with a run still in progress when the same late answer lands, and asks Dispatch
+// nothing about it.
 func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeWindow(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -324,6 +325,29 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 				t.Fatalf("%s: Dispatch's answer to the claim's first request, at %d, landing after the request was written again at %d, published %d settlements, want %d",
 					tc.name, first, again, pub.count(), tc.want)
 			}
+			if tc.inProgress {
+				// The record holds a run in progress, so the loop claims nothing and asks Dispatch
+				// nothing. A loop that would settle it reclaims the old claim at the pass above, a
+				// write that moves the record's generation under its own claim of it, so the loop
+				// passes again once the store's cache holds the record as the bucket does now. A
+				// verify wait it then holds for the head is a claim it took: its request is answered
+				// as Dispatch would, and the loop passes again, so the failure also says whether that
+				// claim would publish.
+				_, revision := recordRunsStored(t, s)
+				testwait.Until(t, "the store's cache to hold the record of the head as the bucket does", func() (cachedRecord, bool) {
+					row, ok := s.cached(verifyRecordKey)
+					return row, ok && row.Revision >= revision
+				})
+				z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+				if wait, held := waiting(z); held {
+					if wait.requested != 0 {
+						answer(t, writer, wait.requested, s)
+					}
+					z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+					t.Fatalf("%s: the loop claimed a head with a run in progress and holds a verify wait of claim generation %d at request %d; answered as Dispatch would, it published %d settlements, want no claim and no settlement",
+						tc.name, wait.generation, wait.requested, pub.count())
+				}
+			}
 			if tc.want == 0 {
 				return
 			}
@@ -382,7 +406,9 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 
 // An answer that arrives for a claim another replica has reclaimed publishes nothing: neither its
 // former holder nor the new episode the record's next claim starts, which writes a request of its
-// own that the old answer does not reach. An answer to that request publishes.
+// own that the old answer does not reach. Nor does that episode when the loop looks at it again at
+// its rewrite, a verifyTimeout on: the old answer is still below the next claim's first request. An
+// answer to that first request publishes, even after the rewrite.
 func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -413,10 +439,21 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 		t.Fatalf("the record holds claim %+v, want a new claim past generation %d", st.Claim, claimed.Claim.Generation)
 	}
 
+	// The next claim's request goes unanswered for its timeout: the loop looks at its wait again,
+	// with the record still holding the old claim's answer, and writes the request again.
+	fake.Advance(verifyTimeout)
+	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+	if pub.count() != 0 {
+		t.Fatalf("the answer for the reclaimed claim's request %d published %d settlements when the next claim's request %d was written again", old, pub.count(), renewed)
+	}
+	if again := asked(t, z); again <= renewed {
+		t.Fatalf("the next claim's request written again is at %d, not past its first at %d", again, renewed)
+	}
+
 	answer(t, writer, renewed, s)
-	z.pass(pub, logging.New("test"), now.UnixMilli())
+	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
 	if pub.count() != 1 {
-		t.Fatalf("an answer to the new claim's request published %d settlements, want 1", pub.count())
+		t.Fatalf("an answer to the new claim's first request, at %d, published %d settlements after the request was written again, want 1", renewed, pub.count())
 	}
 }
 
