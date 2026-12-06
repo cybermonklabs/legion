@@ -47,12 +47,15 @@ const SetFocusedNodeContext = createContext<(node: FocusedNode | undefined) => v
 
 const LastFocusedIdContext = createContext<string | undefined>(undefined);
 
+const NoteLastFocusedIdContext = createContext<(id: string) => void>(() => {});
+
 /**
  * Holds the focused node for one issue page, above the page itself: the tree sets it, and the
  * page reads it and hands it to the panel, whose facts are that node's, and to the preset row,
  * which draws the toolbar of the document holding it. Beside it, it holds the id of the node the
  * focus was last on, which the focus going back to the issue itself does not clear
- * (`useLastFocusedNodeId`).
+ * (`useLastFocusedNodeId`), and which a view whose rows draw no facts in the panel notes alone
+ * (`useNoteLastFocusedNodeId`).
  */
 export function FocusedNodeProvider({ children }: { children: ReactNode }): ReactNode {
   const [focused, setFocused] = useState<FocusedNode | undefined>(undefined);
@@ -65,9 +68,11 @@ export function FocusedNodeProvider({ children }: { children: ReactNode }): Reac
   }, []);
   return (
     <SetFocusedNodeContext.Provider value={setFocusedNode}>
-      <FocusedNodeContext.Provider value={focused}>
-        <LastFocusedIdContext.Provider value={lastId}>{children}</LastFocusedIdContext.Provider>
-      </FocusedNodeContext.Provider>
+      <NoteLastFocusedIdContext.Provider value={setLastId}>
+        <FocusedNodeContext.Provider value={focused}>
+          <LastFocusedIdContext.Provider value={lastId}>{children}</LastFocusedIdContext.Provider>
+        </FocusedNodeContext.Provider>
+      </NoteLastFocusedIdContext.Provider>
     </SetFocusedNodeContext.Provider>
   );
 }
@@ -80,13 +85,25 @@ export function useFocusedNode(): FocusedNode | undefined {
 
 /** The id of the node the focus was last on, kept once the focus goes back to the issue itself,
  *  where `useFocusedNode` answers `undefined`, until it takes another node; `undefined` while no
- *  node has taken it. The provider is drawn anew for each issue (`slots/providers.tsx`), so it
- *  never names another issue's node. The Contents slot reads it (`slots/contents.tsx`'s
- *  `LastFocusedRow`): a choice of an entry records the row the reader had on the entry of the
- *  history it leaves, and the Outline sheet draws its slot anew each time it opens, after the
- *  focus left the outline for the Outline control. */
+ *  node has taken it. A tree that moves the focus sets it (`useSetFocusedNode`), and a view whose
+ *  rows draw no facts in the panel notes it (`useNoteLastFocusedNodeId`). The provider is drawn
+ *  anew for each issue (`slots/providers.tsx`), so it never names another issue's node. The
+ *  Contents slot reads it (`slots/contents.tsx`'s `LastFocusedRow`): a choice of an entry records
+ *  the row the reader had on the entry of the history it leaves, and the Outline sheet draws its
+ *  slot anew each time it opens, after the focus left the outline for the Outline control. */
 export function useLastFocusedNodeId(): string | undefined {
   return useContext(LastFocusedIdContext);
+}
+
+/** Notes node `id` as the node the focus was last on (`useLastFocusedNodeId`), and leaves what
+ *  the focus is on for the panel (`useFocusedNode`) as it is: for a view whose rows draw no facts
+ *  in the panel, the Verification view's (`VerificationFilterBody`), whose row the reader
+ *  focused is still the row they had, which a press of a line of the view's index records.
+ *  Unnoted, that press recorded the row at the column's top - at 390 px the statement whose
+ *  checks the reader stood among - and Back moved the page 1,214 px to it (row B7 of
+ *  `c-contents-back`). */
+export function useNoteLastFocusedNodeId(): (id: string) => void {
+  return useContext(NoteLastFocusedIdContext);
 }
 
 /** Moves the focus to `node`, or back to the issue itself with `undefined`. */

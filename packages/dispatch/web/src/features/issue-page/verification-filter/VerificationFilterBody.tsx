@@ -1,5 +1,6 @@
 import {
   createContext,
+  type FocusEvent,
   Fragment,
   type KeyboardEvent,
   type MouseEvent,
@@ -44,6 +45,7 @@ import { PublishedReferenceNames, type PublishedReferences } from "../../refs/re
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
+import { useNoteLastFocusedNodeId } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { bringOnScreen, LINE_SPACE } from "../identity-block";
 import { blockPath } from "../issue-address";
@@ -278,9 +280,9 @@ interface VerificationFilterBodyProps {
    *  being read again by the row (R8). */
   published: PublishedReferences;
   /** What the entry of the reader's history records of the row they had there
-   *  (`slots/body.tsx`'s `recordedRowOf`): where the tree draws a row of its own for that node,
-   *  it takes the landing, the focus and the tab stop before the row or the group the address
-   *  names (`useAddressLanding`). */
+   *  (`slots/body.tsx`'s `recordedRowOf`): where the tree draws a row of that node, it takes the
+   *  landing, the focus and the tab stop before the row or the group the address names
+   *  (`useAddressLanding`). */
   readerRow?: ReaderRow;
   /** How the three reads the body is drawn from stand (the slot's `reads`): the coverage read,
    *  the results read and the blocks read of the Verification document. Until all three hold an
@@ -479,24 +481,16 @@ function VerificationBody({
   const landingFirst = landing === undefined ? undefined : firstRowOf(landing);
   const landingPlace = landingFirst === undefined ? -1 : rows.indexOf(landingFirst);
   // The row the entry of the reader's history records they had there (`readerRow`), where the
-  // tree draws one row of its own for it (`had`): coming back to the entry, the view lands on it
-  // before the row or the group the address names, as the Spec view does (`SpecFilterBody`), with
-  // a first commit's rows below it, since its landing may bring it to the column's top
+  // tree draws a row of it (`had`): coming back to the entry, the view lands on it before the row
+  // or the group the address names, as the Spec view does (`SpecFilterBody`), with a first
+  // commit's rows below it, since its landing may bring it to the column's top
   // (`rowsForLanding`). The view lands on `landsOn`. A check that serves several statements is
   // drawn whole under one and as a line under each other (`DrawnUnder`), every one of them under
-  // the check's node id, which is all the entry records: it names no one row of them, so the view
-  // lands as where the entry records none, and the page stays where the browser put it back.
+  // the check's node id, which is all the entry records: the first commit draws through its last
+  // drawing (`lastRowOf`), and the landing takes the drawing that stands on the screen where the
+  // browser put the page back, the one the reader had (`useAddressLanding`).
   const recorded = readerRow?.readerRow;
-  const had =
-    recorded !== undefined &&
-    rows.includes(recorded) &&
-    !groups.some((each) =>
-      each.entries.some(
-        ({ check, drawnUnder }) => drawnUnder !== undefined && check.node.id === recorded
-      )
-    )
-      ? readerRow
-      : undefined;
+  const had = recorded !== undefined && rows.includes(recorded) ? readerRow : undefined;
   const landsOn = had?.readerRow ?? reveal;
   const chunks = useRowChunks(
     rows.length,
@@ -504,7 +498,9 @@ function VerificationBody({
       rowThrough(reveal),
       rowThrough(rovingId),
       landingPlace === -1 ? 0 : rowsForLanding(landingPlace, window.innerHeight),
-      had === undefined ? 0 : rowsForLanding(rows.indexOf(had.readerRow), window.innerHeight)
+      had === undefined
+        ? 0
+        : rowsForLanding(lastRowOf(rows, groups, had.readerRow), window.innerHeight)
     ),
     tree
   );
@@ -567,6 +563,16 @@ function VerificationBody({
   const column = useRef<HTMLDivElement>(null);
   const box = useOneLineBox(column);
   const lineNames = useIssueNames(view.id);
+  // The row the reader's focus comes to, the innermost one that holds it - a check's, where it
+  // is on the check's words or a link in them - noted as the node the focus was last on, which a
+  // press of a line of the view's index records as the row the reader had
+  // (`useNoteLastFocusedNodeId`). The view draws no facts of its rows in the panel, so it moves
+  // nothing the panel draws.
+  const noteFocused = useNoteLastFocusedNodeId();
+  const noteFocusedRow = (event: FocusEvent<HTMLElement>) => {
+    const id = event.target.closest<HTMLElement>(TREE_ROW)?.dataset.nodeId;
+    if (id !== undefined) noteFocused(id);
+  };
   // Each drawn check's press, by its row's id in `rows`: true where the reader pressed its facts
   // open, false where they pressed them shut while the focus held them open, and no entry where
   // the focus alone decides. It is held here rather than in each check so the tree's keys and a
@@ -713,6 +719,7 @@ function VerificationBody({
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
+        onFocus={noteFocusedRow}
         onKeyDown={keyDown}
         // Marks the tree while chunks of groups are still to come (`useRowChunks`), which a
         // browser row that reads the rows waits out (`row-chunks.ts`'s `ROWS_PENDING`).
@@ -829,6 +836,24 @@ function firstRowOf(group: DrawnGroup<DrawnStatement>): string | undefined {
   return first === undefined
     ? undefined
     : entryRowId(group.id, first.check.node.id, first.drawnUnder);
+}
+
+/** The place in `rows` of the last row that draws node `id`: its own row, or for a check that
+ *  serves several statements the last line that names where it stands whole (`entryRowId`), which
+ *  stands after its whole row; -1 where no row draws it. */
+function lastRowOf(
+  rows: readonly string[],
+  groups: readonly DrawnGroup<DrawnStatement>[],
+  id: string
+): number {
+  let last = rows.indexOf(id);
+  for (const group of groups) {
+    for (const { check, drawnUnder } of group.entries) {
+      if (drawnUnder === undefined || check.node.id !== id) continue;
+      last = Math.max(last, rows.indexOf(entryRowId(group.id, id, drawnUnder)));
+    }
+  }
+  return last;
 }
 
 /** How many of `groups`, from the first, the first `count` rows of the tree reach: a group is

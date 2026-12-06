@@ -19,7 +19,7 @@ import { answeredAsk } from "../../inbox/ask-card-fixture";
 import { buildIssuePath, parseIssuePath } from "../../refs/page-routes";
 import { useKeymapScope } from "../../shell/keymap";
 import { useWatchReaderPlace } from "../current-point";
-import { issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
+import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { headingAt } from "../heading-line";
 import {
   HEADING_LINE_HEIGHT_PROPERTY,
@@ -29,6 +29,8 @@ import {
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
 import { blockNodeId } from "../statement-rules";
+import { NO_STATEMENT_GROUP } from "../verification-filter/no-statement-group";
+import { check, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
 import { ContentsSlot } from "./contents";
 import { ProvidersSlot } from "./providers";
 import { StageSlot } from "./stage";
@@ -104,14 +106,19 @@ function PlaceWatch(): ReactNode {
   return null;
 }
 
-/** The page at `address`, and what its router holds. */
-function drawPage(address: string, watchesPlace = false): { held: Held; view: RenderResult } {
+/** The page of `issue` (`issueDetails()` where none is given) at `address`, and what its router
+ *  holds. */
+function drawPage(
+  address: string,
+  watchesPlace = false,
+  issue: IssueDetails = issueDetails()
+): { held: Held; view: RenderResult } {
   const held: Held = {};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={[address]}>
       <AppProviders client={client}>
-        <AddressedPage held={held} issue={issueDetails()} watchesPlace={watchesPlace} />
+        <AddressedPage held={held} issue={issue} watchesPlace={watchesPlace} />
       </AppProviders>
     </MemoryRouter>
   );
@@ -376,16 +383,21 @@ test("a Contents entry chosen keeps the words filter, and chosen again at its ow
 /** The block ids of the spec's three statements. */
 const STATEMENTS = ["r1", "r2", "r3"] as const;
 
-/** One typed block of the spec as the blocks read answers it. */
-function requirementBlock(id: string): ArtifactBlock {
+/** One typed block of a document as the blocks read answers it, of `type`, with the statements
+ *  of the spec it serves (`serves`, a `block[]` pointer), by their block ids, where it serves
+ *  any. */
+function typedBlock(id: string, type: string, serves: readonly string[] = []): ArtifactBlock {
   return {
-    attributes: [],
+    attributes:
+      serves.length === 0
+        ? []
+        : [{ kind: "block[]", name: "serves", value: serves.map(specRef).join(" ") }],
     from: 0,
     id,
     references: { asks: 0, comments: 0 },
     to: 1,
     token: id,
-    type: "requirement",
+    type,
   };
 }
 
@@ -407,7 +419,7 @@ function answerSpecReads(): void {
     spec_artifact_id: "artifact-spec",
   });
   spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) =>
-    id === "artifact-spec" ? STATEMENTS.map(requirementBlock) : []
+    id === "artifact-spec" ? STATEMENTS.map((block) => typedBlock(block, "requirement")) : []
   );
 }
 
@@ -497,6 +509,49 @@ test("a press on a line of Decisions' index pushes one history entry at the part
   }
 });
 
+/** The row of node `id` that Decisions draws. */
+function decisionsRowOf(id: string): string {
+  return `[data-decisions-body] [data-node-row][data-node-id="${id}"]`;
+}
+
+// Check `c-contents-back`, row B8: the reader pressed a row of Decisions, then the "yours" line of
+// its index, whose entry records no row, as a part is no node. Back gives the focus back to the
+// row the press recorded on the entry it left, Forward lands on the part's first row, and Back
+// again comes back to that same entry under the following it had at the first Back: the landing
+// keyed on that following alone found the row taken and left the focus on the part's first row,
+// 21,279 px above the screen on the preview.
+test("Back, Forward and Back again from a line of Decisions' index each give the focus back to the row the reader pressed", async () => {
+  spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
+  const user = userEvent.setup();
+  const before = presetPath(KEY, "decisions");
+  const { held, view } = drawPage(before);
+  try {
+    const had = await waitFor(() => {
+      const row = view.container.querySelector<HTMLElement>(decisionsRowOf("ask-open"));
+      expect(row, "Decisions draws no row of the open question").not.toBeNull();
+      return row as HTMLElement;
+    });
+    await user.click(had);
+    await waitFor(() => expect(focusedRow(), "the press put no focus on its row").toBe("ask-open"));
+    // The reader stands down the page, whose top is no place of theirs.
+    window.scrollTo(0, 300);
+    await user.click(await indexLineOf(view, "yours"));
+    await waitFor(() => expect(held.address).toBe(`${before}#part-yours`));
+    await rowTakesFocus(view, decisionsRowOf("ask-answered"), "the press of the part's line");
+
+    await go(held, -1);
+    expect(held.address, "Back did not come back to the address before the press").toBe(before);
+    await rowTakesFocus(view, decisionsRowOf("ask-open"), "Back");
+    await go(held, 1);
+    await rowTakesFocus(view, decisionsRowOf("ask-answered"), "Forward");
+    await go(held, -1);
+    await rowTakesFocus(view, decisionsRowOf("ask-open"), "Back again, after Forward");
+  } finally {
+    window.scrollTo(0, 0);
+    cleanup();
+  }
+});
+
 // A press on a line of Decisions' index leaves the part at the top of the column, its top at the
 // view row's foot, where the heading line names it (design part 3.3, row A9). The part's first row
 // takes the focus there as a view's opening focus (`focusAsOpening`), which does not place the row
@@ -573,5 +628,197 @@ test("a press on a line of Decisions' index leaves the part at the column's top,
     root.style.removeProperty(HEADING_LINE_HEIGHT_PROPERTY);
     root.style.removeProperty("scroll-padding-top");
     cleanup();
+  }
+});
+
+// Check `c-contents-back`, row B7: Verification draws no facts of its rows in the panel, so its
+// rows set no node the focus is on (`useSetFocusedNode`), and a press of a line of its index
+// recorded the row at the column's top - the statement whose checks the reader stood among - where
+// they had pressed a check's words: Back put the focus on the statement and moved the page 1,214
+// px at 390 px on the preview. The view notes the row the focus comes to
+// (`useNoteLastFocusedNodeId`), so the press records the check, which Back lands on. The cases
+// draw the issue with its Verification document, whose checks serve the spec's statements r1 and
+// r2, and one check that serves none, whose group the last line of the index names.
+
+const VERIFICATION = presetPath(KEY, "verification");
+
+/** The issue's Verification document, beside its spec and its decisions document. */
+const VERIFICATION_DOCUMENT = artifact("artifact-verification", VERIFICATION_SLUG);
+
+/** The issue with its Verification document too, in its role. */
+function verifiedIssue(): IssueDetails {
+  const issue = issueDetails();
+  return {
+    ...issue,
+    artifacts: [...(issue.artifacts ?? []), VERIFICATION_DOCUMENT],
+    verification_artifact_id: VERIFICATION_DOCUMENT.id,
+  };
+}
+
+/** The check of the Verification document that serves no statement. */
+const LOOSE_CHECK = "c-loose";
+
+/** Answers the reads the Verification view is drawn from: the spec's statements r1 and r2, and
+ *  the checks `serves` holds, by their block ids, each with the statements it serves, beside the
+ *  check that serves none (`LOOSE_CHECK`). */
+function answerVerificationReads(serves: Readonly<Record<string, readonly string[]>>): void {
+  const checks: Readonly<Record<string, readonly string[]>> = { ...serves, [LOOSE_CHECK]: [] };
+  const statements = ["r1", "r2"];
+  spyOn(api, "getIssueCoverage").mockResolvedValue({
+    gaps: [],
+    has_plan: false,
+    issue: KEY,
+    requirements: statements.map((block) => ({
+      block_id: block,
+      checks: Object.values(checks).filter((served) => served.includes(block)).length,
+      gaps: [],
+      plan_tasks: 0,
+      ref: specRef(block),
+      text: `Statement ${block} stands on a row of its own.`,
+    })),
+    spec_artifact_id: "artifact-spec",
+  });
+  spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) =>
+    id === "artifact-spec"
+      ? statements.map((block) => typedBlock(block, "requirement"))
+      : id === VERIFICATION_DOCUMENT.id
+        ? Object.entries(checks).map(([block, served]) => typedBlock(block, "check", served))
+        : []
+  );
+  spyOn(api, "getIssueResults").mockResolvedValue({
+    checks: Object.keys(checks).map((block) => check({ block_id: block })),
+    issue: KEY,
+    verification_artifact_id: VERIFICATION_DOCUMENT.id,
+  });
+}
+
+/** What Verification draws under `selector` inside its body, once it draws it. */
+function verificationRow(view: RenderResult, selector: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const row = view.container.querySelector<HTMLElement>(`[data-verification-body] ${selector}`);
+    expect(row, `Verification draws nothing under ${selector}`).not.toBeNull();
+    return row as HTMLElement;
+  });
+}
+
+/**
+ * Lays the page out, which happy-dom does not: the page's watch of the reader's place sees the
+ * row of node `place` alone on the screen, as it sees a statement whose checks the reader stands
+ * among, and each element that matches a selector of `boxes` stands in its box, every other one at
+ * the screen's top with no size. Answers what takes both back.
+ */
+function layOut(place: string, boxes: readonly (readonly [string, DOMRect])[]): () => void {
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class {
+    constructor(private readonly report: IntersectionObserverCallback) {}
+    disconnect(): void {}
+    observe(target: Element): void {
+      if (target.getAttribute("data-node-id") !== place) return;
+      this.report(
+        [{ isIntersecting: true, target } as IntersectionObserverEntry],
+        this as unknown as IntersectionObserver
+      );
+    }
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+    unobserve(): void {}
+  } as unknown as typeof IntersectionObserver;
+  const placed = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return boxes.find(([selector]) => this.matches(selector))?.[1] ?? new DOMRect(0, 0, 0, 0);
+  });
+  return () => {
+    placed.mockRestore();
+    globalThis.IntersectionObserver = original;
+  };
+}
+
+/**
+ * Presses the last line of Verification's index, the checks that serve no statement, from 300 px
+ * down the page, whose top is no place of the reader's, and holds that it writes the group's
+ * address, whose first check takes the focus; then the browser's Back. `page` is drawn at
+ * Verification's own address.
+ */
+async function pressNoStatementAndBack(
+  page: { held: Held; view: RenderResult },
+  user: UserEvent
+): Promise<void> {
+  window.scrollTo(0, 300);
+  await user.click(await indexLineOf(page.view, NO_STATEMENT_GROUP));
+  await waitFor(() => expect(page.held.address).toBe(`${VERIFICATION}#${NO_STATEMENT_GROUP}`));
+  await waitFor(() =>
+    expect(focusedRow(), "the press of the line put the focus on no check of the group").toBe(
+      blockNodeId(VERIFICATION_SLUG, LOOSE_CHECK)
+    )
+  );
+  await go(page.held, -1);
+  expect(page.held.address, "Back did not come back to the address before the press").toBe(
+    VERIFICATION
+  );
+}
+
+// Here the reader's place is the statement, and the check stands on the screen. Forward lands on
+// the group the line names, and Back again comes back to the check (row B8's Back, Forward and
+// Back, in Verification).
+test("after a press on a check's words in Verification, Back from a line of its index lands on the check, and so does Back again after Forward", async () => {
+  answerVerificationReads({ c1: ["r1"] });
+  const check1 = blockNodeId(VERIFICATION_SLUG, "c1");
+  const checkRow = `[data-verification-check][data-node-id="${check1}"]`;
+  const restore = layOut(blockNodeId(SPEC_SLUG, "r1"), [
+    [`[data-verification-body] ${checkRow}`, new DOMRect(0, 300, 600, 100)],
+  ]);
+  const user = userEvent.setup();
+  const page = drawPage(VERIFICATION, true, verifiedIssue());
+  try {
+    const row = await verificationRow(page.view, checkRow);
+    const words = row.querySelector<HTMLElement>("[data-verification-check-words]");
+    expect(words, "the check draws no words to press").not.toBeNull();
+    await user.click(words as HTMLElement);
+    await waitFor(() => expect(focusedRow(), "the press put no focus on the check").toBe(check1));
+    await pressNoStatementAndBack(page, user);
+    await rowTakesFocus(page.view, `[data-verification-body] ${checkRow}`, "Back");
+
+    await go(page.held, 1);
+    await waitFor(() =>
+      expect(focusedRow(), "Forward").toBe(blockNodeId(VERIFICATION_SLUG, LOOSE_CHECK))
+    );
+    await go(page.held, -1);
+    await rowTakesFocus(page.view, `[data-verification-body] ${checkRow}`, "Back again");
+  } finally {
+    window.scrollTo(0, 0);
+    cleanup();
+    restore();
+  }
+});
+
+// A check that serves r1 and r2 is drawn whole under r1 and as one line under r2, each under the
+// check's one node id. The reader pressed the line, on the screen, with the whole row 2,000 px
+// above it: the press records the check, since a row of it stands on the screen, and Back lands on
+// the line, the drawing that stands there, and not on the whole row. Read from the whole row
+// alone, the press recorded r2, the reader's place; and a check drawn so was landed on nowhere.
+test("Back from a line of Verification's index lands on the line of a check under a second statement that the reader pressed, and not on its whole row above the screen", async () => {
+  answerVerificationReads({ "c-shared": ["r1", "r2"] });
+  const shared = blockNodeId(VERIFICATION_SLUG, "c-shared");
+  const line = `[data-verification-drawn-under][data-node-id="${shared}"]`;
+  const whole = `[data-verification-check][data-node-id="${shared}"]`;
+  const restore = layOut(blockNodeId(SPEC_SLUG, "r2"), [
+    [`[data-verification-body] ${whole}`, new DOMRect(0, -2000, 600, 100)],
+    [`[data-verification-body] ${line}`, new DOMRect(0, 300, 600, 24)],
+  ]);
+  const user = userEvent.setup();
+  const page = drawPage(VERIFICATION, true, verifiedIssue());
+  try {
+    await verificationRow(page.view, whole);
+    const pressed = await verificationRow(page.view, line);
+    await user.click(pressed);
+    await waitFor(() => expect(pressed, "the press put no focus on the line").toHaveFocus());
+    await pressNoStatementAndBack(page, user);
+    await rowTakesFocus(page.view, `[data-verification-body] ${line}`, "Back");
+  } finally {
+    window.scrollTo(0, 0);
+    cleanup();
+    restore();
   }
 });

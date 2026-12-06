@@ -48,7 +48,13 @@ import { holdWhereItStands } from "./hold-where-it-stands";
  * following's start and not the landing's, since a read that answered late would otherwise pull
  * them back to the address's item. The landing is keyed on the following and the node, as the
  * outline's is: a link to the node the reader moved away from, followed again, lands again, and
- * the rows drawn again at the same following land nowhere again.
+ * the rows drawn again at the same following land nowhere again. A following that lands on no
+ * row - an entry whose address names a group, which the view lands on by `useGroupLanding` - is
+ * kept as taken too, with no row, as that landing keeps one with no group: Back and Forward come
+ * back to an entry under the following it had then (`useFollowing` reads the entry's key), so a
+ * landing keyed on that following alone found the row taken at the second Back of Back, Forward
+ * and Back from a line of Decisions' index, and left the focus on the part's first row that
+ * Forward had focused, 21,279 px above the screen (row B8 of `c-contents-back`).
  *
  * Answers what holds the landing and then the item it landed on (`landOnRow`'s `held`), which a
  * hold the view starts of its own takes the place of, so one item is held at a time. The view
@@ -89,44 +95,55 @@ export function useAddressLanding({
       ? readerRow.readerTop === true
       : undefined;
   useEffect(() => {
-    if (id === undefined || drawn === "") return;
+    if (id === undefined || drawn === "") {
+      if (taken.current?.startsWith(`${following}:`) !== true) taken.current = `${following}:`;
+      return;
+    }
     const landingKey = `${following}:${id}`;
     if (taken.current === landingKey) return;
-    const item = treeItemOf(tree.current, id);
-    if (item === null) return;
+    const container = tree.current;
+    const item = treeItemOf(container, id);
+    if (container === null || item === null) return;
     taken.current = landingKey;
     // The landing ends as it starts: the reader has acted since the following, and the page
     // stays as they left it.
     if (acts?.current?.signal.aborted === true) return;
     if (hadTop === undefined) landOnRow(item, held);
-    else landOnReadersRow(item, held, hadTop);
+    else landOnReadersRow(container, id, held, hadTop);
   }, [acts, drawn, following, hadTop, id, tree]);
   return held;
 }
 
 /**
- * Lands the reader on `row`, the row the entry of their history records they had there
- * (`slots/body.tsx`'s `ReaderRow`), in the next frame, on the terms `landOnRow` lands on the row
- * an address names: until the frame the landing is what `held` holds, so a later landing or the
- * reader's own act ends it, and a focus moved before the frame to a control that does not hold
- * the row stays there. In the frame the row takes the focus as a view's opening focus does
- * (`focusAsOpening`), which it does not place itself on screen for, and the page keeps the place
- * the reader had. A row whose top stands on the screen (`topOnScreen`) - the row the focus was
- * last on, where it stood there as the reader left the entry - stays where it stands. A row whose
- * top the band at the screen's top cuts, as the row at the column's top - the reader's place -
- * mostly is, or that stands off the screen, comes to the column's top, its top at the view row's
- * foot (`placeInView`), where it is still the row at the column's top. Placed by the page's one
- * rule (`bringOnScreen`), as a node the address names is, that row would stand 8 px under the
- * band, under the heading line too where it heads no group, and the row above it would then be
- * the row at the column's top: Back would give the reader the place of a row above theirs. The
- * row is then held where it stands while the page grows (`holdWhereItStands`), until the
- * reader's act or the focus leaving it.
+ * Lands the reader on the row of node `id` in `tree` that the entry of their history records
+ * they had there (`slots/body.tsx`'s `ReaderRow`), in the next frame, on the terms `landOnRow`
+ * lands on the row an address names: until the frame the landing is what `held` holds, so a
+ * later landing or the reader's own act ends it, and a focus moved before the frame to a control
+ * that does not hold the row stays there. In the frame the row takes the focus as a view's
+ * opening focus does (`focusAsOpening`), which it does not place itself on screen for, and the
+ * page keeps the place the reader had. A row whose top stands on the screen (`topOnScreen`) -
+ * the row the focus was last on, where it stood there as the reader left the entry - stays where
+ * it stands. A row whose top the band at the screen's top cuts, as the row at the column's top -
+ * the reader's place - mostly is, or that stands off the screen, comes to the column's top, its
+ * top at the view row's foot (`placeInView`), where it is still the row at the column's top.
+ * Placed by the page's one rule (`bringOnScreen`), as a node the address names is, that row would
+ * stand 8 px under the band, under the heading line too where it heads no group, and the row
+ * above it would then be the row at the column's top: Back would give the reader the place of a
+ * row above theirs. The row is then held where it stands while the page grows
+ * (`holdWhereItStands`), until the reader's act or the focus leaving it.
+ *
+ * Most rows are drawn once. A check of the Verification view that serves several statements is
+ * drawn whole under one and as a line under each other, all under its one node id, which is all
+ * the entry records; the drawing the reader had is the one on the screen where the browser put
+ * the page back: the first whose top stands there, else the first that stands there at all, else
+ * the first, the one `treeItemOf` finds.
  *
  * `atTop` is a reader who had the page's very top there: the page goes back to its top with the
  * focus on the row, which is neither placed nor held, as `landOnRow` lands such a reader.
  */
 function landOnReadersRow(
-  row: HTMLElement,
+  tree: HTMLElement,
+  id: string,
   held: RefObject<AbortController | undefined>,
   atTop: boolean
 ): void {
@@ -136,7 +153,14 @@ function landOnReadersRow(
   const from = document.activeElement;
   const frame = requestAnimationFrame(() => {
     landing.abort();
-    if (!row.isConnected) return;
+    if (!tree.isConnected) return;
+    const drawn = [
+      ...tree.querySelectorAll<HTMLElement>(`[data-node-id="${CSS.escape(id)}"][role="treeitem"]`),
+    ];
+    const band = screenBand();
+    const placed = drawn.find((each) => topOnScreen(each, band));
+    const row = placed ?? drawn.find((each) => standsOnScreen(each, band)) ?? drawn[0];
+    if (row === undefined) return;
     const now = document.activeElement;
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
     if (atTop) {
@@ -144,22 +168,41 @@ function landOnReadersRow(
       putTheBoxAt(null, 0);
       return;
     }
-    if (!topOnScreen(row)) placeInView(row, { block: "start" });
+    if (placed === undefined) placeInView(row, { block: "start" });
     focusAsOpening(row);
     holdWhereItStands(row, held);
   });
   landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
 }
 
-/** Whether the top of `row` stands on the screen: at or below what stays at the screen's top,
- *  the page's `scroll-padding-top`, which `placeInView` places under, and above the box at its
- *  foot, by the height the page publishes for that box (`FOOT_HEIGHT_PROPERTY`). */
-function topOnScreen(row: HTMLElement): boolean {
+/** What of the screen a row stands on there: from what stays at the screen's top, the page's
+ *  `scroll-padding-top`, which `placeInView` places under, to the box at its foot, by the height
+ *  the page publishes for that box (`FOOT_HEIGHT_PROPERTY`). */
+interface ScreenBand {
+  readonly bottom: number;
+  readonly top: number;
+}
+
+/** The screen's band (`ScreenBand`) as the page stands now. */
+function screenBand(): ScreenBand {
   const published = getComputedStyle(document.documentElement);
-  const stays = Number.parseFloat(published.scrollPaddingTop) || 0;
   const foot = Number.parseFloat(published.getPropertyValue(FOOT_HEIGHT_PROPERTY)) || 0;
+  return {
+    bottom: window.innerHeight - foot,
+    top: Number.parseFloat(published.scrollPaddingTop) || 0,
+  };
+}
+
+/** Whether the top of `row` stands in the screen's `band`. */
+function topOnScreen(row: HTMLElement, band: ScreenBand): boolean {
   const { top } = row.getBoundingClientRect();
-  return top >= stays && top < window.innerHeight - foot;
+  return top >= band.top && top < band.bottom;
+}
+
+/** Whether any of `row` stands in the screen's `band`. */
+function standsOnScreen(row: HTMLElement, band: ScreenBand): boolean {
+  const { bottom, top } = row.getBoundingClientRect();
+  return bottom > band.top && top < band.bottom;
 }
 
 /**
@@ -194,7 +237,7 @@ export function useAddressActed(acts: RefObject<AbortController | undefined> | u
 }
 
 /** The item of `tree` that draws node `id` - a statement, a decision cell, a row of the
- *  Verification view - or null where none does. */
+ *  Verification view - or null where none does: the first, where several do. */
 export function treeItemOf(tree: HTMLElement | null, id: string): HTMLElement | null {
   return (
     tree?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"][role="treeitem"]`) ?? null

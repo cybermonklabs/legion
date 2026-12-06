@@ -249,21 +249,25 @@ function LastFocusedRow({ into }: { into: RefObject<string | undefined> }): Reac
   return null;
 }
 
-/** Whether the row of node `id` in the content column stands on the screen now, some of it
- *  between what stays at the top and the box at the foot, by the heights the page publishes for
- *  them, as the page's one rule reads them (`identity-block.ts`'s `bringOnScreen`). */
+/** Whether a row of node `id` in the content column stands on the screen now, some of it between
+ *  what stays at the top and the box at the foot, by the heights the page publishes for them, as
+ *  the page's one rule reads them (`identity-block.ts`'s `bringOnScreen`). Any row of it: a check
+ *  of the Verification view that serves several statements is drawn whole under one and as a line
+ *  under each other, all under its node id, and the one the reader focused may be a line on the
+ *  screen below its whole row, which the reader scrolled away from. */
 function rowOnScreen(id: string): boolean {
-  const row = document.querySelector<HTMLElement>(
+  const rows = document.querySelectorAll<HTMLElement>(
     `[data-testid="issue-column"] ${nodeRowSelectorOf(id)}`
   );
-  if (row === null) return false;
+  if (rows.length === 0) return false;
   const published = getComputedStyle(document.documentElement);
   const height = (property: string) => Number.parseFloat(published.getPropertyValue(property)) || 0;
-  const box = row.getBoundingClientRect();
-  return (
-    box.bottom > height(IDENTITY_HEIGHT_PROPERTY) &&
-    box.top < window.innerHeight - height(FOOT_HEIGHT_PROPERTY)
-  );
+  const top = height(IDENTITY_HEIGHT_PROPERTY);
+  const bottom = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
+  return [...rows].some((row) => {
+    const box = row.getBoundingClientRect();
+    return box.bottom > top && box.top < bottom;
+  });
 }
 
 /**
