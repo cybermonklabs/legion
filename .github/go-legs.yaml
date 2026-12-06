@@ -385,7 +385,7 @@ packages/envoy:
     5:
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 84 s
-      - internal/dispatch/legionfacts           # ~70 s
+      - internal/dispatch/legionfacts           # 50 s (run 47345337242)
       - loadtest                                # 41 s
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)

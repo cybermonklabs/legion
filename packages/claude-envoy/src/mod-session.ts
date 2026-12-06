@@ -34,7 +34,7 @@ import {
   HOST_STOPPED,
   type ModCallArguments,
   type ModCallResults,
-  type ModConfigValue,
+  type ModConfigRow,
   type ModContentBlock,
   type ModEffort,
   type ModEvent,
@@ -240,7 +240,12 @@ export interface ModSession extends ModStopSession {
   }): Promise<string | undefined>
   runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
   fork(prompt: string): Promise<string>
-  setModel(model: string): Promise<ModConfigValue>
+  /** Asks Claude Code to put `model` in force through its `/config` row `model`, and answers
+   *  what it did: the value it put in force, or why it refused the value (`deny`). */
+  setModel(model: string): Promise<ModCallResults["config.set"]>
+  /** The session's `/config` rows (`$.config.list()`), whose `model` row lists the models a
+   *  pick may name, or a rejection once `timeoutMs` passes with no answer. */
+  listConfig(timeoutMs: number): Promise<readonly ModConfigRow[]>
   setEffort(effort: ModEffort | null): Promise<ModEffort | null>
 }
 
@@ -631,11 +636,10 @@ export function modSession(options: ModSessionOptions): ModSession {
       return result.text
     },
     async setModel(model) {
-      const result = await link.request("config.set", { key: MODEL_CONFIG_KEY, value: model })
-      if (result.deny !== undefined) {
-        throw new Error(`the session refused the model: ${result.deny}`)
-      }
-      return result.value
+      return await link.request("config.set", { key: MODEL_CONFIG_KEY, value: model })
+    },
+    async listConfig(timeoutMs) {
+      return await link.request("config.list", undefined, { timeoutMs })
     },
     async setEffort(effort) {
       const result = await link.request("set-effort", { effort })
