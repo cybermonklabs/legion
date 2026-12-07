@@ -5,13 +5,16 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import {
   needsYouCountOf,
   needsYouFetching,
+  READER_ONLY,
+  type ReaderOptions,
   useNeedsYouCount,
   useNeedsYouReads,
 } from "./BlockedOnYou";
 
-/** The read of the unread total below, with the one gate both of its readers share. */
-function useUnreadThreadRead() {
-  return useQuery({ ...myRepliesCountQuery(), enabled: useIsHuman() });
+/** The read of the unread total below, with the one gate both of its readers share, and `reader`
+ *  added to its query's options. */
+function useUnreadThreadRead(reader: ReaderOptions = {}) {
+  return useQuery({ ...myRepliesCountQuery(), enabled: useIsHuman(), ...reader });
 }
 
 /** How many of the Inbox's thread rows are unread: the `total` of
@@ -32,13 +35,13 @@ function inboxCountOf(waiting: number | undefined, unread: number | undefined): 
 
 /** The one number the Inbox entry carries, wherever it is drawn - the sidebar's rail and the
  *  compact header's link: the work waiting on the reader (open asks whose turn is theirs and
- *  every pending credential request) plus the threads they have not read, both kinds of row
- *  being in the one list now. Each site draws its own badge; the number is this one. A site that
- *  draws it reads it with its mark (`useDrawnInboxCount`); this hook is for a reader of the
- *  number alone, as the shell is for its icon rail, whose Inbox name carries no mark. It is
- *  undefined while any read it adds up has not answered or has failed (`useNeedsYouCount`,
- *  `useUnreadThreadCount`), and a site then draws the entry without a number: a sum that
- *  counted an unread list as empty would be a number that is not the reader's. */
+ *  every pending credential request) plus the threads they have not read. Each site draws its
+ *  own badge; the number is this one. A site that draws it reads it with its mark
+ *  (`useDrawnInboxCount`); this hook is for a reader of the number alone, as the shell is for its
+ *  icon rail, whose Inbox name carries no mark. It is undefined while any read it adds up has not
+ *  answered or has failed (`useNeedsYouCount`, `useUnreadThreadCount`), and a site then draws the
+ *  entry without a number: a sum that counted an unread list as empty would be a number that is
+ *  not the reader's. */
 export function useInboxCount(): number | undefined {
   const waiting = useNeedsYouCount();
   const unread = useUnreadThreadCount();
@@ -55,17 +58,19 @@ export function useInboxCount(): number | undefined {
  *  of the page can tell a number that may still change from a settled one (the layout rows'
  *  settle wait, `e2e/review-routes.ts`). Only those elements read the fetch state: TanStack
  *  Query draws a caller again for every property of a read it has read, so the reads' fetches
- *  draw again only what marks the number, never a caller of `useInboxCount`.
+ *  draw again only what marks the number, never a caller of `useInboxCount`. Its reads are
+ *  readers only (`READER_ONLY`): the shell's own `useInboxCount` holds the same reads on every
+ *  page, and fetches and polls them.
  *
- *  The mark is each read's own fetch state, with no timer. It is on from the render that starts
- *  a read's fetch, as a mount does; a refetch started outside a render - an invalidation, the
- *  credential list's poll, a refetch on focus - reaches the reads a scheduler tick after it
- *  starts, so its mark is on from the render that follows. The mark goes in the commit that
- *  draws the number the reads answered. A read that failed is not fetching, so it leaves no
- *  mark behind. */
+ *  The mark is each read's own fetch state, with no timer. A read's first fetch, which a mount
+ *  starts, marks the number from that render; any other fetch - an invalidation, the credential
+ *  list's poll, a refetch on focus or on another observer's mount - reaches the reads a scheduler
+ *  tick after it starts, so its mark is on from the render that follows. The mark goes in the
+ *  commit that draws the number the reads answered. A read that failed is not fetching, so it
+ *  leaves no mark behind. */
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
-  const reads = useNeedsYouReads();
-  const unread = useUnreadThreadRead();
+  const reads = useNeedsYouReads(READER_ONLY);
+  const unread = useUnreadThreadRead(READER_ONLY);
   const count = inboxCountOf(needsYouCountOf(reads), unread.data);
   const waitingFetching = needsYouFetching(reads);
   const unreadFetching = unread.isFetching;

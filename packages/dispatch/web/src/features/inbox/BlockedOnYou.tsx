@@ -113,14 +113,25 @@ export interface NeedsYouReads {
   >;
 }
 
-/** Opens the reads `NeedsYouReads` lists. TanStack Query draws a caller again only for a property
- *  of a read that the caller has read, so a caller of the count alone is not drawn again when a
- *  read starts or ends a fetch. */
-export function useNeedsYouReads(): NeedsYouReads {
+/** What a caller adds to each read it opens: nothing, for the read as its query defines it, or
+ *  `READER_ONLY`. */
+export interface ReaderOptions {
+  readonly refetchInterval?: false;
+  readonly refetchOnMount?: false;
+}
+
+/** Opens a read as a reader of another observer's fetches: it fetches on mount only while the
+ *  query holds no data, joining a fetch already in flight, and it sets no poll of its own. */
+export const READER_ONLY: ReaderOptions = { refetchInterval: false, refetchOnMount: false };
+
+/** Opens the reads `NeedsYouReads` lists, each with `reader` added to its query's options.
+ *  TanStack Query draws a caller again only for a property of a read that the caller has read,
+ *  so a caller of the count alone is not drawn again when a read starts or ends a fetch. */
+export function useNeedsYouReads(reader: ReaderOptions = {}): NeedsYouReads {
   return {
-    inbox: useQuery(inboxQuery()),
-    viewer: useQuery(whoAmIQuery()),
-    credentials: useQuery(credentialPendingQuery()),
+    inbox: useQuery({ ...inboxQuery(), ...reader }),
+    viewer: useQuery({ ...whoAmIQuery(), ...reader }),
+    credentials: useQuery({ ...credentialPendingQuery(), ...reader }),
   };
 }
 
@@ -141,12 +152,7 @@ export function needsYouCountOf({ credentials, inbox, viewer }: NeedsYouReads): 
 /** Whether any of the reads `NeedsYouReads` lists is being fetched, its first read and every
  *  refetch alike. */
 export function needsYouFetching({ credentials, inbox, viewer }: NeedsYouReads): boolean {
-  // Each read's own state first: an `||` over the reads would read a later read's `isFetching`
-  // only while every earlier one is idle, and TanStack Query tracks only what is read.
-  const asks = inbox.isFetching;
-  const signIn = viewer.isFetching;
-  const requests = credentials.isFetching;
-  return asks || signIn || requests;
+  return inbox.isFetching || viewer.isFetching || credentials.isFetching;
 }
 
 /** `needsYouCountOf` over the reads it adds up, for a caller that needs the count alone. */

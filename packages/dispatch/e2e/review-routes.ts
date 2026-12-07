@@ -119,6 +119,24 @@ export function inboxApprovalDrawn(page: Page): Locator {
     .filter({ hasText: /\S/ });
 }
 
+/** A document drawn: its connection dot once its socket is up, and its editor. The dot's
+ *  accessible name is its `title` (`web/src/features/doc/ConnectionDot.tsx`), which reads
+ *  "connected" only in that state, so it matches nothing while the page still draws "Connecting
+ *  to the document…"; it is drawn in the document's header, so it proves the header is on the
+ *  screen as well as connected. The editor has its role and name from
+ *  `web/src/features/doc/editor.ts` only once it is built and bound, after the dot reads
+ *  "connected", so it proves the document body is drawn. Both are spelled here rather than
+ *  imported from `./editor`, which locates the same two: `./editor` reaches no `./psql`, so the
+ *  container rule would allow it, but it pulls `@hocuspocus/provider`, `lib0` and
+ *  `web/src/api/live-socket` - and so React and @tanstack/react-query - into a module of data and
+ *  locators that a bun unit test imports. */
+function documentDrawn(page: Page): readonly Locator[] {
+  return [
+    page.getByRole("status", { name: "connected" }),
+    page.getByRole("textbox", { name: "Document editor" }),
+  ];
+}
+
 export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
@@ -226,17 +244,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/issues/:key/*",
     // Two facts, each of which one run of the drift probe caught this page without.
     //
-    // The document's connection dot once its socket is up: its accessible name is its `title`
-    // (`web/src/features/doc/ConnectionDot.tsx`), which reads "connected" only in that state,
-    // so it matches nothing while the page still draws "Connecting to the document…". The dot
-    // is drawn by the spec's own toolbar (`SpecToolbar.tsx`), which is drawn with the
-    // document, so it proves the header is on the screen as well as connected. And the editor,
-    // by the role and name `web/src/features/doc/editor.ts` gives it once it is built and bound,
-    // after the dot reads "connected": it proves the document body is drawn. Both are spelled
-    // here rather than imported from `./editor`, which locates the same two: `./editor` reaches
-    // no `./psql`, so the container rule would allow it, but it pulls `@hocuspocus/provider`,
-    // `lib0` and `web/src/api/live-socket` - and so React and @tanstack/react-query - into a
-    // module of data and locators that a bun unit test imports.
+    // The document, drawn (`documentDrawn`): its header here is the spec's own toolbar
+    // (`SpecToolbar.tsx`), which is drawn with the document.
     //
     // And the margin's decision card with the block its decision shaped named by that block's
     // own words. The card arrives with the decisions view, after the document; its preview
@@ -248,20 +257,17 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // The margin is a column beside the document at the wide layout's width and a bottom sheet
     // below it, shut until a button opens it (`web/src/features/margin/MarginSheet.tsx`), so the
     // card is on the screen at a desktop width and nowhere narrower. The phone row of this page
-    // waits on the dot and the editor alone, as the Inbox row waits on its heading alone.
+    // waits on the document alone, as the Inbox row waits on its heading alone.
     ready: (page) => {
-      const connected = page.getByRole("status", { name: "connected" });
-      const editor = page.getByRole("textbox", { name: "Document editor" });
       const wideEnoughForMargin = wideLayout(page);
       return wideEnoughForMargin
         ? [
-            connected,
-            editor,
+            ...documentDrawn(page),
             page
               .locator("[data-margin-item] [data-decision-statements]")
               .getByText("One command, a seeded corpus, a signed-in browser."),
           ]
-        : [connected, editor];
+        : documentDrawn(page);
     },
   },
   {
@@ -373,14 +379,10 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-artifact",
     path: (seed) => `/issues/${seed.issue}/artifacts/${seed.issueArtifactSlug}`,
     pattern: "/issues/:key/*",
-    // The document's connection dot, as the issue-spec row reads it and for the same reason:
-    // `artifact-header` is drawn while the editor still says "Connecting to the document…", and
-    // `ArtifactHeader.tsx` draws the dot inside that header. And the editor, as that row reads
-    // it: it proves the editor is built and bound, so the document body is drawn.
-    ready: (page) => [
-      page.getByRole("status", { name: "connected" }),
-      page.getByRole("textbox", { name: "Document editor" }),
-    ],
+    // The document, drawn (`documentDrawn`): `artifact-header` is drawn while the editor still
+    // says "Connecting to the document…", and `ArtifactHeader.tsx` draws the dot inside that
+    // header.
+    ready: documentDrawn,
   },
   // `/priorities` draws one table at a time, on one of three tabs the address names (`?tab=`,
   // `web/src/features/priorities/PrioritiesPage.tsx`), so each tab is an entry of its own. The
@@ -475,16 +477,11 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "project-document",
     path: (seed) => `/projects/${seed.project}/documents/${seed.projectDocumentSlug}`,
     pattern: "/projects/:key/documents/:slug",
-    // The document's connection dot, as the issue-artifact row reads it: this page draws the
-    // same `ArtifactHeader` over the same editor. It did not drift in the probe's two runs,
-    // which says its socket was up both times, not that it must be - the race is the one the
-    // other two rows lost, so the row is held to the same proof rather than to its luck. And the
-    // editor, as that row reads it: it proves the editor is built and bound, so the document body
-    // is drawn.
-    ready: (page) => [
-      page.getByRole("status", { name: "connected" }),
-      page.getByRole("textbox", { name: "Document editor" }),
-    ],
+    // The document, drawn (`documentDrawn`): this page draws the issue-artifact row's
+    // `ArtifactHeader` over the same editor. It did not drift in the probe's two runs, which says
+    // its socket was up both times, not that it must be - the race is the one the other two rows
+    // lost, so the row is held to the same proof rather than to its luck.
+    ready: documentDrawn,
   },
   {
     kind: "reviewed",
@@ -706,18 +703,19 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route)
  *
  *  `requests` is where the page's requests in flight are read from, and its type says what
  *  answers the page, which chooses the rest of the wait. A page a real server answers
- *  (`listedRequests`: the shots, the scan and the foot sweep) keeps the two waits every page once
- *  made. No artifact header may still wear the ring it draws for 2 s after a link lands on its
- *  artifact (`ArtifactHeader.tsx`'s `highlighted`): a shot inside those 2 s draws it and one
- *  after does not. The ring is counted page-wide, as the pending mark is, because most pages
- *  draw no artifact header, and an assertion on the header itself would wait for one to exist.
- *  And the Inbox number must have held one value for `INBOX_COUNT_QUIET_MS`, with nothing that
- *  moves it in flight (`waitForInboxCountQuiet`): there a write moves the number through a
- *  socket event, after a gap that no request and no mark shows. A page answered from routes
- *  (`trackDocumentRequests`: the layout rows and the settle row, which measure geometry) waits
- *  for neither: not for the ring, a shadow that moves no box, and not for a window, but until no
- *  element carries the mark the app puts on the number while a read of it is out, with nothing
- *  that moves the number in flight (`waitForInboxCountUnmarked`). */
+ *  (`listedRequests`: the shots, the scan and the foot sweep) waits for the ring an artifact
+ *  header draws for 2 s after a link lands on its artifact (`ArtifactHeader.tsx`'s
+ *  `highlighted`) to go: a shot inside those 2 s draws it and one after does not. The ring is
+ *  counted page-wide, as the pending mark is, because most pages draw no artifact header, and an
+ *  assertion on the header itself would wait for one to exist. And it waits for the Inbox number
+ *  to hold one value for `INBOX_COUNT_QUIET_MS`, with nothing that moves it in flight
+ *  (`waitForInboxCountQuiet`): there a write moves the number through a socket event, after a
+ *  gap that no request and no mark shows. A page answered from routes (`trackDocumentRequests`:
+ *  the layout rows, which measure geometry, and the settle row of
+ *  `e2e/layout-measure.stub.e2e.ts`, which times this wait) waits for neither: not for the ring,
+ *  a shadow that moves no box, and not for a window, but until no element carries the mark the
+ *  app puts on the number while a read of it is out, with nothing that moves the number in
+ *  flight (`waitForInboxCountUnmarked`). */
 export async function waitForRouteSettled(
   page: Page,
   route: Pick<ReviewedRoute, "ready">,
@@ -732,10 +730,6 @@ export async function waitForRouteSettled(
       await waitForInboxCountUnmarked(page, requests.inFlight);
       return;
     case "server":
-      // The issue-artifact row's page opens every document highlighted (`ArtifactRoutePanel.tsx`),
-      // and the ring (`highlightRing`) stays for 2 s after the header mounts, so a page that
-      // connected inside those 2 s was shot with the ring and one that connected later without
-      // it (CI run 44032912332, dark: the header's border drawn as the ring's sky blue).
       await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
       await waitForInboxCountQuiet(page, requests.inFlight);
       return;
@@ -947,7 +941,6 @@ async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): P
  *  it reads the request or the mark; the wait answers only on two final readings in a row. */
 async function waitForInboxCountUnmarked(page: Page, inFlight: InFlightRequests): Promise<void> {
   const marked = page.locator(INBOX_COUNT_PENDING);
-  // Whether the poll before this one read the number final.
   let finalBefore = false;
   await expect
     .poll(

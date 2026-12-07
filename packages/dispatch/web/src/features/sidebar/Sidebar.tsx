@@ -163,7 +163,7 @@ function RailRow({
 
 /** The rail's Inbox link, with one number on it composed in one place (`useInboxCount.ts`): the
  *  work waiting on the reader plus the threads they have not read, which the Inbox lists beside
- *  those asks now. It reads the number itself, so a fetch of it draws the link again and not the
+ *  those asks. It reads the number itself, so a fetch of it draws the link again and not the
  *  rail. */
 function RailInboxLink({ onNavigate }: { onNavigate: (() => void) | undefined }): ReactNode {
   const { count, pending } = useDrawnInboxCount();

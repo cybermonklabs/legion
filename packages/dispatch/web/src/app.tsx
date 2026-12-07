@@ -499,16 +499,13 @@ function ShellProviders({
 }
 
 /** The compact top bar's one count on one control: the work waiting on the reader and the
- *  threads they have not read, which the Inbox lists together now. On the Inbox page
- *  (`onInboxPage`) it stays plain text - the page is the Inbox already, so there is nowhere for
- *  it to go - and elsewhere it links there. The peek that opened the drawer from this bar stays
- *  beside it, without the count it used to carry. The badge reads the number itself, so a fetch
- *  of it draws the badge again and not the shell. */
+ *  threads they have not read. On the Inbox page (`onInboxPage`) it stays plain text - the page
+ *  is the Inbox already, so there is nowhere for it to go - and elsewhere it links there. The
+ *  badge reads the number itself, so a fetch of it draws the badge again and not the shell. */
 function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode {
   const { count, pending } = useDrawnInboxCount();
   const counted = count !== undefined && count !== 0;
   const label = counted ? `Inbox ${count}` : "Inbox";
-  // Both forms' class and mark, the one on the element that draws the number.
   const badge = {
     className: `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
       counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
