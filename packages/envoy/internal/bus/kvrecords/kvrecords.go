@@ -45,6 +45,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -93,21 +94,23 @@ const (
 
 // ForRestore is the records a restore writes back, in file order, each with only the headers a
 // fresh stream takes (restorable). It skips every key skip names, which the restore's caller
-// chooses, and the system keys, SentinelKey and each HoldBarrierKeyPrefix key, by name. It keeps
-// each DurableKeyPrefix key and every key holding no '.', and refuses any other key holding a '.',
-// naming the key and its sequence: such a key may be a system key of a later build, and a restore
-// that guessed could drop a record or write a stale marker. Any client that may send a JetStream
-// request can have the server store its answer under a key of its choosing, a dotted one among
-// them, so the caller that finds one names it in skip rather than lose the whole restore. It
-// decodes no value: each reader of the restored bucket decodes its values strictly and fails
-// closed on one that is not an exact record of its key's kind.
+// chooses, the system keys, SentinelKey and each HoldBarrierKeyPrefix key, and the key a kvwatch
+// read writes its barrier under (bus.BarrierKey), each by name: a barrier is no record of the
+// bucket's, and one written back would stand in the fresh bucket as a marker no read of its own
+// wrote. It keeps each DurableKeyPrefix key and every other key holding no '.', and refuses any
+// other key holding a '.', naming the key and its sequence: such a key may be a system key of a
+// later build, and a restore that guessed could drop a record or write a stale marker. Any client
+// that may send a JetStream request can have the server store its answer under a key of its
+// choosing, a dotted one among them, so the caller that finds one names it in skip rather than lose
+// the whole restore. It decodes no value: each reader of the restored bucket decodes its values
+// strictly and fails closed on one that is not an exact record of its key's kind.
 func ForRestore(records []Record, skip []string) ([]Record, error) {
 	var restore []Record
 	for _, record := range records {
 		switch {
 		case slices.Contains(skip, record.Key):
 			continue
-		case record.Key == SentinelKey || strings.HasPrefix(record.Key, HoldBarrierKeyPrefix):
+		case record.Key == SentinelKey || strings.HasPrefix(record.Key, HoldBarrierKeyPrefix) || record.Key == bus.BarrierKey:
 			continue
 		case strings.HasPrefix(record.Key, DurableKeyPrefix) || !strings.Contains(record.Key, "."):
 			record.Headers = restorable(record.Headers)

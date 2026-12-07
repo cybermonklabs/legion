@@ -51,6 +51,7 @@ var windowWriteTests = map[string][]string{
 		"internal/session.TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
 		"internal/store.TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
 		"internal/session.TestKnownSessionsUnmarkedNamesEachCopysOwnKeys",
+		"internal/store.TestInterestsUnmarkedNamesEachCopysOwnKeys",
 	},
 	"copy sweep session.knownCache.CompleteRead: c.s.records": {
 		"internal/session.TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
@@ -91,6 +92,8 @@ var windowWriteTests = map[string][]string{
 		"internal/kvwatch.TestARecreatedReadKeepsAWriteThroughAHandleCapturedBeforeIt",
 		"internal/kvwatch.TestAReadAfterAStaleWatchWasDiscardedKeepsItsWindowWrite",
 		"internal/kvwatch.TestTwoRecreationsInARowKeepTheLaterBucketsWindowWrite",
+		"internal/kvwatch.TestAWatcherThatMayNotWriteSettlesWithNoBarrier",
+		"cmd/listener.TestATaskRelayUnderTheListenersGrantCompletesItsReadAndKeepsTheWindowWrite",
 	},
 	"read end settleFailed": {
 		"internal/kvwatch.TestAReadWhoseBarrierCannotBeWrittenRemovesNothing",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -505,5 +506,23 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	}
 	if reads, err := writer.ReadRequests(ctx); err != nil || len(reads) != 0 {
 		t.Fatalf("the read listing after the delete answered %+v (%v), want none", reads, err)
+	}
+}
+
+// A read of the CI bucket asks the stream's leader about no verify request and no read request: the
+// copy keeps no row of either (ciCache.Apply, isRequestKey), so a leader read of one would answer a
+// request the copy then drops, for every request the bucket holds at every read. Of the keys the
+// stream lists, a record's, a verify request's and a read request's, none of which the copy holds,
+// Unmarked names the record's alone.
+func TestAReadOfTheCIBucketAsksTheLeaderAboutNoRequest(t *testing.T) {
+	s := &Store{}
+	s.cache = newCICopy(s)
+	cache := ciCache{s}
+	cache.BeginRead(kvwatch.Read{Epoch: 1})
+	h := head{"example-org", "example-repo", "56", "5e1d000000000000000000000000000000000056"}
+	record := Key(h.owner, h.repo, h.number, h.sha)
+	got := cache.Unmarked([]string{record, verifyKey(h.owner, h.repo, h.number, h.sha), readKey(h.owner, h.repo, h.number, h.sha)})
+	if want := []string{record}; !slices.Equal(got, want) {
+		t.Fatalf("Unmarked = %v, want %v: the record the copy lacks, and no request, which the copy keeps no row of", got, want)
 	}
 }

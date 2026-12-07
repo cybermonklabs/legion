@@ -548,6 +548,63 @@ type forwardedWatcher struct {
 
 func (w *forwardedWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
+// HeldEntries answers no entry of the read barrier's key (BarrierKey), whether the barrier a
+// kvwatch read writes (WriteBarrier) was stored before HeldEntries read the stream's state or after
+// its list. The first is a marker the watch delivers at or below the list's sequence, and the
+// second, written here as HeldEntries makes its watch (barrierAtWatch), a marker above it, for
+// which a listed key is read from the stream's leader: a read that refuses the barrier's key
+// (ErrReservedKey) and would fail the whole answer. The list names no key under it (StoredKeys),
+// so HeldEntries answers the bucket's one held key and reads nothing of the barrier.
+func TestHeldEntriesAnswersNoEntryOfTheReadBarrier(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_held_entries_barrier"
+	_, kv := leaderReadBucket(t, bucket)
+	ctx := testwait.Context(t)
+	revision, err := kv.Put("held", []byte("value"))
+	if err != nil {
+		t.Fatalf("put held: %v", err)
+	}
+	if _, err := kv.WriteBarrier(ctx); err != nil {
+		t.Fatalf("write a read barrier before the list: %v", err)
+	}
+	watch := &barrierAtWatch{KeyValue: kv.WatchHandle(), kv: kv, t: t}
+	handle := NewKeyValue(kv.Legacy(), watch, kv.Streams())
+
+	state, entries, err := handle.HeldEntries(ctx, ">")
+	if err != nil {
+		t.Fatalf("HeldEntries over a bucket holding a read barrier: %v", err)
+	}
+	if watch.written <= state.LastSeq {
+		t.Fatalf("the barrier the watch wrote is at sequence %d, at or below the list's %d: the order this row needs did not hold", watch.written, state.LastSeq)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, fmt.Sprintf("%s@%d=%s (%v)", entry.Key(), entry.Revision(), entry.Value(), entry.Operation()))
+	}
+	if want := []string{fmt.Sprintf("held@%d=value (%v)", revision, nats.KeyValuePut)}; !slices.Equal(got, want) {
+		t.Fatalf("HeldEntries = %v, want %v: the held key alone, and no entry of the barrier", got, want)
+	}
+}
+
+// barrierAtWatch is the watch handle of TestHeldEntriesAnswersNoEntryOfTheReadBarrier: it writes a
+// read barrier through kv when HeldEntries makes its watch, after HeldEntries listed the bucket,
+// and records the stream sequence the barrier was stored at in written.
+type barrierAtWatch struct {
+	jetstream.KeyValue
+	kv      KeyValue
+	t       *testing.T
+	written uint64
+}
+
+func (k *barrierAtWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	written, err := k.kv.WriteBarrier(ctx)
+	if err != nil {
+		k.t.Errorf("write a read barrier after the list: %v", err)
+	}
+	k.written = written
+	return k.KeyValue.Watch(ctx, keys, opts...)
+}
+
 // HeldEntries' answer from its list and its watch (heldInListOrder) holds each listed key that
 // holds a value, in the list's order: a put the watch delivered is taken from it, whatever its
 // revision, and a marker it delivered at or below the list's sequence (through) is left out,

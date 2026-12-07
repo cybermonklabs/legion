@@ -102,14 +102,17 @@ func (c interestCache) CompleteRead(kvwatch.Read) {
 	r.chunks.CompleteRead()
 }
 
-// Unmarked names the interests the read has no evidence of, held or only in stored, the stream's
-// keys, for the watcher to read from the stream's leader before the read completes
-// (kvwatch.Copy.Unmarked).
+// Unmarked names the interests and chunks the read has no evidence of, held or only in stored, the
+// stream's keys, for the watcher to read from the stream's leader before the read completes
+// (kvwatch.Copy.Unmarked). Each copy is asked about its own keys of stored (kvchunk.SplitKeys):
+// the copy of the chunks about the chunk keys, and the copy of the interests about the rest, so no
+// chunk key is read as an interest and no chunk is removed without the leader's answer.
 func (c interestCache) Unmarked(stored []string) []string {
+	records, chunks := kvchunk.SplitKeys(stored)
 	r := c.r
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.cache.Unmarked(stored)
+	return append(r.cache.Unmarked(records), r.chunks.Unmarked(chunks)...)
 }
 
 // WaitForCacheReady blocks until both views answer, or until ctx is done. The interest watcher is

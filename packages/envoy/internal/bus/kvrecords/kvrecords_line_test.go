@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // A records line is the bytes the format's first encoder wrote, which held each field in its own
@@ -81,6 +83,29 @@ func TestARestoreKeepsOnlyTheHeadersAFreshStreamTakes(t *testing.T) {
 		{Name: "X-Envoy-Trace", Values: []string{"t1", "t2"}},
 	}, restorable(headers))
 	require.Len(t, headers, 11, "restorable changed the headers it was given")
+}
+
+// A restore writes back no read barrier (bus.BarrierKey): the delete marker a kvwatch read writes
+// is no record of the bucket's, and a restore that wrote it into a fresh bucket would hand every
+// later read a barrier no read of its own wrote. ForRestore skips it by name, as it skips the
+// sentinel, and keeps the records beside it.
+//
+// It fails when ForRestore takes the barrier's key, which holds no '.', for a record's.
+func TestForRestoreSkipsTheReadBarrierKey(t *testing.T) {
+	marker := Headers{{Name: "KV-Operation", Values: []string{"DEL"}}}
+	records := []Record{
+		{Seq: 1, Subject: "$KV.b." + SentinelKey, Key: SentinelKey, Data: []byte("{}")},
+		{Seq: 2, Subject: "$KV.b.s-ses_a", Key: "s-ses_a", Data: []byte("a")},
+		{Seq: 3, Subject: "$KV.b." + bus.BarrierKey, Key: bus.BarrierKey, Headers: marker},
+		{Seq: 4, Subject: "$KV.b.s-ses_b", Key: "s-ses_b", Headers: marker},
+	}
+	restore, err := ForRestore(records, nil)
+	require.NoError(t, err)
+	var keys []string
+	for _, record := range restore {
+		keys = append(keys, record.Key)
+	}
+	require.Equal(t, []string{"s-ses_a", "s-ses_b"}, keys, "ForRestore wrote back the read barrier's key %s", bus.BarrierKey)
 }
 
 // An error of kvrecords names the line, the record or the field and the kind of failure, never a

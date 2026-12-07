@@ -49,7 +49,8 @@ func TestAWatcherHandsNoCacheTheReadBarrier(t *testing.T) {
 
 // No scan hands its visitor a read barrier or counts it: not the scan of one pattern
 // (kvwatch.ScanExistingKeys: the interest marker collector, the role claim restore and its revision
-// read) and not the scan of several (kvwatch.ScanFilteredKeys).
+// read), not that scan on the caller's clock (kvwatch.ScanExistingKeysOn: the Legion agent
+// registry's listing) and not the scan of several (kvwatch.ScanFilteredKeys).
 func TestScansHandNoVisitorTheReadBarrier(t *testing.T) {
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
@@ -58,6 +59,10 @@ func TestScansHandNoVisitorTheReadBarrier(t *testing.T) {
 	for name, scan := range map[string]func(visit func(kvwatch.Entry) error) (kvwatch.KeyScan, error){
 		"ScanExistingKeys": func(visit func(kvwatch.Entry) error) (kvwatch.KeyScan, error) {
 			return kvwatch.ScanExistingKeys(context.Background(), kv, jetstream.AllKeys, "test scan", 10*time.Second, slog.Default(), visit)
+		},
+		"ScanExistingKeysOn": func(visit func(kvwatch.Entry) error) (kvwatch.KeyScan, error) {
+			// A nil clock is the real one, which every other scan here runs on.
+			return kvwatch.ScanExistingKeysOn(context.Background(), kv, jetstream.AllKeys, "test scan", 10*time.Second, nil, slog.Default(), visit)
 		},
 		"ScanFilteredKeys": func(visit func(kvwatch.Entry) error) (kvwatch.KeyScan, error) {
 			return kvwatch.ScanFilteredKeys(kv, []string{"*"}, "test scan", 10*time.Second, slog.Default(), visit)

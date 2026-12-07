@@ -48,11 +48,14 @@ func (c knownCache) CompleteRead(kvwatch.Read) {
 	c.s.chunks.CompleteRead()
 }
 
-// Unmarked names the records the read has no evidence of, held or only in stored, the stream's
-// keys, for the watcher to read from the stream's leader before the read completes
-// (kvwatch.Copy.Unmarked).
+// Unmarked names the records and chunks the read has no evidence of, held or only in stored, the
+// stream's keys, for the watcher to read from the stream's leader before the read completes
+// (kvwatch.Copy.Unmarked). Each copy is asked about its own keys of stored (kvchunk.SplitKeys):
+// the copy of the chunks about the chunk keys, and the copy of the records about the rest, so no
+// chunk key is read as a record and no chunk is removed without the leader's answer.
 func (c knownCache) Unmarked(stored []string) []string {
+	records, chunks := kvchunk.SplitKeys(stored)
 	c.s.mu.RLock()
 	defer c.s.mu.RUnlock()
-	return c.s.records.Unmarked(stored)
+	return append(c.s.records.Unmarked(records), c.s.chunks.Unmarked(chunks)...)
 }

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -869,12 +870,14 @@ func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 
 // Unmarked names the records the read has no evidence of, held or only in stored, the stream's
 // keys, for the watcher to read from the stream's leader before the read completes
-// (kvwatch.Copy.Unmarked).
+// (kvwatch.Copy.Unmarked). A verify or read request among stored is not asked about: the copy
+// keeps no row of one (Apply, isRequestKey), so the leader's answer for it would be dropped.
 func (c ciCache) Unmarked(stored []string) []string {
+	records := slices.DeleteFunc(slices.Clone(stored), isRequestKey)
 	s := c.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cache.Unmarked(stored)
+	return s.cache.Unmarked(records)
 }
 
 // CompleteRead removes every record and fence entry the read found no evidence of: the bucket no
