@@ -12,9 +12,9 @@ body: |-
     prompt and thinking settings. The usage check of a run that a prompt or a turn-triggering
     custom message starts runs after the `before_agent_start` handlers, on the model of the run's
     first request. A run that `agent.continue()` starts with no preparation of its own (a manual
-    retry or resume, a queued-only drain, a stream guard's direct recovery) now runs the
-    `before_agent_start` handlers with `reason: "wake"` and sends the base system prompt when they
-    return no `systemPrompt`; at the previous pin such a run ran no handler.
+    retry or resume, an `ask` re-answer from `/tree`, a stream guard's direct recovery) now runs
+    the `before_agent_start` handlers with `reason: "wake"` and sends the base system prompt when
+    they return no `systemPrompt`; at the previous pin such a run ran no handler.
   - `20261206-144246`: adds a member (`7e97ccff`) that changes test fixtures alone.
   - `20261206-172929`: adds the session-stop member (`e909a0ce`). A `session_stop` pass that runs
     after a newer turn started reads its own turn's messages and `turn_id`, and its continuation
