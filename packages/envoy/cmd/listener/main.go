@@ -780,12 +780,12 @@ type healthAnswer struct {
 // inside the budget, as the 10 s JetStream wait it replaces failed it by running past the check's
 // timeout. A check that answered with a failure keeps its answer.
 //
-// The role claim view is reported too, last of all and as a 200 "degraded" naming it
+// The role claim view is reported too, among the last checks and as a 200 "degraded" naming it
 // (store.Registry.RoleViewErr): until its watcher's first scan has delivered every claim the view
 // answers no read, so GET /v1/sessions and GET /v1/registry/<session_id> answer 503 while every
-// other check here passes, and the report reads the very state those routes read. It is last so
-// that it hides nothing: it comes after every check that can answer 503, so a degraded view never
-// takes the place of a fault that does not repair itself. A KV ping or durable info read that
+// other check here passes, and the report reads the very state those routes read. It is among the
+// last so that it hides nothing: it comes after every check that can answer 503, so a degraded view
+// never takes the place of a fault that does not repair itself. A KV ping or durable info read that
 // answered with a transient failure is reported before it, as its own 200 "degraded" carrying
 // only status and error, and returns before the checks after it. The role claim view's degraded
 // answer instead carries the healthy body's own fields, so a reader loses no counter while the
@@ -814,6 +814,16 @@ type healthAnswer struct {
 // /v1/sessions keeps answering the copy, which it refuses only when the view cannot be served. The
 // answers dependencyHealth gives carry only status and error, as before: they report a fault
 // below the copy, not its freshness.
+//
+// The known-session store's reads are judged after the role claim checks. A store whose reads have
+// failed, or are still waiting, to settle past their barrier for longer than its stale bound with
+// none completing, counted as a cache's are (session.KnownSessions.ReadErr), is 200 "degraded"
+// with the error "known session KV read unavailable: …", keeping every other field
+// (TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier). Degraded and
+// never unhealthy: the store is none of the listener's caches (listenerDeps.known), so neither the
+// self-health monitor nor a readiness probe is to act on it, and until a read completes the store
+// answers no record (session.KnownSessions.Opened), so a send to a stopped session answers 404 and
+// a publish carries no recipient counts.
 //
 // Every answer, starting, healthy, degraded and unhealthy alike, also carries the fields issuers
 // sets (issuerHealthFields: the identity token issuers' "oidc" and "google"); nil sets neither,
@@ -855,6 +865,15 @@ func listenerHealth(ctx context.Context, d *listenerDeps) healthAnswer {
 	for _, c := range d.caches {
 		if err := c.cache.WatchErr(); err != nil {
 			return dependencyHealth(c.name+" KV watcher", err, true)
+		}
+	}
+	// A copy whose reads have failed, or are still waiting, to settle past their barrier for
+	// its stale bound with none completing is one the routes already refuse
+	// (kvwatch.Watcher.Servable), and only a read that completes repairs it, so it is
+	// unhealthy, not degraded: the watcher behind it still runs, and its Ping answers.
+	for _, c := range d.caches {
+		if err := c.cache.ReadErr(); err != nil {
+			return dependencyHealth(c.name+" KV read", err, true)
 		}
 	}
 	for _, c := range d.caches {
@@ -907,6 +926,11 @@ func listenerHealth(ctx context.Context, d *listenerDeps) healthAnswer {
 		carryReport(&response, "role claim view", viewErr)
 	} else if err := repair.Err(); err != nil {
 		carryReport(&response, "role claim repair", err)
+	} else if err := d.known.ReadErr(); err != nil {
+		// The known-session store is none of the caches above, so its reads past its stale
+		// bound (ReadErr) answer degraded, not 503, and restart no listener: until a read
+		// completes it answers no record past its stale bound (session.KnownSessions.Opened).
+		carryReport(&response, "known session KV read", err)
 	}
 	return healthAnswer{http.StatusOK, response}
 }
