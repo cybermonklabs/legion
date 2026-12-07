@@ -1,28 +1,27 @@
-// The fast check's module (R4 of the issue's spec; README.md, "Run it"): the five texts, every move of
-// Legion to quiescence (REDUCE, with the scope `all`: REDUCE_ALL), the setups of examples.qnt
-// (FIXTURES and WITNESSES) with their own bounds, and the corpus plan INFRA-1232 normal with one
-// failed report per step and no other act of the environment or the owner. It drops no fault (DROP
-// and FOCUS ""). TLC runs each module alone in its file: `quint verify` writes the types of every
-// module of its file in one string.
+// The fast check's module (R4 of the issue's spec; README.md, "Run it"): the approved text, which states
+// dispatch://INFRA-3570/spec at version 40, every move of Legion to quiescence (REDUCE, with the scope `all`:
+// REDUCE_ALL), the setups of examples.qnt (FIXTURES and WITNESSES) with their own bounds, and the corpus plan
+// INFRA-1232 normal with one failed report per step and no other act of the environment or the owner. It drops no
+// fault (DROP and FOCUS ""). TLC runs each module alone in its file: `quint verify` writes the types of every module
+// of its file in one string.
 module plan_workflow {
   import plan_form.REDUCE_ALL from "./plan_form"
   import examples.FIXTURES from "./examples"
   import examples.WITNESSES from "./examples"
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
   import workflow(PLANS = [INFRA_1232_normal::PLAN],
-    TEXTS = Set("approved", "variant", "variant2", "variant3", "variant4"),
+    TEXTS = Set("approved"),
     SETUPS = FIXTURES.concat(WITNESSES), DROP = "", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL,
     K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0,
     WITNESS_FLAGS = true) as wf from "./workflow"
 
   // The weight of each setup of SETUPS that weighs more than 1: init picks a setup in proportion
-  // to its weight, so that the fast check's simulator call reaches attestedMerge and
-  // oneRetroPerMerge often enough while keeping every witness reached, and TLC starts from the
-  // same setups with no weight in state.
+  // to its weight, so that the fast check's simulator call reached v37's breaks of attestedMerge and
+  // oneRetroPerMerge (findings 7 and 2) often enough while keeping every witness reached, and TLC
+  // starts from the same setups with no weight in state.
   pure val WEIGHTS: str -> int = Map(
     "done-target-refused" -> 225,
     "retro-refused" -> 12,
-    "retro-refused-variant" -> 13,
     "late-defect-twice-1" -> 43,
     "default" -> 24,
     "independent" -> 12,

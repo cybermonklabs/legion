@@ -9,10 +9,10 @@
  *     any family whose count exceeds 2,000 plans.
  *   bun tests/models/plan-workflow/gen/families.ts shards <family> <count> <shard> [--out <dir>]
  *     writes shard <shard> of <count> of a named family into shards/: the plans i of the family
- *     with i mod <count> == <shard>, in order, in plans_<shard>.qnt, and the main modules
- *     approved_<shard>.qnt and variant4_<shard>.qnt, which check them under one text each as the
- *     deeper run checks a plan family; refusing any shard of more than 2,000 plans. The deeper
- *     run writes the shard it checks at run time: no shard is committed (README.md, "Files").
+ *     with i mod <count> == <shard>, in order, in plans_<shard>.qnt, and the main module
+ *     approved_<shard>.qnt, which checks them under the approved text as the deeper run checks a
+ *     plan family; refusing any shard of more than 2,000 plans. The deeper run writes the shard it
+ *     checks at run time: no shard is committed (README.md, "Files").
  *   bun tests/models/plan-workflow/gen/families.ts plan <family> <count> <plan id> <text>
  *       [--out <dir>] [--shapes <file>]
  *     writes into shards/ the plans of the shard of <count> of a named family that holds plan
@@ -2821,14 +2821,15 @@ function renderFamilyModule(
 // ---------------------------------------------------------------------------
 
 /**
- * The model's texts (README.md, "The five texts"), each the text of a main module: `plan` writes a plan's
- * module under any of them, and gen/deadends.ts counts under each.
+ * The model's texts, each the text of a main module: the approved text alone, which states
+ * dispatch://INFRA-3570/spec at version 40. `plan` writes a plan's module under it, and gen/deadends.ts counts
+ * under it.
  */
-export const TEXTS = ["approved", "variant", "variant2", "variant3", "variant4"] as const;
+export const TEXTS = ["approved"] as const;
 export type ModelText = (typeof TEXTS)[number];
 
 /** The texts of a shard's main modules, one module each: the deeper run checks a shard under these. */
-const SHARD_TEXTS = ["approved", "variant4"] as const satisfies readonly ModelText[];
+const SHARD_TEXTS = ["approved"] as const satisfies readonly ModelText[];
 type ShardText = (typeof SHARD_TEXTS)[number];
 
 /**
@@ -2871,16 +2872,14 @@ export const VIOLATES = [
 /**
  * For each text of SHARD_TEXTS, the `violate` properties that a shard's main module of that text declares beside
  * SHARD_HOLDS, each by its name: those that no plan of the family breaks at the family's bounds. The approved text's
- * list is measured: its 16 shards held it with the `hold` properties in TLC, and `onlyAllowedStarts` breaks on the
- * family's plan p662, `noSilentStuck` on p6406 (README.md, "The deep run's parts", which names the runs).
- * `variant4`'s is measured too: every `violate` property, each of which held on all 16 shards of `variant4` in TLC
- * (README.md, "The deep run's parts"). The deeper run's TLC checks each of them on every shard of the text
- * in its one run with the `hold` properties, whose step passes every property the module declares, so this is the
- * one place that says which. A change here changes the shard modules' text, which families.test.ts pins by its hash.
+ * list is measured: every `violate` property, each of which held on all 16 shards in TLC under the rules that the
+ * approved text states (README.md, "The deep run's parts"). The deeper run's TLC checks each of them on
+ * every shard of the text in its one run with the `hold` properties, whose step passes every property the module
+ * declares, so this is the one place that says which. A change here changes the shard modules' text, which
+ * families.test.ts pins by its hash.
  */
 export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
-  approved: ["attestedMerge", "oneRetroPerMerge"],
-  variant4: VIOLATES,
+  approved: VIOLATES,
 };
 
 /** Shard `shard` of `count` of `plans`: the plans i of `plans` with i mod count == shard, in order. */

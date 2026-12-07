@@ -6,11 +6,10 @@
 // `deep_fault` binds `workflow.qnt` with deep.qnt's constants (`REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED`,
 // `WITNESS_FLAGS = true`, etc.), `DROP = FAULT`, `FOCUS = FIXTURE`, and `SETUPS = ONE` holding that one fixture
 // alone so `wf::initSetup(ONE[0])` runs the initial state and admission check (`wf::admits`) that deep.qnt runs
-// from that fixture, with the fault dropped, without re-checking the other 36 fixtures on every sample.
-// `repeat-attestation` and `take-offer` have no fixture (`FIXTURE = ""`) and start from `early`, one of
-// deep.qnt's own setups. Every act goes through `act`, which refuses any move that `enabledWork` does not
-// offer under `chains+uncoded`, so a test fails whenever a fault's fixture hides its break under the deeper
-// run's reading.
+// from that fixture, with the fault dropped, without re-checking the other fixtures on every sample.
+// `take-offer` has no fixture (`FIXTURE = ""`) and starts from `early`, one of deep.qnt's own setups. Every act
+// goes through `act`, which refuses any move that `enabledWork` does not offer under `chains+uncoded`, so a test
+// fails whenever a fault's fixture hides its break under the deeper run's reading.
 module deep_fault {
   const FAULT: str
   const FIXTURE: str
@@ -21,7 +20,7 @@ module deep_fault {
   pure val START: str = if (FIXTURE != "") FIXTURE else "early"
   pure val ONE: List[Setup] = FIXTURES.select(r => r.name == START)
 
-  import workflow(PLANS = [], TEXTS = Set("approved", "variant", "variant2", "variant3", "variant4"), SETUPS = ONE,
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = ONE,
     DROP = FAULT, FOCUS = FIXTURE, REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0, VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
 
@@ -103,23 +102,19 @@ module deep_fault {
 }
 
 module faults_deep_test {
-  // Approved-text rules.
+  // Rules of the approved text that v37 states too.
   import deep_fault(FAULT = "start-needs", FIXTURE = "early") as sn
   import deep_fault(FAULT = "part-parent", FIXTURE = "nested") as pp
   import deep_fault(FAULT = "part-added", FIXTURE = "nested-repair") as pa
   import deep_fault(FAULT = "agent-free", FIXTURE = "shared") as af
   import deep_fault(FAULT = "fix-step-order", FIXTURE = "later-implementation") as fs
   import deep_fault(FAULT = "fix-only-push", FIXTURE = "independent") as fp
-  import deep_fault(FAULT = "own-pass", FIXTURE = "ineligible") as op
   import deep_fault(FAULT = "return-destination", FIXTURE = "default") as rd
   import deep_fault(FAULT = "group-reported", FIXTURE = "default") as gr
   import deep_fault(FAULT = "default-common-head", FIXTURE = "default") as dh
   import deep_fault(FAULT = "preserve-done", FIXTURE = "shared-stops") as pd
-  import deep_fault(FAULT = "rejoin-repaired", FIXTURE = "late-return") as rr
-  import deep_fault(FAULT = "repeat-attestation", FIXTURE = "") as ra
   import deep_fault(FAULT = "take-offer", FIXTURE = "") as tk
   import deep_fault(FAULT = "all-attesters", FIXTURE = "after-attester") as aa
-  import deep_fault(FAULT = "early-inputs", FIXTURE = "early-chain") as ei
   import deep_fault(FAULT = "no-open-fix", FIXTURE = "shared-part") as nf
   import deep_fault(FAULT = "current-ci", FIXTURE = "stopped") as cc
   import deep_fault(FAULT = "separate-merge", FIXTURE = "early-chain") as sm
@@ -133,37 +128,29 @@ module faults_deep_test {
   import deep_fault(FAULT = "close-done", FIXTURE = "stopped") as cd
   import deep_fault(FAULT = "close-no-defect", FIXTURE = "stopped-defect") as cnd
 
-  // Variant rules.
-  import deep_fault(FAULT = "v-confirm-stale", FIXTURE = "stale-variant") as vc
-  import deep_fault(FAULT = "v-substitute", FIXTURE = "oldinput-variant") as vs
-  import deep_fault(FAULT = "v-serialize-joined", FIXTURE = "serial-variant") as vj
-  import deep_fault(FAULT = "v-notify-head", FIXTURE = "early-variant") as vn
-  import deep_fault(FAULT = "v-adopt-head", FIXTURE = "early-chain-variant") as va
-  import deep_fault(FAULT = "v-targets-done", FIXTURE = "after-attester-variant") as vt
+  // Rules of the approved text from the first model (F-A to F-E).
+  import deep_fault(FAULT = "v-confirm-stale", FIXTURE = "stale") as vc
+  import deep_fault(FAULT = "v-substitute", FIXTURE = "oldinput") as vs
+  import deep_fault(FAULT = "v-serialize-joined", FIXTURE = "serial") as vj
+  import deep_fault(FAULT = "v-notify-head", FIXTURE = "early-ci-fail") as vn
+  import deep_fault(FAULT = "v-adopt-head", FIXTURE = "early-chain-fail") as va
+  import deep_fault(FAULT = "v-targets-done", FIXTURE = "after-attester-ci-fail") as vt
 
-  // Variant2 candidate rules.
-  import deep_fault(FAULT = "v2-return-earlier", FIXTURE = "stale-variant2") as ve
-  import deep_fault(FAULT = "v2-retro-once", FIXTURE = "independent-variant2") as vo
-  import deep_fault(FAULT = "v2-ci-stop", FIXTURE = "stopped-variant2") as vcs
-
-  // Variant3 candidate rule.
-  import deep_fault(FAULT = "v3-return-together", FIXTURE = "returns-together-variant3") as vrt
-
-  // Variant4 candidate rule.
-  import deep_fault(FAULT = "v4-return-ends-replay", FIXTURE = "returns-together-variant4") as vre
+  // Rules of the approved text for findings 2, 6, 8 and 9.
+  import deep_fault(FAULT = "v2-retro-once", FIXTURE = "retro-refused") as vo
+  import deep_fault(FAULT = "v2-ci-stop", FIXTURE = "stopped-ci-fail") as vcs
+  import deep_fault(FAULT = "v3-return-together", FIXTURE = "returns-together") as vrt
+  import deep_fault(FAULT = "v4-return-ends-replay", FIXTURE = "returns-together") as vre
 
   // Refusals and action faults.
-  import deep_fault(FAULT = "refuse-cycle", FIXTURE = "plain-cycle") as rc
-  import deep_fault(FAULT = "refuse-needs-part", FIXTURE = "needs-part") as rp
+  import deep_fault(FAULT = "refuse-needs-part", FIXTURE = "needs-added-part") as rp
   import deep_fault(FAULT = "refuse-steps-and-owner", FIXTURE = "owner-and-implementation") as ro
   import deep_fault(FAULT = "refuse-unattested", FIXTURE = "no-attester") as ru
-  import deep_fault(FAULT = "refuse-attester-keyed", FIXTURE = "both-author") as rk
-  import deep_fault(FAULT = "refuse-merge-wait", FIXTURE = "refused-merge") as rm
-  import deep_fault(FAULT = "refuse-wait-cycle", FIXTURE = "merge-cycle-variant") as rw
+  import deep_fault(FAULT = "refuse-wait-cycle", FIXTURE = "merge-cycle") as rw
   import deep_fault(FAULT = "action-subReport", FIXTURE = "nested") as asr
   import deep_fault(FAULT = "action-restart", FIXTURE = "done-target-restart") as ar
 
-  // Approved-text rules.
+  // Rules of the approved text that v37 states too.
   run startNeedsDeepTest = sn::init.then(sn::startTask(1)).expect(not(sn::startOrder))
 
   run partParentDeepTest = pp::init.then(pp::startTask(1)).expect(not(pp::startOrder))
@@ -183,10 +170,6 @@ module faults_deep_test {
     .then(fp::pass(0, true)).then(fp::settle(0)).then(fp::acquire(1)).then(fp::ciReport(0, "fail"))
     .then(fp::startFix(0)).then(fp::runFix(0)).then(fp::pass(1, true)).expect(not(fp::fixAlone))
 
-  run ownPassDeepTest = op::init.then(op::startTask(0)).then(op::acquire(0))
-    .then(op::pass(0, true)).then(op::settle(0)).then(op::acquire(1)).then(op::acquire(2))
-    .then(op::pass(1, false)).expect(not(op::noOwnPass))
-
   run returnDestinationDeepTest = rd::init.then(rd::startTask(0)).then(rd::acquire(0))
     .then(rd::reportFailure(0, Set(), 3)).then(rd::settle(0))
     .expect(not(rd::onlyAllowedStartsOnFixtures))
@@ -204,18 +187,6 @@ module faults_deep_test {
     .then(pd::ciPassed(0)).then(pd::lastDone(0)).then(pd::merge(0)).then(pd::stop(0))
     .expect(not(pd::doneStays))
 
-  run rejoinRepairedDeepTest = rr::init.then(rr::startTask(0)).then(rr::acquire(0))
-    .then(rr::pass(0, true)).then(rr::settle(0)).then(rr::startTask(1)).then(rr::acquire(1))
-    .then(rr::reportFailure(1, Set(0), -1)).then(rr::settle(1)).then(rr::rejoin(1))
-    .then(rr::acquire(1)).then(rr::acquire(0)).then(rr::pass(1, false)).then(rr::settle(1))
-    .then(rr::acquire(2)).then(rr::pass(0, true)).then(rr::settle(0)).then(rr::pass(2, false))
-    .then(rr::settle(1)).then(rr::ciPassed(1)).then(rr::ciPassed(0))
-    .expect(not(rr::completionOnFixtures))
-
-  // No fixture: runs from `early`, one setup of deep.qnt.
-  run repeatAttestationDeepTest = ra::init.then(ra::tellAttested(0))
-    .expect(not(ra::measureDecreases))
-
   // No fixture: runs from `early`, one setup of deep.qnt.
   run takeOfferDeepTest = tk::init.then(tk::startTask(0)).then(tk::acquire(0)).then(tk::takeHead(0))
     .expect(not(tk::measureDecreases))
@@ -223,13 +194,6 @@ module faults_deep_test {
   run allAttestersDeepTest = aa::init.then(aa::startTask(0)).then(aa::acquire(0))
     .then(aa::pass(0, true)).then(aa::settle(0)).then(aa::startTask(1)).then(aa::ciPassed(0))
     .then(aa::lastDone(0)).expect(not(aa::attestedDone))
-
-  run earlyInputsDeepTest = ei::init.then(ei::startTask(0)).then(ei::acquire(0))
-    .then(ei::pass(0, true)).then(ei::settle(0)).then(ei::startTask(1)).then(ei::startTask(2))
-    .then(ei::acquire(2)).then(ei::pass(2, false)).then(ei::settle(2)).then(ei::startTask(3))
-    .then(ei::ciPassed(2)).then(ei::lastDone(2)).then(ei::acquire(3)).then(ei::pass(3, false))
-    .then(ei::settle(3)).then(ei::ciPassed(3)).then(ei::lastDone(3)).then(ei::merge(3))
-    .expect(not(ei::attestedMergeOnFixtures))
 
   run noOpenFixDeepTest = nf::init.then(nf::startTask(0)).then(nf::startTask(1))
     .then(nf::startTask(2)).then(nf::acquire(0)).then(nf::pass(0, true)).then(nf::settle(1))
@@ -244,13 +208,15 @@ module faults_deep_test {
 
   run separateMergeDeepTest = sm::init.then(sm::startTask(0)).then(sm::acquire(0))
     .then(sm::pass(0, true)).then(sm::settle(0)).then(sm::startTask(1)).then(sm::startTask(2))
-    .then(sm::acquire(1)).then(sm::acquire(2)).then(sm::pass(1, false)).then(sm::settle(1))
+    .then(sm::acquire(1)).then(sm::acquire(2)).then(sm::pass(1, false)).then(sm::settle(1)).then(sm::tellAttested(0))
     .then(sm::ciPassed(0)).then(sm::lastDone(0)).then(sm::merge(0)).expect(not(sm::mergeOrder))
 
+  // Task 2, which needs task 0 and attests nothing, merges while task 0 is not done (as in faults_test.qnt).
   run mergeNeedsDeepTest = mn::init.then(mn::startTask(0)).then(mn::acquire(0))
     .then(mn::pass(0, true)).then(mn::settle(0)).then(mn::startTask(1)).then(mn::startTask(2))
-    .then(mn::acquire(1)).then(mn::pass(1, false)).then(mn::settle(1)).then(mn::ciPassed(1))
-    .then(mn::lastDone(1)).then(mn::merge(1)).expect(not(mn::mergeOrder))
+    .then(mn::acquire(1)).then(mn::acquire(2)).then(mn::pass(1, false)).then(mn::settle(1)).then(mn::tellAttested(0))
+    .then(mn::pass(2, false)).then(mn::settle(2)).then(mn::ciPassed(2)).then(mn::lastDone(2)).then(mn::merge(2))
+    .expect(not(mn::mergeOrder))
 
   run mergeRetroDeepTest = mr::init.then(mr::startTask(0)).then(mr::acquire(0))
     .then(mr::pass(0, false)).then(mr::settle(0)).then(mr::ciReport(0, "pass"))
@@ -259,7 +225,7 @@ module faults_deep_test {
   run partsDoneDeepTest = pds::init.then(pds::startTask(0)).then(pds::startTask(1))
     .then(pds::subReport(0)).then(pds::ciPassed(0)).then(pds::lastDone(0)).then(pds::merge(0))
     .then(pds::acquire(0)).then(pds::pass(0, true)).then(pds::settle(1)).then(pds::acquire(1))
-    .then(pds::pass(1, false)).then(pds::settle(1)).then(pds::ciPassed(1)).then(pds::lastDone(1))
+    .then(pds::pass(1, false)).then(pds::settle(1)).then(pds::tellAttested(1)).then(pds::ciPassed(1)).then(pds::lastDone(1))
     .expect(not(pds::completionOnFixtures))
 
   run fixEligibleDeepTest = fe::init.then(fe::startTask(0)).then(fe::acquire(0))
@@ -269,7 +235,7 @@ module faults_deep_test {
   run fixOnceDeepTest = fo::init.then(fo::startTask(0)).then(fo::acquire(0))
     .then(fo::pass(0, true)).then(fo::settle(0)).then(fo::acquire(1)).then(fo::ciReport(0, "fail"))
     .then(fo::startFix(0)).then(fo::runFix(0)).then(fo::endFix(0, false)).then(fo::pass(1, false))
-    .then(fo::afterFix(0)).then(fo::settle(0)).then(fo::ciReport(0, "fail")).then(fo::startFix(0))
+    .then(fo::afterFix(0)).then(fo::settle(0)).then(fo::tellAttested(0)).then(fo::ciReport(0, "fail")).then(fo::startFix(0))
     .expect(not(fo::oneFixPerHead))
 
   run fixDrainedDeepTest = fd::init.then(fd::startTask(0)).then(fd::acquire(0))
@@ -290,7 +256,7 @@ module faults_deep_test {
     .then(cnd::lastDone(0)).then(cnd::reportDefect(0)).then(cnd::merge(0)).then(cnd::close)
     .expect(not(cnd::closeOnlyWhenDone))
 
-  // Variant rules.
+  // Rules of the approved text from the first model (F-A to F-E).
   run vConfirmStaleDeepTest = vc::init.then(vc::startTask(0)).then(vc::acquire(0))
     .then(vc::pass(0, false)).then(vc::settle(0)).then(vc::tellAttested(0)).then(vc::acquire(1))
     .then(vc::pass(1, true)).then(vc::settle(0)).then(vc::ciPassed(0))
@@ -332,11 +298,7 @@ module faults_deep_test {
     .then(vt::pass(2, false)).then(vt::settle(2)).then(vt::ciPassed(2))
     .expect(not(vt::completionOnFixtures))
 
-  // Variant2 candidate rules.
-  run v2ReturnEarlierDeepTest = ve::init.then(ve::startTask(0)).then(ve::acquire(0))
-    .then(ve::reportFailure(0, Set(0), -1)).then(ve::settle(0))
-    .expect(not(ve::onlyAllowedStartsOnFixtures))
-
+  // Rules of the approved text for findings 2, 6, 8 and 9.
   run v2RetroOnceDeepTest = vo::init.then(vo::startTask(0)).then(vo::acquire(0))
     .then(vo::pass(0, true)).then(vo::settle(0)).then(vo::acquire(1)).then(vo::pass(1, false))
     .then(vo::settle(0)).then(vo::tellAttested(0)).then(vo::ciPassed(0)).then(vo::lastDone(0))
@@ -349,8 +311,8 @@ module faults_deep_test {
     .then(vcs::pass(0, false)).then(vcs::settle(0)).then(vcs::ciReport(0, "fail"))
     .then(vcs::ciNotice(0)).expect(not(vcs::completionOnFixtures))
 
-  // Variant3 candidate rule: the acts of variant2's counterexample on plan p6031, under the reduction it was found
-  // in (finding 8, README.md, "Findings").
+  // v3-return-together: the acts of finding 8's counterexample on plan p6031, under the reduction it was found in
+  // (README.md, "Findings").
   run v3ReturnTogetherDeepTest = vrt::init.then(vrt::startTask(2)).then(vrt::startTask(1))
     .then(vrt::acquire(4)).then(vrt::acquire(1)).then(vrt::pass(4, false)).then(vrt::settle(2))
     .then(vrt::ciPassed(2)).then(vrt::lastDone(2)).then(vrt::pass(1, true)).then(vrt::settle(1))
@@ -361,11 +323,11 @@ module faults_deep_test {
     .then(vrt::acquire(2)).then(vrt::reportFailure(2, Set(1), -1)).then(vrt::settle(0))
     .expect(not(vrt::onlyAllowedStartsOnFixtures))
 
-  // Variant4 candidate rule: the acts of TLC's 41-state counterexample of completion in variant3 on plan p6031, under
-  // the reduction it was found in (finding 9, README.md, "Findings"), with the CI passes that reduction R1 gave. Task
-  // 1's tester runs again on the second implementer's commit (`confirm`), and task 0's tester, which read the old
-  // head, fails task 1 while that replay is open: with the rule dropped, the return leaves the replayed tester Ready
-  // in task 1's second group, and once task 1's last step passes again nothing can happen.
+  // v4-return-ends-replay: the acts of TLC's 41-state counterexample of completion on plan p6031 without the rule,
+  // under the reduction it was found in (finding 9, README.md, "Findings"), with the CI passes that reduction R1
+  // gave. Task 1's tester runs again on the second implementer's commit (`confirm`), and task 0's tester, which read
+  // the old head, fails task 1 while that replay is open: with the rule dropped, the return leaves the replayed tester
+  // Ready in task 1's second group, and once task 1's last step passes again nothing can happen.
   run v4ReturnEndsReplayDeepTest = vre::init.then(vre::startTask(1)).then(vre::startTask(2))
     .then(vre::acquire(1)).then(vre::acquire(4)).then(vre::pass(1, true)).then(vre::settle(1))
     .then(vre::pass(4, false)).then(vre::settle(2)).then(vre::ciPassed(2)).then(vre::acquire(2))
@@ -380,9 +342,11 @@ module faults_deep_test {
     .expect(not(vre::completionOnFixtures))
 
   // Refusals and action faults.
-  run refuseCycleDeepTest = rc::init.expect(not(rc::completionOnFixtures))
-
-  run refuseNeedsPartDeepTest = rp::init.expect(not(rp::completionOnFixtures))
+  // Task 3 needs the added part 2, which no return adds: part 1 runs, task 0 merges, and task 3 never starts.
+  run refuseNeedsPartDeepTest = rp::init.then(rp::startTask(0)).then(rp::startTask(1)).then(rp::acquire(0))
+    .then(rp::pass(0, true)).then(rp::settle(1)).then(rp::acquire(1)).then(rp::pass(1, false)).then(rp::settle(1))
+    .then(rp::tellAttested(1)).then(rp::ciPassed(1)).then(rp::lastDone(1)).then(rp::subReport(0))
+    .then(rp::ciPassed(0)).then(rp::lastDone(0)).then(rp::merge(0)).expect(not(rp::completionOnFixtures))
 
   run refuseStepsAndOwnerDeepTest = ro::init.then(ro::startTask(0)).then(ro::subReport(0))
     .then(ro::ciPassed(0)).expect(not(ro::completionOnFixtures))
@@ -391,16 +355,6 @@ module faults_deep_test {
     .then(ru::pass(0, true)).then(ru::settle(0)).then(ru::ciPassed(0)).then(ru::lastDone(0))
     .then(ru::merge(0)).expect(not(ru::attestedDone))
 
-  run refuseAttesterKeyedDeepTest = rk::init.then(rk::startTask(0)).then(rk::acquire(0))
-    .then(rk::pass(0, true)).then(rk::settle(0)).then(rk::acquire(1))
-    .then(rk::reportFailure(1, Set(0), -1)).then(rk::settle(0)).then(rk::acquire(0))
-    .then(rk::pass(0, true)).then(rk::settle(0)).then(rk::acquire(1)).then(rk::ciReport(0, "pass"))
-    .expect(not(rk::completionOnFixtures))
-
-  run refuseMergeWaitDeepTest = rm::init.then(rm::startTask(0)).then(rm::acquire(0))
-    .then(rm::pass(0, true)).then(rm::settle(0)).then(rm::ciPassed(0))
-    .expect(not(rm::completionOnFixtures))
-
   run refuseWaitCycleDeepTest = rw::init.then(rw::startTask(0)).then(rw::startTask(1))
     .then(rw::acquire(0)).then(rw::acquire(1)).then(rw::pass(0, true)).then(rw::settle(0))
     .then(rw::pass(1, true)).then(rw::settle(1)).then(rw::ciPassed(0)).then(rw::ciPassed(1))
@@ -408,9 +362,9 @@ module faults_deep_test {
 
   run actionSubReportDeepTest = asr::init.then(asr::startTask(0)).then(asr::startTask(1))
     .then(asr::acquire(0)).then(asr::pass(0, true)).then(asr::settle(1)).then(asr::acquire(1))
-    .then(asr::pass(1, false)).then(asr::settle(1)).then(asr::startTask(2)).then(asr::ciPassed(1))
+    .then(asr::pass(1, false)).then(asr::settle(1)).then(asr::tellAttested(1)).then(asr::startTask(2)).then(asr::ciPassed(1))
     .then(asr::lastDone(1)).then(asr::acquire(2)).then(asr::pass(2, true)).then(asr::settle(2))
-    .then(asr::acquire(3)).then(asr::pass(3, false)).then(asr::settle(2)).then(asr::ciPassed(2))
+    .then(asr::acquire(3)).then(asr::pass(3, false)).then(asr::settle(2)).then(asr::tellAttested(2)).then(asr::ciPassed(2))
     .then(asr::lastDone(2)).then(asr::ciReport(0, "pass"))
     .expect(not(asr::completionOnFixtures) and not(asr::didSubReport))
 

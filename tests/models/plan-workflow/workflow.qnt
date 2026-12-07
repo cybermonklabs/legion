@@ -48,11 +48,9 @@ module workflow {
     "default-common-head", // R25
     "preserve-done",     // R7
     "rejoin-repaired",   // R24
-    "repeat-attestation",// R24
     "take-offer",        // R24
     "last-at-head",      // R7
     "all-attesters",     // R7, R24, R26
-    "early-inputs",      // R24
     "no-open-fix",       // R7a
     "current-ci",        // R7, R7a
     "separate-merge",    // R12
@@ -69,19 +67,18 @@ module workflow {
     "close-done",        // R22
     "close-ci",          // R22
     "close-no-defect",   // R22
-    "v-confirm-stale",   // F-A: fixes.go confirmations
-    "v-cleanup-readonly",// F-A: fixes.go confirmations
-    "v-substitute",      // R26 candidate: variants.go mustReplace
-    "v-late-defect",     // F-C: model.go report
-    "v-serialize-joined",// F-E: model.go acquisition, including joined keys
-    "v-notify-head",     // F-A: fixes.go broadcast
-    "v-adopt-head",      // F-A: model.go earlyOK, fixes.go broadcast
-    "v-targets-done",    // Early-start arm: variants.go canFinalize
-    "v2-return-earlier", // Finding 1: variant2's candidate rule (INFRA-6542 R5)
-    "v2-retro-once",     // Finding 2: variant2's candidate rule (INFRA-6542 R5)
-    "v2-ci-stop",        // Finding 6: variant2's candidate rule (INFRA-6542 R5)
-    "v3-return-together",// R7, R24: variant3's candidate rule for the break of v2-return-earlier (INFRA-6542 R5)
-    "v4-return-ends-replay" // R7, R24: variant4's candidate rule for variant3's break of completion (INFRA-6542 R5)
+    "v-confirm-stale",   // R7, R13, R24; F-A: fixes.go confirmations
+    "v-cleanup-readonly",// R24, R26; F-A: fixes.go confirmations
+    "v-substitute",      // R6, R24, R26: variants.go mustReplace
+    "v-late-defect",     // R7, R22; F-C: model.go report
+    "v-serialize-joined",// R6, R14; F-E: model.go acquisition, including joined keys
+    "v-notify-head",     // R24; F-A: fixes.go broadcast
+    "v-adopt-head",      // R24; F-A: model.go earlyOK, fixes.go broadcast
+    "v-targets-done",    // R7, R24; the early-start arm: variants.go canFinalize
+    "v2-retro-once",     // R13; finding 2 (INFRA-6542 R5)
+    "v2-ci-stop",        // R7a; finding 6 (INFRA-6542 R5)
+    "v3-return-together",// R7, R24; finding 8 (INFRA-6542 R5)
+    "v4-return-ends-replay" // R7, R24; finding 9 (INFRA-6542 R5)
   )
   // A guard of rule `name` of RULES: `condition`, or true in a run that drops the rule.
   pure def rule(w: WorkflowState, name: str, condition: bool): bool = condition or name == w.info.drop
@@ -141,19 +138,12 @@ module workflow {
   pure val noFix: Fix = { st: "none", from: Set(), gotRep: false, pushed: false }
   pure val noProbe: ProbeBack = { phase: Wait, pos: -1, base: Set(), readOnly: Set() }
   pure def arg(id: int): Args = { id: id, push: false, targets: Set(), ret: -1, res: "" }
-  // The run's text, from the state's constant part: `variant`, `variant2`, `variant3` and `variant4` apply the
-  // variant's rules (plan_form.qnt, `isVariant`); `variant2`, `variant3` and `variant4` the rules of variant2 for
-  // findings 2 and 6 (`useVariant2`); only `variant2` its `v2-return-earlier`, and `variant3` and `variant4` the
-  // rule of variant3 in place of that one (`useVariant3`); only `variant4` its own rule (`useVariant4`; README.md,
-  // "The five texts").
-  pure def useVariant(w: WorkflowState): bool = isVariant(w.info.text)
-  pure def variantRule(w: WorkflowState, name: str): bool = useVariant(w) and not(rule(w, name, false))
-  pure def useVariant2(w: WorkflowState): bool = Set("variant2", "variant3", "variant4").contains(w.info.text)
-  pure def variant2Rule(w: WorkflowState, name: str): bool = useVariant2(w) and not(rule(w, name, false))
-  pure def useVariant3(w: WorkflowState): bool = Set("variant3", "variant4").contains(w.info.text)
-  pure def variant3Rule(w: WorkflowState, name: str): bool = useVariant3(w) and not(rule(w, name, false))
-  pure def useVariant4(w: WorkflowState): bool = w.info.text == "variant4"
-  pure def variant4Rule(w: WorkflowState, name: str): bool = useVariant4(w) and not(rule(w, name, false))
+  // The run's text, from the state's constant part: `approved` states root spec version 40 and applies every rule of
+  // RULES (plan_form.qnt, `isV40`); `v37` states version 37, which only the tests of findings 1 to 7 run
+  // (workflow_test.qnt; README.md, "Findings"): it applies none of the rules that version 40 adds, and takes version
+  // 37's path in their place. `v40Rule` is a rule that only the approved text applies.
+  pure def v40(w: WorkflowState): bool = isV40(w.info.text)
+  pure def v40Rule(w: WorkflowState, name: str): bool = v40(w) and not(rule(w, name, false))
 
   pure def owner(p: Plan, t: int): int = {
     val parent = p.tasks.get(t).parent
@@ -210,11 +200,12 @@ module workflow {
   }
 
   // R1, R14: no execution starts from a refused plan. A run lets in the one refusal that its fault
-  // (DROP) drops.
+  // (DROP) drops: each refusal of the approved text has one. v37's refusal of two joined steps with one key
+  // (plan_form.qnt, `joined-key`) has none.
   pure val refusalFaults = Map("refuse-cycle" -> "cycle", "refuse-needs-part" -> "needs-part",
     "refuse-steps-and-owner" -> "steps-and-owner", "refuse-unattested" -> "unattested",
     "refuse-attester-keyed" -> "attester-keyed", "refuse-merge-wait" -> "merge-wait",
-    "refuse-joined-key" -> "joined-key", "refuse-wait-cycle" -> "wait-cycle")
+    "refuse-wait-cycle" -> "wait-cycle")
   pure def admits(r: Setup): bool = {
     val allowed = if (refusalFaults.keys().contains(DROP)) Set(refusalFaults.get(DROP)) else Set()
     refusals(r.plan, r.text).subseteq(allowed)
@@ -315,9 +306,10 @@ module workflow {
   pure def counted(w, j, h) = w.passes.filter(v => v.target == j and h.subseteq(v.rd)
     and not(authored(w, v.agent, v.rd)))
   pure def attestedAt(w, j, h) = w.info.attesters.get(j).subseteq(counted(w, j, h).map(v => v.step))
-  // R24: an input's attested head is its own head, at which its attestation is current.
+  // R24: an input's attested head is its own head, at which its attestation is current. The approved text reads each
+  // input that a step attests (`tracked`, v-adopt-head); v37 reads the inputs that were not attested at the start.
   pure def earlySatisfied(w, t) = {
-    val inputs = if (useVariant(w)) w.info.tracked.get(t) else w.early.get(t)
+    val inputs = if (v40(w)) w.info.tracked.get(t) else w.early.get(t)
     inputs.forall(j => attestedAt(w, j, w.head.get(j)) and w.head.get(j).subseteq(w.head.get(t)))
   }
   pure def needsAllow(w, t) = w.info.needs.get(t).forall(j =>
@@ -374,7 +366,7 @@ module workflow {
       val inherited = if (parent == -1) Set() else w.startHead.get(parent)
       val inputs = w.info.tracked.get(t)
       val certified = inputs.filter(j => attestedAt(w, j, w.head.get(j)) and not(w.repairing.contains(j)))
-      val extra = if (variantRule(w, "v-adopt-head")) certified.map(j => w.head.get(j)).flatten() else Set()
+      val extra = if (v40Rule(w, "v-adopt-head")) certified.map(j => w.head.get(j)).flatten() else Set()
       val h = w.info.needs.get(t).map(j => inputHead(w, j)).flatten()
         .union(w.mainSet).union(inherited).union(w.head.get(t)).union(extra)
       val early = w.info.upstream.get(t).filter(j => w.info.implTasks.contains(j) and not(certified.contains(j)))
@@ -390,14 +382,14 @@ module workflow {
   // R6, R7a: acquisition uses the assigned session, including during fixes.
   pure def proposedAgent(w, s) = {
     val t = task(w, s)
-    if (w.subst.get(s) == -1 and variantRule(w, "v-substitute") and tgt(w, s) != Set() and
+    if (w.subst.get(s) == -1 and v40Rule(w, "v-substitute") and tgt(w, s) != Set() and
         authored(w, assigned(w, s), w.base.get(t))) w.info.freshAgent + s
     else agent(w, s)
   }
-  // F-E: joined steps that share an agent run in turn; with that rule dropped in the variant they run together, and
-  // R6 still excludes other tasks' steps and fixes.
+  // F-E: joined steps that share an agent run in turn; with that rule dropped in the approved text they run together,
+  // and R6 still excludes other tasks' steps and fixes.
   pure def freeForStep(w, s, a) = freeExcept(w, a,
-    if (useVariant(w) and rule(w, "v-serialize-joined", false)) current(w, task(w, s)).exclude(Set(s)) else Set())
+    if (v40(w) and rule(w, "v-serialize-joined", false)) current(w, task(w, s)).exclude(Set(s)) else Set())
   pure def canAcquire(w, s) = {
     val t = task(w, s)
     w.sst.get(s) == Ready and w.phase.get(t) == Run and not(w.paused.contains(t)) and
@@ -428,7 +420,7 @@ module workflow {
       w.sst.get(s) == Active,
       if (implementation) pushes or w.probe.get(t).contains(s) else not(pushes) or mayWrite,
       not(pushes) or w.writes.get(s) < MAX_RUNS,
-      not(useVariant(w)) or rule(w, "v-cleanup-readonly", not(pushes) or not(w.probeBack.get(t).readOnly.contains(s)) or
+      not(v40(w)) or rule(w, "v-cleanup-readonly", not(pushes) or not(w.probeBack.get(t).readOnly.contains(s)) or
         not(w.probe.get(t).contains(s))),
       rule(w, "fix-only-push", not(pushes) or w.fix.get(t).st != "run"),
       rule(w, "own-pass", liveTargets(w, s) == Set() or not(authored(w, agent(w, s), w.base.get(t))))
@@ -463,16 +455,14 @@ module workflow {
       ret == -1 and failedTargets != Set() and failedTargets.subseteq(tgt(w, s))
     else failedTargets == Set() and (ret == -1 or (ret < position(w, s) and
       w.info.positionsOf.get(task(w, s)).contains(ret))))
-  // R24: a failed attestation returns its task to its last implementation step, which can come after the failed
-  // step (finding 1, README.md, "Findings"; R7 returns a task only to an earlier step). Variant2's candidate rule
-  // (INFRA-6542 R5), `v2-return-earlier`, and in its place variant3's, `v3-return-together` (R7, R24), which names
-  // the same step for one failure: to the last implementation step at or before the failed step's group, and
-  // nowhere (-1) where there is none (a red test first, plan `stale`). `settle` decides together the returns that
-  // land on one task in variant3 and variant4.
+  // R24: in v37 a failed attestation returns its task to its last implementation step, which can come after the
+  // failed step (finding 1, README.md, "Findings"; R7 returns a task only to an earlier step). The approved text's rule
+  // `v3-return-together` (R7, R24; finding 8) names the last implementation step at or before the failed step's
+  // group, and nowhere (-1) where there is none (a red test first, plan `stale`); `settle` decides together the
+  // returns that land on one task.
   pure def ownReturn(w, s) = {
     val t = task(w, s)
-    val earlier = if (useVariant3(w)) variant3Rule(w, "v3-return-together") else variant2Rule(w, "v2-return-earlier")
-    if (earlier)
+    if (v40Rule(w, "v3-return-together"))
       w.info.implOf.get(t).map(u => position(w, u)).filter(g => g <= position(w, s)).fold(-1, (a, g) => maxInt(a, g))
     else implPos(w, lastOf(w, t))
   }
@@ -482,12 +472,12 @@ module workflow {
     {
       val w = state
       val t = task(w, s)
-      val late = if (variantRule(w, "v-late-defect")) failedTargets.filter(j => w.phase.get(j) == Done) else Set()
+      val late = if (v40Rule(w, "v-late-defect")) failedTargets.filter(j => w.phase.get(j) == Done) else Set()
       val failed = failedTargets.exclude(late)
-      // Finding 1, the candidate rule of variant2 (INFRA-6542 R5, v2-return-earlier) and of variant3 and variant4
-      // (v3-return-together): a failure of its own task that returns nothing (`ownReturn`) lets the task go on to its
-      // next group (`ok`, as a late defect does). The step loses its pass, and the failure stays in `failed`, so that
-      // the step runs again after the task's implementation (`staleStep`): a later attestation must pass.
+      // Finding 1 and the approved text's rule v3-return-together: a failure of its own task that returns nothing
+      // (`ownReturn`) lets the task go on to its next group (`ok`, as a late defect does). The step loses its pass, and
+      // the failure stays in `failed`, so that the step runs again after the task's implementation (`staleStep`): a
+      // later attestation must pass.
       val goesOn = failed.contains(t) and ownReturn(w, s) == -1
       val updated = w.with("sst", w.sst.set(s, Reported))
         .with("rep", w.rep.set(s, { ok: goesOn or (late != Set() and failed == Set()), failed: failed, ret: ret,
@@ -528,7 +518,7 @@ module workflow {
     })
   }
   pure def resetTarget(w: WorkflowState, j: int, dest: int): WorkflowState = {
-    // R7, R24, variant4's candidate rule (INFRA-6542 R5, v4-return-ends-replay): a return that lands on task j while a
+    // R7, R24, the approved text's rule v4-return-ends-replay (finding 9): a return that lands on task j while a
     // replay of its stale passes (`confirm`, j's `probe`) is open ends that replay. Each replayed step that has not
     // reported goes back to the report it had before the replay: `confirm` clears neither its `rep` nor its pass, so
     // once j has passed its last step again, `staleStep` takes the stale pass again and a replay runs the step at the
@@ -538,7 +528,7 @@ module workflow {
     // a settle that returns j, whose failed report pays in `measure` for the replay it ends, and GitHub's refusal of a
     // merge, which finds no replay open (a replay puts its task in Run).
     val replayed = w.probe.get(j).filter(s => w.sst.get(s) != Reported)
-    val ended = if (variant4Rule(w, "v4-return-ends-replay"))
+    val ended = if (v40Rule(w, "v4-return-ends-replay"))
       w.with("sst", replayed.fold(w.sst, (m, s) => m.set(s, Reported))) else w
     val clean = ended.with("waitOn", w.waitOn.set(j, Set())).with("paused", w.paused.exclude(Set(j)))
       .with("fix", w.fix.set(j, noFix)).with("repairing", w.repairing.union(Set(j)))
@@ -632,12 +622,11 @@ module workflow {
       val advanced = batch.fold(w, (x, u) => settleGroup(w, x, u, returned))
       val reset = returned.fold(advanced, (x, j) => {
         val first = firstOf(w, j)
-        // R7, R24, variant3's candidate rule (INFRA-6542 R5, v3-return-together), which variant4 applies too: returns
-        // that land on one task are decided together. The return that j's own group of this batch made (`groupReturn`,
-        // which `settleGroup` applied above and no step has taken yet) and this one send j to the earlier step of the
-        // two, and `enter` (`resetTarget`) resets every step of j from there on, so that none is Ready before its
-        // earlier steps pass.
-        val own = if (variant3Rule(w, "v3-return-together") and batch.contains(j)) groupReturn(w, j) else -1
+        // R7, R24, the approved text's rule v3-return-together (finding 8): returns that land on one task are decided
+        // together. The return that j's own group of this batch made (`groupReturn`, which `settleGroup` applied above
+        // and no step has taken yet) and this one send j to the earlier step of the two, and `enter` (`resetTarget`)
+        // resets every step of j from there on, so that none is Ready before its earlier steps pass.
+        val own = if (v40Rule(w, "v3-return-together") and batch.contains(j)) groupReturn(w, j) else -1
         // An already queued return shares its rework; a fix at the destination gets the report.
         val updated = if (w.repairing.contains(j)) x
           else if (first >= 0 and first == lastOf(w, j) and openFix(w, j))
@@ -682,14 +671,14 @@ module workflow {
   pure def stepsWithStalePass(w: WorkflowState): Set[int] = w.passes
     .filter(v => w.phase.get(v.target) != Done and not(w.head.get(v.target).subseteq(v.rd))).map(v => v.step)
   // F-A (fixes.go stale/confirmations): a reported step s of task t that must run again: its pass is stale, or its
-  // failure returned t to a later implementation step whose repair is done, or (variant2, v2-return-earlier; variant3
-  // and variant4, v3-return-together) returned nothing, before t's implementation steps. A replayed step that a return
-  // sent back to its report (variant4, v4-return-ends-replay, `resetTarget`) is one with a stale pass. `withStalePass`
-  // is `stepsWithStalePass(w)` and `barrier` is `defaultBarrier(w, t)`.
+  // failure returned t to a later implementation step whose repair is done (v37's return, finding 1), or returned
+  // nothing, before t's implementation steps (v3-return-together). A replayed step that a return sent back to its
+  // report (v4-return-ends-replay, `resetTarget`) is one with a stale pass. `withStalePass` is
+  // `stepsWithStalePass(w)` and `barrier` is `defaultBarrier(w, t)`.
   pure def staleStep(w, t, s, withStalePass, barrier) = {
     val r = w.rep.get(s)
     // model.go fixed: after an own return, an earlier attester rereads the repair. A failure that returned nothing
-    // keeps t in `failed` and is `ok` (`doReportFailure`); in the other texts an `ok` report fails nothing.
+    // keeps t in `failed` and is `ok` (`doReportFailure`); in v37 an `ok` report fails nothing.
     val returnedEarlier = r.failed.contains(t) and
       position(w, s) < implPos(w, lastOf(w, t)) and not(w.repairing.contains(t))
     w.sst.get(s) == Reported and (returnedEarlier or (r.ok and (
@@ -704,7 +693,7 @@ module workflow {
   }
   pure def confirmGroups(w, t) = staleSteps(w, t).map(s => position(w, s))
   // Every condition of `confirm` but its group.
-  pure def confirmReady(w, t) = variantRule(w, "v-confirm-stale") and
+  pure def confirmReady(w, t) = v40Rule(w, "v-confirm-stale") and
     w.probe.get(t) == Set() and w.waitOn.get(t) == Set() and w.fix.get(t).st == "none" and
     (Set(Last, Merging).contains(w.phase.get(t)) or (
       w.phase.get(t) == Run and defaultBarrier(w, t) and reportedGroup(w, t) and failedIn(w, t) == Set()
@@ -727,20 +716,20 @@ module workflow {
     }
   }
 
-  // R24: only a repeat attestation triggers an offer in the approved text.
+  // R24: the approved text tells every newly attested head (v-notify-head); in v37 only a repeat attestation triggers
+  // an offer.
   pure def canTellAttested(w, j) = not(w.closed) and (
-    if (variantRule(w, "v-notify-head")) w.toTell.get(j).known
-    else rule(w, "repeat-attestation", w.announce.contains(j) and
-      not(w.repairing.contains(j)) and attestedAt(w, j, w.head.get(j)))
+    if (v40Rule(w, "v-notify-head")) w.toTell.get(j).known
+    else w.announce.contains(j) and not(w.repairing.contains(j)) and attestedAt(w, j, w.head.get(j))
   )
   action tellAttested(j) = all {
     canTellAttested(state, j),
     {
       val w = state
-      val at = if (variantRule(w, "v-notify-head")) w.toTell.get(j).head else w.head.get(j)
+      val at = if (v40Rule(w, "v-notify-head")) w.toTell.get(j).head else w.head.get(j)
       val updated = w.with("offers", recipients(w, j).fold(w.offers, (m, u) => m.setBy(u, h => h.union(at))))
         .with("announce", w.announce.exclude(Set(j)))
-        .with("sent", if (variantRule(w, "v-notify-head")) w.sent.setBy(j, prev =>
+        .with("sent", if (v40Rule(w, "v-notify-head")) w.sent.setBy(j, prev =>
           { known: true, head: prev.head.union(at) }) else w.sent)
         .with("toTell", w.toTell.set(j, noOffer))
       recordStep(updated, "tellAttested", arg(j))
@@ -759,9 +748,9 @@ module workflow {
   pure def targetsDone(w, t) = w.info.attestedBy.get(t).exclude(Set(t)).forall(j => w.phase.get(j) == Done)
   pure def finishChecks(w, t) = rule(w, "last-at-head", lastAtHead(w, t)) and
     rule(w, "all-attesters", attestedAt(w, t, w.head.get(t))) and
-    (if (useVariant(w)) rule(w, "v-adopt-head", earlySatisfied(w, t)) else rule(w, "early-inputs", earlySatisfied(w, t))) and
-    (not(useVariant(w)) or rule(w, "v-confirm-stale", staleSteps(w, t) == Set())) and
-    (not(useVariant(w)) or rule(w, "v-targets-done", targetsDone(w, t))) and
+    (if (v40(w)) rule(w, "v-adopt-head", earlySatisfied(w, t)) else earlySatisfied(w, t)) and
+    (not(v40(w)) or rule(w, "v-confirm-stale", staleSteps(w, t) == Set())) and
+    (not(v40(w)) or rule(w, "v-targets-done", targetsDone(w, t))) and
     rule(w, "no-open-fix", w.fix.get(t).st == "none") and rule(w, "current-ci", currentCi(w, t, "pass"))
 
   // R7, R12, R13, R24: the finished branch either is Done or starts merge and retro.
@@ -772,11 +761,10 @@ module workflow {
     {
       val w = state
       val merging = rule(w, "separate-merge", w.info.mergesBy.contains(t))
-      // Finding 2 (README.md, "Findings"), variant2's candidate rule (INFRA-6542 R5, v2-retro-once), which variant3
-      // and variant4 apply too: a task's retro starts once, so a later pass of its last step, after GitHub refused its
-      // merge (R13), starts the merger alone.
+      // Finding 2 (README.md, "Findings") and the approved text's rule v2-retro-once (R13): a task's retro starts once,
+      // so a later pass of its last step, after GitHub refused its merge, starts the merger alone.
       val retro = merging and not(rule(w, "merge-retro", false)) and
-        (not(useVariant2(w)) or rule(w, "v2-retro-once", w.retros.get(t) == 0))
+        (not(v40(w)) or rule(w, "v2-retro-once", w.retros.get(t) == 0))
       val updated = w.with("phase", w.phase.set(t, if (merging) Merging else Done))
         .with("retros", if (retro) w.retros.setBy(t, n => n + 1) else w.retros)
       recordStep(updated, "lastDone", arg(t))
@@ -928,10 +916,10 @@ module workflow {
     {
       val w = state
       val told = w.with("notices", w.notices.union(Set((t, "told")))).with("ci", w.ci.set(t, "fail-noticed"))
-      // Finding 6 (README.md, "Findings"), variant2's candidate rule (INFRA-6542 R5, v2-ci-stop), which variant3 and
-      // variant4 apply too: where no fix can start because the task has no implementation step, no step can make the
-      // CI pass it waits for (R7a), so Legion stops the task and tells its owner.
-      val stops = variant2Rule(w, "v2-ci-stop") and firstOf(w, t) == -1
+      // Finding 6 (README.md, "Findings") and the approved text's rule v2-ci-stop (R7a): where no fix can start because
+      // the task has no implementation step, no step can make the CI pass it waits for, so Legion stops the task and
+      // tells its owner.
+      val stops = v40Rule(w, "v2-ci-stop") and firstOf(w, t) == -1
       recordStep(if (stops) stopOne(told, t, "no-return") else told, "ciNotice", arg(t))
     }
   }
@@ -1176,8 +1164,8 @@ module workflow {
   // group of a running one) counts as it will once ready: its group's start reads its task's head, which
   // only grows, so a start or a group's advance does not raise the count. A step left ready or active
   // outside its task's current group (`taskRank`) reports on whatever base its task then holds, the empty
-  // one past the last group: it counts as stale. Only the variant runs a stale step again (`confirm`), so
-  // only the variant counts it. Step s is of task t; `withStalePass`, `cur` and `barrier` are
+  // one past the last group: it counts as stale. Only the approved text runs a stale step again (`confirm`), so
+  // only it counts it. Step s is of task t; `withStalePass`, `cur` and `barrier` are
   // `stepsWithStalePass(w)`, `current(w, t)` and `defaultBarrier(w, t)`, which `staleWork` reads once.
   pure def willBeStale(w: WorkflowState, t: int, s: int, withStalePass: Set[int], cur: Set[int],
       barrier: bool): bool = {
@@ -1190,7 +1178,7 @@ module workflow {
       (not(toRun) and readsOwnHead(w, t, s, barrier) and not(w.head.get(t).subseteq(base))) or
       tgt(w, s).exists(j => w.phase.get(j) != Done and not(w.head.get(j).subseteq(base)))))
   }
-  // The variant's count for the steps of task t (`measure`): 3 for each step whose pass is or will be stale,
+  // The approved text's count for the steps of task t (`measure`): 3 for each step whose pass is or will be stale,
   // and 1 for each other step that a replay (`confirm`) has still to report. What all of t's steps read is
   // read here, once.
   pure def staleWork(w: WorkflowState, t: int, withStalePass: Set[int]): int = {
@@ -1215,7 +1203,7 @@ module workflow {
       sumTasks(w, t => w.waitOn.get(t).size()),
       sumTasks(w, t => nc - w.head.get(t).size()) + nc - w.mainSet.size(),
       // Summed by task, each step once (`stepsOf`): what a task's steps read is read once for the task.
-      if (not(useVariant(w))) 0 else {
+      if (not(v40(w))) 0 else {
         val withStalePass = stepsWithStalePass(w)
         sumTasks(w, t => staleWork(w, t, withStalePass) + countIf(w.probe.get(t) != Set()))
       },
@@ -1282,7 +1270,7 @@ module workflow {
   // A certificate is captured when it becomes current, not when its notice is
   // delivered. A later write can otherwise hide a certificate before tell runs.
   pure def captureCertificates(before: WorkflowState, updated: WorkflowState): WorkflowState = {
-    if (not(variantRule(updated, "v-notify-head")) or (
+    if (not(v40Rule(updated, "v-notify-head")) or (
       before.passes == updated.passes and before.head == updated.head and before.fix == updated.fix and
       before.repairing == updated.repairing and before.waitOn == updated.waitOn
     )) updated else {
@@ -1315,7 +1303,7 @@ module workflow {
       .with("rep", ss.mapBy(s => {
         val t = task(w, s)
         val keepRead = position(w, s) == nGroups(w, t) - 1 or (w.info.attesting.contains(s) and
-          (useVariant(w) or not(w.info.implTasks.contains(t)) or position(w, s) == w.pos.get(t)))
+          (v40(w) or not(w.info.implTasks.contains(t)) or position(w, s) == w.pos.get(t)))
         if (dormant.contains(t)) noRep
         else if (keepRead) w.rep.get(s) else w.rep.get(s).with("rd", Set())
       }))
@@ -1377,7 +1365,7 @@ module workflow {
   invariant restartable = not(state.closed) and state.left.versions > 0 implies
     state.present.filter(t => state.phase.get(t) == Stopped)
       .forall(t => otherMoves(state).contains(("restart", arg(t))))
-  // The twins: a property that the approved text breaks on some plan, checked only on the setups
+  // The twins: a property that v37 breaks on some plan (README.md, "Findings"), checked only on the setups
   // that name it (examples.qnt, FIXTURES), where it holds. A fault that breaks the property breaks
   // its twin on its fixture.
   def onFixtures(name: str, holds: bool): bool = not(state.info.twins.contains(name)) or holds

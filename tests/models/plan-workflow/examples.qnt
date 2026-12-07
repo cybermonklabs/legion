@@ -88,6 +88,13 @@ module examples {
 
   // Small controls for parent/step validation and session occupancy.
   pure val needsPart = nested.with("name", "needs-part").with("tasks", nested.tasks.setBy(0, t => t.with("needs", Set(1))))
+  // A task at the top that needs a part of another task, which its sub-owner adds only after a return: the need of
+  // a part, refused (R14), with no cycle of waits (refuse-needs-part's fixture). It is kept out of examplePlans.
+  pure val needsAddedPart = example("needs-added-part",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7), 1 -> td(Set()).with("parent", 0),
+        2 -> td(Set()).with("parent", 0).with("added", true), 3 -> td(Set(2))),
+    Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(2, 0, Impl, 3), 3 -> sd(2, 1, Review, 4),
+        4 -> sd(3, 0, Other, 5)))
   pure val stepsAndOwner = stopped.with("name", "steps-and-owner").with("tasks", stopped.tasks
     .setBy(0, t => t.with("sub", true).with("subAgent", 7)))
   pure val ownerAndImplementation = independent.with("name", "owner-and-implementation").with("tasks",
@@ -124,9 +131,9 @@ module examples {
   // Plan p6031 of the family ci_shape_1232 (README.md, "Findings", 8 and 9), by hand: a tester alone (task 0) that
   // needs tasks 1 and 2, and so attests task 1; task 1 an implementer, a tester and a second implementer; task 2 one
   // step of the owner. Once task 1's tester runs again on the second implementer's commit, it and task 0's tester both
-  // fail task 1, and one settle decides both returns (variant3's rule v3-return-together); task 0's tester fails task
-  // 1 while that replay is open (variant4's rule v4-return-ends-replay). It is kept out of examplePlans, which
-  // sim_deep.qnt runs under each text, so that no run of another text changes.
+  // fail task 1, and one settle decides both returns (the rule v3-return-together); task 0's tester fails task 1 while
+  // that replay is open (the rule v4-return-ends-replay). It is kept out of examplePlans, which sim_deep.qnt runs with
+  // every bound 1.
   pure val returnsTogether = example("returns-together",
     Map(0 -> td(Set(1, 2)), 1 -> td(Set()), 2 -> td(Set())),
     Map(0 -> sd(0, 0, Test, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(1, 1, Test, 3), 3 -> sd(1, 2, Impl, 4),
@@ -157,8 +164,8 @@ module examples {
   // way out of a dead end. `twins` names the property whose twin (workflow.qnt, `onFixtures`) the
   // fault breaks on this setup; without a fault the setup keeps that property. The comment names
   // the faults of each setup; where random runs seldom break it with the test's bounds, the comment
-  // says what the setup adds, and where the test runs another plan, which. The setups at the end
-  // hold finding 7, and the first of them is the fixture of action-restart too.
+  // says what the setup adds, and where the test runs another plan, which. The setup at the end
+  // holds finding 7, and is the fixture of action-restart too.
   pure val FIXTURES: List[Setup] = [
     // start-needs, merge-needs
     fixture("early", earlyPlan, "approved", noBounds, Set()),
@@ -174,7 +181,7 @@ module examples {
     // fix-only-push, fix-eligible, fix-once, fix-drained
     fixture("independent", independent, "approved",
       noBounds.with("ciFails", 2).with("ciTasks", Set(0)).with("cleanups", 1), Set("onlyAllowedStarts")),
-    // own-pass
+    // own-pass, which breaks no property in the approved text (gen/faults.ts): the text refuses this plan.
     fixture("ineligible", ineligible, "approved", noBounds, Set()),
     // return-destination, group-reported, default-common-head
     fixture("default", defaultPlan, "approved", noBounds.with("k", 1).with("cleanups", 1),
@@ -196,11 +203,11 @@ module examples {
     // restart-stopped: two tasks and three later versions, so that one task can be Done while the
     // owner still has a version left to restart it with.
     fixture("shared-versions", shared, "approved", noBounds.with("versions", 3), Set()),
-    // rejoin-repaired
+    // rejoin-repaired, which breaks no property in the approved text (gen/faults.ts)
     fixture("late-return", lateReturn, "approved", noBounds.with("k", 1), Set("completion")),
     // all-attesters
     fixture("after-attester", afterAttester, "approved", noBounds, Set()),
-    // early-inputs, separate-merge
+    // separate-merge
     fixture("early-chain", earlyChain, "approved", noBounds, Set("attestedMerge")),
     // no-open-fix: every interleaving, so the review's cleanup commit can run while the fix waits
     // and part 1 finishes without merging while part 0 keeps the issue open.
@@ -208,71 +215,66 @@ module examples {
       noBounds.with("ciFails", 2).with("ciTasks", Set(1)).with("cleanups", 1), Set())
       .with("reduce", false),
     // v-confirm-stale
-    fixture("stale-variant", stale, "variant", noBounds, Set("completion")),
+    fixture("stale", stale, "approved", noBounds, Set("completion")),
     // v-substitute
-    fixture("oldinput-variant", oldinput, "variant", noBounds.with("k", 1), Set("completion")),
+    fixture("oldinput", oldinput, "approved", noBounds.with("k", 1), Set("completion")),
     // v-late-defect
-    fixture("multitarget-variant", multitarget, "variant",
+    fixture("multitarget", multitarget, "approved",
       noBounds.with("k", 1).with("ciFails", 1).with("ciTasks", Set(1)), Set("completion")),
     // v-serialize-joined
-    fixture("serial-variant", serial, "variant", noBounds, Set()),
-    // v-notify-head
-    fixture("early-variant", earlyPlan, "variant", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
+    fixture("serial", serial, "approved", noBounds, Set()),
+    // v-notify-head: a failed CI result of task 0.
+    fixture("early-ci-fail", earlyPlan, "approved", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
       Set("completion")),
     // v-adopt-head: a failed test of A keeps A unattested while Z finishes.
-    fixture("early-chain-variant", earlyChain, "variant", noBounds.with("k", 1), Set("attestedMerge")),
-    // v-targets-done
-    fixture("after-attester-variant", afterAttester, "variant",
+    fixture("early-chain-fail", earlyChain, "approved", noBounds.with("k", 1), Set("attestedMerge")),
+    // v-targets-done: a failed CI result of task 0.
+    fixture("after-attester-ci-fail", afterAttester, "approved",
       noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("completion")),
-    // Findings 1, 2 and 6 (README.md, "Findings") in variant2, each on the plan of the finding's test of
-    // workflow_test.qnt, and the faults of their candidate rules. v2-return-earlier: the failed test before the
-    // implementation step (the plan of the witness forward-return, with its bounds).
-    fixture("stale-variant2", stale, "variant2", noBounds.with("k", 1), Set("onlyAllowedStarts")),
-    // v2-retro-once: GitHub refuses the merge once.
-    fixture("independent-variant2", independent, "variant2", noBounds.with("mergeRefusals", 1),
-      Set("oneRetroPerMerge")),
+    // Findings 2 and 6 (README.md, "Findings"), each on the plan of the finding's test of workflow_test.qnt, and the
+    // faults of their rules. v2-retro-once: GitHub refuses the merge once, so that in v37 the second pass of the last
+    // step starts a second retro (finding 2).
+    fixture("retro-refused", independent, "approved", noBounds.with("mergeRefusals", 1), Set("oneRetroPerMerge")),
     // v2-ci-stop: a failed CI result on the task with no implementation step.
-    fixture("stopped-variant2", stopped, "variant2", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
+    fixture("stopped-ci-fail", stopped, "approved", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
       Set("completion")),
-    // v3-return-together: finding 8 (README.md, "Findings") in variant3, on plan p6031 of the family ci_shape_1232
-    // with the family's bounds, one failed report for each step.
-    fixture("returns-together-variant3", returnsTogether, "variant3", noBounds.with("k", 1),
-      Set("onlyAllowedStarts")),
-    // v4-return-ends-replay: finding 9 (README.md, "Findings") in variant4, on plan p6031 of the family ci_shape_1232
-    // with the family's bounds, one failed report for each step: a return lands on task 1 while a replay of its
-    // tester is open.
-    fixture("returns-together-variant4", returnsTogether, "variant4", noBounds.with("k", 1), Set("completion")),
-    // refuse-cycle
+    // v3-return-together and v4-return-ends-replay: findings 8 and 9 (README.md, "Findings"), on plan p6031 of the
+    // family ci_shape_1232 with the family's bounds, one failed report for each step: two returns land on task 1 in
+    // one settle, and a return lands on task 1 while a replay of its tester is open.
+    fixture("returns-together", returnsTogether, "approved", noBounds.with("k", 1),
+      Set("onlyAllowedStarts", "completion")),
+    // refuse-cycle, which breaks no property in the approved text (gen/faults.ts)
     fixture("plain-cycle", plainCycle, "approved", noBounds, Set("completion")),
-    // refuse-needs-part
+    // A need of a part that is a cycle of waits too: with refuse-needs-part dropped, refuse-wait-cycle refuses it.
     fixture("needs-part", needsPart, "approved", noBounds, Set("completion")),
+    // refuse-needs-part: task 3 needs the added part 2, which no return adds, so task 3 never starts.
+    fixture("needs-added-part", needsAddedPart, "approved", noBounds, Set("completion")),
     // refuse-steps-and-owner
     fixture("owner-and-implementation", ownerAndImplementation, "approved", noBounds, Set("completion")),
     // refuse-unattested
     fixture("no-attester", noAttester, "approved", noBounds, Set()),
-    // refuse-attester-keyed
+    // refuse-attester-keyed, which breaks no property in the approved text (gen/faults.ts)
     fixture("both-author", bothAuthor, "approved", noBounds.with("k", 1), Set("completion")),
-    // refuse-merge-wait
+    // refuse-merge-wait, which breaks no property in the approved text (gen/faults.ts)
     fixture("refused-merge", refusedMerge, "approved", noBounds, Set("completion")),
     // refuse-wait-cycle
-    fixture("merge-cycle-variant", mergeCycle, "variant", noBounds, Set("completion")),
+    fixture("merge-cycle", mergeCycle, "approved", noBounds, Set("completion")),
     // Finding 7 (README.md, "Findings"; workflow_test.qnt, doneTargetRestartFindingTest): the tester
     // passes both, task 0 becomes done, the owner stops task 2 and a later version starts it again,
-    // the tester fails both, task 0 stays done and loses the tester's pass, task 1 returns and its
-    // implementer pushes, the tester passes task 1, task 2 merges and puts task 0's commit on main.
-    // The approved text breaks attestedMerge there. The variant keeps a done task's verdicts (F-C),
-    // and its setup names attestedMerge, whose twin checks that it holds. action-restart: the owner
+    // the tester fails both, task 0 stays done, task 1 returns and its implementer pushes, the tester
+    // passes task 1, task 2 merges and puts task 0's commit on main. v37 breaks attestedMerge there:
+    // task 0 loses the tester's pass. The approved text keeps a done task's verdicts (v-late-defect),
+    // and the setup names attestedMerge, whose twin checks that it holds. action-restart: the owner
     // stops a task with a later version left, and no restart is offered.
-    fixture("done-target-restart", doneTargetRestart, "approved", restartOnce, Set()),
-    fixture("done-target-restart-variant", doneTargetRestart, "variant", restartOnce, Set("attestedMerge"))
+    fixture("done-target-restart", doneTargetRestart, "approved", restartOnce, Set("attestedMerge"))
   ]
 
   // late-return with one more step after the test: either later step can send the test back to run
-  // again after A merged, when its failure of A is a late defect (variant, witness didLateDefect).
+  // again after A merged, when its failure of A is a late defect (v-late-defect, witness didLateDefect).
   pure val lateReturnTwice = example("late-return-twice", lateReturn.tasks,
     lateReturn.steps.put(3, sd(1, 2, Other, 4)))
 
-  // Finding 7 (README.md, "Findings") with fewer choices for the ci simulator: one implementation
+  // Finding 7 (README.md, "Findings") in v37 with fewer choices for the ci simulator: one implementation
   // task (0), one tester (1) that attests it, a sub-owner (3) that reports after 0 reaches Last so
   // the merging sub-owner (2, needing 0 and 3) usually starts after 1 attested 0 (empty `early`),
   // and no owner stops: a refused merge stops 1 (no implementation step), a later version restarts
@@ -283,12 +285,11 @@ module examples {
         2 -> td(Set(0, 3)).with("sub", true).with("subAgent", 4),
         3 -> td(Set(0)).with("sub", true).with("subAgent", 3)),
     Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2)))
-  // Setups that reach a witness or a finding that random runs of the plans above, with every bound
-  // 1, seldom reach, and that the simulator's runs on plan_workflow.qnt (its witnesses) and on
-  // fast_<text>.qnt (each text's properties) reach no other way. Each `witness` setup runs every
-  // interleaving; the last three, written with `fixture`, run reduced. A setup that appears more
-  // than once, under other names, is drawn that much more often (workflow.qnt, `init`). The comment
-  // names the witnesses of each setup.
+  // Setups that reach a witness that random runs of the plans above, with every bound 1, seldom
+  // reach, and that the simulator's runs on plan_workflow.qnt (its witnesses and its properties)
+  // reach no other way. Each `witness` setup runs every interleaving; the last, written with
+  // `fixture`, runs reduced. A setup that appears more than once, under other names, is drawn that
+  // much more often (workflow.qnt, `init`). The comment names the witnesses of each setup.
   pure def witness(name: str, p: Plan, text: str, bounds: Bounds): Setup =
     fixture(name, p, text, bounds, Set()).with("reduce", false)
   pure val WITNESSES: List[Setup] = [
@@ -298,27 +299,25 @@ module examples {
     witness("stop-and-restart", independent, "approved", noBounds.with("stops", 1).with("versions", 1)),
     // didDefect: a defect that the retro or the merger reports once the task's last step passed.
     witness("defect", stopped, "approved", noBounds.with("defects", 1)),
-    // The approved text's return of a failed test to the later implementation step breaks
-    // onlyAllowedStarts (workflow_test.qnt, forwardReturnFindingTest).
+    // Finding 1's plan (README.md, "Findings"): a failed test before the implementation step, which in
+    // v37 returns the task to that later step and breaks onlyAllowedStarts (workflow_test.qnt,
+    // forwardReturnFindingTest); in the approved text the task goes on (v3-return-together).
     witness("forward-return", stale, "approved", noBounds.with("k", 1)),
     // didLateDefect, the rarest witness: about 1 random run in 20 of late-return-twice reaches it,
     // so that setup appears eight times.
-    witness("late-defect", lateReturn, "variant", noBounds.with("k", 1)),
-    witness("late-defect-twice-1", lateReturnTwice, "variant", noBounds.with("k", 1)),
-    witness("late-defect-twice-2", lateReturnTwice, "variant", noBounds.with("k", 1)),
-    witness("late-defect-twice-3", lateReturnTwice, "variant", noBounds.with("k", 1)),
-    witness("late-defect-twice-4", lateReturnTwice, "variant", noBounds.with("k", 1)),
-    witness("late-defect-twice-5", lateReturnTwice, "variant", noBounds.with("k", 1)),
-    witness("late-defect-twice-6", lateReturnTwice, "variant", noBounds.with("k", 1)),
-    witness("late-defect-twice-7", lateReturnTwice, "variant", noBounds.with("k", 1)),
-    witness("late-defect-twice-8", lateReturnTwice, "variant", noBounds.with("k", 1)),
+    witness("late-defect", lateReturn, "approved", noBounds.with("k", 1)),
+    witness("late-defect-twice-1", lateReturnTwice, "approved", noBounds.with("k", 1)),
+    witness("late-defect-twice-2", lateReturnTwice, "approved", noBounds.with("k", 1)),
+    witness("late-defect-twice-3", lateReturnTwice, "approved", noBounds.with("k", 1)),
+    witness("late-defect-twice-4", lateReturnTwice, "approved", noBounds.with("k", 1)),
+    witness("late-defect-twice-5", lateReturnTwice, "approved", noBounds.with("k", 1)),
+    witness("late-defect-twice-6", lateReturnTwice, "approved", noBounds.with("k", 1)),
+    witness("late-defect-twice-7", lateReturnTwice, "approved", noBounds.with("k", 1)),
+    witness("late-defect-twice-8", lateReturnTwice, "approved", noBounds.with("k", 1)),
     // didSubstitute
-    witness("substitute", oldinput, "variant", noBounds),
-    // Finding 2 (oneRetroPerMerge) in approved and variant, reduced like independent-variant2:
-    // GitHub refuses the merge once, so the second pass of the last step starts a second retro.
-    fixture("retro-refused", independent, "approved", noBounds.with("mergeRefusals", 1), Set()),
-    fixture("retro-refused-variant", independent, "variant", noBounds.with("mergeRefusals", 1), Set()),
-    // Finding 7 (attestedMerge) in approved, reduced with no owner stops (doneTargetRefused above).
+    witness("substitute", oldinput, "approved", noBounds),
+    // Finding 7 (attestedMerge), which v37 breaks here, reduced with no owner stops (doneTargetRefused
+    // above); the approved text keeps a done task's verdicts (v-late-defect).
     fixture("done-target-refused", doneTargetRefused, "approved",
       noBounds.with("k", 1).with("mergeRefusals", 1).with("versions", 2), Set())
   ]

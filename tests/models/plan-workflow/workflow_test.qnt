@@ -28,74 +28,54 @@ module workflow_test {
   import plan_form.REDUCE_ALL from "./plan_form"
   import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
   import examples.* from "./examples"
+  // The approved text, which states dispatch://INFRA-3570/spec at version 40: unreduced, and reduced with the scope
+  // `all`, where every move of Legion runs to quiescence first.
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as w from "./workflow"
-  import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
-    REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
-    DEFECTS = 1, WITNESS_FLAGS = true) as v from "./workflow"
-  // The same texts under the reduction, with the scope `all`: every move of Legion runs to quiescence first.
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as wr from "./workflow"
-  import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
-    REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
-    DEFECTS = 1, WITNESS_FLAGS = true) as vr from "./workflow"
   // The approved text under the deeper run's reading of the reduction (deep.qnt): the moves of
   // REDUCE_CHAINS_UNCODED do not run to quiescence first, and every other move of Legion does.
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wc from "./workflow"
-  // Variant2: the variant's rules and the candidate rules for findings 1, 2 and 6 (README.md, "The five texts").
-  import workflow(PLANS = examplePlans, TEXTS = Set("variant2"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
+  // The approved text on plan p6031 of the family ci_shape_1232 (examples.qnt, `returnsTogether`, findings 8 and 9).
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "",
+    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wt from "./workflow"
+  // v37, the text of root spec version 37, which only the tests of findings 1 to 7 run (README.md, "Findings"),
+  // unreduced and reduced with the scope `all`.
+  import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
-    DEFECTS = 1, WITNESS_FLAGS = true) as v2 from "./workflow"
-  // Variant2, unreduced and reduced, and variant3, the second with its own rule v3-return-together in place of
-  // v2-return-earlier (README.md, "The five texts"), on plan p6031 of the family ci_shape_1232 (examples.qnt,
-  // `returnsTogether`, finding 8).
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant2"), SETUPS = List(), DROP = "", FOCUS = "",
-    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
-    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as v2t from "./workflow"
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant2"), SETUPS = List(), DROP = "", FOCUS = "",
-    REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
-    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as v2tr from "./workflow"
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant3"), SETUPS = List(), DROP = "", FOCUS = "",
-    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
-    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as v3 from "./workflow"
-  // Variant4: variant3 with its own rule v4-return-ends-replay (README.md, "The five texts"), on plan p6031 of the
-  // family ci_shape_1232 (examples.qnt, `returnsTogether`, finding 9).
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant4"), SETUPS = List(), DROP = "", FOCUS = "",
-    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
-    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as v4 from "./workflow"
+    DEFECTS = 1, WITNESS_FLAGS = true) as v37 from "./workflow"
+  import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
+    REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+    DEFECTS = 1, WITNESS_FLAGS = true) as v37r from "./workflow"
 
   pure def accepts(p) = w::accepts(p, "approved")
-  pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle") and accepts(shared))
-  pure val needsPartTest = assert(refusals(needsPart, "approved") == Set("needs-part") and accepts(nested))
+  // Every cycle of needs is a cycle of waits too.
+  pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle", "wait-cycle") and accepts(shared))
+  // A need of a part of another task is refused; needs-part's is a cycle of waits too, needs-added-part's is not.
+  pure val needsPartTest = assert(and {
+    refusals(needsPart, "approved") == Set("needs-part", "wait-cycle"),
+    refusals(needsAddedPart, "approved") == Set("needs-part"), accepts(nested)
+  })
   pure val stepsAndOwnerTest = assert(refusals(stepsAndOwner, "approved") == Set("steps-and-owner") and accepts(nested))
   pure val unattestedTest = assert(refusals(noAttester, "approved") == Set("unattested") and accepts(independent))
+  // Any attester with the key of an implementation step of its target is refused.
   pure val attesterKeyedTest = assert(and {
-    refusals(bothAuthor, "approved") == Set("attester-keyed"), accepts(ineligible),
-    refusals(ineligible, "variant") == Set("attester-keyed"), refusals(independent, "variant") == Set()
+    refusals(bothAuthor, "approved") == Set("attester-keyed"), refusals(ineligible, "approved") == Set("attester-keyed"),
+    accepts(independent)
   })
-  pure val mergeWaitTest = assert(refusals(refusedMerge, "approved") == Set("merge-wait") and accepts(lateReturn))
-  pure val joinedKeyTest = assert(and {
-    refusals(serial, "approved") == Set("joined-key"), accepts(defaultPlan),
-    refusals(serial, "variant") == Set(), refusals(serialClean, "variant") == Set()
-  })
+  pure val mergeWaitTest = assert(refusals(refusedMerge, "approved").contains("merge-wait") and accepts(lateReturn))
+  // Two joined steps with one key are not refused: R6 runs them one after the other (v-serialize-joined).
+  pure val joinedKeyTest = assert(and { accepts(serial), accepts(serialClean), accepts(defaultPlan) })
   pure val waitCycleTest = assert(and {
-    accepts(earlyMergeCycle), refusals(earlyMergeCycle, "variant") == Set("wait-cycle"),
-    accepts(mergeCycle), refusals(mergeCycle, "variant") == Set("wait-cycle"),
-    refusals(attestation, "variant") == Set(), refusals(nested, "variant") == Set()
+    refusals(earlyMergeCycle, "approved") == Set("wait-cycle"), refusals(mergeCycle, "approved") == Set("wait-cycle"),
+    accepts(attestation), accepts(nested)
   })
-  // Variant2 refuses what the variant refuses.
-  pure val variant2RefusalsTest = assert(examplePlans.foldl(true, (ok, p) =>
-    ok and refusals(p, "variant2") == refusals(p, "variant")))
-  // Variant3 refuses what the variant refuses.
-  pure val variant3RefusalsTest = assert(examplePlans.concat([returnsTogether]).foldl(true, (ok, p) =>
-    ok and refusals(p, "variant3") == refusals(p, "variant")))
-  // Variant4 refuses what the variant refuses.
-  pure val variant4RefusalsTest = assert(examplePlans.concat([returnsTogether]).foldl(true, (ok, p) =>
-    ok and refusals(p, "variant4") == refusals(p, "variant")))
   pure val targetsTest = assert(and {
     targets(fiveTasks, 0) == Set(), targets(fiveTasks, 7) == Set(3), targets(fiveTasks, 8) == Set(3),
     targets(attestation, 2) == Set(0, 1), targets(mergeCycle, 2) == Set(0),
@@ -264,302 +244,264 @@ module workflow_test {
     .then(all { wc::pass(0, true), wr::pass(0, true).fail() })
     .expect(wc::state.sst.get(0) == wc::Reported and wc::canAcquire(wc::state, 1) and wc::viol == Set())
 
-  // Each finding below runs on the unreduced and on the reduced instance by the same
-  // actions: every enabled Legion action fires before an agent's, the environment's or
-  // the owner's act, which the reduction requires and the unreduced model allows.
+  // Findings 1 to 7 (README.md, "Findings"): each runs in v37, the text of root spec version 37 that the model found
+  // them in, on the unreduced and on the reduced instance by the same actions: every enabled Legion action fires
+  // before an agent's, the environment's or the owner's act, which the reduction requires and the unreduced model
+  // allows. Each fails unless the finding's property breaks at its end.
 
-  // Approved R24 returns to the last implementer even when it is a later group.
-  run forwardReturnFindingTest = w::initPlan(stale).then(w::startTask(0)).then(w::acquire(0))
-    .then(w::reportFailure(0, Set(0), -1)).then(w::settle(0))
-    .expect(not(w::onlyAllowedStarts) and w::viol == Set("onlyAllowedStarts"))
-  run forwardReturnReducedFindingTest = wr::initPlan(stale).then(wr::startTask(0)).then(wr::acquire(0))
-    .then(wr::reportFailure(0, Set(0), -1)).then(wr::settle(0))
-    .expect(not(wr::onlyAllowedStarts) and wr::viol == Set("onlyAllowedStarts"))
+  // Finding 1: v37's R24 returns to the last implementer even when it is a later group.
+  run forwardReturnFindingTest = v37::initPlan(stale).then(v37::startTask(0)).then(v37::acquire(0))
+    .then(v37::reportFailure(0, Set(0), -1)).then(v37::settle(0))
+    .expect(not(v37::onlyAllowedStarts) and v37::viol == Set("onlyAllowedStarts"))
+  run forwardReturnReducedFindingTest = v37r::initPlan(stale).then(v37r::startTask(0)).then(v37r::acquire(0))
+    .then(v37r::reportFailure(0, Set(0), -1)).then(v37r::settle(0))
+    .expect(not(v37r::onlyAllowedStarts) and v37r::viol == Set("onlyAllowedStarts"))
 
-  // R7 protects a Done task from return, but approved R24 still removes the verdict.
-  run doneTargetFailedAgainTest = w::initPlan(lateReturn).then(w::startTask(0)).then(w::acquire(0))
-    .then(w::pass(0, true)).then(w::settle(0)).then(w::startTask(1)).then(w::acquire(1)).then(w::pass(1, false))
-    .then(w::settle(1)).then(w::acquire(2)).then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::merge(0))
-    .then(w::reportFailure(2, Set(), 0)).then(w::settle(1)).then(w::acquire(1))
-    .then(w::reportFailure(1, Set(0), -1)).then(w::settle(1))
-    .expect(w::didStopNoReturn and w::state.passes == Set() and w::state.defects == 0 and
-      w::doneStays and w::viol == Set())
-  run doneTargetFailedAgainReducedTest = wr::initPlan(lateReturn).then(wr::startTask(0)).then(wr::acquire(0))
-    .then(wr::pass(0, true)).then(wr::settle(0)).then(wr::startTask(1)).then(wr::acquire(1)).then(wr::pass(1, false))
-    .then(wr::settle(1)).then(wr::acquire(2)).then(wr::ciReport(0, "pass")).then(wr::lastDone(0)).then(wr::merge(0))
-    .then(wr::reportFailure(2, Set(), 0)).then(wr::settle(1)).then(wr::acquire(1))
-    .then(wr::reportFailure(1, Set(0), -1)).then(wr::settle(1))
-    .expect(wr::didStopNoReturn and wr::state.passes == Set() and wr::state.defects == 0 and
-      wr::doneStays and wr::viol == Set())
+  // Finding 7, its first half: R7 protects a Done task from return, but v37's R24 still removes the verdict, and the
+  // attesting task, alone, stops with its owner told.
+  run doneTargetFailedAgainTest = v37::initPlan(lateReturn).then(v37::startTask(0)).then(v37::acquire(0))
+    .then(v37::pass(0, true)).then(v37::settle(0)).then(v37::startTask(1)).then(v37::acquire(1))
+    .then(v37::pass(1, false)).then(v37::settle(1)).then(v37::acquire(2)).then(v37::ciReport(0, "pass"))
+    .then(v37::lastDone(0)).then(v37::merge(0)).then(v37::reportFailure(2, Set(), 0)).then(v37::settle(1))
+    .then(v37::acquire(1)).then(v37::reportFailure(1, Set(0), -1)).then(v37::settle(1))
+    .expect(v37::didStopNoReturn and v37::state.passes == Set() and v37::state.defects == 0 and
+      v37::doneStays and v37::viol == Set())
+  run doneTargetFailedAgainReducedTest = v37r::initPlan(lateReturn).then(v37r::startTask(0)).then(v37r::acquire(0))
+    .then(v37r::pass(0, true)).then(v37r::settle(0)).then(v37r::startTask(1)).then(v37r::acquire(1))
+    .then(v37r::pass(1, false)).then(v37r::settle(1)).then(v37r::acquire(2)).then(v37r::ciReport(0, "pass"))
+    .then(v37r::lastDone(0)).then(v37r::merge(0)).then(v37r::reportFailure(2, Set(), 0)).then(v37r::settle(1))
+    .then(v37r::acquire(1)).then(v37r::reportFailure(1, Set(0), -1)).then(v37r::settle(1))
+    .expect(v37r::didStopNoReturn and v37r::state.passes == Set() and v37r::state.defects == 0 and
+      v37r::doneStays and v37r::viol == Set())
 
   // Finding 7: a later version keeps a restarted attester's pass on a Done target (R16), until the
   // attester fails that target again (R24); the target does not return (R7), and the attesting task
   // merges its work with no current pass. Plan multitarget is done-target-restart (examples.qnt).
-  run doneTargetRestartFindingTest = w::initPlan(multitarget).then(w::startTask(0)).then(w::startTask(1))
-    .then(w::acquire(0)).then(w::acquire(1)).then(w::pass(0, true)).then(w::settle(0)).then(w::pass(1, true))
-    .then(w::settle(1)).then(w::startTask(2)).then(w::acquire(2)).then(w::pass(2, false)).then(w::settle(2))
-    .then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::stop(2)).then(w::restart(2)).then(w::startTask(2))
-    .expect(w::state.passes.map(p => p.target) == Set(0))
-    .then(w::acquire(2)).then(w::reportFailure(2, Set(0, 1), -1)).then(w::settle(2))
-    .expect(w::state.passes == Set() and w::viol == Set())
-    .then(w::acquire(1)).then(w::pass(1, true)).then(w::settle(1)).then(w::rejoin(2)).then(w::acquire(2))
-    .then(w::pass(2, false)).then(w::settle(2)).then(w::tellAttested(1)).then(w::ciReport(1, "pass"))
-    .then(w::lastDone(1)).then(w::ciReport(2, "pass")).then(w::lastDone(2)).then(w::merge(2))
-    .expect(w::didMerge and not(w::attestedMerge) and w::viol == Set("attestedMerge"))
-  run doneTargetRestartReducedFindingTest = wr::initPlan(multitarget).then(wr::startTask(0)).then(wr::startTask(1))
-    .then(wr::acquire(0)).then(wr::acquire(1)).then(wr::pass(0, true)).then(wr::settle(0)).then(wr::pass(1, true))
-    .then(wr::settle(1)).then(wr::startTask(2)).then(wr::acquire(2)).then(wr::pass(2, false)).then(wr::settle(2))
-    .then(wr::ciReport(0, "pass")).then(wr::lastDone(0)).then(wr::stop(2)).then(wr::restart(2)).then(wr::startTask(2))
-    .expect(wr::state.passes.map(p => p.target) == Set(0))
-    .then(wr::acquire(2)).then(wr::reportFailure(2, Set(0, 1), -1)).then(wr::settle(2))
-    .expect(wr::state.passes == Set() and wr::viol == Set())
-    .then(wr::acquire(1)).then(wr::pass(1, true)).then(wr::settle(1)).then(wr::rejoin(2)).then(wr::acquire(2))
-    .then(wr::pass(2, false)).then(wr::settle(2)).then(wr::tellAttested(1)).then(wr::ciReport(1, "pass"))
-    .then(wr::lastDone(1)).then(wr::ciReport(2, "pass")).then(wr::lastDone(2)).then(wr::merge(2))
-    .expect(wr::didMerge and not(wr::attestedMerge) and wr::viol == Set("attestedMerge"))
-  // The same acts under the variant, with the notices of the new attested heads that Legion sends
-  // after the first pass: the failure of the Done target is a late defect and keeps its pass (F-C).
-  run variantDoneTargetRestartTest = v::initPlan(multitarget).then(v::startTask(0)).then(v::startTask(1))
-    .then(v::acquire(0)).then(v::acquire(1)).then(v::pass(0, true)).then(v::settle(0)).then(v::pass(1, true))
-    .then(v::settle(1)).then(v::startTask(2)).then(v::acquire(2)).then(v::pass(2, false)).then(v::settle(2))
-    .then(v::tellAttested(0)).then(v::tellAttested(1)).then(v::ciReport(0, "pass")).then(v::lastDone(0))
-    .then(v::stop(2)).then(v::restart(2)).then(v::startTask(2)).expect(v::state.passes.map(p => p.target) == Set(0))
-    .then(v::acquire(2)).then(v::reportFailure(2, Set(0, 1), -1)).then(v::settle(2))
-    .expect(v::state.passes.map(p => p.target) == Set(0) and v::didLateDefect and v::viol == Set())
-    .then(v::acquire(1)).then(v::pass(1, true)).then(v::settle(1)).then(v::rejoin(2)).then(v::acquire(2))
-    .then(v::pass(2, false)).then(v::settle(2)).then(v::tellAttested(1)).then(v::ciReport(1, "pass"))
-    .then(v::lastDone(1)).then(v::ciReport(2, "pass")).then(v::lastDone(2)).then(v::merge(2))
-    .expect(v::didMerge and v::attestedMerge and v::viol == Set())
-  run variantDoneTargetRestartReducedTest = vr::initPlan(multitarget).then(vr::startTask(0)).then(vr::startTask(1))
-    .then(vr::acquire(0)).then(vr::acquire(1)).then(vr::pass(0, true)).then(vr::settle(0)).then(vr::pass(1, true))
-    .then(vr::settle(1)).then(vr::startTask(2)).then(vr::acquire(2)).then(vr::pass(2, false)).then(vr::settle(2))
-    .then(vr::tellAttested(0)).then(vr::tellAttested(1)).then(vr::ciReport(0, "pass")).then(vr::lastDone(0))
-    .then(vr::stop(2)).then(vr::restart(2)).then(vr::startTask(2)).expect(vr::state.passes.map(p => p.target) == Set(0))
-    .then(vr::acquire(2)).then(vr::reportFailure(2, Set(0, 1), -1)).then(vr::settle(2))
-    .expect(vr::state.passes.map(p => p.target) == Set(0) and vr::didLateDefect and vr::viol == Set())
-    .then(vr::acquire(1)).then(vr::pass(1, true)).then(vr::settle(1)).then(vr::rejoin(2)).then(vr::acquire(2))
-    .then(vr::pass(2, false)).then(vr::settle(2)).then(vr::tellAttested(1)).then(vr::ciReport(1, "pass"))
-    .then(vr::lastDone(1)).then(vr::ciReport(2, "pass")).then(vr::lastDone(2)).then(vr::merge(2))
-    .expect(vr::didMerge and vr::attestedMerge and vr::viol == Set())
+  run doneTargetRestartFindingTest = v37::initPlan(multitarget).then(v37::startTask(0)).then(v37::startTask(1))
+    .then(v37::acquire(0)).then(v37::acquire(1)).then(v37::pass(0, true)).then(v37::settle(0))
+    .then(v37::pass(1, true)).then(v37::settle(1)).then(v37::startTask(2)).then(v37::acquire(2))
+    .then(v37::pass(2, false)).then(v37::settle(2)).then(v37::ciReport(0, "pass")).then(v37::lastDone(0))
+    .then(v37::stop(2)).then(v37::restart(2)).then(v37::startTask(2))
+    .expect(v37::state.passes.map(p => p.target) == Set(0))
+    .then(v37::acquire(2)).then(v37::reportFailure(2, Set(0, 1), -1)).then(v37::settle(2))
+    .expect(v37::state.passes == Set() and v37::viol == Set())
+    .then(v37::acquire(1)).then(v37::pass(1, true)).then(v37::settle(1)).then(v37::rejoin(2)).then(v37::acquire(2))
+    .then(v37::pass(2, false)).then(v37::settle(2)).then(v37::tellAttested(1)).then(v37::ciReport(1, "pass"))
+    .then(v37::lastDone(1)).then(v37::ciReport(2, "pass")).then(v37::lastDone(2)).then(v37::merge(2))
+    .expect(v37::didMerge and not(v37::attestedMerge) and v37::viol == Set("attestedMerge"))
+  run doneTargetRestartReducedFindingTest = v37r::initPlan(multitarget).then(v37r::startTask(0))
+    .then(v37r::startTask(1)).then(v37r::acquire(0)).then(v37r::acquire(1)).then(v37r::pass(0, true))
+    .then(v37r::settle(0)).then(v37r::pass(1, true)).then(v37r::settle(1)).then(v37r::startTask(2))
+    .then(v37r::acquire(2)).then(v37r::pass(2, false)).then(v37r::settle(2)).then(v37r::ciReport(0, "pass"))
+    .then(v37r::lastDone(0)).then(v37r::stop(2)).then(v37r::restart(2)).then(v37r::startTask(2))
+    .expect(v37r::state.passes.map(p => p.target) == Set(0))
+    .then(v37r::acquire(2)).then(v37r::reportFailure(2, Set(0, 1), -1)).then(v37r::settle(2))
+    .expect(v37r::state.passes == Set() and v37r::viol == Set())
+    .then(v37r::acquire(1)).then(v37r::pass(1, true)).then(v37r::settle(1)).then(v37r::rejoin(2))
+    .then(v37r::acquire(2)).then(v37r::pass(2, false)).then(v37r::settle(2)).then(v37r::tellAttested(1))
+    .then(v37r::ciReport(1, "pass")).then(v37r::lastDone(1)).then(v37r::ciReport(2, "pass"))
+    .then(v37r::lastDone(2)).then(v37r::merge(2))
+    .expect(v37r::didMerge and not(v37r::attestedMerge) and v37r::viol == Set("attestedMerge"))
 
   // Each dead end below first spends the owner's one stop and one later version, which
   // could otherwise end it; the owner acts only while Legion is quiet.
-  run mergeWaitCycleFindingTest = w::initPlan(mergeCycle).then(w::startTask(0)).then(w::startTask(1))
-    .then(w::acquire(0)).then(w::acquire(1)).then(w::stop(0)).then(w::restart(0)).then(w::startTask(0))
-    .then(w::acquire(0)).then(w::pass(0, true)).then(w::settle(0)).then(w::pass(1, true)).then(w::settle(1))
-    .then(w::ciReport(0, "pass")).then(w::ciReport(1, "pass"))
-    .expect(not(w::completion) and w::noSilentStuck and w::viol == Set())
-  run mergeWaitCycleReducedFindingTest = wr::initPlan(mergeCycle).then(wr::startTask(0)).then(wr::startTask(1))
-    .then(wr::acquire(0)).then(wr::acquire(1)).then(wr::stop(0)).then(wr::restart(0)).then(wr::startTask(0))
-    .then(wr::acquire(0)).then(wr::pass(0, true)).then(wr::settle(0)).then(wr::pass(1, true)).then(wr::settle(1))
-    .then(wr::ciReport(0, "pass")).then(wr::ciReport(1, "pass"))
-    .expect(not(wr::completion) and wr::noSilentStuck and wr::viol == Set())
+  // Finding 3: waits in a circle.
+  run mergeWaitCycleFindingTest = v37::initPlan(mergeCycle).then(v37::startTask(0)).then(v37::startTask(1))
+    .then(v37::acquire(0)).then(v37::acquire(1)).then(v37::stop(0)).then(v37::restart(0)).then(v37::startTask(0))
+    .then(v37::acquire(0)).then(v37::pass(0, true)).then(v37::settle(0)).then(v37::pass(1, true))
+    .then(v37::settle(1)).then(v37::ciReport(0, "pass")).then(v37::ciReport(1, "pass"))
+    .expect(not(v37::completion) and v37::noSilentStuck and v37::viol == Set())
+  run mergeWaitCycleReducedFindingTest = v37r::initPlan(mergeCycle).then(v37r::startTask(0))
+    .then(v37r::startTask(1)).then(v37r::acquire(0)).then(v37r::acquire(1)).then(v37r::stop(0))
+    .then(v37r::restart(0)).then(v37r::startTask(0)).then(v37r::acquire(0)).then(v37r::pass(0, true))
+    .then(v37r::settle(0)).then(v37r::pass(1, true)).then(v37r::settle(1)).then(v37r::ciReport(0, "pass"))
+    .then(v37r::ciReport(1, "pass"))
+    .expect(not(v37r::completion) and v37r::noSilentStuck and v37r::viol == Set())
 
-  run staleAttestationFindingTest = w::initPlan(stale).then(w::startTask(0)).then(w::acquire(0)).then(w::stop(0))
-    .then(w::restart(0)).then(w::startTask(0)).then(w::acquire(0)).then(w::pass(0, false)).then(w::settle(0))
-    .then(w::acquire(1)).then(w::pass(1, true)).then(w::settle(0)).then(w::ciReport(0, "pass"))
-    .expect(w::didStalePass and not(w::completion) and w::viol == Set())
-  run staleAttestationReducedFindingTest = wr::initPlan(stale).then(wr::startTask(0)).then(wr::acquire(0)).then(wr::stop(0))
-    .then(wr::restart(0)).then(wr::startTask(0)).then(wr::acquire(0)).then(wr::pass(0, false)).then(wr::settle(0))
-    .then(wr::acquire(1)).then(wr::pass(1, true)).then(wr::settle(0)).then(wr::ciReport(0, "pass"))
-    .expect(wr::didStalePass and not(wr::completion) and wr::viol == Set())
+  // Finding 4: a stale pass that nothing runs again.
+  run staleAttestationFindingTest = v37::initPlan(stale).then(v37::startTask(0)).then(v37::acquire(0))
+    .then(v37::stop(0)).then(v37::restart(0)).then(v37::startTask(0)).then(v37::acquire(0))
+    .then(v37::pass(0, false)).then(v37::settle(0)).then(v37::acquire(1)).then(v37::pass(1, true))
+    .then(v37::settle(0)).then(v37::ciReport(0, "pass"))
+    .expect(v37::didStalePass and not(v37::completion) and v37::viol == Set())
+  run staleAttestationReducedFindingTest = v37r::initPlan(stale).then(v37r::startTask(0)).then(v37r::acquire(0))
+    .then(v37r::stop(0)).then(v37r::restart(0)).then(v37r::startTask(0)).then(v37r::acquire(0))
+    .then(v37r::pass(0, false)).then(v37r::settle(0)).then(v37r::acquire(1)).then(v37r::pass(1, true))
+    .then(v37r::settle(0)).then(v37r::ciReport(0, "pass"))
+    .expect(v37r::didStalePass and not(v37r::completion) and v37r::viol == Set())
 
-  run keyedAttesterFindingTest = w::initPlan(ineligible).then(w::startTask(0)).then(w::acquire(0)).then(w::stop(0))
-    .then(w::restart(0)).then(w::startTask(0)).then(w::acquire(0)).then(w::pass(0, true)).then(w::settle(0))
-    .then(w::acquire(1)).then(w::acquire(2)).then(w::reportFailure(1, Set(0), -1)).then(w::pass(2, false))
-    .then(w::settle(0)).then(w::acquire(0)).then(w::pass(0, true)).then(w::settle(0)).then(w::acquire(1))
-    .then(w::acquire(2)).then(w::pass(2, false)).then(w::ciReport(0, "pass"))
-    .expect(not(w::completion) and w::viol == Set())
-  run keyedAttesterReducedFindingTest = wr::initPlan(ineligible).then(wr::startTask(0)).then(wr::acquire(0)).then(wr::stop(0))
-    .then(wr::restart(0)).then(wr::startTask(0)).then(wr::acquire(0)).then(wr::pass(0, true)).then(wr::settle(0))
-    .then(wr::acquire(1)).then(wr::acquire(2)).then(wr::reportFailure(1, Set(0), -1)).then(wr::pass(2, false))
-    .then(wr::settle(0)).then(wr::acquire(0)).then(wr::pass(0, true)).then(wr::settle(0)).then(wr::acquire(1))
-    .then(wr::acquire(2)).then(wr::pass(2, false)).then(wr::ciReport(0, "pass"))
-    .expect(not(wr::completion) and wr::viol == Set())
+  // Finding 5: an attester keyed to the implementer.
+  run keyedAttesterFindingTest = v37::initPlan(ineligible).then(v37::startTask(0)).then(v37::acquire(0))
+    .then(v37::stop(0)).then(v37::restart(0)).then(v37::startTask(0)).then(v37::acquire(0))
+    .then(v37::pass(0, true)).then(v37::settle(0)).then(v37::acquire(1)).then(v37::acquire(2))
+    .then(v37::reportFailure(1, Set(0), -1)).then(v37::pass(2, false)).then(v37::settle(0)).then(v37::acquire(0))
+    .then(v37::pass(0, true)).then(v37::settle(0)).then(v37::acquire(1)).then(v37::acquire(2))
+    .then(v37::pass(2, false)).then(v37::ciReport(0, "pass"))
+    .expect(not(v37::completion) and v37::viol == Set())
+  run keyedAttesterReducedFindingTest = v37r::initPlan(ineligible).then(v37r::startTask(0)).then(v37r::acquire(0))
+    .then(v37r::stop(0)).then(v37r::restart(0)).then(v37r::startTask(0)).then(v37r::acquire(0))
+    .then(v37r::pass(0, true)).then(v37r::settle(0)).then(v37r::acquire(1)).then(v37r::acquire(2))
+    .then(v37r::reportFailure(1, Set(0), -1)).then(v37r::pass(2, false)).then(v37r::settle(0))
+    .then(v37r::acquire(0)).then(v37r::pass(0, true)).then(v37r::settle(0)).then(v37r::acquire(1))
+    .then(v37r::acquire(2)).then(v37r::pass(2, false)).then(v37r::ciReport(0, "pass"))
+    .expect(not(v37r::completion) and v37r::viol == Set())
 
-  // R13: the last step starts the retro with the merger, so a refused merge and a second
-  // pass of the last step start a second retro for one merge.
-  run secondRetroFindingTest = w::initPlan(independent).then(w::startTask(0)).then(w::acquire(0))
-    .then(w::pass(0, true)).then(w::settle(0)).then(w::acquire(1)).then(w::pass(1, false)).then(w::settle(0))
-    .then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::refuseMerge(0)).then(w::acquire(0))
-    .then(w::pass(0, true)).then(w::settle(0)).then(w::acquire(1)).then(w::pass(1, false)).then(w::settle(0))
+  // Finding 2: the last step starts the retro with the merger (R13), so a refused merge and a second pass of the
+  // last step start a second retro for one merge.
+  run secondRetroFindingTest = v37::initPlan(independent).then(v37::startTask(0)).then(v37::acquire(0))
+    .then(v37::pass(0, true)).then(v37::settle(0)).then(v37::acquire(1)).then(v37::pass(1, false))
+    .then(v37::settle(0)).then(v37::ciReport(0, "pass")).then(v37::lastDone(0)).then(v37::refuseMerge(0))
+    .then(v37::acquire(0)).then(v37::pass(0, true)).then(v37::settle(0)).then(v37::acquire(1))
+    .then(v37::pass(1, false)).then(v37::settle(0)).then(v37::ciReport(0, "pass")).then(v37::lastDone(0))
+    .then(v37::merge(0))
+    .expect(not(v37::oneRetroPerMerge) and v37::state.retros.get(0) == 2 and v37::viol == Set("oneRetroPerMerge"))
+  run secondRetroReducedFindingTest = v37r::initPlan(independent).then(v37r::startTask(0)).then(v37r::acquire(0))
+    .then(v37r::pass(0, true)).then(v37r::settle(0)).then(v37r::acquire(1)).then(v37r::pass(1, false))
+    .then(v37r::settle(0)).then(v37r::ciReport(0, "pass")).then(v37r::lastDone(0)).then(v37r::refuseMerge(0))
+    .then(v37r::acquire(0)).then(v37r::pass(0, true)).then(v37r::settle(0)).then(v37r::acquire(1))
+    .then(v37r::pass(1, false)).then(v37r::settle(0)).then(v37r::ciReport(0, "pass")).then(v37r::lastDone(0))
+    .then(v37r::merge(0))
+    .expect(not(v37r::oneRetroPerMerge) and v37r::state.retros.get(0) == 2 and
+      v37r::viol == Set("oneRetroPerMerge"))
+
+  // Finding 6: a failed CI check on a task with no implementation step: no fix can start, the owner is told, and the
+  // task waits for a CI pass that no step can make.
+  run ciWithoutFixFindingTest = v37::initPlan(stopped).then(v37::startTask(0)).then(v37::acquire(0))
+    .then(v37::stop(0)).then(v37::restart(0)).then(v37::startTask(0)).then(v37::acquire(0))
+    .then(v37::pass(0, false)).then(v37::settle(0)).then(v37::ciReport(0, "fail")).then(v37::ciNotice(0))
+    .expect(not(v37::completion) and v37::noSilentStuck and v37::viol == Set())
+  run ciWithoutFixReducedFindingTest = v37r::initPlan(stopped).then(v37r::startTask(0)).then(v37r::acquire(0))
+    .then(v37r::stop(0)).then(v37r::restart(0)).then(v37r::startTask(0)).then(v37r::acquire(0))
+    .then(v37r::pass(0, false)).then(v37r::settle(0)).then(v37r::ciReport(0, "fail")).then(v37r::ciNotice(0))
+    .expect(not(v37r::completion) and v37r::noSilentStuck and v37r::viol == Set())
+
+  // The rules of the approved text, each by the acts of its finding, which no longer break the finding's property.
+
+  // v-late-defect (F-C), by finding 7's acts with the notices of the new attested heads that Legion sends after the
+  // first pass: the failure of the Done target is a late defect and keeps its pass.
+  run doneTargetRestartTest = w::initPlan(multitarget).then(w::startTask(0)).then(w::startTask(1))
+    .then(w::acquire(0)).then(w::acquire(1)).then(w::pass(0, true)).then(w::settle(0)).then(w::pass(1, true))
+    .then(w::settle(1)).then(w::startTask(2)).then(w::acquire(2)).then(w::pass(2, false)).then(w::settle(2))
+    .then(w::tellAttested(0)).then(w::tellAttested(1)).then(w::ciReport(0, "pass")).then(w::lastDone(0))
+    .then(w::stop(2)).then(w::restart(2)).then(w::startTask(2)).expect(w::state.passes.map(p => p.target) == Set(0))
+    .then(w::acquire(2)).then(w::reportFailure(2, Set(0, 1), -1)).then(w::settle(2))
+    .expect(w::state.passes.map(p => p.target) == Set(0) and w::didLateDefect and w::viol == Set())
+    .then(w::acquire(1)).then(w::pass(1, true)).then(w::settle(1)).then(w::rejoin(2)).then(w::acquire(2))
+    .then(w::pass(2, false)).then(w::settle(2)).then(w::tellAttested(1)).then(w::ciReport(1, "pass"))
+    .then(w::lastDone(1)).then(w::ciReport(2, "pass")).then(w::lastDone(2)).then(w::merge(2))
+    .expect(w::didMerge and w::attestedMerge and w::viol == Set())
+  run doneTargetRestartReducedTest = wr::initPlan(multitarget).then(wr::startTask(0)).then(wr::startTask(1))
+    .then(wr::acquire(0)).then(wr::acquire(1)).then(wr::pass(0, true)).then(wr::settle(0)).then(wr::pass(1, true))
+    .then(wr::settle(1)).then(wr::startTask(2)).then(wr::acquire(2)).then(wr::pass(2, false)).then(wr::settle(2))
+    .then(wr::tellAttested(0)).then(wr::tellAttested(1)).then(wr::ciReport(0, "pass")).then(wr::lastDone(0))
+    .then(wr::stop(2)).then(wr::restart(2)).then(wr::startTask(2)).expect(wr::state.passes.map(p => p.target) == Set(0))
+    .then(wr::acquire(2)).then(wr::reportFailure(2, Set(0, 1), -1)).then(wr::settle(2))
+    .expect(wr::state.passes.map(p => p.target) == Set(0) and wr::didLateDefect and wr::viol == Set())
+    .then(wr::acquire(1)).then(wr::pass(1, true)).then(wr::settle(1)).then(wr::rejoin(2)).then(wr::acquire(2))
+    .then(wr::pass(2, false)).then(wr::settle(2)).then(wr::tellAttested(1)).then(wr::ciReport(1, "pass"))
+    .then(wr::lastDone(1)).then(wr::ciReport(2, "pass")).then(wr::lastDone(2)).then(wr::merge(2))
+    .expect(wr::didMerge and wr::attestedMerge and wr::viol == Set())
+
+  run didSubstituteTest = w::initPlan(oldinput).then(w::startTask(0))
+    .then(passedGroup(0, 0, true)).then(passedGroup(0, 1, false))
+    .then(w::startTask(1)).then(passedGroup(1, 2, true)).then(w::acquire(3)).then(w::pass(3, false))
+    .expect(w::didSubstitute and w::state.passes.exists(p =>
+      p.step == 3 and p.agent == w::state.subst.get(3) and p.agent != 1) and w::viol == Set())
+  run didConfirmTest = w::initPlan(stale).then(w::startTask(0))
+    .then(passedGroup(0, 0, false)).then(passedGroup(0, 1, true))
+    .then(w::confirm(0, 0)).then(w::acquire(0)).then(w::pass(0, false))
+    .expect(w::didConfirm and w::viol == Set()).then(w::settle(0))
     .then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::merge(0))
-    .expect(w::state.retros.get(0) == 2 and w::viol == Set("oneRetroPerMerge"))
-  run secondRetroReducedFindingTest = wr::initPlan(independent).then(wr::startTask(0)).then(wr::acquire(0))
-    .then(wr::pass(0, true)).then(wr::settle(0)).then(wr::acquire(1)).then(wr::pass(1, false)).then(wr::settle(0))
-    .then(wr::ciReport(0, "pass")).then(wr::lastDone(0)).then(wr::refuseMerge(0)).then(wr::acquire(0))
-    .then(wr::pass(0, true)).then(wr::settle(0)).then(wr::acquire(1)).then(wr::pass(1, false)).then(wr::settle(0))
-    .then(wr::ciReport(0, "pass")).then(wr::lastDone(0)).then(wr::merge(0))
-    .expect(wr::state.retros.get(0) == 2 and wr::viol == Set("oneRetroPerMerge"))
+    .expect(w::didMerge and w::viol == Set())
+  run didLateDefectTest = w::initPlan(lateReturn).then(w::startTask(0))
+    .then(passedGroup(0, 0, true)).then(w::startTask(1)).then(passedGroup(1, 1, false))
+    .then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::merge(0)).then(w::acquire(2))
+    .then(w::reportFailure(2, Set(), 0)).then(w::settle(1)).then(w::acquire(1))
+    .then(w::reportFailure(1, Set(0), -1)).then(w::settle(1))
+    .expect(w::didLateDefect and w::state.passes.size() == 1 and w::state.defects == 1 and
+      not(w::didStopNoReturn) and w::viol == Set())
 
-  action variantGroup(t, s, pushes) = v::acquire(s).then(v::pass(s, pushes)).then(v::settle(t))
-  run didSubstituteTest = v::initPlan(oldinput).then(v::startTask(0))
-    .then(variantGroup(0, 0, true)).then(variantGroup(0, 1, false))
-    .then(v::startTask(1)).then(variantGroup(1, 2, true)).then(v::acquire(3)).then(v::pass(3, false))
-    .expect(v::didSubstitute and v::state.passes.exists(p =>
-      p.step == 3 and p.agent == v::state.subst.get(3) and p.agent != 1) and v::viol == Set())
-  run didConfirmTest = v::initPlan(stale).then(v::startTask(0))
-    .then(variantGroup(0, 0, false)).then(variantGroup(0, 1, true))
-    .then(v::confirm(0, 0)).then(v::acquire(0)).then(v::pass(0, false))
-    .expect(v::didConfirm and v::viol == Set()).then(v::settle(0))
-    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0))
-    .expect(v::didMerge and v::viol == Set())
-  run didLateDefectTest = v::initPlan(lateReturn).then(v::startTask(0))
-    .then(variantGroup(0, 0, true)).then(v::startTask(1)).then(variantGroup(1, 1, false))
-    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0)).then(v::acquire(2))
-    .then(v::reportFailure(2, Set(), 0)).then(v::settle(1)).then(v::acquire(1))
-    .then(v::reportFailure(1, Set(0), -1)).then(v::settle(1))
-    .expect(v::didLateDefect and v::state.passes.size() == 1 and v::state.defects == 1 and
-      not(v::didStopNoReturn) and v::viol == Set())
-
-  run variantSecondRetroFindingTest = v::initPlan(independent).then(v::startTask(0)).then(v::acquire(0))
-    .then(v::pass(0, true)).then(v::settle(0)).then(v::acquire(1)).then(v::pass(1, false)).then(v::settle(0))
-    .then(v::tellAttested(0)).then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::refuseMerge(0))
-    .then(v::acquire(0)).then(v::pass(0, true)).then(v::settle(0)).then(v::acquire(1)).then(v::pass(1, false))
-    .then(v::settle(0)).then(v::tellAttested(0)).then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0))
-    .expect(v::state.retros.get(0) == 2 and v::viol == Set("oneRetroPerMerge"))
-  run variantSecondRetroReducedFindingTest = vr::initPlan(independent).then(vr::startTask(0)).then(vr::acquire(0))
-    .then(vr::pass(0, true)).then(vr::settle(0)).then(vr::acquire(1)).then(vr::pass(1, false)).then(vr::settle(0))
-    .then(vr::tellAttested(0)).then(vr::ciReport(0, "pass")).then(vr::lastDone(0)).then(vr::refuseMerge(0))
-    .then(vr::acquire(0)).then(vr::pass(0, true)).then(vr::settle(0)).then(vr::acquire(1)).then(vr::pass(1, false))
-    .then(vr::settle(0)).then(vr::tellAttested(0)).then(vr::ciReport(0, "pass")).then(vr::lastDone(0)).then(vr::merge(0))
-    .expect(vr::state.retros.get(0) == 2 and vr::viol == Set("oneRetroPerMerge"))
-
-  // A failed CI check on a task with no implementer: no fix can start; the owner is told.
-  run variantCiWithoutFixFindingTest = v::initPlan(stopped).then(v::startTask(0)).then(v::acquire(0))
-    .then(v::stop(0)).then(v::restart(0)).then(v::startTask(0)).then(v::acquire(0)).then(v::pass(0, false))
-    .then(v::settle(0)).then(v::ciReport(0, "fail")).then(v::ciNotice(0))
-    .expect(not(v::completion) and v::noSilentStuck and v::viol == Set())
-  run variantCiWithoutFixReducedFindingTest = vr::initPlan(stopped).then(vr::startTask(0)).then(vr::acquire(0))
-    .then(vr::stop(0)).then(vr::restart(0)).then(vr::startTask(0)).then(vr::acquire(0)).then(vr::pass(0, false))
-    .then(vr::settle(0)).then(vr::ciReport(0, "fail")).then(vr::ciNotice(0))
-    .expect(not(vr::completion) and vr::noSilentStuck and vr::viol == Set())
-
-  run variantForwardReturnFindingTest = v::initPlan(stale).then(v::startTask(0)).then(v::acquire(0))
-    .then(v::reportFailure(0, Set(0), -1)).then(v::settle(0)).expect(v::viol == Set("onlyAllowedStarts"))
-    .then(v::acquire(1)).then(v::pass(1, true)).then(v::settle(0)).then(v::confirm(0, 0)).then(v::acquire(0))
-    .then(v::pass(0, false)).then(v::settle(0)).then(v::tellAttested(0)).then(v::ciReport(0, "pass"))
-    .then(v::lastDone(0)).then(v::merge(0)).expect(v::didMerge and v::viol == Set("onlyAllowedStarts"))
-  run variantForwardReturnReducedFindingTest = vr::initPlan(stale).then(vr::startTask(0)).then(vr::acquire(0))
-    .then(vr::reportFailure(0, Set(0), -1)).then(vr::settle(0)).expect(vr::viol == Set("onlyAllowedStarts"))
-    .then(vr::acquire(1)).then(vr::pass(1, true)).then(vr::settle(0)).then(vr::confirm(0, 0)).then(vr::acquire(0))
-    .then(vr::pass(0, false)).then(vr::settle(0)).then(vr::tellAttested(0)).then(vr::ciReport(0, "pass"))
-    .then(vr::lastDone(0)).then(vr::merge(0)).expect(vr::didMerge and vr::viol == Set("onlyAllowedStarts"))
-
-  // The attested head Legion offers is A's own head, so T's cleanup stays on T's branch:
+  // v-notify-head: the attested head Legion offers is A's own head, so T's cleanup stays on T's branch:
   // R needs only A, and its merge holds no commit of T.
-  run variantSiblingCleanupTest = v::initPlan(twowatch).then(v::startTask(0)).then(v::acquire(0))
-    .then(v::pass(0, true)).then(v::settle(0)).then(v::startTask(1)).then(v::startTask(2)).then(v::acquire(1))
-    .then(v::acquire(2)).then(v::pass(1, true)).then(v::settle(1)).then(v::pass(2, false)).then(v::settle(2))
-    .then(v::tellAttested(0)).then(v::takeHead(2)).then(v::ciReport(0, "pass")).then(v::lastDone(0))
-    .then(v::ciReport(2, "pass")).then(v::lastDone(2)).then(v::merge(2))
-    .expect(v::state.head.get(1).contains(11) and not(v::state.mainSet.contains(11)) and v::viol == Set())
-  run variantSiblingCleanupReducedTest = vr::initPlan(twowatch).then(vr::startTask(0)).then(vr::acquire(0))
-    .then(vr::pass(0, true)).then(vr::settle(0)).then(vr::startTask(1)).then(vr::startTask(2)).then(vr::acquire(1))
-    .then(vr::acquire(2)).then(vr::pass(1, true)).then(vr::settle(1)).then(vr::pass(2, false)).then(vr::settle(2))
-    .then(vr::tellAttested(0)).then(vr::takeHead(2)).then(vr::ciReport(0, "pass")).then(vr::lastDone(0))
-    .then(vr::ciReport(2, "pass")).then(vr::lastDone(2)).then(vr::merge(2))
-    .expect(vr::state.head.get(1).contains(11) and not(vr::state.mainSet.contains(11)) and vr::viol == Set())
+  run siblingCleanupTest = w::initPlan(twowatch).then(w::startTask(0)).then(w::acquire(0))
+    .then(w::pass(0, true)).then(w::settle(0)).then(w::startTask(1)).then(w::startTask(2)).then(w::acquire(1))
+    .then(w::acquire(2)).then(w::pass(1, true)).then(w::settle(1)).then(w::pass(2, false)).then(w::settle(2))
+    .then(w::tellAttested(0)).then(w::takeHead(2)).then(w::ciReport(0, "pass")).then(w::lastDone(0))
+    .then(w::ciReport(2, "pass")).then(w::lastDone(2)).then(w::merge(2))
+    .expect(w::state.head.get(1).contains(11) and not(w::state.mainSet.contains(11)) and w::viol == Set())
+  run siblingCleanupReducedTest = wr::initPlan(twowatch).then(wr::startTask(0)).then(wr::acquire(0))
+    .then(wr::pass(0, true)).then(wr::settle(0)).then(wr::startTask(1)).then(wr::startTask(2)).then(wr::acquire(1))
+    .then(wr::acquire(2)).then(wr::pass(1, true)).then(wr::settle(1)).then(wr::pass(2, false)).then(wr::settle(2))
+    .then(wr::tellAttested(0)).then(wr::takeHead(2)).then(wr::ciReport(0, "pass")).then(wr::lastDone(0))
+    .then(wr::ciReport(2, "pass")).then(wr::lastDone(2)).then(wr::merge(2))
+    .expect(wr::state.head.get(1).contains(11) and not(wr::state.mainSet.contains(11)) and wr::viol == Set())
 
-  // Variant2's candidate rules (README.md, "The five texts"), each by the acts of its finding above.
-  // v2-return-earlier: the failed test before the implementation step returns nothing, and the task goes on to the
-  // implementation; the test runs again on it (`confirm`), and the task merges with that pass.
-  run variant2ReturnEarlierTest = v2::initPlan(stale).then(v2::startTask(0)).then(v2::acquire(0))
-    .then(v2::reportFailure(0, Set(0), -1)).then(v2::settle(0))
-    .expect(v2::onlyAllowedStarts and v2::state.sst.get(1) == v2::Ready and v2::state.passes == Set() and
-      v2::viol == Set())
-    .then(v2::acquire(1)).then(v2::pass(1, true)).then(v2::settle(0)).then(v2::confirm(0, 0)).then(v2::acquire(0))
-    .then(v2::pass(0, false)).then(v2::settle(0)).then(v2::tellAttested(0)).then(v2::ciReport(0, "pass"))
-    .then(v2::lastDone(0)).then(v2::merge(0)).expect(v2::didMerge and v2::viol == Set())
-  // v2-retro-once: after GitHub refused the merge, the second pass of the last step starts the merger alone.
-  run variant2RetroOnceTest = v2::initPlan(independent).then(v2::startTask(0)).then(v2::acquire(0))
-    .then(v2::pass(0, true)).then(v2::settle(0)).then(v2::acquire(1)).then(v2::pass(1, false)).then(v2::settle(0))
-    .then(v2::tellAttested(0)).then(v2::ciReport(0, "pass")).then(v2::lastDone(0)).then(v2::refuseMerge(0))
-    .then(v2::acquire(0)).then(v2::pass(0, true)).then(v2::settle(0)).then(v2::acquire(1)).then(v2::pass(1, false))
-    .then(v2::settle(0)).then(v2::tellAttested(0)).then(v2::ciReport(0, "pass")).then(v2::lastDone(0)).then(v2::merge(0))
-    .expect(v2::state.retros.get(0) == 1 and v2::oneRetroPerMerge and v2::viol == Set())
-  // v2-ci-stop: the failed CI result on the task with no implementation step stops it, and its owner is told.
-  run variant2CiStopTest = v2::initPlan(stopped).then(v2::startTask(0)).then(v2::acquire(0))
-    .then(v2::stop(0)).then(v2::restart(0)).then(v2::startTask(0)).then(v2::acquire(0)).then(v2::pass(0, false))
-    .then(v2::settle(0)).then(v2::ciReport(0, "fail")).then(v2::ciNotice(0))
-    .expect(v2::completion and v2::didStopNoReturn and v2::viol == Set())
-  // Finding 8 (README.md, "Findings"): variant2's counterexample of onlyAllowedStarts on plan p6031 of the family. Task
-  // 1's tester runs again on the second implementer's commit (`confirm`), and it and task 0's tester both fail task 1:
-  // one settle returns task 1 twice, each return alone, to its first implementation step for its own tester's failure
-  // (v2-return-earlier) and to its last one for task 0's (R24), so that both implementation steps are Ready.
-  run returnsTogetherFindingTest = v2t::initPlan(returnsTogether).then(v2t::startTask(2)).then(v2t::startTask(1))
-    .then(v2t::acquire(4)).then(v2t::acquire(1)).then(v2t::pass(4, false)).then(v2t::settle(2))
-    .then(v2t::ciReport(2, "pass")).then(v2t::lastDone(2)).then(v2t::pass(1, true)).then(v2t::settle(1))
-    .then(v2t::acquire(2)).then(v2t::pass(2, false)).then(v2t::settle(1)).then(v2t::acquire(3))
-    .then(v2t::reportFailure(3, Set(), 1)).then(v2t::settle(1)).then(v2t::acquire(2)).then(v2t::pass(2, false))
-    .then(v2t::settle(1)).then(v2t::acquire(3)).then(v2t::pass(3, true)).then(v2t::settle(1)).then(v2t::startTask(0))
-    .then(v2t::confirm(1, 1)).then(v2t::acquire(0)).then(v2t::acquire(2)).then(v2t::reportFailure(0, Set(1), -1))
-    .then(v2t::reportFailure(2, Set(1), -1)).then(v2t::settle(0))
-    .expect(not(v2t::onlyAllowedStarts) and v2t::state.sst.get(1) == v2t::Ready and
-      v2t::state.sst.get(3) == v2t::Ready and v2t::viol == Set("onlyAllowedStarts"))
-  run returnsTogetherReducedFindingTest = v2tr::initPlan(returnsTogether).then(v2tr::startTask(2))
-    .then(v2tr::startTask(1)).then(v2tr::acquire(4)).then(v2tr::acquire(1)).then(v2tr::pass(4, false))
-    .then(v2tr::settle(2)).then(v2tr::ciReport(2, "pass")).then(v2tr::lastDone(2)).then(v2tr::pass(1, true))
-    .then(v2tr::settle(1)).then(v2tr::acquire(2)).then(v2tr::pass(2, false)).then(v2tr::settle(1))
-    .then(v2tr::acquire(3)).then(v2tr::reportFailure(3, Set(), 1)).then(v2tr::settle(1)).then(v2tr::acquire(2))
-    .then(v2tr::pass(2, false)).then(v2tr::settle(1)).then(v2tr::acquire(3)).then(v2tr::pass(3, true))
-    .then(v2tr::settle(1)).then(v2tr::startTask(0)).then(v2tr::confirm(1, 1)).then(v2tr::acquire(0))
-    .then(v2tr::acquire(2)).then(v2tr::reportFailure(0, Set(1), -1)).then(v2tr::reportFailure(2, Set(1), -1))
-    .then(v2tr::settle(0))
-    .expect(not(v2tr::onlyAllowedStarts) and v2tr::state.sst.get(1) == v2tr::Ready and
-      v2tr::state.sst.get(3) == v2tr::Ready and v2tr::viol == Set("onlyAllowedStarts"))
-  // v3-return-together (finding 8, README.md, "Findings"): the acts of variant2's counterexample on plan p6031. Task 1's
-  // tester runs again on the second implementer's commit (`confirm`), and it and task 0's tester both fail task 1 in
-  // one settle: task 1 goes back to the earliest step that either names, its first implementation step, and its later
-  // steps are reset, so that only that step is Ready. Task 1 runs again, task 0's tester reads it again (`rejoin`),
-  // and task 0 merges.
-  run variant3ReturnTogetherTest = v3::initPlan(returnsTogether).then(v3::startTask(2)).then(v3::startTask(1))
-    .then(v3::acquire(4)).then(v3::acquire(1)).then(v3::pass(4, false)).then(v3::settle(2))
-    .then(v3::ciReport(2, "pass")).then(v3::lastDone(2)).then(v3::pass(1, true)).then(v3::settle(1))
-    .then(v3::acquire(2)).then(v3::pass(2, false)).then(v3::settle(1)).then(v3::acquire(3))
-    .then(v3::reportFailure(3, Set(), 1)).then(v3::settle(1)).then(v3::acquire(2)).then(v3::pass(2, false))
-    .then(v3::settle(1)).then(v3::acquire(3)).then(v3::pass(3, true)).then(v3::settle(1)).then(v3::startTask(0))
-    .then(v3::confirm(1, 1)).then(v3::acquire(0)).then(v3::acquire(2)).then(v3::reportFailure(0, Set(1), -1))
-    .then(v3::reportFailure(2, Set(1), -1)).then(v3::settle(0))
-    .expect(v3::onlyAllowedStarts and v3::state.pos.get(1) == 0 and v3::state.sst.get(1) == v3::Ready and
-      v3::state.sst.get(2) == v3::Idle and v3::state.sst.get(3) == v3::Idle and v3::state.rep.get(2) == v3::noRep and
-      v3::state.rep.get(3) == v3::noRep and v3::state.waitOn.get(0) == Set(1) and v3::viol == Set())
-    .then(v3::acquire(1)).then(v3::pass(1, true)).then(v3::settle(1)).then(v3::acquire(2)).then(v3::pass(2, false))
-    .then(v3::settle(1)).then(v3::acquire(3)).then(v3::pass(3, true)).then(v3::settle(1)).then(v3::confirm(1, 1))
-    .then(v3::rejoin(0)).then(v3::acquire(0)).then(v3::acquire(2)).then(v3::pass(0, false)).then(v3::pass(2, false))
-    .then(v3::settle(0)).then(v3::settle(1)).then(v3::tellAttested(1)).then(v3::ciReport(1, "pass"))
-    .then(v3::lastDone(1)).then(v3::ciReport(0, "pass")).then(v3::lastDone(0)).then(v3::merge(0))
-    .expect(v3::didMerge and v3::viol == Set())
-  // v4-return-ends-replay (finding 9, README.md, "Findings"): the acts of TLC's counterexample of completion in
-  // variant3 on plan p6031, with the CI passes that reduction R1 gave there as CI's reports. Task 0's tester fails task
-  // 1 while a replay of task 1's tester is open (`confirm`), and the settle that returns task 1 to its last
+  // v2-retro-once (finding 2): after GitHub refused the merge, the second pass of the last step starts the merger
+  // alone.
+  run v2RetroOnceTest = w::initPlan(independent).then(w::startTask(0)).then(w::acquire(0))
+    .then(w::pass(0, true)).then(w::settle(0)).then(w::acquire(1)).then(w::pass(1, false)).then(w::settle(0))
+    .then(w::tellAttested(0)).then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::refuseMerge(0))
+    .then(w::acquire(0)).then(w::pass(0, true)).then(w::settle(0)).then(w::acquire(1)).then(w::pass(1, false))
+    .then(w::settle(0)).then(w::tellAttested(0)).then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::merge(0))
+    .expect(w::state.retros.get(0) == 1 and w::oneRetroPerMerge and w::viol == Set())
+  // v2-ci-stop (finding 6): the failed CI result on the task with no implementation step stops it, and its owner is
+  // told.
+  run v2CiStopTest = w::initPlan(stopped).then(w::startTask(0)).then(w::acquire(0))
+    .then(w::stop(0)).then(w::restart(0)).then(w::startTask(0)).then(w::acquire(0)).then(w::pass(0, false))
+    .then(w::settle(0)).then(w::ciReport(0, "fail")).then(w::ciNotice(0))
+    .expect(w::completion and w::didStopNoReturn and w::viol == Set())
+  // v3-return-together (finding 8, README.md, "Findings"): the acts of finding 8's counterexample on plan p6031. Task
+  // 1's tester runs again on the second implementer's commit (`confirm`), and it and task 0's tester both fail task 1
+  // in one settle: task 1 goes back to the earliest step that either names, its first implementation step, and its
+  // later steps are reset, so that only that step is Ready. Task 1 runs again, task 0's tester reads it again
+  // (`rejoin`), and task 0 merges.
+  run v3ReturnTogetherTest = wt::initPlan(returnsTogether).then(wt::startTask(2)).then(wt::startTask(1))
+    .then(wt::acquire(4)).then(wt::acquire(1)).then(wt::pass(4, false)).then(wt::settle(2))
+    .then(wt::ciReport(2, "pass")).then(wt::lastDone(2)).then(wt::pass(1, true)).then(wt::settle(1))
+    .then(wt::acquire(2)).then(wt::pass(2, false)).then(wt::settle(1)).then(wt::acquire(3))
+    .then(wt::reportFailure(3, Set(), 1)).then(wt::settle(1)).then(wt::acquire(2)).then(wt::pass(2, false))
+    .then(wt::settle(1)).then(wt::acquire(3)).then(wt::pass(3, true)).then(wt::settle(1)).then(wt::startTask(0))
+    .then(wt::confirm(1, 1)).then(wt::acquire(0)).then(wt::acquire(2)).then(wt::reportFailure(0, Set(1), -1))
+    .then(wt::reportFailure(2, Set(1), -1)).then(wt::settle(0))
+    .expect(wt::onlyAllowedStarts and wt::state.pos.get(1) == 0 and wt::state.sst.get(1) == wt::Ready and
+      wt::state.sst.get(2) == wt::Idle and wt::state.sst.get(3) == wt::Idle and wt::state.rep.get(2) == wt::noRep and
+      wt::state.rep.get(3) == wt::noRep and wt::state.waitOn.get(0) == Set(1) and wt::viol == Set())
+    .then(wt::acquire(1)).then(wt::pass(1, true)).then(wt::settle(1)).then(wt::acquire(2)).then(wt::pass(2, false))
+    .then(wt::settle(1)).then(wt::acquire(3)).then(wt::pass(3, true)).then(wt::settle(1)).then(wt::confirm(1, 1))
+    .then(wt::rejoin(0)).then(wt::acquire(0)).then(wt::acquire(2)).then(wt::pass(0, false)).then(wt::pass(2, false))
+    .then(wt::settle(0)).then(wt::settle(1)).then(wt::tellAttested(1)).then(wt::ciReport(1, "pass"))
+    .then(wt::lastDone(1)).then(wt::ciReport(0, "pass")).then(wt::lastDone(0)).then(wt::merge(0))
+    .expect(wt::didMerge and wt::viol == Set())
+  // v4-return-ends-replay (finding 9, README.md, "Findings"): the acts of TLC's counterexample of completion on plan
+  // p6031 without the rule, with the CI passes that reduction R1 gave there as CI's reports. Task 0's tester fails
+  // task 1 while a replay of task 1's tester is open (`confirm`), and the settle that returns task 1 to its last
   // implementation step ends the replay: the replayed tester goes back to its report, with its old pass. Once task 1
   // passes its last step again, that stale pass makes the tester run again (`staleStep`, `confirm`) at the head that
   // holds the rework; task 0's tester reads task 1 again (`rejoin`), both tasks are done and the issue closes.
-  run variant4ReturnEndsReplayTest = v4::initPlan(returnsTogether).then(v4::startTask(1)).then(v4::startTask(2))
-    .then(v4::acquire(1)).then(v4::acquire(4)).then(v4::pass(1, true)).then(v4::settle(1)).then(v4::pass(4, false))
-    .then(v4::settle(2)).then(v4::ciReport(2, "pass")).then(v4::acquire(2)).then(v4::lastDone(2))
-    .then(v4::pass(2, false)).then(v4::settle(1)).then(v4::acquire(3)).then(v4::pass(3, true)).then(v4::settle(1))
-    .then(v4::startTask(0)).then(v4::confirm(1, 1)).then(v4::acquire(2)).then(v4::reportFailure(2, Set(1), -1))
-    .then(v4::settle(1)).then(v4::acquire(1)).then(v4::pass(1, true)).then(v4::settle(1)).then(v4::acquire(2))
-    .then(v4::pass(2, false)).then(v4::settle(1)).then(v4::acquire(3)).then(v4::acquire(0)).then(v4::pass(3, true))
-    .then(v4::settle(1)).then(v4::confirm(1, 1)).then(v4::reportFailure(0, Set(1), -1)).then(v4::settle(0))
-    .expect(v4::state.pos.get(1) == 2 and v4::state.probe.get(1) == Set() and v4::state.sst.get(3) == v4::Ready and
-      v4::state.sst.get(2) == v4::Reported and v4::state.rep.get(2).ok and
-      v4::state.rep.get(2).rd == Set(11, 12, 31) and
-      v4::state.passes.contains({ step: 2, target: 1, rd: Set(11, 12, 31), agent: 3 }) and
-      v4::state.waitOn.get(0) == Set(1) and v4::viol == Set())
-    .then(v4::acquire(3)).then(v4::pass(3, true)).then(v4::settle(1))
-    .expect(v4::state.phase.get(1) == v4::Last and v4::staleSteps(v4::state, 1) == Set(2) and
-      v4::canConfirm(v4::state, 1, 1))
-    .then(v4::confirm(1, 1))
-    .expect(v4::state.probe.get(1) == Set(2) and v4::state.sst.get(2) == v4::Ready and
-      v4::state.head.get(1) == Set(11, 12, 31, 32, 33) and v4::state.base.get(1) == v4::state.head.get(1))
-    .then(v4::acquire(2)).then(v4::pass(2, false))
-    .expect(v4::state.passes.contains({ step: 2, target: 1, rd: Set(11, 12, 31, 32, 33), agent: 3 }))
-    .then(v4::settle(1)).then(v4::rejoin(0)).then(v4::acquire(0)).then(v4::pass(0, false)).then(v4::settle(0))
-    .then(v4::tellAttested(1)).then(v4::ciReport(1, "pass")).then(v4::lastDone(1)).then(v4::ciReport(0, "pass"))
-    .then(v4::lastDone(0)).then(v4::merge(0)).then(v4::close)
-    .expect(v4::completion and v4::state.closed and v4::state.phase.get(0) == v4::Done and
-      v4::state.phase.get(1) == v4::Done and v4::viol == Set())
+  run v4ReturnEndsReplayTest = wt::initPlan(returnsTogether).then(wt::startTask(1)).then(wt::startTask(2))
+    .then(wt::acquire(1)).then(wt::acquire(4)).then(wt::pass(1, true)).then(wt::settle(1)).then(wt::pass(4, false))
+    .then(wt::settle(2)).then(wt::ciReport(2, "pass")).then(wt::acquire(2)).then(wt::lastDone(2))
+    .then(wt::pass(2, false)).then(wt::settle(1)).then(wt::acquire(3)).then(wt::pass(3, true)).then(wt::settle(1))
+    .then(wt::startTask(0)).then(wt::confirm(1, 1)).then(wt::acquire(2)).then(wt::reportFailure(2, Set(1), -1))
+    .then(wt::settle(1)).then(wt::acquire(1)).then(wt::pass(1, true)).then(wt::settle(1)).then(wt::acquire(2))
+    .then(wt::pass(2, false)).then(wt::settle(1)).then(wt::acquire(3)).then(wt::acquire(0)).then(wt::pass(3, true))
+    .then(wt::settle(1)).then(wt::confirm(1, 1)).then(wt::reportFailure(0, Set(1), -1)).then(wt::settle(0))
+    .expect(wt::state.pos.get(1) == 2 and wt::state.probe.get(1) == Set() and wt::state.sst.get(3) == wt::Ready and
+      wt::state.sst.get(2) == wt::Reported and wt::state.rep.get(2).ok and
+      wt::state.rep.get(2).rd == Set(11, 12, 31) and
+      wt::state.passes.contains({ step: 2, target: 1, rd: Set(11, 12, 31), agent: 3 }) and
+      wt::state.waitOn.get(0) == Set(1) and wt::viol == Set())
+    .then(wt::acquire(3)).then(wt::pass(3, true)).then(wt::settle(1))
+    .expect(wt::state.phase.get(1) == wt::Last and wt::staleSteps(wt::state, 1) == Set(2) and
+      wt::canConfirm(wt::state, 1, 1))
+    .then(wt::confirm(1, 1))
+    .expect(wt::state.probe.get(1) == Set(2) and wt::state.sst.get(2) == wt::Ready and
+      wt::state.head.get(1) == Set(11, 12, 31, 32, 33) and wt::state.base.get(1) == wt::state.head.get(1))
+    .then(wt::acquire(2)).then(wt::pass(2, false))
+    .expect(wt::state.passes.contains({ step: 2, target: 1, rd: Set(11, 12, 31, 32, 33), agent: 3 }))
+    .then(wt::settle(1)).then(wt::rejoin(0)).then(wt::acquire(0)).then(wt::pass(0, false)).then(wt::settle(0))
+    .then(wt::tellAttested(1)).then(wt::ciReport(1, "pass")).then(wt::lastDone(1)).then(wt::ciReport(0, "pass"))
+    .then(wt::lastDone(0)).then(wt::merge(0)).then(wt::close)
+    .expect(wt::completion and wt::state.closed and wt::state.phase.get(0) == wt::Done and
+      wt::state.phase.get(1) == wt::Done and wt::viol == Set())
 }

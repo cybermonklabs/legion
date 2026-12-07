@@ -1,9 +1,9 @@
-// The deeper run's simulation (R4 of the issue's spec): the five texts, every interleaving of its
+// The deeper run's simulation (R4 of the issue's spec): the approved text, every interleaving of its
 // plans, every bound 1 on each example plan of examples.qnt, each corpus plan and each plan of the
 // sim12 family (plans/sim12.qnt: twelve tasks of steps and 24 steps, under sub-owners in up to three
 // levels), and the setups of examples.qnt (FIXTURES and WITNESSES) with their own bounds: each setup
 // that sets `reduce` (every fixture but `stopped`, `stopped-defect` and `shared-part`, and the last
-// three of WITNESSES) with every move of Legion to quiescence (REDUCE_OUTSIDE `all`: REDUCE_ALL), and
+// of WITNESSES) with every move of Legion to quiescence (REDUCE_OUTSIDE `all`: REDUCE_ALL), and
 // every other setup with every interleaving. It drops no fault (DROP and FOCUS "").
 module sim_deep {
   import plan_form.REDUCE_ALL from "./plan_form"
@@ -13,7 +13,7 @@ module sim_deep {
   import corpus.CORPUS from "./corpus/all"
   import plans_sim12 as sim12 from "./plans/sim12"
   import workflow(PLANS = examplePlans.concat(CORPUS).concat(sim12::PLANS),
-    TEXTS = Set("approved", "variant", "variant2", "variant3", "variant4"), SETUPS = FIXTURES.concat(WITNESSES),
+    TEXTS = Set("approved"), SETUPS = FIXTURES.concat(WITNESSES),
     DROP = "", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1,
     MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
 

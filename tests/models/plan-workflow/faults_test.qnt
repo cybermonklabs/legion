@@ -22,8 +22,6 @@ module faults_test {
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as fsc from "./workflow"
   import fault_basis(POLICY = "approved", FAULT = "fix-only-push", REDUCED = false, CI_FAILURES = 1) as fp from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "fix-only-push", REDUCED = true, CI_FAILURES = 1) as fpr from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "own-pass", REDUCED = false, CI_FAILURES = 1) as op from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "own-pass", REDUCED = true, CI_FAILURES = 1) as opr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "return-destination", REDUCED = false, CI_FAILURES = 1) as rd from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "return-destination", REDUCED = true, CI_FAILURES = 1) as rdr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "group-reported", REDUCED = false, CI_FAILURES = 1) as gr from "./faults"
@@ -32,16 +30,10 @@ module faults_test {
   import fault_basis(POLICY = "approved", FAULT = "default-common-head", REDUCED = true, CI_FAILURES = 1) as dhr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "preserve-done", REDUCED = false, CI_FAILURES = 1) as pd from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "preserve-done", REDUCED = true, CI_FAILURES = 1) as pdr from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "rejoin-repaired", REDUCED = false, CI_FAILURES = 1) as rr from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "rejoin-repaired", REDUCED = true, CI_FAILURES = 1) as rrr from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "repeat-attestation", REDUCED = false, CI_FAILURES = 1) as ra from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "repeat-attestation", REDUCED = true, CI_FAILURES = 1) as rar from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "take-offer", REDUCED = false, CI_FAILURES = 1) as tk from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "take-offer", REDUCED = true, CI_FAILURES = 1) as tkr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "all-attesters", REDUCED = false, CI_FAILURES = 1) as aa from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "all-attesters", REDUCED = true, CI_FAILURES = 1) as aar from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "early-inputs", REDUCED = false, CI_FAILURES = 1) as ei from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "early-inputs", REDUCED = true, CI_FAILURES = 1) as eir from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "no-open-fix", REDUCED = false, CI_FAILURES = 1) as nf from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "no-open-fix", REDUCED = true, CI_FAILURES = 1) as nfr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "current-ci", REDUCED = false, CI_FAILURES = 1) as cc from "./faults"
@@ -66,65 +58,63 @@ module faults_test {
   import fault_basis(POLICY = "approved", FAULT = "close-done", REDUCED = true, CI_FAILURES = 1) as cdr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "close-no-defect", REDUCED = false, CI_FAILURES = 1) as cnd from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "close-no-defect", REDUCED = true, CI_FAILURES = 1) as cndr from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-confirm-stale", REDUCED = false, CI_FAILURES = 1) as vc from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-confirm-stale", REDUCED = true, CI_FAILURES = 1) as vcr from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-substitute", REDUCED = false, CI_FAILURES = 1) as vs from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-substitute", REDUCED = true, CI_FAILURES = 1) as vsr from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-late-defect", REDUCED = false, CI_FAILURES = 1) as vl from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-late-defect", REDUCED = true, CI_FAILURES = 1) as vlr from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-serialize-joined", REDUCED = false, CI_FAILURES = 1) as vj from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-serialize-joined", REDUCED = true, CI_FAILURES = 1) as vjr from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-notify-head", REDUCED = false, CI_FAILURES = 1) as vn from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-notify-head", REDUCED = true, CI_FAILURES = 1) as vnr from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-adopt-head", REDUCED = false, CI_FAILURES = 1) as va from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-adopt-head", REDUCED = true, CI_FAILURES = 1) as vahr from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-targets-done", REDUCED = false, CI_FAILURES = 1) as vt from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "v-targets-done", REDUCED = true, CI_FAILURES = 1) as vtr from "./faults"
-  import fault_basis(POLICY = "variant2", FAULT = "v2-return-earlier", REDUCED = false, CI_FAILURES = 1) as ve from "./faults"
-  import fault_basis(POLICY = "variant2", FAULT = "v2-return-earlier", REDUCED = true, CI_FAILURES = 1) as ver from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-confirm-stale", REDUCED = false, CI_FAILURES = 1) as vc from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-confirm-stale", REDUCED = true, CI_FAILURES = 1) as vcr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-substitute", REDUCED = false, CI_FAILURES = 1) as vs from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-substitute", REDUCED = true, CI_FAILURES = 1) as vsr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-late-defect", REDUCED = false, CI_FAILURES = 1) as vl from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-late-defect", REDUCED = true, CI_FAILURES = 1) as vlr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-serialize-joined", REDUCED = false, CI_FAILURES = 1) as vj from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-serialize-joined", REDUCED = true, CI_FAILURES = 1) as vjr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-notify-head", REDUCED = false, CI_FAILURES = 1) as vn from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-notify-head", REDUCED = true, CI_FAILURES = 1) as vnr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-adopt-head", REDUCED = false, CI_FAILURES = 1) as va from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-adopt-head", REDUCED = true, CI_FAILURES = 1) as vahr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-targets-done", REDUCED = false, CI_FAILURES = 1) as vt from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v-targets-done", REDUCED = true, CI_FAILURES = 1) as vtr from "./faults"
   // v2-retro-once needs GitHub's refusal of a merge, which fault_basis does not forward: workflow.qnt bound as
   // fault_basis binds it, unreduced and reduced.
   import plan_form.REDUCE_ALL from "./plan_form"
-  import workflow(PLANS = examplePlans, TEXTS = Set("variant2"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = "",
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = "",
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vo from "./workflow"
-  import workflow(PLANS = examplePlans, TEXTS = Set("variant2"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = "",
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = "",
     REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vor from "./workflow"
-  import fault_basis(POLICY = "variant2", FAULT = "v2-ci-stop", REDUCED = false, CI_FAILURES = 1) as vcs from "./faults"
-  import fault_basis(POLICY = "variant2", FAULT = "v2-ci-stop", REDUCED = true, CI_FAILURES = 1) as vcsr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v2-ci-stop", REDUCED = false, CI_FAILURES = 1) as vcs from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "v2-ci-stop", REDUCED = true, CI_FAILURES = 1) as vcsr from "./faults"
   // v3-return-together runs plan p6031 (examples.qnt, `returnsTogether`), which is no plan of examplePlans that
   // fault_basis binds: workflow.qnt bound as fault_basis binds it, on that plan, unreduced and reduced.
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant3"), SETUPS = List(), DROP = "v3-return-together",
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "v3-return-together",
     FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrt from "./workflow"
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant3"), SETUPS = List(), DROP = "v3-return-together",
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "v3-return-together",
     FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrtr from "./workflow"
   // v4-return-ends-replay runs plan p6031 too: workflow.qnt bound as fault_basis binds it, on that plan, unreduced,
   // and reduced under the scope `chains+uncoded`, the deeper run's, in which TLC found the break (finding 9). Under
   // `all`, where `acquire` runs to quiescence, the replayed tester starts as soon as its replay opens, before task 0's
   // failure can return task 1, so these acts are not open to that scope.
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant4"), SETUPS = List(), DROP = "v4-return-ends-replay",
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "v4-return-ends-replay",
     FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vre from "./workflow"
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant4"), SETUPS = List(), DROP = "v4-return-ends-replay",
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "v4-return-ends-replay",
     FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1,
     MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrec from "./workflow"
-  import fault_basis(POLICY = "approved", FAULT = "refuse-cycle", REDUCED = false, CI_FAILURES = 1) as rc from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "refuse-cycle", REDUCED = true, CI_FAILURES = 1) as rcr from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "refuse-needs-part", REDUCED = false, CI_FAILURES = 1) as rp from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "refuse-needs-part", REDUCED = true, CI_FAILURES = 1) as rpr from "./faults"
+  // refuse-needs-part runs plan needs-added-part (examples.qnt, `needsAddedPart`), which is no plan of examplePlans:
+  // workflow.qnt bound as fault_basis binds it, on that plan, unreduced and reduced.
+  import workflow(PLANS = [needsAddedPart], TEXTS = Set("approved"), SETUPS = List(), DROP = "refuse-needs-part",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
+    STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as rp from "./workflow"
+  import workflow(PLANS = [needsAddedPart], TEXTS = Set("approved"), SETUPS = List(), DROP = "refuse-needs-part",
+    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
+    STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as rpr from "./workflow"
   import fault_basis(POLICY = "approved", FAULT = "refuse-steps-and-owner", REDUCED = false, CI_FAILURES = 1) as ro from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-steps-and-owner", REDUCED = true, CI_FAILURES = 1) as ror from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-unattested", REDUCED = false, CI_FAILURES = 1) as ru from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-unattested", REDUCED = true, CI_FAILURES = 1) as rur from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "refuse-attester-keyed", REDUCED = false, CI_FAILURES = 1) as rk from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "refuse-attester-keyed", REDUCED = true, CI_FAILURES = 1) as rkr from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "refuse-merge-wait", REDUCED = false, CI_FAILURES = 1) as rm from "./faults"
-  import fault_basis(POLICY = "approved", FAULT = "refuse-merge-wait", REDUCED = true, CI_FAILURES = 1) as rmr from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "refuse-wait-cycle", REDUCED = false, CI_FAILURES = 1) as rw from "./faults"
-  import fault_basis(POLICY = "variant", FAULT = "refuse-wait-cycle", REDUCED = true, CI_FAILURES = 1) as rwr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "refuse-wait-cycle", REDUCED = false, CI_FAILURES = 1) as rw from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "refuse-wait-cycle", REDUCED = true, CI_FAILURES = 1) as rwr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "action-subReport", REDUCED = false, CI_FAILURES = 1) as asr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "action-subReport", REDUCED = true, CI_FAILURES = 1) as asrr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "action-restart", REDUCED = false, CI_FAILURES = 1) as ar from "./faults"
@@ -170,13 +160,6 @@ module faults_test {
     .then(fpr::pass(0, true)).then(fpr::settle(0)).then(fpr::acquire(1)).then(fpr::ciReport(0, "fail"))
     .then(fpr::startFix(0)).then(fpr::runFix(0)).then(fpr::pass(1, true)).expect(fpr::viol.contains("fixAlone"))
 
-  run ownPassTest = op::initPlan(ineligible).then(op::startTask(0)).then(op::acquire(0))
-    .then(op::pass(0, true)).then(op::settle(0)).then(op::acquire(1)).then(op::acquire(2))
-    .then(op::pass(1, false)).expect(op::viol.contains("noOwnPass"))
-  run ownPassReducedTest = opr::initPlan(ineligible).then(opr::startTask(0)).then(opr::acquire(0))
-    .then(opr::pass(0, true)).then(opr::settle(0)).then(opr::acquire(1)).then(opr::acquire(2))
-    .then(opr::pass(1, false)).expect(opr::viol.contains("noOwnPass"))
-
   run returnDestinationTest = rd::initPlan(defaultPlan).then(rd::startTask(0)).then(rd::acquire(0))
     .then(rd::reportFailure(0, Set(), 3)).then(rd::settle(0)).expect(rd::viol.contains("onlyAllowedStarts"))
   run returnDestinationReducedTest = rdr::initPlan(defaultPlan).then(rdr::startTask(0)).then(rdr::acquire(0))
@@ -204,26 +187,6 @@ module faults_test {
     .then(pdr::pass(0, false)).then(pdr::settle(0)).then(pdr::acquire(1)).then(pdr::ciReport(0, "pass"))
     .then(pdr::lastDone(0)).then(pdr::merge(0)).then(pdr::stop(0)).expect(pdr::viol.contains("doneStays"))
 
-  run prematureRejoinTest = rr::initPlan(lateReturn).then(rr::startTask(0)).then(rr::acquire(0))
-    .then(rr::stop(0)).then(rr::restart(0)).then(rr::startTask(0)).then(rr::acquire(0)).then(rr::pass(0, true))
-    .then(rr::settle(0)).then(rr::startTask(1)).then(rr::acquire(1)).then(rr::reportFailure(1, Set(0), -1))
-    .then(rr::settle(1)).then(rr::rejoin(1)).then(rr::acquire(1)).then(rr::acquire(0)).then(rr::pass(1, false))
-    .then(rr::settle(1)).then(rr::acquire(2)).then(rr::pass(0, true)).then(rr::settle(0)).then(rr::pass(2, false))
-    .then(rr::settle(1)).then(rr::ciReport(1, "pass")).then(rr::ciReport(0, "pass")).expect(not(rr::completion))
-  run prematureRejoinReducedTest = rrr::initPlan(lateReturn).then(rrr::startTask(0)).then(rrr::acquire(0))
-    .then(rrr::stop(0)).then(rrr::restart(0)).then(rrr::startTask(0)).then(rrr::acquire(0)).then(rrr::pass(0, true))
-    .then(rrr::settle(0)).then(rrr::startTask(1)).then(rrr::acquire(1)).then(rrr::reportFailure(1, Set(0), -1))
-    .then(rrr::settle(1)).then(rrr::rejoin(1)).then(rrr::acquire(1)).then(rrr::acquire(0)).then(rrr::pass(1, false))
-    .then(rrr::settle(1)).then(rrr::acquire(2)).then(rrr::pass(0, true)).then(rrr::settle(0)).then(rrr::pass(2, false))
-    .then(rrr::settle(1)).then(rrr::ciReport(1, "pass")).then(rrr::ciReport(0, "pass")).expect(not(rrr::completion))
-
-  // Legion tells task 0's head though no failed attestation of it passed again: nothing changes, so the
-  // step does not make the measure smaller, and Legion can tell it again without end.
-  run repeatAttestationTest = ra::initPlan(earlyPlan).then(ra::tellAttested(0))
-    .expect(ra::viol.contains("measure"))
-  run repeatAttestationReducedTest = rar::initPlan(earlyPlan).then(rar::tellAttested(0))
-    .expect(rar::viol.contains("measure"))
-
   // Task 0's implementer takes a head that Legion never told it: nothing changes, so the step does not
   // make the measure smaller, and the agent can take it again without end.
   run takeOfferTest = tk::initPlan(earlyPlan).then(tk::startTask(0)).then(tk::acquire(0)).then(tk::takeHead(0))
@@ -237,17 +200,6 @@ module faults_test {
   run allAttestersReducedTest = aar::initPlan(afterAttester).then(aar::startTask(0)).then(aar::acquire(0))
     .then(aar::pass(0, true)).then(aar::settle(0)).then(aar::startTask(1)).then(aar::acquire(1))
     .then(aar::ciReport(0, "pass")).then(aar::lastDone(0)).expect(aar::viol.contains("attestedDone"))
-
-  run earlyInputsTest = ei::initPlan(earlyChain).then(ei::startTask(0)).then(ei::acquire(0)).then(ei::pass(0, true))
-    .then(ei::settle(0)).then(ei::startTask(1)).then(ei::startTask(2)).then(ei::acquire(1)).then(ei::acquire(2))
-    .then(ei::pass(2, false)).then(ei::settle(2)).then(ei::startTask(3)).then(ei::acquire(3))
-    .then(ei::ciReport(2, "pass")).then(ei::lastDone(2)).then(ei::pass(3, false)).then(ei::settle(3))
-    .then(ei::ciReport(3, "pass")).then(ei::lastDone(3)).then(ei::merge(3)).expect(ei::viol.contains("attestedMerge"))
-  run earlyInputsReducedTest = eir::initPlan(earlyChain).then(eir::startTask(0)).then(eir::acquire(0)).then(eir::pass(0, true))
-    .then(eir::settle(0)).then(eir::startTask(1)).then(eir::startTask(2)).then(eir::acquire(1)).then(eir::acquire(2))
-    .then(eir::pass(2, false)).then(eir::settle(2)).then(eir::startTask(3)).then(eir::acquire(3))
-    .then(eir::ciReport(2, "pass")).then(eir::lastDone(2)).then(eir::pass(3, false)).then(eir::settle(3))
-    .then(eir::ciReport(3, "pass")).then(eir::lastDone(3)).then(eir::merge(3)).expect(eir::viol.contains("attestedMerge"))
 
   // Task 0's fix waits while its implementer implements task 1; task 0 merges meanwhile.
   run noOpenFixTest = nf::initPlan(sharedImplementer).then(nf::startTask(0)).then(nf::startTask(1))
@@ -272,23 +224,30 @@ module faults_test {
     .then(ccr::lastDone(0)).then(ccr::reportDefect(0)).then(ccr::merge(0)).then(ccr::nextChange)
     .expect(not(ccr::completion))
 
+  // Task 1's tester passes task 0 and Legion tells task 0's new attested head; task 0 merges though it does not merge
+  // by itself.
   run separateMergeTest = sm::initPlan(earlyChain).then(sm::startTask(0)).then(sm::acquire(0)).then(sm::pass(0, true))
     .then(sm::settle(0)).then(sm::startTask(1)).then(sm::startTask(2)).then(sm::acquire(1)).then(sm::acquire(2))
-    .then(sm::pass(1, false)).then(sm::settle(1)).then(sm::ciReport(0, "pass")).then(sm::lastDone(0))
-    .then(sm::merge(0)).expect(sm::viol.contains("mergeOrder"))
+    .then(sm::pass(1, false)).then(sm::settle(1)).then(sm::tellAttested(0)).then(sm::ciReport(0, "pass"))
+    .then(sm::lastDone(0)).then(sm::merge(0)).expect(sm::viol.contains("mergeOrder"))
   run separateMergeReducedTest = smr::initPlan(earlyChain).then(smr::startTask(0)).then(smr::acquire(0)).then(smr::pass(0, true))
     .then(smr::settle(0)).then(smr::startTask(1)).then(smr::startTask(2)).then(smr::acquire(1)).then(smr::acquire(2))
-    .then(smr::pass(1, false)).then(smr::settle(1)).then(smr::ciReport(0, "pass")).then(smr::lastDone(0))
-    .then(smr::merge(0)).expect(smr::viol.contains("mergeOrder"))
+    .then(smr::pass(1, false)).then(smr::settle(1)).then(smr::tellAttested(0)).then(smr::ciReport(0, "pass"))
+    .then(smr::lastDone(0)).then(smr::merge(0)).expect(smr::viol.contains("mergeOrder"))
 
+  // Task 2, which needs task 0 and attests nothing, merges while task 0 is not done. Task 0's tester, task 1, cannot:
+  // it finishes only after task 0 is done (v-targets-done). Task 1's tester passes task 0 first, so that task 2's
+  // input is attested at a head that task 2 holds (v-adopt-head).
   run mergeNeedsTest = mn::initPlan(earlyPlan).then(mn::startTask(0)).then(mn::acquire(0)).then(mn::pass(0, true))
     .then(mn::settle(0)).then(mn::startTask(1)).then(mn::startTask(2)).then(mn::acquire(1)).then(mn::acquire(2))
-    .then(mn::pass(1, false)).then(mn::settle(1)).then(mn::ciReport(1, "pass")).then(mn::lastDone(1))
-    .then(mn::merge(1)).expect(mn::viol.contains("mergeOrder"))
+    .then(mn::pass(1, false)).then(mn::settle(1)).then(mn::tellAttested(0)).then(mn::pass(2, false))
+    .then(mn::settle(2)).then(mn::ciReport(2, "pass")).then(mn::lastDone(2)).then(mn::merge(2))
+    .expect(mn::viol.contains("mergeOrder"))
   run mergeNeedsReducedTest = mnr::initPlan(earlyPlan).then(mnr::startTask(0)).then(mnr::acquire(0)).then(mnr::pass(0, true))
     .then(mnr::settle(0)).then(mnr::startTask(1)).then(mnr::startTask(2)).then(mnr::acquire(1)).then(mnr::acquire(2))
-    .then(mnr::pass(1, false)).then(mnr::settle(1)).then(mnr::ciReport(1, "pass")).then(mnr::lastDone(1))
-    .then(mnr::merge(1)).expect(mnr::viol.contains("mergeOrder"))
+    .then(mnr::pass(1, false)).then(mnr::settle(1)).then(mnr::tellAttested(0)).then(mnr::pass(2, false))
+    .then(mnr::settle(2)).then(mnr::ciReport(2, "pass")).then(mnr::lastDone(2)).then(mnr::merge(2))
+    .expect(mnr::viol.contains("mergeOrder"))
 
   run mergeRetroTest = mr::initPlan(stopped).then(mr::startTask(0)).then(mr::acquire(0)).then(mr::pass(0, false))
     .then(mr::settle(0)).then(mr::ciReport(0, "pass")).then(mr::lastDone(0)).then(mr::merge(0))
@@ -301,27 +260,32 @@ module faults_test {
     .then(pds::stop(0)).then(pds::restart(0)).then(pds::startTask(0)).then(pds::startTask(1)).then(pds::acquire(0))
     .then(pds::subReport(0)).then(pds::ciReport(0, "pass")).then(pds::lastDone(0)).then(pds::reportDefect(0))
     .then(pds::merge(0)).then(pds::pass(0, true)).then(pds::settle(1)).then(pds::acquire(1)).then(pds::pass(1, false))
-    .then(pds::settle(1)).then(pds::ciReport(1, "pass")).then(pds::lastDone(1)).expect(not(pds::completion))
+    .then(pds::settle(1)).then(pds::tellAttested(1)).then(pds::ciReport(1, "pass")).then(pds::lastDone(1))
+    .expect(not(pds::completion))
   run partsDoneReducedTest = pdsr::initPlan(nested).then(pdsr::startTask(0)).then(pdsr::startTask(1)).then(pdsr::acquire(0))
     .then(pdsr::stop(0)).then(pdsr::restart(0)).then(pdsr::startTask(0)).then(pdsr::startTask(1)).then(pdsr::acquire(0))
     .then(pdsr::subReport(0)).then(pdsr::ciReport(0, "pass")).then(pdsr::lastDone(0)).then(pdsr::reportDefect(0))
     .then(pdsr::merge(0)).then(pdsr::pass(0, true)).then(pdsr::settle(1)).then(pdsr::acquire(1)).then(pdsr::pass(1, false))
-    .then(pdsr::settle(1)).then(pdsr::ciReport(1, "pass")).then(pdsr::lastDone(1)).expect(not(pdsr::completion))
+    .then(pdsr::settle(1)).then(pdsr::tellAttested(1)).then(pdsr::ciReport(1, "pass")).then(pdsr::lastDone(1))
+    .expect(not(pdsr::completion))
 
   run fixEligibleTest = fe::initPlan(independent).then(fe::startTask(0)).then(fe::acquire(0))
     .then(fe::ciReport(0, "fail")).then(fe::startFix(0)).expect(fe::viol.contains("onlyAllowedStarts"))
   run fixEligibleReducedTest = fer::initPlan(independent).then(fer::startTask(0)).then(fer::acquire(0))
     .then(fer::ciReport(0, "fail")).then(fer::startFix(0)).expect(fer::viol.contains("onlyAllowedStarts"))
 
-  // A fix with no commit, then a second failed result at the same head.
+  // A fix with no commit, then a second failed result at the same head; Legion tells the head that the review
+  // attested once the fix ended.
   run fixOnceTest = fo::initPlan(independent).then(fo::startTask(0)).then(fo::acquire(0)).then(fo::pass(0, true))
     .then(fo::settle(0)).then(fo::acquire(1)).then(fo::ciReport(0, "fail")).then(fo::startFix(0)).then(fo::runFix(0))
     .then(fo::endFix(0, false)).then(fo::pass(1, false)).then(fo::afterFix(0)).then(fo::settle(0))
-    .then(fo::ciReport(0, "fail")).then(fo::startFix(0)).expect(fo::viol.contains("oneFixPerHead"))
+    .then(fo::tellAttested(0)).then(fo::ciReport(0, "fail")).then(fo::startFix(0))
+    .expect(fo::viol.contains("oneFixPerHead"))
   run fixOnceReducedTest = fonr::initPlan(independent).then(fonr::startTask(0)).then(fonr::acquire(0)).then(fonr::pass(0, true))
     .then(fonr::settle(0)).then(fonr::acquire(1)).then(fonr::ciReport(0, "fail")).then(fonr::startFix(0)).then(fonr::runFix(0))
     .then(fonr::endFix(0, false)).then(fonr::pass(1, false)).then(fonr::afterFix(0)).then(fonr::settle(0))
-    .then(fonr::ciReport(0, "fail")).then(fonr::startFix(0)).expect(fonr::viol.contains("oneFixPerHead"))
+    .then(fonr::tellAttested(0)).then(fonr::ciReport(0, "fail")).then(fonr::startFix(0))
+    .expect(fonr::viol.contains("oneFixPerHead"))
 
   run fixDrainedTest = fd::initPlan(independent).then(fd::startTask(0)).then(fd::acquire(0))
     .then(fd::pass(0, true)).then(fd::settle(0)).then(fd::acquire(1)).then(fd::ciReport(0, "fail"))
@@ -447,13 +411,6 @@ module faults_test {
     .then(vtr::endFix(0, true)).then(vtr::afterFix(0)).then(vtr::ciReport(0, "pass")).then(vtr::pass(2, false))
     .then(vtr::settle(2)).then(vtr::ciReport(2, "pass")).expect(not(vtr::completion))
 
-  // Finding 1 (README.md, "Findings"): the failed test before the implementation step returns the task to that
-  // later step.
-  run returnEarlierTest = ve::initPlan(stale).then(ve::startTask(0)).then(ve::acquire(0))
-    .then(ve::reportFailure(0, Set(0), -1)).then(ve::settle(0)).expect(ve::viol.contains("onlyAllowedStarts"))
-  run returnEarlierReducedTest = ver::initPlan(stale).then(ver::startTask(0)).then(ver::acquire(0))
-    .then(ver::reportFailure(0, Set(0), -1)).then(ver::settle(0)).expect(ver::viol.contains("onlyAllowedStarts"))
-
   // Finding 2: GitHub refuses the merge, and the second pass of the last step starts a second retro.
   run retroOnceTest = vo::initPlan(independent).then(vo::startTask(0)).then(vo::acquire(0))
     .then(vo::pass(0, true)).then(vo::settle(0)).then(vo::acquire(1)).then(vo::pass(1, false)).then(vo::settle(0))
@@ -477,9 +434,10 @@ module faults_test {
     .then(vcsr::restart(0)).then(vcsr::startTask(0)).then(vcsr::acquire(0)).then(vcsr::pass(0, false))
     .then(vcsr::settle(0)).then(vcsr::ciReport(0, "fail")).then(vcsr::ciNotice(0)).expect(not(vcsr::completion))
 
-  // Finding 8: variant2's break of onlyAllowedStarts over the family, on plan p6031, by the acts of its counterexample.
-  // Task 1's tester runs again on the second implementer's commit (`confirm`), and it and task 0's tester both fail
-  // task 1; one settle returns task 1 to its last implementation step, whose earlier tester failed.
+  // Finding 8 (README.md, "Findings"): the acts of its counterexample of onlyAllowedStarts over the family, on plan
+  // p6031. Task 1's tester runs again on the second implementer's commit (`confirm`), and it and task 0's tester both
+  // fail task 1; with the rule dropped, one settle returns task 1 to its last implementation step, whose earlier tester
+  // failed.
   run returnTogetherTest = vrt::initPlan(returnsTogether).then(vrt::startTask(2)).then(vrt::startTask(1))
     .then(vrt::acquire(4)).then(vrt::acquire(1)).then(vrt::pass(4, false)).then(vrt::settle(2))
     .then(vrt::ciReport(2, "pass")).then(vrt::lastDone(2)).then(vrt::pass(1, true)).then(vrt::settle(1))
@@ -498,11 +456,11 @@ module faults_test {
     .then(vrtr::reportFailure(0, Set(1), -1)).then(vrtr::reportFailure(2, Set(1), -1)).then(vrtr::settle(0))
     .expect(vrtr::viol.contains("onlyAllowedStarts"))
 
-  // Finding 9: variant3's break of completion over the family, on plan p6031, by the acts of TLC's counterexample,
-  // with the CI passes that reduction R1 gave there as CI's reports, and the owner's stop and later version and a
-  // defect spent. Task 0's tester fails task 1 while a replay of task 1's tester is open (`confirm`): the return sends
-  // task 1 to its last implementation step and leaves the replayed tester Ready in its second group, and once task
-  // 1's last step passes again nothing can happen.
+  // Finding 9 (README.md, "Findings"): its break of completion over the family, on plan p6031, by the acts of TLC's
+  // counterexample, with the CI passes that reduction R1 gave there as CI's reports, and the owner's stop and later
+  // version and a defect spent. Task 0's tester fails task 1 while a replay of task 1's tester is open (`confirm`):
+  // with the rule dropped, the return sends task 1 to its last implementation step and leaves the replayed tester
+  // Ready in its second group, and once task 1's last step passes again nothing can happen.
   run returnEndsReplayTest = vre::initPlan(returnsTogether).then(vre::startTask(1)).then(vre::startTask(2))
     .then(vre::stop(0)).then(vre::restart(0)).then(vre::acquire(1)).then(vre::acquire(4)).then(vre::pass(1, true))
     .then(vre::settle(1)).then(vre::pass(4, false)).then(vre::settle(2)).then(vre::ciReport(2, "pass"))
@@ -529,11 +487,18 @@ module faults_test {
     .then(vrec::acquire(0)).then(vrec::pass(0, false)).then(vrec::settle(0)).then(vrec::ciReport(0, "pass"))
     .expect(not(vrec::completion))
 
-  run refuseCycleTest = rc::initPlan(plainCycle).then(rc::stop(0)).then(rc::restart(0)).expect(not(rc::completion))
-  run refuseCycleReducedTest = rcr::initPlan(plainCycle).then(rcr::stop(0)).then(rcr::restart(0)).expect(not(rcr::completion))
-
-  run refuseNeedsPartTest = rp::initPlan(needsPart).then(rp::stop(0)).then(rp::restart(0)).expect(not(rp::completion))
-  run refuseNeedsPartReducedTest = rpr::initPlan(needsPart).then(rpr::stop(0)).then(rpr::restart(0)).expect(not(rpr::completion))
+  // Task 3 needs part 2 of task 0, which its sub-owner adds only after a return. Part 1 runs, task 0 merges, and
+  // task 3 never starts: once the owner's stop and later version and the defect are spent, nothing can happen.
+  run refuseNeedsPartTest = rp::initPlan(needsAddedPart).then(rp::startTask(0)).then(rp::startTask(1))
+    .then(rp::acquire(0)).then(rp::stop(3)).then(rp::restart(3)).then(rp::pass(0, true)).then(rp::settle(1))
+    .then(rp::acquire(1)).then(rp::pass(1, false)).then(rp::settle(1)).then(rp::tellAttested(1))
+    .then(rp::ciReport(1, "pass")).then(rp::lastDone(1)).then(rp::subReport(0)).then(rp::ciReport(0, "pass"))
+    .then(rp::lastDone(0)).then(rp::merge(0)).then(rp::reportDefect(0)).expect(not(rp::completion))
+  run refuseNeedsPartReducedTest = rpr::initPlan(needsAddedPart).then(rpr::startTask(0)).then(rpr::startTask(1))
+    .then(rpr::acquire(0)).then(rpr::stop(3)).then(rpr::restart(3)).then(rpr::pass(0, true)).then(rpr::settle(1))
+    .then(rpr::acquire(1)).then(rpr::pass(1, false)).then(rpr::settle(1)).then(rpr::tellAttested(1))
+    .then(rpr::ciReport(1, "pass")).then(rpr::lastDone(1)).then(rpr::subReport(0)).then(rpr::ciReport(0, "pass"))
+    .then(rpr::lastDone(0)).then(rpr::merge(0)).then(rpr::reportDefect(0)).expect(not(rpr::completion))
 
   run refuseStepsAndOwnerTest = ro::initPlan(ownerAndImplementation).then(ro::startTask(0)).then(ro::stop(0))
     .then(ro::restart(0)).then(ro::startTask(0)).then(ro::subReport(0)).then(ro::ciReport(0, "pass"))
@@ -549,24 +514,6 @@ module faults_test {
     .then(rur::settle(0)).then(rur::ciReport(0, "pass")).then(rur::lastDone(0)).then(rur::merge(0))
     .expect(Set("attestedDone", "attestedMerge").subseteq(rur::viol))
 
-  run refuseAttesterKeyedTest = rk::initPlan(bothAuthor).then(rk::startTask(0)).then(rk::acquire(0)).then(rk::stop(0))
-    .then(rk::restart(0)).then(rk::startTask(0)).then(rk::acquire(0)).then(rk::pass(0, true)).then(rk::settle(0))
-    .then(rk::acquire(1)).then(rk::reportFailure(1, Set(0), -1)).then(rk::settle(0)).then(rk::acquire(0))
-    .then(rk::pass(0, true)).then(rk::settle(0)).then(rk::acquire(1)).then(rk::ciReport(0, "pass"))
-    .expect(not(rk::completion))
-  run refuseAttesterKeyedReducedTest = rkr::initPlan(bothAuthor).then(rkr::startTask(0)).then(rkr::acquire(0)).then(rkr::stop(0))
-    .then(rkr::restart(0)).then(rkr::startTask(0)).then(rkr::acquire(0)).then(rkr::pass(0, true)).then(rkr::settle(0))
-    .then(rkr::acquire(1)).then(rkr::reportFailure(1, Set(0), -1)).then(rkr::settle(0)).then(rkr::acquire(0))
-    .then(rkr::pass(0, true)).then(rkr::settle(0)).then(rkr::acquire(1)).then(rkr::ciReport(0, "pass"))
-    .expect(not(rkr::completion))
-
-  run refuseMergeWaitTest = rm::initPlan(refusedMerge).then(rm::startTask(0)).then(rm::acquire(0)).then(rm::stop(0))
-    .then(rm::restart(0)).then(rm::startTask(0)).then(rm::acquire(0)).then(rm::pass(0, true)).then(rm::settle(0))
-    .then(rm::ciReport(0, "pass")).expect(not(rm::completion))
-  run refuseMergeWaitReducedTest = rmr::initPlan(refusedMerge).then(rmr::startTask(0)).then(rmr::acquire(0)).then(rmr::stop(0))
-    .then(rmr::restart(0)).then(rmr::startTask(0)).then(rmr::acquire(0)).then(rmr::pass(0, true)).then(rmr::settle(0))
-    .then(rmr::ciReport(0, "pass")).expect(not(rmr::completion))
-
   run refuseWaitCycleTest = rw::initPlan(mergeCycle).then(rw::startTask(0)).then(rw::startTask(1)).then(rw::acquire(0))
     .then(rw::acquire(1)).then(rw::stop(0)).then(rw::restart(0)).then(rw::startTask(0)).then(rw::acquire(0))
     .then(rw::pass(0, true)).then(rw::settle(0)).then(rw::pass(1, true)).then(rw::settle(1))
@@ -579,16 +526,18 @@ module faults_test {
   run disableSubReportTest = asr::initPlan(nested).then(asr::startTask(0)).then(asr::startTask(1)).then(asr::acquire(0))
     .then(asr::stop(0)).then(asr::restart(0)).then(asr::startTask(0)).then(asr::startTask(1)).then(asr::acquire(0))
     .then(asr::pass(0, true)).then(asr::settle(1)).then(asr::acquire(1)).then(asr::pass(1, false)).then(asr::settle(1))
-    .then(asr::startTask(2)).then(asr::acquire(2)).then(asr::ciReport(1, "pass")).then(asr::lastDone(1))
-    .then(asr::pass(2, true)).then(asr::settle(2)).then(asr::acquire(3)).then(asr::pass(3, false)).then(asr::settle(2))
-    .then(asr::ciReport(2, "pass")).then(asr::lastDone(2)).then(asr::reportDefect(2)).then(asr::ciReport(0, "pass"))
+    .then(asr::tellAttested(1)).then(asr::startTask(2)).then(asr::acquire(2)).then(asr::ciReport(1, "pass"))
+    .then(asr::lastDone(1)).then(asr::pass(2, true)).then(asr::settle(2)).then(asr::acquire(3)).then(asr::pass(3, false))
+    .then(asr::settle(2)).then(asr::tellAttested(2)).then(asr::ciReport(2, "pass")).then(asr::lastDone(2))
+    .then(asr::reportDefect(2)).then(asr::ciReport(0, "pass"))
     .expect(not(asr::completion) and not(asr::didSubReport))
   run disableSubReportReducedTest = asrr::initPlan(nested).then(asrr::startTask(0)).then(asrr::startTask(1)).then(asrr::acquire(0))
     .then(asrr::stop(0)).then(asrr::restart(0)).then(asrr::startTask(0)).then(asrr::startTask(1)).then(asrr::acquire(0))
     .then(asrr::pass(0, true)).then(asrr::settle(1)).then(asrr::acquire(1)).then(asrr::pass(1, false)).then(asrr::settle(1))
-    .then(asrr::startTask(2)).then(asrr::acquire(2)).then(asrr::ciReport(1, "pass")).then(asrr::lastDone(1))
-    .then(asrr::pass(2, true)).then(asrr::settle(2)).then(asrr::acquire(3)).then(asrr::pass(3, false)).then(asrr::settle(2))
-    .then(asrr::ciReport(2, "pass")).then(asrr::lastDone(2)).then(asrr::reportDefect(2)).then(asrr::ciReport(0, "pass"))
+    .then(asrr::tellAttested(1)).then(asrr::startTask(2)).then(asrr::acquire(2)).then(asrr::ciReport(1, "pass"))
+    .then(asrr::lastDone(1)).then(asrr::pass(2, true)).then(asrr::settle(2)).then(asrr::acquire(3)).then(asrr::pass(3, false))
+    .then(asrr::settle(2)).then(asrr::tellAttested(2)).then(asrr::ciReport(2, "pass")).then(asrr::lastDone(2))
+    .then(asrr::reportDefect(2)).then(asrr::ciReport(0, "pass"))
     .expect(not(asrr::completion) and not(asrr::didSubReport))
 
   // On multitarget, the plan of the fixture done-target-restart, the owner stops task 0 with a later version

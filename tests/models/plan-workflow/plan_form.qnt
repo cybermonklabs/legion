@@ -129,14 +129,13 @@ module plan_form {
     released != events
   }
 
-  // The texts with the variant's rules (workflow.qnt, `useVariant`): `variant`; `variant2`, which states three more
-  // rules on top of them (workflow.qnt, `useVariant2`); `variant3`, which is `variant2` with its own rule in place
-  // of `v2-return-earlier` (workflow.qnt, `useVariant3`); and `variant4`, which is `variant3` with one rule more
-  // (workflow.qnt, `useVariant4`; README.md, "The five texts").
-  pure def isVariant(text: str): bool = Set("variant", "variant2", "variant3", "variant4").contains(text)
+  // The text of a run (workflow.qnt, `v40`): `approved` states dispatch://INFRA-3570/spec at version 40, with every
+  // rule of workflow.qnt's RULES and the refusals below; `v37` states version 37, which only the tests of findings 1
+  // to 7 run (workflow_test.qnt; README.md, "Findings").
+  pure def isV40(text: str): bool = text == "approved"
 
-  // R14; the variant changes only these pure admission predicates here, and variant2, variant3 and variant4 refuse
-  // what the variant refuses.
+  // R14. Version 40 refuses an attester keyed to an implementation step of its target and a cycle of waits; version
+  // 37 refuses a keyed attester only where every attester of the task is keyed, and two joined steps with one key.
   pure def refusals(p: Plan, text: str): Set[str] = {
     val ts = taskIds(p)
     val ss = stepIds(p)
@@ -152,17 +151,17 @@ module plan_form {
       ("unattested", impls.exists(t => attestersOf(p, t) == Set())),
       ("attester-keyed", impls.exists(t => {
         val watch = attestersOf(p, t)
-        if (isVariant(text)) watch.exists(s => keyed(t, s))
+        if (isV40(text)) watch.exists(s => keyed(t, s))
         else watch != Set() and watch.forall(s => keyed(t, s))
       })),
       ("merge-wait", ts.exists(j => mergesBy(p, j) and attestersOf(p, j).exists(s =>
         ancestors(p, p.steps.get(s).task).intersect(ts).exists(u =>
           needsOf(p, u).contains(j) and not(taskAttests(p, u, j)))))),
-      ("joined-key", not(isVariant(text)) and ss.exists(s => {
+      ("joined-key", not(isV40(text)) and ss.exists(s => {
         val d = p.steps.get(s)
         group(p, d.task, d.pos).exists(u => u != s and p.steps.get(u).agent == d.agent)
       })),
-      ("wait-cycle", isVariant(text) and waitCycle(p))
+      ("wait-cycle", isV40(text) and waitCycle(p))
     )
     checks.filter(c => c._2).map(c => c._1)
   }

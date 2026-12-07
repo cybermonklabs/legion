@@ -51,14 +51,14 @@ test("the module with the move to a marked state, R1 and R2 on, INFRA-1232 norma
 });
 
 test("the module without the move, R1 and R2 off, the sample of INFRA-1232 normal's shape", () => {
-  const name = deadendsModuleName("ci_shape_1232_sample", "variant2", "R1 and R2 off", false);
-  expect(name).toBe("deadends_ci_shape_1232_sample_variant2_R1_and_R2_off_0");
-  expect(deadendsModule(name, "ci_shape_1232_sample", "variant2", "R1 and R2 off", false)).toBe(
+  const name = deadendsModuleName("ci_shape_1232_sample", "approved", "R1 and R2 off", false);
+  expect(name).toBe("deadends_ci_shape_1232_sample_approved_R1_and_R2_off_0");
+  expect(deadendsModule(name, "ci_shape_1232_sample", "approved", "R1 and R2 off", false)).toBe(
     [
-      "module deadends_ci_shape_1232_sample_variant2_R1_and_R2_off_0 {",
+      "module deadends_ci_shape_1232_sample_approved_R1_and_R2_off_0 {",
       '  import plans_ci_shape_1232_sample as F from "./plans/ci_shape_1232_sample"',
       '  import plan_form.REDUCE_ALL from "./plan_form"',
-      '  import workflow(PLANS = F::PLANS, TEXTS = Set("variant2"), SETUPS = [], DROP = "reduction-r1", FOCUS = "",',
+      '  import workflow(PLANS = F::PLANS, TEXTS = Set("approved"), SETUPS = [], DROP = "reduction-r1", FOCUS = "",',
       "    REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,",
       '    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as wf from "./workflow"',
       "  var marked: bool",
@@ -70,7 +70,7 @@ test("the module without the move, R1 and R2 off, the sample of INFRA-1232 norma
   );
 });
 
-test("each of the 40 modules has its own name, its text and its mode's DROP and WITNESS_FLAGS", async () => {
+test("each of the 8 modules has its own name, its text and its mode's DROP and WITNESS_FLAGS", async () => {
   const names = new Set<string>();
   for (const [config, [imp]] of Object.entries(CONFIGS)) {
     for (const text of TEXTS) {
@@ -87,7 +87,7 @@ test("each of the 40 modules has its own name, its text and its mode's DROP and 
       }
     }
   }
-  expect(names.size).toBe(40);
+  expect(names.size).toBe(8);
   // Each plans module that a set of plans imports is a committed file.
   expect(await readdir(join(MODEL_DIR, "plans"))).toContain("ci_shape_1232_sample.qnt");
   expect(await readdir(CORPUS_DIR)).toContain("INFRA-1232-normal.qnt");

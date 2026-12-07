@@ -403,14 +403,14 @@ test("ci_shape_1232 contains canonicalised INFRA-1232-normal and every plan matc
   expect(foundCorpus).toBe(true);
 });
 
-test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with two main modules, and refuses what names no shard", async () => {
+test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with its main module, and refuses what names no shard", async () => {
   const plans = ciShape1232Plans();
   const sizes = Array.from({ length: 16 }, (_, k) => shardPlans(plans, 16, k).length);
   expect(sizes).toEqual([...Array(9).fill(1_024), ...Array(7).fill(1_023)]);
   expect(sizes.reduce((a, b) => a + b)).toBe(16_377);
 
   // The files of `families.ts shards ci_shape_1232 16 3`, whose hash is that of
-  // `cat approved_3.qnt plans_3.qnt variant4_3.qnt | sha256sum` in the directory it writes.
+  // `cat approved_3.qnt plans_3.qnt | sha256sum` in the directory it writes.
   const args = ["shards", "ci_shape_1232", "16", "3"];
   expect(parseArgs(args)).toEqual({
     command: "shards",
@@ -431,11 +431,11 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
     renderShard("ci_shape_1232", FAMILIES.ci_shape_1232, 16, 3, plans, writeCommand(args))
   );
   const files = (await readdir(out)).sort();
-  expect(files).toEqual(["approved_3.qnt", "plans_3.qnt", "variant4_3.qnt"]);
+  expect(files).toEqual(["approved_3.qnt", "plans_3.qnt"]);
   const hash = createHash("sha256");
   for (const file of files) hash.update(await readFile(join(out, file)));
   expect(hash.digest("hex")).toBe(
-    "0d024c00d45ffb8e568ac4066fd54836fbf550c7949ee4460c5f8bcd571997f8"
+    "6d8eac3a54b791516ab50c51408d939d4bb9c8302075d12f7522696b72618fef"
   );
   // Each main module declares each `hold` property of README.md's table of properties (its Kind
   // column), which the deeper run's TLC checks on a shard.
@@ -484,12 +484,12 @@ function planOfShape(id: string, s: PlanShape): Plan {
   };
 }
 
-// The plans of the breaks over ci_shape_1232 that the deep run's setups part runs one by one, each with a text in
-// which it breaks (README.md, "The deep run's parts"), and the shard of 16 that holds it and its place there.
+// The plans of the breaks over ci_shape_1232 that the deep run measured (README.md, "The deep run's parts" and
+// "Findings"), each under the approved text, and the shard of 16 that holds it and its place there.
 const FAMILY_PLANS = [
   { id: "p662", text: "approved", shard: 6, local: 41 },
   { id: "p6406", text: "approved", shard: 6, local: 400 },
-  { id: "p6031", text: "variant2", shard: 15, local: 376 },
+  { id: "p6031", text: "approved", shard: 15, local: 376 },
 ] as const;
 
 test("plan writes p662, p6406 and p6031 of ci_shape_1232 each alone under its text, with its shard's plans, as its committed shape", async () => {
@@ -561,7 +561,7 @@ test("plan refuses a plan that differs from its committed shape in one field, na
       16,
       plans,
       "p6031",
-      "variant2",
+      "approved",
       { shape, file: "scratch.json" },
       "test"
     );
@@ -607,7 +607,7 @@ test("plan refuses a plan that differs from its committed shape in one field, na
   const file = join(dir, "plan-shapes.json");
   await writeFile(file, JSON.stringify(shapes));
   await expect(
-    writeFamilyPlan("ci_shape_1232", spec, 16, "p6031", "variant2", join(dir, "out"), "test", file)
+    writeFamilyPlan("ci_shape_1232", spec, 16, "p6031", "approved", join(dir, "out"), "test", file)
   ).rejects.toThrow(
     `plan p6031 of ci_shape_1232 differs from its committed shape in ${file}: at steps[4].role, the committed shape has "Impl" and the generator's plan "Other"`
   );
@@ -622,37 +622,38 @@ test("plan refuses a plan id that is not p<n> or has no committed shape, a text 
       "ci_shape_1232",
       "16",
       "p6031",
-      "variant4",
+      "approved",
       "--out",
       "elsewhere",
       "--shapes",
       "shapes.json",
     ])
-  ).toMatchObject({ text: "variant4", outDir: "elsewhere", shapesFile: "shapes.json" });
+  ).toMatchObject({ text: "approved", outDir: "elsewhere", shapesFile: "shapes.json" });
   expect(() => parseArgs(["plan", "ci_shape_1232", "16", "p6031"])).toThrow(
     "usage: families.ts plan <family> <count> <plan id> <text>"
   );
-  expect(() => parseArgs(["plan", "ci_shape", "16", "p6031", "variant2"])).toThrow(
+  expect(() => parseArgs(["plan", "ci_shape", "16", "p6031", "approved"])).toThrow(
     'unknown family "ci_shape"'
   );
-  expect(() => parseArgs(["plan", "ci_shape_1232", "0", "p6031", "variant2"])).toThrow(
+  expect(() => parseArgs(["plan", "ci_shape_1232", "0", "p6031", "approved"])).toThrow(
     'the count of shards must be an integer of at least 1, got "0"'
   );
   for (const id of ["6031", "p06031", "p-1", "q6031", "p6031x"]) {
-    expect(() => parseArgs(["plan", "ci_shape_1232", "16", id, "variant2"])).toThrow(
+    expect(() => parseArgs(["plan", "ci_shape_1232", "16", id, "approved"])).toThrow(
       `the plan id must be p<n>, the plan's place in the family, got "${id}"`
     );
   }
-  expect(TEXTS).toEqual(["approved", "variant", "variant2", "variant3", "variant4"]);
-  for (const text of ["variant5", "Approved", ""]) {
+  expect(TEXTS).toEqual(["approved"]);
+  // v37 is a text of workflow_test.qnt's tests of findings 1 to 7 alone: no generated module runs it.
+  for (const text of ["v37", "Approved", ""]) {
     expect(() => parseArgs(["plan", "ci_shape_1232", "16", "p6031", text])).toThrow(
-      `unknown text "${text}" (known: approved, variant, variant2, variant3, variant4)`
+      `unknown text "${text}" (known: approved)`
     );
   }
   expect(() =>
-    parseArgs(["plan", "ci_shape_1232", "16", "p6031", "variant2", "--shard", "15"])
+    parseArgs(["plan", "ci_shape_1232", "16", "p6031", "approved", "--shard", "15"])
   ).toThrow('unknown option "--shard"');
-  expect(() => parseArgs(["plan", "ci_shape_1232", "16", "p6031", "variant2", "--shapes"])).toThrow(
+  expect(() => parseArgs(["plan", "ci_shape_1232", "16", "p6031", "approved", "--shapes"])).toThrow(
     "missing value for --shapes"
   );
 
@@ -668,7 +669,7 @@ test("plan refuses a plan id that is not p<n> or has no committed shape, a text 
     `no committed shape of plan p1 of ci_small in ${SHAPES_FILE}, which holds none of ci_small`
   );
   await expect(
-    writeFamilyPlan("ci_shape_1232", spec, 8, "p6031", "variant2", out, "test")
+    writeFamilyPlan("ci_shape_1232", spec, 8, "p6031", "approved", out, "test")
   ).rejects.toThrow(
     "refusing to write shard 7 of 8 of ci_shape_1232: 2,047 plans exceeds limit of 2,000"
   );
@@ -681,7 +682,7 @@ test("plan refuses a plan id that is not p<n> or has no committed shape, a text 
       16,
       ciShape1232Plans(),
       "p16377",
-      "variant2",
+      "approved",
       committed,
       "test"
     )
