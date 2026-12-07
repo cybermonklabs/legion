@@ -9,8 +9,10 @@ import {
 import { StepMap } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { type BlockSchema, creatable } from "./block-schema";
+import { type BlockSchema, creatable, elementVersions } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { diffSpans } from "./editor/schema/block-ids-plugin";
+import { blockWithId } from "./record-mark-retype";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
 
 /** The text a link goes on. An empty range is a caret, where the link's text is its address. */
@@ -88,7 +90,7 @@ export function openLinkBox(view: EditorView, range: LinkRange): boolean {
   return true;
 }
 
-function linkBox(view: EditorView, canLink: () => boolean) {
+function linkBox(view: EditorView) {
   const form = document.createElement("form");
   form.className = "proof-link-box";
   form.setAttribute("role", "dialog");
@@ -128,7 +130,7 @@ function linkBox(view: EditorView, canLink: () => boolean) {
       return;
     }
     const range = linkBoxKey.getState(view.state);
-    if (range && view.editable && canLink()) writeLink(view, range, address);
+    if (range && view.editable && mayLink(view.state)) writeLink(view, range, address);
     close();
   });
   input.addEventListener("input", () => input.setCustomValidity(""));
@@ -158,7 +160,7 @@ function linkBox(view: EditorView, canLink: () => boolean) {
   return {
     update() {
       const range = linkBoxKey.getState(view.state);
-      if (!range || !view.editable || !canLink()) {
+      if (!range || !view.editable || !mayLink(view.state)) {
         close();
         return;
       }
@@ -199,18 +201,20 @@ function movedByDifference(
   before: ProseMirrorNode,
   after: ProseMirrorNode
 ): LinkRange | null {
-  const from = before.content.findDiffStart(after.content);
-  const end = from === null ? null : before.content.findDiffEnd(after.content);
-  if (from === null || end === null) return range;
-  // Where the two ends overlap, a run repeated on both sides of the change, both move up by the
-  // overlap, as ProseMirror's own document comparison does.
-  const overlap = Math.max(from - Math.min(end.a, end.b), 0);
-  const to = end.a + overlap;
+  const {
+    before: [old],
+    after: [made],
+  } = diffSpans(before, after);
+  if (!old || !made) return range;
   const caret = range.from === range.to;
-  if (caret ? from < range.from && to > range.from : from < range.to && to > range.from) {
+  if (
+    caret
+      ? old.from < range.from && old.to > range.from
+      : old.from < range.to && old.to > range.from
+  ) {
     return null;
   }
-  const map = new StepMap([from, to - from, end.b + overlap - from]);
+  const map = new StepMap([old.from, old.to - old.from, made.to - made.from]);
   const kept = map.map(range.from, 1);
   return caret ? { from: kept, to: kept } : { from: kept, to: map.map(range.to, -1) };
 }
@@ -237,20 +241,15 @@ function keptRange(
   const $from = before.resolve(range.from);
   const id = blockIdOf($from.parent);
   if (!id || !$from.parent.isTextblock || !$from.sameParent(before.resolve(range.to))) return null;
-  let block: { node: ProseMirrorNode; start: number } | undefined;
-  after.descendants((node, pos) => {
-    if (block) return false;
-    if (node.isTextblock && blockIdOf(node) === id) block = { node, start: pos + 1 };
-    return !node.isTextblock;
-  });
-  if (!block) return null;
+  const found = blockWithId(after, id);
+  if (!found) return null;
   const start = $from.start();
   const inBlock = movedByDifference(
     { from: range.from - start, to: range.to - start },
     $from.parent,
-    block.node
+    found.block
   );
-  return inBlock && { from: block.start + inBlock.from, to: block.start + inBlock.to };
+  return inBlock && { from: found.base + inBlock.from, to: found.base + inBlock.to };
 }
 
 /**
@@ -258,15 +257,10 @@ function keptRange(
  * address. It writes a link only where an editor of `manifest`'s version may create the mark.
  */
 export function linkBoxPlugin(manifest?: BlockSchema) {
-  const canLink = () =>
-    !manifest ||
-    creatable(
-      manifest.version,
-      manifest.marks?.find((mark) => mark.name === "link")
-    );
   const spec: LinkBoxSpec = {
     key: linkBoxKey,
-    canLink,
+    canLink: () =>
+      !manifest || creatable(manifest.version, elementVersions(manifest, "mark", "link")),
     state: {
       init: () => null,
       apply(tr, range, oldState) {
@@ -276,7 +270,7 @@ export function linkBoxPlugin(manifest?: BlockSchema) {
         return keptRange(range, oldState.doc, tr.doc);
       },
     },
-    view: (view) => linkBox(view, canLink),
+    view: linkBox,
   };
   return $prose(() => new Plugin(spec));
 }

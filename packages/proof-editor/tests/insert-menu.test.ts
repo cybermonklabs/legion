@@ -8,29 +8,12 @@ import type { FileInsertion } from "../src/lib";
 import { blockIdOf } from "../src/lib-headless";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { keyEvent, type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
-import { HOST, INSERT_ITEMS, labels, menu } from "./menu-dom";
+import { control, emptyLine, HOST, INSERT_ITEMS, key, LINE, labels, menu } from "./menu-dom";
 import { placeCaret } from "./paste";
 import { placeInCell } from "./table-actions";
 import { endOfParagraph, withTwoEditors } from "./two-editors";
 
-const LINE = "Before\n\nBlank\n\nAfter";
 const CELL = "Before\n\n| H |\n| --- |\n| Blank |\n| Other |";
-
-function emptyLine(view: EditorView, at = endOfParagraph(view.state.doc, 1) - 5): void {
-  view.dispatch(view.state.tr.delete(at, at + "Blank".length).setMeta("addToHistory", false));
-  placeCaret(view, at);
-}
-
-function key(view: EditorView, key: string): boolean {
-  const event = new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
-  return view.someProp("handleKeyDown", (handle) => handle(view, event)) === true;
-}
-
-function control(view: EditorView, name: string): HTMLButtonElement | null {
-  return (
-    view.dom.parentElement?.querySelector(`button[aria-label="${name}"]:not([hidden])`) ?? null
-  );
-}
 
 function active(view: EditorView): string | null | undefined {
   return menu(view)?.querySelector('[role="menuitem"][data-active]')?.textContent;
@@ -280,7 +263,7 @@ test("A11: arrows change only the active item", async () => {
   });
 });
 
-test("A11b: the Image menu in a one-line cell takes ArrowDown and Enter before GFM", async () => {
+test("A11b: the menu in a one-line cell takes ArrowDown and Enter before GFM", async () => {
   await inEmptyCell(({ view }) => {
     typeText(view, "/");
     expect(labels(view)).toEqual(["Image", "Link"]);

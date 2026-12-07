@@ -5,14 +5,18 @@
  *
  *  @stack real each row saves what the menu makes, compares it with the version the server stores
  *  for the block typed as Markdown, and relays it and its undo to a second reader */
-import { createIssueArtifact } from "./api";
+import { literal } from "./dashboard-support";
 import {
   documentViewport,
+  emptyLineAfter,
   expectSaved,
   insertButton,
+  insertMenu,
+  item,
   openDocument,
   type SeededDocument,
   savedDocument,
+  seedIssueArtifact,
   spec,
   withinFive,
   withPeer,
@@ -28,12 +32,11 @@ const ADDRESS = "https://example.com/menu-link";
 /** The stored document whose line between the two paragraphs holds `text`; "" is an empty line. */
 const storedWithLine = (text: string) => `${before}\n\n${text}\n\n${after}\n`;
 
-const pattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-const linkPattern = pattern(ADDRESS);
+const linkPattern = literal(ADDRESS);
 /** The stored document whose line holds the link, written as Markdown writes a link whose text
  *  is its address: an autolink, a written link, or the bare address, which reads as a link. */
 const STORED_LINK = new RegExp(
-  `^${pattern(before)}\\n\\n(?:<${linkPattern}>|\\[${linkPattern}\\]\\(${linkPattern}\\)|${linkPattern})\\n\\n${pattern(after)}\\n$`
+  `^${literal(before)}\\n\\n(?:<${linkPattern}>|\\[${linkPattern}\\]\\(${linkPattern}\\)|${linkPattern})\\n\\n${literal(after)}\\n$`
 );
 
 interface MenuBlock {
@@ -75,7 +78,6 @@ const OPENINGS: readonly Opening[] = ["plus", "slash", "key"];
 type Pick = "pointer" | "keyboard";
 const PICKS: readonly Pick[] = ["pointer", "keyboard"];
 
-const insertMenu = (page: Page) => page.getByRole("menu", { name: "Insert", exact: true });
 const linkBox = (page: Page) => page.getByRole("dialog", { name: "Link address", exact: true });
 /** The line between the two paragraphs while it is a paragraph. */
 const line = (page: Page) => documentEditor(page).locator(":scope > p").nth(1);
@@ -109,7 +111,7 @@ async function openOnTheLine(page: Page, opening: Opening) {
 /** Picks `label`, and answers the text the line held as the menu's query. */
 async function pickItem(page: Page, opening: Opening, how: Pick, label: string): Promise<string> {
   if (how === "pointer") {
-    await insertMenu(page).getByRole("menuitem", { exact: true, name: label }).click();
+    await item(insertMenu(page), label).click();
     await expect(insertMenu(page)).toHaveCount(0);
     return opening === "slash" ? "/" : "";
   }
@@ -123,6 +125,9 @@ async function pickItem(page: Page, opening: Opening, how: Pick, label: string):
   return `/${query}`;
 }
 
+/** The typed document's stored text, once a poll has matched it: it no longer changes. */
+const typedTexts = new Map<string, string>();
+
 /** Waits until `made` is stored as `typed` is, and as neither the empty line nor `query`, so two
  *  documents that both still hold the empty line are not taken for the same block. */
 async function expectStoredAsTyped(
@@ -135,11 +140,13 @@ async function expectStoredAsTyped(
   await expect
     .poll(
       async () => {
-        const [stored, typedStored] = await Promise.all([
+        const [stored, typedText] = await Promise.all([
           savedDocument(page, made),
-          savedDocument(page, typed),
+          typedTexts.get(typed.id) ?? savedDocument(page, typed),
         ]);
-        return !unlike.includes(stored) && stored === typedStored;
+        const matched = !unlike.includes(stored) && stored === typedText;
+        if (matched) typedTexts.set(typed.id, typedText);
+        return matched;
       },
       { timeout: 10_000, message: "the menu's block is not stored as the typed block is" }
     )
@@ -158,8 +165,7 @@ async function clearQuery(page: Page, document: SeededDocument, query: string) {
 /** Opens `document` in `page`, and makes and saves the empty line between its two paragraphs. */
 async function openWithEmptyLine(page: Page, document: SeededDocument) {
   await openDocument(page, document);
-  await placeCaret(page, "after", before);
-  await page.keyboard.press("Enter");
+  await emptyLineAfter(page, before);
   await expectSaved(page, document, storedWithLine(""));
 }
 
@@ -170,28 +176,26 @@ async function specWithEmptyLine(page: Page) {
   return document;
 }
 
-/** A document of the same issue as `beside` where `block.typed` is typed on the empty line, in a
- *  page of its own that stays open, and so connected, until `run` ends. */
+/** Opens `beside` in `page` with its empty line, and meanwhile types `block.typed` on the empty
+ *  line of a document of the same issue, in a page of its own that stays open, and so connected,
+ *  until `run` ends. */
 async function withTypedBlock(
   page: Page,
   beside: SeededDocument & { owner: { issue: string } },
   block: MenuBlock,
   run: (typed: SeededDocument) => Promise<void>
 ) {
-  const { issue } = beside.owner;
-  const { artifact } = await createIssueArtifact(issue, { content: paragraphs, name: "typed.md" });
-  const typed: SeededDocument = {
-    id: artifact.id,
-    slug: artifact.slug,
-    path: `/issues/${issue}/artifacts/${artifact.slug}`,
-    owner: { issue },
-  };
   const typer = await page.context().newPage();
   try {
-    await typer.setViewportSize(documentViewport);
-    await openWithEmptyLine(typer, typed);
-    await typer.keyboard.type(block.typed);
-    await expect(documentEditor(typer).locator(block.block)).toHaveCount(1);
+    const typeTheBlock = async () => {
+      const typed = await seedIssueArtifact(beside.owner.issue, "typed.md", paragraphs);
+      await typer.setViewportSize(documentViewport);
+      await openWithEmptyLine(typer, typed);
+      await typer.keyboard.type(block.typed);
+      await expect(documentEditor(typer).locator(block.block)).toHaveCount(1);
+      return typed;
+    };
+    const [typed] = await Promise.all([typeTheBlock(), openWithEmptyLine(page, beside)]);
     await run(typed);
   } finally {
     await typer.close();
@@ -207,7 +211,6 @@ for (const block of BLOCKS) {
     await page.setViewportSize(documentViewport);
     const document = await spec.seed(paragraphs);
     await withTypedBlock(page, document, block, async (typed) => {
-      await openWithEmptyLine(page, document);
       await withPeer(browser, async (peer) => {
         await openDocument(peer, document);
         const editor = documentEditor(page);

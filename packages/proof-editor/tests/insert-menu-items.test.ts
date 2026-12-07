@@ -1,19 +1,24 @@
 import { expect, test } from "bun:test";
-import { undoDepth } from "@milkdown/kit/prose/history";
-import type { Node as ProseMirrorNode, ResolvedPos } from "@milkdown/kit/prose/model";
+import { CommandManager, CommandsReady, commandsCtx, schemaCtx } from "@milkdown/core";
+import { Clock, Container, Ctx } from "@milkdown/kit/ctx";
+import type { Node as ProseMirrorNode, ResolvedPos, Schema } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { yUndoPluginKey } from "y-prosemirror";
+import {
+  createCodeBlockCommand,
+  wrapInBlockquoteCommand,
+  wrapInBulletListCommand,
+  wrapInHeadingCommand,
+  wrapInOrderedListCommand,
+} from "@milkdown/preset-commonmark";
 import type { BlockSchema } from "../src/block-schema";
+import { type InsertBlock, insertBlockFits, insertBlockTransaction } from "../src/insert-blocks";
 import type { ProofEditorHandle } from "../src/lib";
 import { openLinkBox } from "../src/link-box";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { keyEvent, typeText, withMarksEditor } from "./marks-editor";
-import { HOST, INSERT_ITEMS, labels, menu } from "./menu-dom";
+import { control, emptyLine, HOST, INSERT_ITEMS, items, key, LINE, labels, menu } from "./menu-dom";
 import { placeCaret } from "./paste";
 import { endOfParagraph, withTwoEditors } from "./two-editors";
-
-/** The empty line is the second block: `emptyLine` takes "Blank" out of it. */
-const LINE = "Before\n\nBlank\n\nAfter";
 
 interface Block {
   label: string;
@@ -74,37 +79,15 @@ const OPENINGS: readonly Opening[] = ["button", "slash", "key"];
 type Pick = "pointer" | "filter";
 const PICKS: readonly Pick[] = ["pointer", "filter"];
 
-function key(view: EditorView, name: string, ctrlKey = false): boolean {
-  const event = new window.KeyboardEvent("keydown", {
-    key: name,
-    ctrlKey,
-    bubbles: true,
-    cancelable: true,
-  });
-  return view.someProp("handleKeyDown", (handle) => handle(view, event)) === true;
-}
-
-function emptyLine(
-  view: EditorView,
-  at = endOfParagraph(view.state.doc, 1) - "Blank".length
-): void {
-  view.dispatch(view.state.tr.delete(at, at + "Blank".length).setMeta("addToHistory", false));
-  placeCaret(view, at);
-}
-
 function readyLine(view: EditorView, handle: ProofEditorHandle): void {
   emptyLine(view);
   view.focus();
   handle.setInsertHost(HOST);
 }
 
-function insertButton(view: EditorView): HTMLButtonElement | null {
-  return view.dom.parentElement?.querySelector('button[aria-label="Insert"]:not([hidden])') ?? null;
-}
-
 function open(view: EditorView, opening: Opening): void {
   if (opening === "button") {
-    const button = insertButton(view);
+    const button = control(view, "Insert");
     if (!button) throw new Error("no Insert button beside the empty line");
     button.click();
   } else if (opening === "slash") {
@@ -124,9 +107,7 @@ function filter(view: EditorView, label: string): void {
 /** Picks `label` with the pointer, or with Enter once `filter` has left it alone. */
 function choose(view: EditorView, label: string, how: Pick): void {
   if (how === "pointer") {
-    const item = Array.from(
-      menu(view)?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []
-    ).find((button) => button.textContent === label);
+    const item = items(view).find((button) => button.textContent === label);
     if (!item) throw new Error(`the menu offers no ${label}`);
     item.click();
   } else {
@@ -146,10 +127,6 @@ function tree(doc: ProseMirrorNode): unknown {
   return JSON.parse(
     JSON.stringify(doc.toJSON(), (name, value) => (name === "blockId" ? undefined : value))
   );
-}
-
-function sharedDepth(view: EditorView): number {
-  return yUndoPluginKey.getState(view.state)?.undoManager.undoStack.length ?? -1;
 }
 
 function undo(view: EditorView): void {
@@ -201,12 +178,12 @@ for (const block of BLOCKS) {
         const typed = await typedAt(LINE, block.typed);
         await withMarksEditor(
           LINE,
-          ({ handle, view }) => {
+          ({ depths, handle, view }) => {
             readyLine(view, handle);
             open(view, opening);
             if (how === "filter") filter(view, block.label);
             const before = view.state.doc;
-            const depth = sharedDepth(view);
+            const depth = depths().yjs;
             choose(view, block.label, how);
             // The empty line became the block, with the caret in its text, as typing leaves both.
             expect(block.caretIn(view.state.selection.$head)).toBe(true);
@@ -214,7 +191,7 @@ for (const block of BLOCKS) {
             expect(view.hasFocus()).toBe(true);
             expect(handle.getMarkdown()).toBe(typed.markdown);
             expect(tree(view.state.doc)).toEqual(typed.tree);
-            expect(sharedDepth(view)).toBe(depth + 1);
+            expect(depths().yjs).toBe(depth + 1);
             undo(view);
             expect(tree(view.state.doc)).toEqual(tree(before));
           },
@@ -227,13 +204,13 @@ for (const block of BLOCKS) {
 
 for (const block of BLOCKS) {
   test(`R8: ${block.label} from the menu is one step of the editor's own history`, async () => {
-    await withMarksEditor(LINE, ({ handle, press, view }) => {
+    await withMarksEditor(LINE, ({ depths, handle, press, view }) => {
       readyLine(view, handle);
       open(view, "slash");
       const before = view.state.doc;
-      const depth = undoDepth(view.state);
+      const depth = depths().history;
       pick(view, block.label, "pointer");
-      expect(undoDepth(view.state)).toBe(depth + 1);
+      expect(depths().history).toBe(depth + 1);
       press("Mod-z");
       expect(tree(view.state.doc)).toEqual(tree(before));
     });
@@ -359,6 +336,87 @@ for (const opening of ["button", "key"] as const) {
   });
 }
 
+test("R7: a digit typed into the menu the plus opened stays a digit and closes the menu", async () => {
+  await withMarksEditor(LINE, ({ handle, view }) => {
+    readyLine(view, handle);
+    open(view, "button");
+    typeText(view, "1");
+    expect(menu(view)).toBeNull();
+    expect(view.state.doc.child(1).textContent).toBe("1");
+  });
+});
+
+const INSERT_BLOCKS: readonly InsertBlock[] = [
+  "bullet-list",
+  "numbered-list",
+  "task-list",
+  "heading-1",
+  "heading-2",
+  "heading-3",
+  "quote",
+  "code-block",
+  "divider",
+];
+
+/**
+ * A context whose command manager holds the commonmark preset's own commands for `schema`, as an
+ * editor's does: each command plugin runs against it once, and keeps the `run` an editor gave it.
+ */
+async function presetCommands(schema: Schema): Promise<Ctx> {
+  const ctx = new Ctx(new Container(), new Clock());
+  const manager = new CommandManager();
+  manager.setCtx(ctx);
+  ctx.inject(schemaCtx, schema).inject(commandsCtx, manager).record(CommandsReady);
+  const commands = [
+    wrapInBulletListCommand,
+    wrapInOrderedListCommand,
+    wrapInBlockquoteCommand,
+    wrapInHeadingCommand,
+    createCodeBlockCommand,
+  ];
+  const runs = commands.map(({ run }) => run);
+  // Each plugin waits for the timer before it registers its command, and the timer's `done`
+  // reaches only a wait that has started, so every plugin starts before it.
+  const registered = commands.map((command) => command(ctx)());
+  ctx.done(CommandsReady);
+  await Promise.all(registered);
+  for (const [index, command] of commands.entries()) Object.assign(command, { run: runs[index] });
+  return ctx;
+}
+
+for (const [where, markdown] of [
+  ["a paragraph", LINE],
+  ["a table cell", "Before\n\n| H |\n| --- |\n| Blank |\n| Other |"],
+  ["a list item", "Before\n\n- Blank\n\nAfter"],
+  ["a quote", "Before\n\n> Blank\n\nAfter"],
+] as const) {
+  test(`R7: in ${where}, insertBlockFits answers as insertBlockTransaction does for each block`, async () => {
+    await withMarksEditor(markdown, async ({ view }) => {
+      let blank = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === "Blank") blank = pos;
+      });
+      expect(blank).toBeGreaterThan(0);
+      emptyLine(view, blank);
+      const ctx = await presetCommands(view.state.schema);
+      const empty = view.state;
+      const query = empty.apply(empty.tr.insertText("/q"));
+      const fits: InsertBlock[] = [];
+      for (const state of [empty, query]) {
+        for (const block of INSERT_BLOCKS) {
+          const fit = insertBlockFits(ctx, state, block);
+          expect(fit).toBe(insertBlockTransaction(ctx, state, block) !== undefined);
+          if (state === empty && fit) fits.push(block);
+        }
+      }
+      // The four places tell the answers apart: a line of the document or a quote takes every
+      // block, and a cell or a list item's first line takes none.
+      const everyBlock = where === "a paragraph" || where === "a quote";
+      expect(fits).toEqual(everyBlock ? [...INSERT_BLOCKS] : []);
+    });
+  });
+}
+
 function linkBox(): { form: HTMLFormElement; input: HTMLInputElement } {
   const form = document.querySelector<HTMLFormElement>(".proof-link-box");
   const input = form?.querySelector("input");
@@ -377,7 +435,7 @@ for (const opening of OPENINGS) {
     test(`R7/R8: Link from the menu opened by ${opening}, picked by ${how}, opens the address box, and its link is one undo step`, async () => {
       await withMarksEditor(
         LINE,
-        ({ handle, view }) => {
+        ({ depths, handle, view }) => {
           readyLine(view, handle);
           open(view, opening);
           pick(view, "Link", how);
@@ -389,7 +447,7 @@ for (const opening of OPENINGS) {
           // The menu's query is gone: the box writes on the empty line.
           expect(view.state.doc.child(1).childCount).toBe(0);
           const before = view.state.doc;
-          const depth = sharedDepth(view);
+          const depth = depths().yjs;
           input.value = ADDRESS;
           submit(form);
           expect(document.querySelector(".proof-link-box")).toBeNull();
@@ -404,7 +462,7 @@ for (const opening of OPENINGS) {
           expect(view.state.selection.empty).toBe(true);
           expect(view.state.selection.$head.parentOffset).toBe(ADDRESS.length);
           expect(view.state.selection.$head.parent).toBe(line);
-          expect(sharedDepth(view)).toBe(depth + 1);
+          expect(depths().yjs).toBe(depth + 1);
           typeText(view, "!");
           expect(view.state.doc.child(1).lastChild?.text).toBe("!");
           const after = view.state.doc.child(1).lastChild?.marks.map((mark) => mark.type.name);

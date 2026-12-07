@@ -15,7 +15,7 @@ import {
   wrapInHeadingCommand,
   wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
-import { caretParagraph, slashQuery } from "./table-commands";
+import { capture, caretParagraph, slashQuery } from "./table-commands";
 
 /** The blocks the insert menu makes besides a table. */
 export type InsertBlock =
@@ -31,13 +31,32 @@ export type InsertBlock =
 
 const HEADING_LEVELS = { "heading-1": 1, "heading-2": 2, "heading-3": 3 } as const;
 
-/** What `command` does in a document `doc` with the caret at `caret`. */
-function commandAt(doc: ProseMirrorNode, caret: number, command: Command): Transaction | undefined {
-  let made: Transaction | undefined;
-  command(EditorState.create({ doc, selection: TextSelection.create(doc, caret) }), (tr) => {
-    made = tr;
-  });
-  return made;
+/** The commonmark preset's command that makes `block`. No preset command makes a divider as
+ *  typing `---` does (`dividerAt`). */
+function presetCommand(ctx: Ctx, block: Exclude<InsertBlock, "divider">): Command {
+  const commands = ctx.get(commandsCtx);
+  switch (block) {
+    case "bullet-list":
+    case "task-list":
+      return commands.get(wrapInBulletListCommand.key)();
+    case "numbered-list":
+      return commands.get(wrapInOrderedListCommand.key)();
+    case "quote":
+      return commands.get(wrapInBlockquoteCommand.key)();
+    case "code-block":
+      return commands.get(createCodeBlockCommand.key)();
+    default:
+      return commands.get(wrapInHeadingCommand.key)(HEADING_LEVELS[block]);
+  }
+}
+
+/** Adds to `tr` what `command` does with the caret in the paragraph at `at`. */
+function applyAt(tr: Transaction, at: number, command: Command): boolean {
+  const selection = TextSelection.create(tr.doc, at + 1);
+  const made = capture(command, EditorState.create({ doc: tr.doc, selection }));
+  if (!made) return false;
+  for (const step of made.steps) tr.step(step);
+  return true;
 }
 
 /**
@@ -52,18 +71,9 @@ function wrapAt(
   type: NodeType,
   joins: (before: ProseMirrorNode) => boolean = () => true
 ): boolean {
-  const wrapped = commandAt(tr.doc, at + 1, command);
-  if (!wrapped) return false;
-  for (const step of wrapped.steps) tr.step(step);
+  if (!applyAt(tr, at, command)) return false;
   const before = tr.doc.resolve(at).nodeBefore;
   if (before?.type === type && canJoin(tr.doc, at) && joins(before)) tr.join(at);
-  return true;
-}
-
-function setTypeAt(tr: Transaction, at: number, command: Command): boolean {
-  const set = commandAt(tr.doc, at + 1, command);
-  if (!set) return false;
-  for (const step of set.steps) tr.step(step);
   return true;
 }
 
@@ -91,6 +101,23 @@ function dividerAt(tr: Transaction, at: number): boolean {
 }
 
 /**
+ * Whether the insert menu can make `block` on the caret's line, as `insertBlockTransaction`
+ * would, without building its transaction: the preset command's own answer when run with no
+ * dispatch, and for a divider whether the rule and the line after it fit where the line is.
+ */
+export function insertBlockFits(ctx: Ctx, state: EditorState, block: InsertBlock): boolean {
+  const $head = caretParagraph(state);
+  if (!$head || slashQuery($head) === undefined) return false;
+  if (block !== "divider") return presetCommand(ctx, block)(state);
+  const hr = state.schema.nodes.hr;
+  const index = $head.index(-1);
+  return (
+    hr !== undefined &&
+    $head.node(-1).canReplace(index, index + 1, Fragment.fromArray([hr.create(), $head.parent]))
+  );
+}
+
+/**
  * The insert menu's pick of `block` on the caret's line: an empty paragraph, or one holding the
  * menu's slash query with the caret at its end. One transaction clears the query and makes the
  * block as typing its Markdown at the start of an empty line makes it, through the commands the
@@ -107,43 +134,34 @@ export function insertBlockTransaction(
   const at = $head.before();
   // The query is the menu's, not the block's text: the block starts empty.
   const tr = state.tr.delete($head.start(), $head.end());
-  const commands = ctx.get(commandsCtx);
   const { nodes } = state.schema;
   let made: boolean;
   switch (block) {
+    case "divider":
+      made = dividerAt(tr, at);
+      break;
     case "bullet-list":
-      made = wrapAt(tr, at, commands.get(wrapInBulletListCommand.key)(), nodes.bullet_list);
+      made = wrapAt(tr, at, presetCommand(ctx, block), nodes.bullet_list);
       break;
     case "task-list":
       // Typing `- [ ] `: the bullet list's rule, then the task's.
-      made =
-        wrapAt(tr, at, commands.get(wrapInBulletListCommand.key)(), nodes.bullet_list) &&
-        markTask(tr);
+      made = wrapAt(tr, at, presetCommand(ctx, block), nodes.bullet_list) && markTask(tr);
       break;
     case "numbered-list":
       // Typing `1. ` joins a numbered list before the line only where 1 is its next number.
       made = wrapAt(
         tr,
         at,
-        commands.get(wrapInOrderedListCommand.key)(),
+        presetCommand(ctx, block),
         nodes.ordered_list,
         (before) => before.childCount + before.attrs.order === 1
       );
       break;
     case "quote":
-      made = wrapAt(tr, at, commands.get(wrapInBlockquoteCommand.key)(), nodes.blockquote);
+      made = wrapAt(tr, at, presetCommand(ctx, block), nodes.blockquote);
       break;
-    case "heading-1":
-    case "heading-2":
-    case "heading-3":
-      made = setTypeAt(tr, at, commands.get(wrapInHeadingCommand.key)(HEADING_LEVELS[block]));
-      break;
-    case "code-block":
-      made = setTypeAt(tr, at, commands.get(createCodeBlockCommand.key)());
-      break;
-    case "divider":
-      made = dividerAt(tr, at);
-      break;
+    default:
+      made = applyAt(tr, at, presetCommand(ctx, block));
   }
   return made ? tr.scrollIntoView() : undefined;
 }

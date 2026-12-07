@@ -13,10 +13,10 @@ import {
   registerMenuShortcut,
 } from "./editor-menu";
 import { insertHostOf, takeChosenFiles } from "./file-insertion";
-import { type InsertBlock, insertBlockTransaction } from "./insert-blocks";
+import { type InsertBlock, insertBlockFits, insertBlockTransaction } from "./insert-blocks";
 import { linkFitsAt, openLinkBox } from "./link-box";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
-import { caretParagraph, runTableInsert, slashQuery, tableFitsAt } from "./table-commands";
+import { caretParagraph, run, runTableInsert, slashQuery, tableFitsAt } from "./table-commands";
 
 const BLOCK_LABELS: Record<InsertBlock, string> = {
   "bullet-list": "Bullet list",
@@ -64,7 +64,7 @@ class InsertMenu {
       { label: "Image", pick: () => this.pickImage() },
       ...(Object.entries(BLOCK_LABELS) as [InsertBlock, string][]).map(([block, label]) => ({
         label,
-        offered: (state: EditorState) => insertBlockTransaction(ctx, state, block) !== undefined,
+        offered: (state: EditorState) => insertBlockFits(ctx, state, block),
         pick: () => this.pickBlock(ctx, block),
       })),
       { label: "Link", offered: linkFitsAt, pick: () => this.pickLink() },
@@ -101,7 +101,7 @@ class InsertMenu {
   }
 
   /** Whether the Insert button or its key opened the menu, still open on the empty line. */
-  openOnEmptyLine(): boolean {
+  isOpenOnEmptyLine(): boolean {
     const { opened } = this;
     return !!opened?.menu.isOpen && opened.trigger !== "slash" && this.query(opened) === "";
   }
@@ -168,8 +168,7 @@ class InsertMenu {
   private pickBlock(ctx: Ctx, block: InsertBlock): void {
     const { view, opened } = this;
     if (!opened || view.isDestroyed || this.query(opened) === undefined) return;
-    const tr = insertBlockTransaction(ctx, view.state, block);
-    if (tr) dispatchAsOwnUndoStep(view, tr);
+    run(view, insertBlockTransaction(ctx, view.state, block));
     view.focus();
   }
 
@@ -223,7 +222,7 @@ export const insertMenuPlugin = $prose((ctx) => {
         if ($head?.pos !== from || $head.parent.content.size !== 0) return false;
         if (text === "/") {
           view.dispatch(insert());
-        } else if (controller.openOnEmptyLine() && /^[\p{L}\p{N}]+$/u.test(text)) {
+        } else if (controller.isOpenOnEmptyLine() && /^\p{L}+$/u.test(text)) {
           // A letter typed into the menu that the Insert button or its key opened starts its
           // query, which the line shows as a slash query.
           view.dispatch(view.state.tr.insertText(`/${text}`, from, to));
