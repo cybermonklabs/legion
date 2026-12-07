@@ -68,9 +68,10 @@ const (
 	// kubelet gives the file to root and to that group, the one the listener runs as, and adds
 	// read for owner and group to the mode of a file of a read-only volume, which 0440 already
 	// holds. So the file is root's, read by its owner and by the listener through its group alone,
-	// and closed to group write and to others: a seed the reader accepts, which holds a root-owned
-	// file a non-root reader reads through its group to the mask 0o027
-	// (config.ReadGroupSecretPointer in packages/daemon/internal/config/files.go).
+	// and closed to group write and to others: the seed policy a reader that checks a seed file's
+	// mode holds a root-owned file of a non-root reader to, the mask 0o027, accepts it, as
+	// config.ReadGroupSecretPointer in packages/daemon/internal/config/files.go does. The listener
+	// itself only reads the file.
 	clusteredHubListenerSeedMode = 0o440
 )
 

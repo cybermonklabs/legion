@@ -34,10 +34,11 @@ func clusteredListenerPodSpec(t *testing.T, m *pulumitest.Mocks) map[string]any 
 	return deploymentPodTemplate(t, m, clusteredListenerName)["spec"].(map[string]any)
 }
 
-// The session listener's pod, whole: the listener container alone, as the uid its image's own
-// user has, with the NATS seed from the operator's Secret by reference and nothing of the tailnet
-// host beside it. It prints how many objects the hub rendered and how many containers that pod
-// holds, so a reader of the run knows the set the golden was compared over was not empty.
+// The session listener's pod, whole: the listener container, after the seed-stat init container,
+// as the uid its image's own user has, with the NATS seed from the operator's Secret by reference,
+// mode 0440 under the pod's fsGroup, and nothing of the tailnet host beside it. It prints how many
+// objects the hub rendered and how many containers that pod holds, so a reader of the run knows
+// the set the golden was compared over was not empty.
 func TestClusteredNatsHubListenerPodMatchesGolden(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())

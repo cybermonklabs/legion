@@ -69,6 +69,18 @@ func withUnrelatedCSISecrets(args *gcp.DispatchArgs) *gcp.DispatchArgs {
 	return args
 }
 
+// dispatchBesideCSISecrets names the Dispatch render with the app's two other CSI secrets
+// (withUnrelatedCSISecrets) among seededComponents and tokenComponents.
+const dispatchBesideCSISecrets = "gcp:Dispatch beside its other CSI secrets"
+
+// componentNamed is the component of components named name.
+func componentNamed(t *testing.T, components []seedComponent, name string) seedComponent {
+	t.Helper()
+	i := slices.IndexFunc(components, func(c seedComponent) bool { return c.name == name })
+	require.GreaterOrEqual(t, i, 0, "a component named %s", name)
+	return components[i]
+}
+
 // seededComponents renders, in the seeded mode, every component of this package that mounts an
 // nkey user seed: gcp:ClusteredNatsHub's session listener at each place it can be declared
 // (clusteredListenerPlacements), whose pod mounts the seed from the operator's Secret, and
@@ -84,7 +96,7 @@ func seededComponents(t *testing.T) []seedComponent {
 	}
 	return append(out,
 		seedComponent{"gcp:Dispatch", renderDispatch(t, dispatchArgs()), dispatchSeedReaders, false},
-		seedComponent{"gcp:Dispatch beside its other CSI secrets", renderDispatch(t, withUnrelatedCSISecrets(dispatchArgs())), dispatchSeedReaders, false},
+		seedComponent{dispatchBesideCSISecrets, renderDispatch(t, withUnrelatedCSISecrets(dispatchArgs())), dispatchSeedReaders, false},
 	)
 }
 
@@ -98,7 +110,7 @@ func tokenComponents(t *testing.T) []seedComponent {
 	}
 	return append(out,
 		seedComponent{"gcp:Dispatch", renderDispatch(t, dispatchServiceIdentityArgs()), dispatchSeedReaders, false},
-		seedComponent{"gcp:Dispatch beside its other CSI secrets", renderDispatch(t, withUnrelatedCSISecrets(dispatchServiceIdentityArgs())), dispatchSeedReaders, false},
+		seedComponent{dispatchBesideCSISecrets, renderDispatch(t, withUnrelatedCSISecrets(dispatchServiceIdentityArgs())), dispatchSeedReaders, false},
 	)
 }
 
@@ -130,24 +142,19 @@ func credentialReaders(t *testing.T, m *pulumitest.Mocks, variable string) []str
 	return readers
 }
 
-// initContainers is deployment's pod's init containers, none where it renders none.
-func initContainers(t *testing.T, m *pulumitest.Mocks, deployment string) []any {
-	t.Helper()
-	items, _ := deploymentPodTemplate(t, m, deployment)["spec"].(map[string]any)["initContainers"].([]any)
-	return items
-}
-
 // seedStatOf is deployment's seed-stat init container, which its pod runs exactly once.
 func seedStatOf(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]any {
 	t.Helper()
-	var found []map[string]any
-	for _, item := range initContainers(t, m, deployment) {
-		if container := item.(map[string]any); container["name"] == "seed-stat" {
-			found = append(found, container)
-		}
+	return podInitContainer(t, deploymentPodTemplate(t, m, deployment), "seed-stat")
+}
+
+// requireNoSeedStat requires deployment's pod, which mounts no seed, to run no seed-stat.
+func requireNoSeedStat(t *testing.T, m *pulumitest.Mocks, deployment string) {
+	t.Helper()
+	items, _ := deploymentPodTemplate(t, m, deployment)["spec"].(map[string]any)["initContainers"].([]any)
+	for _, item := range items {
+		require.NotEqual(t, "seed-stat", item.(map[string]any)["name"], "%s's pod mounts no seed and runs no seed-stat", deployment)
 	}
-	require.Len(t, found, 1, "%s's pod runs one seed-stat init container", deployment)
-	return found[0]
 }
 
 // mountAt is container's one volume mount at dir.
@@ -163,17 +170,46 @@ func mountAt(t *testing.T, container map[string]any, dir string) map[string]any 
 	return found[0]
 }
 
+// requireSeedMount requires container, reader's, to keep its seed pointer, seedPointer, and its
+// read-only mount of the seed volume at the pointer's directory, and answers that mount.
+func requireSeedMount(t *testing.T, container map[string]any, reader seedReader) map[string]any {
+	t.Helper()
+	require.Equal(t, seedPointer, containerEnv(t, container)["NATS_NKEY_SEED_FILE"], "%s keeps its seed pointer", reader)
+	mount := mountAt(t, container, path.Dir(seedPointer))
+	require.Equal(t, map[string]any{"name": "nats-seed", "mountPath": path.Dir(seedPointer), "readOnly": true}, mount,
+		"%s mounts its seed volume read-only", reader)
+	return mount
+}
+
 // seedStatScript is the one shell line seed-stat runs, out of its command, /bin/sh -c <line>
-// seed-stat <pointer>: the line, its $0, and its one positional argument, the reader's seed file.
-func seedStatScript(t *testing.T, seedStat map[string]any, pointer string) string {
+// seed-stat <seedPointer>: the line, its $0, and its one positional argument, the reader's seed
+// file.
+func seedStatScript(t *testing.T, seedStat map[string]any) string {
 	t.Helper()
 	command, _ := seedStat["command"].([]any)
 	require.Len(t, command, 5, "seed-stat runs /bin/sh -c <line> seed-stat <seed path>: %q", command)
-	require.Equal(t, []any{"/bin/sh", "-c", "seed-stat", pointer}, []any{command[0], command[1], command[3], command[4]},
+	require.Equal(t, []any{"/bin/sh", "-c", "seed-stat", seedPointer}, []any{command[0], command[1], command[3], command[4]},
 		"seed-stat runs its line under /bin/sh with no option but -c, the seed's path its one argument")
 	script, ok := command[2].(string)
 	require.True(t, ok, "seed-stat's line is a string: %v", command[2])
 	return script
+}
+
+// csiSecretVolume is the pod volume volume as Dispatch mounts a secret through the Secret Manager
+// add-on's CSI driver: read-only, from the class example-dispatch-<volume>, and nothing else.
+func csiSecretVolume(volume string) map[string]any {
+	return map[string]any{"name": volume, "csi": map[string]any{
+		"driver": "secrets-store-gke.csi.k8s.io", "readOnly": true,
+		"volumeAttributes": map[string]any{"secretProviderClass": "example-dispatch-" + volume},
+	}}
+}
+
+// csiSecretClassSpec is the spec of the SecretProviderClass that mounts secret's latest version as
+// the one file file, and names nothing else: no mode, filePermission or fsGroup.
+func csiSecretClassSpec(secret, file string) map[string]any {
+	return map[string]any{"provider": "gke", "parameters": map[string]any{
+		"secrets": "- resourceName: " + secret + "/versions/latest\n  path: " + file + "\n",
+	}}
 }
 
 // contentReaders are commands and shell words that read or copy a file's content, which
@@ -270,10 +306,11 @@ func requireSeedStatRuns(t *testing.T, script string) {
 }
 
 // requireSecretSeedRoute holds the session listener's seed Secret volume in m, a clustered hub's
-// seeded render, to the mount the unchanged seed reader accepts: defaultMode 0440 and the pod's
-// fsGroup 999, the uid and group the listener runs as, together, so the kubelet gives the file to
-// root and to the reader's group, which alone reads it, closed to group write and to others. The
-// Secret and the one key it projects as nats-seed stay what they were.
+// seeded render, to the mount the unchanged seed policy accepts (packages/daemon/internal/config's
+// ReadGroupSecretPointer holds it): defaultMode 0440 and the pod's fsGroup 999, the uid and group
+// the listener runs as, together, so the kubelet gives the file to root and to the reader's group,
+// which alone reads it, closed to group write and to others. The Secret and the one key it projects
+// as nats-seed stay what they were.
 func requireSecretSeedRoute(t *testing.T, m *pulumitest.Mocks) {
 	t.Helper()
 	template := deploymentPodTemplate(t, m, clusteredListenerName)
@@ -297,19 +334,16 @@ func requireCSISeedRoute(t *testing.T, m *pulumitest.Mocks) {
 	for _, reader := range dispatchSeedReaders {
 		template := deploymentPodTemplate(t, m, reader.deployment)
 		volumes := podVolumes(t, template)
-		require.Equal(t, map[string]any{"name": "nats-seed", "csi": map[string]any{
-			"driver": "secrets-store-gke.csi.k8s.io", "readOnly": true,
-			"volumeAttributes": map[string]any{"secretProviderClass": "example-dispatch-nats-seed"},
-		}}, volumes["nats-seed"], "%s mounts the seed through the managed driver with the fields it always had", reader)
+		require.Equal(t, csiSecretVolume("nats-seed"), volumes["nats-seed"],
+			"%s mounts the seed through the managed driver with the fields it always had", reader)
 		for name, volume := range volumes {
 			require.NotContains(t, volume, "emptyDir", "%s copies no seed: its volume %s is no emptyDir", reader, name)
 		}
 		security, _ := template["spec"].(map[string]any)["securityContext"].(map[string]any)
 		require.NotContains(t, security, "fsGroup", "%s's pod sets no fsGroup on the CSI route", reader)
 	}
-	require.Equal(t, map[string]any{"provider": "gke", "parameters": map[string]any{
-		"secrets": "- resourceName: projects/example-project/secrets/example-nats-seed/versions/latest\n  path: nats-seed\n",
-	}}, m.Named(t, secretProviderClassType, "example-dispatch-nats-seed").Inputs.Mappable()["spec"],
+	require.Equal(t, csiSecretClassSpec("projects/example-project/secrets/example-nats-seed", "nats-seed"),
+		m.Named(t, secretProviderClassType, "example-dispatch-nats-seed").Inputs.Mappable()["spec"],
 		"the seed's class names the secret and its file alone: no mode, filePermission or fsGroup")
 }
 
@@ -331,15 +365,11 @@ func requireOtherDispatchSecrets(t *testing.T, m *pulumitest.Mocks) {
 		{"azure-embed-key", "key", azureEmbedKeySecret, "/var/run/secrets/azure-embed"},
 		{"chat-token", "token", chatTokenSecret, "/var/run/secrets/chat-token"},
 	} {
-		require.Equal(t, map[string]any{"name": other.volume, "csi": map[string]any{
-			"driver": "secrets-store-gke.csi.k8s.io", "readOnly": true,
-			"volumeAttributes": map[string]any{"secretProviderClass": "example-dispatch-" + other.volume},
-		}}, volumes[other.volume], "the app's %s volume keeps its fields", other.volume)
+		require.Equal(t, csiSecretVolume(other.volume), volumes[other.volume], "the app's %s volume keeps its fields", other.volume)
 		require.Equal(t, map[string]any{"name": other.volume, "mountPath": other.dir, "readOnly": true}, mountAt(t, app, other.dir),
 			"the app mounts %s where it did", other.volume)
-		require.Equal(t, map[string]any{"provider": "gke", "parameters": map[string]any{
-			"secrets": "- resourceName: " + other.secret + "/versions/latest\n  path: " + other.file + "\n",
-		}}, m.Named(t, secretProviderClassType, "example-dispatch-"+other.volume).Inputs.Mappable()["spec"],
+		require.Equal(t, csiSecretClassSpec(other.secret, other.file),
+			m.Named(t, secretProviderClassType, "example-dispatch-"+other.volume).Inputs.Mappable()["spec"],
 			"the %s class keeps its fields", other.volume)
 	}
 }
@@ -399,11 +429,7 @@ func TestSeedStatInitContainer(t *testing.T) {
 			t.Run(c.name, func(t *testing.T) {
 				for _, reader := range c.readers {
 					template := deploymentPodTemplate(t, c.m, reader.deployment)
-					container := podContainer(t, template, reader.container)
-					require.Equal(t, seedPointer, containerEnv(t, container)["NATS_NKEY_SEED_FILE"], "%s keeps its seed pointer", reader)
-					mount := mountAt(t, container, path.Dir(seedPointer))
-					require.Equal(t, map[string]any{"name": "nats-seed", "mountPath": path.Dir(seedPointer), "readOnly": true}, mount,
-						"%s mounts its seed volume read-only", reader)
+					mount := requireSeedMount(t, podContainer(t, template, reader.container), reader)
 					require.Contains(t, podVolumes(t, template), "nats-seed", "%s's pod holds the seed volume", reader)
 					require.Equal(t, []any{mount}, seedStatOf(t, c.m, reader.deployment)["volumeMounts"],
 						"seed-stat mounts %s's seed volume alone, read-only, where the reader mounts it", reader)
@@ -415,7 +441,7 @@ func TestSeedStatInitContainer(t *testing.T) {
 		for _, c := range seeded {
 			t.Run(c.name, func(t *testing.T) {
 				for _, reader := range c.readers {
-					requireMetadataOnly(t, seedStatScript(t, seedStatOf(t, c.m, reader.deployment), seedPointer))
+					requireMetadataOnly(t, seedStatScript(t, seedStatOf(t, c.m, reader.deployment)))
 				}
 			})
 		}
@@ -424,7 +450,7 @@ func TestSeedStatInitContainer(t *testing.T) {
 		scripts := map[string]bool{}
 		for _, c := range seeded {
 			for _, reader := range c.readers {
-				scripts[seedStatScript(t, seedStatOf(t, c.m, reader.deployment), seedPointer)] = true
+				scripts[seedStatScript(t, seedStatOf(t, c.m, reader.deployment))] = true
 			}
 		}
 		require.Len(t, scripts, 1, "every producer renders the one seed-stat line")
@@ -438,9 +464,7 @@ func TestSeedStatInitContainer(t *testing.T) {
 				require.Empty(t, credentialReaders(t, c.m, "NATS_NKEY_SEED_FILE"), "no container reads a seed file")
 				require.ElementsMatch(t, readerNames(c.readers), credentialReaders(t, c.m, "NATS_SERVICE_TOKEN_FILE"), "the readers present the projected token")
 				for _, r := range registrationsOf(c.m, deploymentType) {
-					for _, item := range initContainers(t, c.m, r.Name) {
-						require.NotEqual(t, "seed-stat", item.(map[string]any)["name"], "%s's pod mounts no seed and runs no seed-stat", r.Name)
-					}
+					requireNoSeedStat(t, c.m, r.Name)
 				}
 			})
 		}
@@ -499,16 +523,14 @@ func TestSeedMountPermissions(t *testing.T) {
 			t.Run(c.name, func(t *testing.T) {
 				requireCSISeedRoute(t, c.m)
 				for _, reader := range c.readers {
-					container := podContainer(t, deploymentPodTemplate(t, c.m, reader.deployment), reader.container)
-					require.Equal(t, seedPointer, containerEnv(t, container)["NATS_NKEY_SEED_FILE"], "%s keeps its seed pointer", reader)
-					require.Equal(t, map[string]any{"name": "nats-seed", "mountPath": path.Dir(seedPointer), "readOnly": true}, mountAt(t, container, path.Dir(seedPointer)),
-						"%s mounts the seed read-only", reader)
+					requireSeedMount(t, podContainer(t, deploymentPodTemplate(t, c.m, reader.deployment), reader.container), reader)
 				}
 			})
 		}
 	})
 	t.Run("unrelated", func(t *testing.T) {
-		for _, c := range tokenComponents(t) {
+		tokens := tokenComponents(t)
+		for _, c := range tokens {
 			t.Run("the token mode of "+c.name, func(t *testing.T) {
 				for _, reader := range c.readers {
 					audience := dispatchNatsAudience
@@ -523,21 +545,19 @@ func TestSeedMountPermissions(t *testing.T) {
 					require.Equal(t, reader.deployment, spec["serviceAccountName"], "%s presents its own account's token", reader)
 					security, _ := spec["securityContext"].(map[string]any)
 					require.NotContains(t, security, "fsGroup", "%s's pod takes no group for a seed it does not mount", reader)
-					for _, item := range initContainers(t, c.m, reader.deployment) {
-						require.NotEqual(t, "seed-stat", item.(map[string]any)["name"], "%s's pod runs no seed-stat", reader)
-					}
+					requireNoSeedStat(t, c.m, reader.deployment)
 				}
 			})
 		}
 		for _, mode := range []struct {
 			name string
-			args *gcp.DispatchArgs
+			c    seedComponent
 		}{
-			{"seeded", withUnrelatedCSISecrets(dispatchArgs())},
-			{"token", withUnrelatedCSISecrets(dispatchServiceIdentityArgs())},
+			{"seeded", componentNamed(t, seeded, dispatchBesideCSISecrets)},
+			{"token", componentNamed(t, tokens, dispatchBesideCSISecrets)},
 		} {
 			t.Run("gcp:Dispatch's other secrets, "+mode.name, func(t *testing.T) {
-				requireOtherDispatchSecrets(t, renderDispatch(t, mode.args))
+				requireOtherDispatchSecrets(t, mode.c.m)
 			})
 		}
 	})

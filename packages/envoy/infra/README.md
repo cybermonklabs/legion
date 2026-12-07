@@ -390,14 +390,14 @@ by default). With a seed, the NATS seed is mounted read-only at `/var/run/secret
 from the consumer's Secret by reference, with `defaultMode: 0440`, and the pod's `fsGroup` is 999,
 the group the listener runs as: the kubelet gives the Secret's file to root and to group 999, so
 the file is root's with mode `0440`, the listener reads it through its group, others cannot, and
-nobody can write it. That is the mount a seed reader accepts for a non-root reader of a root-owned
-file: readable by its group, closed to group write and to others. The pod then also runs `seed-stat`, an
-init container that prints the file's type, owner, group and mode before the listener starts
-([What a mounted seed shows](#what-a-mounted-seed-shows)). With `<l>.natsAudience` the pod mounts
-no Secret and runs no `seed-stat`: its one volume, `nats-token`, projects one token of
-`<n>-listener` for `<l>.natsAudience`, with `expirationSeconds: 3600`, read-only at
-`/var/run/secrets/envoy/nats-token`, and the kubelet rewrites it before it lapses (below), and its
-pod sets no `fsGroup`.
+nobody can write it. That is the mount a seed reader that checks the file's mode accepts for a
+non-root reader of a root-owned file: readable by its group, closed to group write and to others.
+The pod then also runs `seed-stat`, an init container that prints the file's type, owner, group
+and mode before the listener starts ([What a mounted seed shows](#what-a-mounted-seed-shows)).
+With `<l>.natsAudience` the pod mounts no Secret and runs no `seed-stat`: its one volume,
+`nats-token`, projects one token of `<n>-listener` for `<l>.natsAudience`, with
+`expirationSeconds: 3600`, read-only at `/var/run/secrets/envoy/nats-token`, and the kubelet
+rewrites it before it lapses (below), and its pod sets no `fsGroup`.
 
 A listener that requires a credential, one declared as `listener` or given `clientNamespaces`, must
 run `legion-envoy-v30.32.0` or later. That release is the first whose listener reads
@@ -2277,9 +2277,8 @@ alone.
 The app pod runs `envoy-dispatch` with the Cloud SQL Auth Proxy native sidecar, which listens only
 on `127.0.0.1:5432` with `--private-ip`. The listener pod runs `envoy-listener` as its one
 container, bound to `0.0.0.0:9020` rather than to loopback, so its API demands a bearer. It
-verifies the app's own
-projected service-account token: `ENVOY_OIDC_ISSUER` is the cluster's issuer (the
-`serviceAccountIssuer` output), `ENVOY_OIDC_AUDIENCE` the listener's own URL,
+verifies the app's own projected service-account token: `ENVOY_OIDC_ISSUER` is the cluster's
+issuer (the `serviceAccountIssuer` output), `ENVOY_OIDC_AUDIENCE` the listener's own URL,
 `http://<hostname>-listener.<namespace>.svc.cluster.local:9020`, and `ENVOY_OIDC_ACCOUNTS` and
 `ENVOY_DISPATCH_PRINCIPAL` both `system:serviceaccount:<namespace>:<hostname>`, so that branch
 admits the app's account alone, and a send's role mark (the role a message for a `role:` route is
