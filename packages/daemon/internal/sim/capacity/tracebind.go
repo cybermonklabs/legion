@@ -219,6 +219,17 @@ func jobOfRepository(r *raw.CapacityRepository, id int64) (raw.Job, bool) {
 	return raw.Job{}, false
 }
 
+// CollectedJob is the job of repository with GitHub's numeric id the capacity input collected, of
+// any run (jobOfRepository): the job a raw reference line's inventory_job_id names, whose
+// started_at that line's inventory origin must be (task cr-compare).
+func (in Inputs) CollectedJob(repository string, id int64) (raw.Job, bool) {
+	r := in.Repositories[repository]
+	if r == nil {
+		return raw.Job{}, false
+	}
+	return jobOfRepository(r, id)
+}
+
 func startOf(job raw.Job) string {
 	if job.Started == nil {
 		return "null"

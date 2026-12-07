@@ -127,7 +127,7 @@ func ReadBackgroundManifest(path string) (BackgroundManifest, string, error) {
 		return BackgroundManifest{}, "", fmt.Errorf("background manifest: read %s: %w", path, err)
 	}
 	var m BackgroundManifest
-	if err := decodeDocument(data, &m); err != nil {
+	if err := DecodeDocument(data, &m); err != nil {
 		return BackgroundManifest{}, "", fmt.Errorf("background manifest: read %s: %w", path, err)
 	}
 	var written struct {

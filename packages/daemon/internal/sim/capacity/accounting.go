@@ -78,12 +78,23 @@ type AccountingInputs struct {
 }
 
 // Accounting is one run's API accounting (API-contract v18's accounting output): each shared
-// budget, in budget order; at target load, the reader App's windows; and the mode report's entry of
-// each caller whose target-load contribution rests on a model, in budget and caller order.
+// budget, in budget order; at target load, the reader App's windows; the mode report's entry of
+// each caller whose target-load contribution rests on a model, in budget and caller order; and each
+// background caller whose observed events the run played at their observed instants, in the
+// manifest's order, which the comparison holds to the manifest's own (task cr-compare).
 type Accounting struct {
 	Budgets []BudgetAccounting
 	Reader  []ReaderWindow
 	Modeled []ModeEntry
+	Played  []PlayedCaller
+}
+
+// PlayedCaller is one background caller the accounting played as observed: its id, its budget,
+// and the observed events it played, each at its observed instant.
+type PlayedCaller struct {
+	CallerID string
+	Budget   BudgetKey
+	Events   []ObservedEvent
 }
 
 // ModeEntry is the entry of a modeled caller in the stream's mode report (task cr-compare copies
@@ -238,14 +249,15 @@ type unitBound struct {
 	units, content, cancel int64
 }
 
-// accountant is the ledger of every budget of one accounting, the population's open spans, and
-// the mode report's entries of the modeled callers.
+// accountant is the ledger of every budget of one accounting, the population's open spans, the
+// mode report's entries of the modeled callers, and the callers played as observed.
 type accountant struct {
 	ledgers map[BudgetKey]*ledger
 	every   []MissingContribution
 	spans   []openSpan
 	sources int
 	modeled []ModeEntry
+	played  []PlayedCaller
 }
 
 func (a *accountant) ledger(k BudgetKey) *ledger {
@@ -393,7 +405,7 @@ func Account(in AccountingInputs) (Accounting, error) {
 	}
 	a.playBackground(in)
 	a.playCancels(in)
-	out := Accounting{Reader: windows, Modeled: a.modeled}
+	out := Accounting{Reader: windows, Modeled: a.modeled, Played: a.played}
 	for _, k := range slices.SortedFunc(maps.Keys(a.ledgers), compareBudgets) {
 		l := a.ledgers[k]
 		l.missing = append(l.missing, a.every...)
@@ -438,15 +450,15 @@ func (a *accountant) playBackground(in AccountingInputs) {
 			l.miss(source, "its load_relation is unknown, which prevents a pass")
 		}
 		if !in.Target {
-			l.events(source, c.ObservedEvents, cancels)
-			if why := uncovered(spans); why != "" {
+			a.play(l, source, c, cancels)
+			if why := Uncovered(spans); why != "" {
 				l.miss(source, "its observed events are a lower bound: "+why)
 			}
 			continue
 		}
 		switch c.LoadRelation {
 		case RelationFixed:
-			l.events(source, c.ObservedEvents, false)
+			a.play(l, source, c, false)
 		case RelationArrivalDriven:
 			a.arrivalDriven(l, source, c, in.Population.Multiplicity)
 		case RelationBounded:
@@ -513,6 +525,13 @@ func (l *ledger) bound(source string, b unitBound, basis string) {
 	l.a.Bounded = append(l.a.Bounded, BoundedContribution{Source: source, Start: b.start, End: b.end, Units: b.units, Basis: basis})
 }
 
+// play plays the caller's observed events at their observed instants into its ledger, as
+// cancellation calls where cancels holds, and keeps them as the caller's played events.
+func (a *accountant) play(l *ledger, source string, c BackgroundCaller, cancels bool) {
+	l.events(source, c.ObservedEvents, cancels)
+	a.played = append(a.played, PlayedCaller{CallerID: c.CallerID, Budget: c.Budget(), Events: c.ObservedEvents})
+}
+
 // events plays a caller's observed events at their observed instants, as cancellation calls
 // where cancels holds.
 func (l *ledger) events(source string, events []ObservedEvent, cancels bool) {
@@ -521,9 +540,9 @@ func (l *ledger) events(source string, events []ObservedEvent, cancels bool) {
 	}
 }
 
-// uncovered names each span of a caller's coverage that is not complete, with its gaps; "" where
-// every span is complete.
-func uncovered(spans []CoverageSpan) string {
+// Uncovered names each span of a caller's coverage that is not complete, with its gaps; "" where
+// every span is complete. The accounting and the comparison name a caller's gaps by it.
+func Uncovered(spans []CoverageSpan) string {
 	var parts []string
 	for _, s := range spans {
 		if s.Status == CoverageStatusComplete {

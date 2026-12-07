@@ -416,12 +416,12 @@ func (b TraceBinding) validate() error {
 	}
 	if a := b.ClockAnchor; a != nil {
 		for _, value := range []string{a.UTCNS, a.MonoNS, a.OffsetOriginMonoNS} {
-			if _, ok := decimalInt64(value); !ok {
+			if _, ok := DecimalInt64(value); !ok {
 				return fmt.Errorf("clock anchor value %q is no decimal INT64 string", value)
 			}
 		}
-		resolution, okResolution := decimalInt64(a.UTCResolutionNS)
-		gap, okGap := decimalInt64(a.SampleGapNS)
+		resolution, okResolution := DecimalInt64(a.UTCResolutionNS)
+		gap, okGap := DecimalInt64(a.SampleGapNS)
 		if !okResolution || resolution < 1 || !okGap || gap < 0 || a.UTCSource == "" {
 			return errors.New("its clock anchor has no positive utc_resolution_ns, no sample_gap_ns of zero or more, or no utc_source")
 		}
@@ -455,9 +455,9 @@ func (b TraceBinding) validateSteps(seqs []int64) error {
 	return nil
 }
 
-// decimalInt64 is the INT64 a canonical decimal string spells, as API-contract v18 writes one: no
+// DecimalInt64 is the INT64 a canonical decimal string spells, as API-contract v18 writes one: no
 // sign but a leading minus, no leading zero.
-func decimalInt64(s string) (int64, bool) {
+func DecimalInt64(s string) (int64, bool) {
 	n, err := strconv.ParseInt(s, 10, 64)
 	return n, err == nil && strconv.FormatInt(n, 10) == s
 }

@@ -55,14 +55,16 @@ func readDocument(what, path string, v any) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: read %s: %w", what, path, err)
 	}
-	if err := decodeDocument(data, v); err != nil {
+	if err := DecodeDocument(data, v); err != nil {
 		return "", fmt.Errorf("%s: read %s: %w", what, path, err)
 	}
 	return digestOf(data), nil
 }
 
-// decodeDocument is readDocument's decoding of data into v.
-func decodeDocument(data []byte, v any) error {
+// DecodeDocument is readDocument's decoding of data into v, for every strict reader of a document's
+// bytes: a reader of another package that holds a document of its own to the same rules (the raw
+// reference file's lines, task cr-compare) calls it rather than a decoder of its own.
+func DecodeDocument(data []byte, v any) error {
 	if err := jsonv2.Unmarshal(data, v, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return err
 	}

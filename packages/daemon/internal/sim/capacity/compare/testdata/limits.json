@@ -1,0 +1,38 @@
+{
+  "budgets": [
+    {
+      "budget_owner_id": "acme/widgets",
+      "budget_owner_kind": "actions_repository",
+      "content_hour_limit": 500,
+      "content_minute_limit": 80,
+      "evidence_ref": null,
+      "primary_hourly_limit": 15000,
+      "rate_resource": "core",
+      "reset_observations": [
+        {
+          "limit": 15000,
+          "observed_at": "2026-11-23T09:30:00Z",
+          "reset_at": "2026-11-23T10:00:03Z"
+        },
+        {
+          "limit": 15000,
+          "observed_at": "2026-11-23T10:30:00Z",
+          "reset_at": "2026-11-23T11:00:03Z"
+        }
+      ]
+    },
+    {
+      "budget_owner_id": "acme/widgets",
+      "budget_owner_kind": "actions_repository",
+      "content_hour_limit": 500,
+      "content_minute_limit": 80,
+      "evidence_ref": null,
+      "primary_hourly_limit": 5000,
+      "rate_resource": "graphql",
+      "reset_observations": []
+    }
+  ],
+  "producer_revision": "acme-limit-producer-1",
+  "schema_version": 1,
+  "source_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+}

@@ -71,6 +71,8 @@ packages/daemon:
       - internal/sim/capacity
       - internal/sim/capacity/selection
       - internal/sim/capacity/events
+      - internal/sim/capacity/compare
+      - internal/sim/capacity/jobs
       - internal/sim/fit
       - internal/sim/raw
       - internal/sim/queue

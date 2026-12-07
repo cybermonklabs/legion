@@ -1,0 +1,91 @@
+{
+  "jobs": [
+    {
+      "clock_anchor": {
+        "mono_ns": "7000000000",
+        "offset_origin_mono_ns": "4000000000",
+        "sample_gap_ns": "4100",
+        "utc_ns": "1795428006000000000",
+        "utc_resolution_ns": "1000000",
+        "utc_source": "Date.now, integer milliseconds converted to integer nanoseconds"
+      },
+      "coverage": "complete",
+      "inventory_job_id": "71001",
+      "inventory_job_started_at": "2026-11-23T10:00:00Z",
+      "job_name": "build",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        },
+        {
+          "request_seq": 2,
+          "step_key": "__run"
+        },
+        {
+          "request_seq": 3,
+          "step_key": null
+        }
+      ],
+      "run_attempt_started_at": "2026-11-23T09:59:40Z",
+      "run_attempt_started_at_source": "inventory",
+      "timing": {
+        "bases": [
+          "anchor",
+          "utc_fallback"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-7001-build"
+    },
+    {
+      "clock_anchor": null,
+      "coverage": "complete",
+      "inventory_job_id": "72001",
+      "inventory_job_started_at": "2026-11-24T09:30:00Z",
+      "job_name": "build (ubuntu-24.04)",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        },
+        {
+          "request_seq": 2,
+          "step_key": "__run"
+        }
+      ],
+      "run_attempt_started_at": null,
+      "run_attempt_started_at_source": null,
+      "timing": {
+        "bases": [
+          "utc_fallback"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-7002-build"
+    }
+  ],
+  "producer_revision": "7777777777777777777777777777777777777777777777777777777777777777",
+  "reader_identity": {
+    "app": "acme-shared-reader",
+    "dedicated_shared_reader": true,
+    "installation_id": "100000001"
+  },
+  "reader_reads": {
+    "archive_reads": 2,
+    "inventory_reads": 2,
+    "log_reads": 0,
+    "pages": 2,
+    "rate_headers": []
+  },
+  "schema_version": 1,
+  "trace_manifest_digest": "326e48dd28dd176fb70c0424cb264a42169a4eb6ff41f182cf6e9ba1a7042041"
+}
