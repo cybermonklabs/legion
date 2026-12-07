@@ -468,8 +468,11 @@ function movesApprovalGate(event: DispatchEvent): boolean {
   }
 }
 
-/** A version can move only a gate that names its document, or that has a line no document fills
- *  yet, which the document's first version can fill. A row with no gate shows no approval. */
+/** A version can move only a gate that names its document, or that has a line with no document.
+ *  A row read before its gate's document existed holds such a line, and a later version of that
+ *  document can change the approval the row shows: a new version makes an approval stale. That
+ *  version's id matches no line, so the row is refreshed. The document's first version comes as
+ *  `artifact.created`, which refreshes no Inbox read. A row with no gate shows no approval. */
 function gateMayUse(artifactId: string) {
   return ({ approval_gate }: Pick<InboxRow, "approval_gate">): boolean =>
     approval_gate?.some((line) => line.artifact_id == null || line.artifact_id === artifactId) ===
