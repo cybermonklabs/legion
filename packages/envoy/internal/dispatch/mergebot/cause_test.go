@@ -19,6 +19,7 @@ func failedTargets(t *testing.T, complete bool, targets map[string][]string) []b
 		Complete:       complete,
 		GlobalNames:    []string{"MODULE.bazel", "go.mod", ".bazelrc"},
 		GlobalSuffixes: []string{".bzl"},
+		GlobalDirs:     []string{".github/workflows"},
 		Packages:       []string{"", "a", "a/sub", "b"},
 	}
 	if !complete {
@@ -138,10 +139,12 @@ func TestMergeBotRedGroupAnIncompleteLegDoesNotLand(t *testing.T) {
 }
 
 // A file of Bazel's own configuration that no graph edge reaches (the artifact's global names
-// and suffixes, from tools/bazelci/cmd/bazel-replay's globalFile) reaches every failed target.
+// and suffixes, from tools/bazelci/cmd/bazel-replay's globalFile), and any file under a global
+// directory (the workflows, which set every job's flags and services and are no input of any
+// target), reaches every failed target.
 func TestMergeBotRedGroupAGlobalFileReachesEveryFailedTest(t *testing.T) {
 	t.Parallel()
-	for _, global := range []string{"MODULE.bazel", "packages/x/go.mod", "bazel/go/defs.bzl"} {
+	for _, global := range []string{"MODULE.bazel", "packages/x/go.mod", "bazel/go/defs.bzl", ".github/workflows/ci-job-x.yaml"} {
 		c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{change(1, "b/b.go"), change(2, global)})
 		if got := reachers(t, c, "//a:a_test"); !slices.Equal(got, []int{2}) {
 			t.Errorf("a change to %s: cause %+v, want //a:a_test reached by #2", global, c)
@@ -151,6 +154,11 @@ func TestMergeBotRedGroupAGlobalFileReachesEveryFailedTest(t *testing.T) {
 	c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{{Number: 3, Removed: []string{"bazel/old.bzl"}}})
 	if got := reachers(t, c, "//a:a_test"); !slices.Equal(got, []int{3}) {
 		t.Errorf("a removed .bzl: cause %+v, want //a:a_test reached by #3", c)
+	}
+	// A path that only begins with a global directory's name is no file under it.
+	c = mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{change(4, ".github/workflows-notes.md")})
+	if got := reachers(t, c, "//a:a_test"); len(got) != 0 {
+		t.Errorf("a file beside the workflows directory: cause %+v, want //a:a_test reached by none", c)
 	}
 }
 
@@ -181,6 +189,34 @@ func TestMergeBotRedGroupARemovedFileReachesTheTargetsOfItsPackage(t *testing.T)
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{1})
 }
 
+// A BUILD file added in a directory makes a package of it, which takes the directory's files out
+// of the globs of the package above: the change reaches each failed target that reads the BUILD
+// file of that package above, and no target that reads only another package's. A BUILD file
+// changed in place moves no file between packages.
+func TestMergeBotRedGroupAnAddedBuildFileReachesTheTargetsOfThePackageAbove(t *testing.T) {
+	t.Parallel()
+	targets := map[string][]string{
+		"//a:a_test": {"a/BUILD.bazel", "a/a.go"},
+		"//b:b_test": {"b/BUILD.bazel", "b/b.go"},
+	}
+	added := func(number int, path string) mergebot.MemberChange {
+		return mergebot.MemberChange{Number: number, Files: []string{path}, Added: []string{path}}
+	}
+	members := []mergebot.MemberChange{
+		added(1, "a/testdata/BUILD.bazel"),
+		added(2, "a/sub/deeper/BUILD"),
+		change(3, "a/sub/BUILD.bazel"),
+	}
+	c := mergebot.FindCause([][]byte{failedTargets(t, true, targets)}, members)
+	if got := reachers(t, c, "//a:a_test"); !slices.Equal(got, []int{1}) {
+		t.Errorf("//a:a_test reached by %v, want #1 alone: a/testdata's files left package a's globs, a/sub/deeper's left a/sub's, and a/sub/BUILD.bazel changed in place", got)
+	}
+	if got := reachers(t, c, "//b:b_test"); len(got) != 0 {
+		t.Errorf("//b:b_test reached by %v, want none", got)
+	}
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{1})
+}
+
 // A change whose file list GitHub cut short may touch any file: it reaches every failed target.
 func TestMergeBotRedGroupATruncatedFileListReachesEveryFailedTest(t *testing.T) {
 	t.Parallel()
@@ -204,8 +240,10 @@ func TestMergeBotRedGroupTheFailedTargetsOfEveryLegCount(t *testing.T) {
 }
 
 // The file the bazel-test action's step writes for tools/bazelci/testdata/bazel/failure/bep.json
-// (one failed target, //:fail_test), as tools/bazelci/cmd/bazel-replay's failed-inputs wrote it,
-// reads as the format says: a change to fail_test.sh is the cause, and one to pass_test.sh is not.
+// (one failed target, //:fail_test, in a job whose steps target holds .github/ci/jobs/steps.sh),
+// as tools/bazelci/cmd/bazel-replay's failed-inputs wrote it, reads as the format says: a change
+// to fail_test.sh is the cause, and one to pass_test.sh is not; a change to the job's step file or
+// to a workflow reaches the failed target too.
 func TestMergeBotRedGroupReadsTheFileTheActionWrites(t *testing.T) {
 	t.Parallel()
 	written, err := os.ReadFile("testdata/cause-failed-targets.json")
@@ -217,4 +255,10 @@ func TestMergeBotRedGroupReadsTheFileTheActionWrites(t *testing.T) {
 		t.Fatalf("cause %+v, want the one failed target //:fail_test of a complete leg", c)
 	}
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+	for _, path := range []string{".github/ci/jobs/steps.sh", ".github/workflows/ci.yaml"} {
+		c = mergebot.FindCause([][]byte{written}, []mergebot.MemberChange{change(1, "pass_test.sh"), change(3, path)})
+		if got, leave := c.Verdict(); got != mergebot.CauseLeaves || !slices.Equal(leave, []int{3}) {
+			t.Errorf("a change to %s: verdict %q leaving %v, want #3 to leave (cause %+v)", path, got, leave, c)
+		}
+	}
 }

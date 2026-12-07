@@ -28,11 +28,13 @@ const (
 //
 //   - version: FailedTargetsVersion.
 //   - complete: true when every target the leg asked for ran to a result, so each target that
-//     failed is in targets and every other target passed. Bazel's command then ended SUCCESS or
-//     TESTS_FAILED, and no target ended with no result of its own (a test summary of NO_STATUS,
-//     INCOMPLETE or TOOL_HALTED_BEFORE_TESTING, a target aborted for any reason but SKIPPED). A
-//     build failure stops the command, so targets after it have no result: false. A missing
-//     field reads false.
+//     failed is in targets and every other target passed. The build events then hold the
+//     command's start, its finish and the stream's last event; Bazel ended SUCCESS (exit 0) or
+//     TESTS_FAILED (exit 3, with a failed test named); every configured target completed, and
+//     every test has a test summary of its own result, but a target skipped as incompatible with
+//     the platform; no target or pattern was aborted for another reason; the canonical command
+//     line names the deleted packages; and each failed target's inputs read. A build failure stops
+//     the command, so targets after it have no result: false. A missing field reads false.
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or
@@ -40,6 +42,9 @@ const (
 //     rules, macros and module extensions, and the files the module extensions read). It is
 //     globalFile of tools/bazelci/cmd/bazel-replay/graph.go, written out by the writer, so the rule
 //     has one source.
+//   - global_dirs: directories each file under which reaches every target: the workflows, which
+//     set each job's flags, environment and services and are no input of any target, as the CI
+//     router's own rule runs every job whole on a merge group that changes one.
 //   - packages: every Bazel package of the leg's checkout, as the directory, relative to the
 //     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
 //     command's --deleted_packages names is no package (its files are plain files of the package
@@ -51,7 +56,10 @@ const (
 //     the walk of tools/bazelci/cmd/bazel-replay/graph.go (Graph.Files) over
 //     `bazel query 'deps(<the failed targets>)' --output=streamed_jsonproto` at the leg's
 //     checkout: each source file of the main repository in the target's transitive closure, and
-//     the BUILD file of each rule of the main repository in it.
+//     the BUILD file of each rule of the main repository in it; and the files of the job's own
+//     steps target (//.github/ci/jobs:<job>_steps) and of each steps target the leg's unit names:
+//     the actions, scripts and inputs of the steps that run the target, since a change there
+//     changes how the target runs.
 //
 // A file of 27,000 inputs, as the whole tree of cybermonklabs/legion was in December 2026, is
 // about 2 MB of a target's inputs; the caller's limit on the download bounds how many such targets
@@ -62,6 +70,7 @@ type FailedTargetsFile struct {
 	Reason         string         `json:"reason,omitempty"`
 	GlobalNames    []string       `json:"global_names"`
 	GlobalSuffixes []string       `json:"global_suffixes"`
+	GlobalDirs     []string       `json:"global_dirs"`
 	Packages       []string       `json:"packages"`
 	Targets        []FailedTarget `json:"targets"`
 }
@@ -76,17 +85,20 @@ type FailedTarget struct {
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
 // pull request's files (GET /repos/{owner}/{repo}/pulls/{number}/files). Files holds each path the
 // change leaves a file at: an added, modified or copied file's filename, and a renamed file's new
-// one. Removed holds each path the change takes a file away from: a removed file's filename, and a
-// renamed file's previous_filename. Truncated says GitHub cut the list short (it lists at most
-// 3000 files), so the change may touch any file.
+// one. Added holds those of Files where no file was before: an added or copied file's filename,
+// and a renamed file's new one. Removed holds each path the change takes a file away from: a
+// removed file's filename, and a renamed file's previous_filename. Truncated says GitHub cut the
+// list short (it lists at most 3000 files), so the change may touch any file.
 type MemberChange struct {
 	Number    int
 	Files     []string
+	Added     []string
 	Removed   []string
 	Truncated bool
 }
 
-// CauseVerdict is what a red group does by its cause (R5).
+// CauseVerdict is what a red group does by its cause: one member a failed target names alone
+// leaves, several split the group, and with none the failure is not the group's.
 type CauseVerdict string
 
 const (
@@ -127,11 +139,13 @@ type Cause struct {
 // since the run then failed outside them.
 //
 // A member's change reaches a failed target when GitHub cut its file list short; when a path it
-// touches is a global file (the file's global_names and global_suffixes); when a path it touches
-// is one of the target's inputs; and when a path it removes lies under a package (the nearest
-// directory above it that the file's packages name) whose BUILD or BUILD.bazel file the target
-// reads, since a glob of that package could have read the removed file, and only that package's
-// globs could.
+// touches is a global file (the file's global_names and global_suffixes) or lies under one of its
+// global_dirs; when a path it touches is one of the target's inputs; when a path it removes lies
+// under a package (the nearest directory above it that the file's packages name) whose BUILD or
+// BUILD.bazel file the target reads, since a glob of that package could have read the removed
+// file, and only that package's globs could; and when a BUILD or BUILD.bazel file it adds makes a
+// package below one whose BUILD file the target reads, since the new package takes its files out
+// of that package's globs.
 func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 	if len(artifacts) == 0 {
 		return Cause{Unknown: "the run has no failed-target file, so no build graph names the inputs of its failed targets"}
@@ -148,8 +162,8 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 		if f.Version != FailedTargetsVersion {
 			return Cause{Unknown: fmt.Sprintf("failed-target file %d is of version %d, and this reader reads version %d", i+1, f.Version, FailedTargetsVersion)}
 		}
-		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {
-			return Cause{Unknown: fmt.Sprintf("failed-target file %d names no packages or no global files, so a removed or global file could reach a target unseen", i+1)}
+		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 || len(f.GlobalDirs) == 0 {
+			return Cause{Unknown: fmt.Sprintf("failed-target file %d names no packages, global files or global directories, so a removed or global file could reach a target unseen", i+1)}
 		}
 		c.Complete = c.Complete && f.Complete
 		rule := newReachRule(f)
@@ -217,11 +231,12 @@ func (c Cause) Verdict() (CauseVerdict, []int) {
 type reachRule struct {
 	globalNames    map[string]bool
 	globalSuffixes []string
+	globalDirs     []string
 	packages       map[string]bool
 }
 
 func newReachRule(f FailedTargetsFile) reachRule {
-	r := reachRule{globalNames: map[string]bool{}, globalSuffixes: f.GlobalSuffixes, packages: map[string]bool{}}
+	r := reachRule{globalNames: map[string]bool{}, globalSuffixes: f.GlobalSuffixes, globalDirs: f.GlobalDirs, packages: map[string]bool{}}
 	for _, n := range f.GlobalNames {
 		r.globalNames[n] = true
 	}
@@ -238,6 +253,11 @@ func (r reachRule) global(p string) bool {
 	}
 	for _, s := range r.globalSuffixes {
 		if s != "" && strings.HasSuffix(base, s) {
+			return true
+		}
+	}
+	for _, d := range r.globalDirs {
+		if d != "" && strings.HasPrefix(p, strings.TrimSuffix(d, "/")+"/") {
 			return true
 		}
 	}
@@ -264,15 +284,28 @@ func (r reachRule) reaches(m MemberChange, inputs map[string]bool) bool {
 	if m.Truncated {
 		return true
 	}
-	for _, list := range [][]string{m.Files, m.Removed} {
+	readsBuildOf := func(pkg string) bool {
+		return inputs[path.Join(pkg, "BUILD.bazel")] || inputs[path.Join(pkg, "BUILD")]
+	}
+	for _, list := range [][]string{m.Files, m.Added, m.Removed} {
 		for _, p := range list {
 			if r.global(p) || inputs[p] {
 				return true
 			}
 		}
 	}
+	for _, p := range m.Added {
+		// A BUILD file added makes a package of its directory, which takes the directory's files
+		// out of the globs of the package above it. (A removed one puts them back; the removed
+		// path's own rule below already reaches the targets of that package.)
+		if base := path.Base(p); base == "BUILD" || base == "BUILD.bazel" {
+			if pkg, ok := r.pkg(path.Dir(p)); ok && readsBuildOf(pkg) {
+				return true
+			}
+		}
+	}
 	for _, p := range m.Removed {
-		if pkg, ok := r.pkg(p); ok && (inputs[path.Join(pkg, "BUILD.bazel")] || inputs[path.Join(pkg, "BUILD")]) {
+		if pkg, ok := r.pkg(p); ok && readsBuildOf(pkg) {
 			return true
 		}
 	}
