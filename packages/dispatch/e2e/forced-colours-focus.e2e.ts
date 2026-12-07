@@ -60,7 +60,8 @@ interface Part {
   /** What takes the focus. */
   readonly target: Locator;
   /** What paints its indicator, where the row names it: the target itself, or the wrapper that
-   *  draws its ring. Unnamed, it is the target or its parent, whichever draws the outline. */
+   *  draws its ring. Unnamed, it is the target or its parent, whichever draws the outline, the
+   *  parent only where it lays out a box: a `display: contents` wrapper has none to paint. */
   readonly carrier?: Locator;
   /** Whether it is pressed and draws a mark of that at rest, which its focus must then differ
    *  from: the issue page's pill (`forcedColorsPressedOutline`). */
@@ -156,10 +157,6 @@ async function expectForcedColours(page: Page, where: string): Promise<void> {
 async function readPart(page: Page, part: Part): Promise<boolean> {
   const { target, what } = part;
   const parent = target.locator("xpath=..");
-  // The elements that may paint the indicator, the one the row names first.
-  const painters = part.carrier === undefined ? [target, parent] : [part.carrier];
-  // The shot holds the target and its wrapper alike.
-  const shot = part.carrier ?? parent;
   await expect(target, `${what} is not drawn`).toBeVisible();
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -171,6 +168,21 @@ async function readPart(page: Page, part: Part): Promise<boolean> {
     `${what}: whether it is pressed at rest`,
     async () => (await target.getAttribute("aria-pressed")) === "true"
   );
+  // Whether the parent of a part that names no carrier lays out a box of its own: a wrapper drawn
+  // as `display: contents` has none, so it paints no outline and frames no shot. Read until two
+  // reads a poll apart agree, so the part is read on the layout it has come to rest in. A named
+  // carrier is read as named, and its shot fails where it has no box.
+  const parentBoxed =
+    part.carrier === undefined &&
+    (await settledValue(`${what}: whether its parent has a box`, () =>
+      parent.evaluate((node) => node.getClientRects().length > 0)
+    ));
+  // The elements that may paint the indicator, the one the row names first.
+  const painters =
+    part.carrier !== undefined ? [part.carrier] : parentBoxed ? [target, parent] : [target];
+  // The shot holds the target and its wrapper alike, or the target alone where its parent has
+  // no box.
+  const shot = part.carrier ?? (parentBoxed ? parent : target);
   for (const painter of painters) {
     const rest = await outlineOf(painter);
     if (part.pressedMark === true) {
