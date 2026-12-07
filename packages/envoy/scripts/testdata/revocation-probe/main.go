@@ -58,8 +58,8 @@ var buildCommit string
 // The controls REVOCATION_CHECK_CONTROL names, which the script passes as --control. Each makes
 // one row of its check fail; the rows of a run without one must all pass. receipt-validity,
 // undercounted-peak and short-steady are builds of this probe (renewerValidity above and the
-// patches the script applies), shared-bucket a build of the broker and baseline the baseline
-// broker in the candidate's place, all the script's; the other three are this process's.
+// patches the script applies), shared-bucket and watch-16s builds of the broker and baseline the
+// baseline broker in the candidate's place, all the script's; the other three are this process's.
 const (
 	controlNone             = ""
 	controlReceiptValidity  = "receipt-validity"
@@ -70,6 +70,7 @@ const (
 	controlIntrospectHang   = "introspect-timeout"
 	controlBaseline         = "baseline"
 	controlHeaderShim       = "header-shim"
+	controlWatch16s         = "watch-16s"
 )
 
 // options is what the command line says.
@@ -84,6 +85,7 @@ type options struct {
 	candidateHold string
 	baselineHold  string
 	stackWait     time.Duration
+	watchInterval time.Duration
 	databaseURL   string
 	adminURL      string
 	databaseName  string
@@ -109,6 +111,7 @@ func run(args []string) int {
 	fs.StringVar(&o.candidateHold, "candidate-holder", "", "the scalar holder built from this checkout")
 	fs.StringVar(&o.baselineHold, "baseline-holder", "", "the scalar holder built from the baseline's source")
 	fs.DurationVar(&o.stackWait, "stack-wait", 10*time.Minute, "how long to wait for brokers.json")
+	fs.DurationVar(&o.watchInterval, "watch-interval", 0, "airlock: the candidate broker's watch interval, which the WebSocket rows phase each revocation on")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -121,8 +124,12 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "revocation-probe: --dir and --summary are required")
 		return 2
 	}
+	if o.mode == "airlock" && o.watchInterval <= 0 {
+		fmt.Fprintln(os.Stderr, "revocation-probe: airlock mode requires --watch-interval, the broker's watch interval")
+		return 2
+	}
 	known := []string{controlNone, controlReceiptValidity, controlSharedBucket, controlUndercountedPeak, controlShortSteady,
-		controlIntrospect503, controlIntrospectHang, controlBaseline, controlHeaderShim}
+		controlIntrospect503, controlIntrospectHang, controlBaseline, controlHeaderShim, controlWatch16s}
 	if !slices.Contains(known, o.control) {
 		fmt.Fprintf(os.Stderr, "revocation-probe: --control %q is none of %s\n", o.control, strings.Join(known[1:], ", "))
 		return 2

@@ -1,16 +1,19 @@
 kind: Changed
 body: |-
-  The airlock's proxy now reads each grant once every 15 seconds for all of the calls it carries
+  The airlock's proxy now reads each grant once every 13 seconds for all of the calls it carries
   for that grant on a pod, in place of one read for each call. Each pod keeps one watch for each
   grant that an open call depends on: the first call of the grant starts it, later calls join
   it, and the end of the last call stops it. Each call is checked against its grant's one read
   in memory, for its own name and slot. A call handled for another grant of its session depends
   on both grants and is checked against both reads. An interval that passes while a read runs
   adds no read later. A grant that a read finds ended closes all of its calls and leaves the
-  pod's value cache. A read that did not happen closes no call and writes one error line. A
-  request still reads its own grant, so a revoked grant's placeholder is refused at its next
-  request. Each pod exports `broker_airlock_carried_calls`, the calls it carries, and
-  `broker_airlock_carried_grants`, the grants those calls depend on.
+  pod's value cache. The next read begins at most 13 seconds after a revocation commits, so a
+  revoked grant's calls end within 15 seconds of the commit while that read and the close finish
+  within 2 seconds of the read's start; a slower read closes them when it finishes. A read that
+  did not happen closes no call and writes one error line. A request still reads its own grant,
+  so a revoked grant's placeholder is refused at its next request. Each pod exports
+  `broker_airlock_carried_calls`, the calls it carries, and `broker_airlock_carried_grants`, the
+  grants those calls depend on.
 time: 2026-12-07T01:48:09Z
 custom:
     Issue: INFRA-7125

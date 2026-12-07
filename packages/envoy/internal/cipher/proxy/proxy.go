@@ -75,14 +75,22 @@ const (
 
 // watchInterval is how often the proxy reads again each grant a call it is carrying depends on
 // (watchCarried): a WebSocket the proxy joined, a gRPC call whose answers stream, a server-sent
-// event stream, a long poll. No request is read on such a call once it has started, so this is
-// the whole of how long one may carry bytes once its grant has ended, and fifteen seconds is short
+// event stream, a long poll. No request is read on such a call once it has started, so the watch
+// is the whole of what ends one once its grant has ended. Thirteen seconds is spec R11's
+// interval: the next watch read begins at most thirteen seconds after a revocation commits, even
+// one that commits just after a read, so the grant's open calls end within the fifteen seconds
+// R11 bounds them to while that read, its hold check, any values it reads and the cut finish
+// within two seconds of the read's start. A slower read ends the calls when it finishes. A read
+// that fails ends no call (readCarried), so a database failover cuts no stream the airlock
+// carries, and the next interval's read decides. That is how R11 reads the root's "while Cipher
+// serves" for a call already open (the parent's ruling,
+// dispatch://INFRA-7125/comment/775cf115-e357-49f0-bfb4-320b7f1f3157). Thirteen seconds is short
 // beside the shortest grant the broker issues. A call that ends within the interval reads nothing
 // more. While any call of a grant runs longer, the grant costs one connection read per interval,
 // the three indexed reads AirlockConnection makes, whatever the count of its calls, and beside it
 // a read of the policy version, which is a pointer: the values a pod holds are read again only
 // once that version has moved.
-const watchInterval = 15 * time.Second
+const watchInterval = 13 * time.Second
 
 // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
 // generation of a grant on each pod, and the policy version that says whether what a pod holds was

@@ -1976,7 +1976,7 @@ creates anything.
 | `TMPDIR` | Where the work directory is made. |
 
 It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, and `patch` for the
-`receipt-validity`, `shared-bucket`, `undercounted-peak` and `short-steady` controls.
+`receipt-validity`, `shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
 
 ### What a run does
 
@@ -2077,6 +2077,39 @@ person the same way.
 
 ### Airlock rows (c-runtime-airlock)
 
+The WebSocket rows phase each revocation on the watch's grid, as `c-runtime-airlock` says.
+Each socket's grant has no other open call, so the socket's upgrade makes the grant's watch entry,
+and `broker_airlock_carried_grants` must rise by one across it.
+The entry's grid starts between the upgrade request and the 101.
+On its monotonic clock, the probe reads that window from just before the request is written (the
+trace's `TLSHandshakeDone`) to the 101's first byte (`GotFirstResponseByte`).
+While the window is longer than 100 ms, the probe closes the socket, waits for the gauge to fall
+back, and opens it again, up to 10 times.
+The grant's first watch read begins one watch interval after the window, and the probe sends the
+revocation 300 ms after the latest moment of that read.
+So the revocation commits just after a read, and the next read begins at most one interval less
+300 ms after the send.
+Each row's detail records the interval, the window, the number of upgrades, and the revocation's
+phase: how long after the first read's latest and earliest moment it was sent.
+The interval is the candidate role's own: the script reads `watchInterval` from
+`internal/cipher/proxy/proxy.go` in the source that role's broker is built from, and passes it as
+`--watch-interval`.
+That source is this checkout, or the `watch-16s` patch's copy under the control.
+The `baseline` control phases on this checkout's interval.
+
+Two rows hold the watch read after the revocation in the run's own database.
+The probe connects through `REVOCATION_PROBE_DATABASE_URL`, and goes on only when the server
+names the database `REVOCATION_PROBE_DATABASE`, the one the script made for the run.
+One second before the read's earliest moment, the probe takes `lock table airlock_placeholders in
+access exclusive mode` in a transaction of its own.
+That is the one lock mode that a plain select waits on, and that table is the first that the
+connection read of every watch read reads (`requests.Machine.AirlockConnection`).
+On a second connection, the probe then reads the backends that wait on its lock
+(`pg_blocking_pids`) whose statement is that connection read.
+The delayed-read row lets the lock go 1.5 s after it first sees the read wait.
+The failed-read row cancels the waiting statement (`pg_cancel_backend`), so the broker's read
+answers an error that says nothing of the grant, and then lets the lock go.
+
 | Row | Passes when |
 | --- | --- |
 | `airlock.mint.approved-creation` | A GitHub-profile request that a person must approve costs one check mint and one revoke when it is created. |
@@ -2084,9 +2117,11 @@ person the same way.
 | `airlock.mint.automatic-one-mint` | A request nobody is asked about, released and used twice, costs one mint and no revoke. |
 | `airlock.mint.concurrent-first-use` | The release mints nothing, and eight concurrent first calls on eight connections share one mint. |
 | `airlock.mint.new-generation` | After the probe writes a new version of the App secret into the memory secrets file the broker follows (the same App and key, its JSON members reordered, so the store's version moves) and rereads the name, the grant's next two calls cost exactly one mint. The reread's own mints are reported. |
-| `airlock.ws.open-both` | Two grants' RFC 6455 WebSockets open through the proxy. One upgrade reaches the service with grant A's real value and one with grant B's, and each carries a message both ways. |
-| `airlock.ws.revoked-closes` | The revoked grant's socket ends, with no close frame of the command's, at most 15 s after the revocation was sent. |
+| `airlock.ws.open-both` | Two grants' RFC 6455 WebSockets open through the proxy, each grant with no other open call. Across each upgrade, `broker_airlock_carried_grants` rises by one, and each upgrade's window is 100 ms or less. Each upgrade reaches the service with its grant's real value, and each socket carries a message both ways. |
+| `airlock.ws.revoked-closes` | Grant A's revocation is sent 300 ms after its first watch read. Its socket ends, with no close frame of the command's, at most 15 s after the revocation was sent. |
 | `airlock.ws.other-stays` | The other grant's socket still carries a message after that. |
+| `airlock.ws.delayed-read-closes` | A new grant's socket is opened and its revocation phased as above. The watch read after the revocation waits 1.5 s on the lock, which the probe took before that read's earliest moment. The socket still ends, with no close frame of the command's, at most 15 s after the revocation was sent. |
+| `airlock.ws.failed-read-next-closes` | A new grant's socket is opened and its revocation phased as above. The watch read after the revocation waits on the lock, and the probe cancels its statement. That read ends no call: a second after the lock is let go, the socket still carries a message both ways. The next read, one interval later, ends the socket with no close frame of the command's: no earlier than that read's earliest moment, and within 2 s of its latest. |
 | `airlock.protocols.both-versions` | Over HTTP/1.1 and over HTTP/2 inside the proxy's TLS, every answer is in that version's `Proto` (`HTTP/1.1`, `HTTP/2.0`). The HTTP/2 client offers `h2` alone, as the proxy's own HTTP/2 rows do, so a proxy that does not answer h2 fails its handshake. The revoked grant's kept connection opened with a 200 before the revocation, and the live grant's call is forwarded. The revoked grant's next call is refused with 407 on its kept connection, or at the CONNECT of a new connection where the proxy closed the kept one. |
 | `airlock.evict.http1`, `airlock.evict.http2` | Every answer is in the row's version's `Proto`. On the kept connection, the first call after the revocation is refused with 407 `GRANT_NOT_LIVE` and `Cipher-Proxy-Values-Removed: 1` within 15 s. The `broker_airlock_value_entries` gauge loses exactly that one entry, and the next call, on the same connection, is refused with no header and no change. |
 | `airlock.evict.unknown-placeholder` | A CONNECT with a placeholder that no grant holds is refused with 407, has no removal header, and leaves the gauge unchanged. |
@@ -2147,6 +2182,7 @@ A build, setup or transport failure (`<mode>.stack`, `<mode>.setup`) is not the 
 | tokens, tenfold | `receipt-validity` | The probe is built with `testdata/revocation-probe/controls/receipt-validity.patch`, applied to `internal/ciphertoken` through `go build -overlay`, and with `-X main.renewerValidity=receipt`. The probe's `ciphertoken.Verifier` and its batch renewer then count validity from the answer's arrival. | tokens: `tokens.validity.delay-3s`, `tokens.validity.delay-4.9s`, `tokens.validity.exhausted`. tenfold: `tenfold.*.revocation.scalar`, `tenfold.*.revocation.batch`. |
 | airlock | `baseline` | `CIPHER_BASELINE_BINARY` runs in the candidate's place. | One or more of `airlock.mint.*`, `airlock.evict.*` and `airlock.etag.grant-isolation`. |
 | airlock | `header-shim` | The probe adds `Cipher-Proxy-Values-Removed` to every 407 that has none, and deletes nothing. | `airlock.evict.http1`, `airlock.evict.http2` and `airlock.evict.unknown-placeholder` (the gauge comparison). |
+| airlock | `watch-16s` | The candidate's broker is built from this checkout with `controls/watch-16s.patch`, applied to `internal/cipher/proxy` through `go build -overlay`, so its watch reads each carried grant every 16 s. The probe phases on that interval the same way, so the read after the revocation begins more than 15 s after its send. | `airlock.ws.revoked-closes`. |
 | tenfold | `shared-bucket` | Both brokers are built from this checkout with `controls/shared-bucket.patch`, so token reads spend the shared 50/s account bucket. | `tenfold.*.scalar.completed` and `tenfold.*.no-capacity-429`. |
 | tenfold | `undercounted-peak` | The probe is built with `controls/undercounted-peak.patch`, applied to `internal/ciphertoken` through `go build -overlay`. Each verifier's `LivePeak` then counts half the tokens it holds live at once, which is below the probe's floor. | `tenfold.capacity`. |
 | tenfold | `short-steady` | The probe is built with `controls/short-steady.patch`, applied to its own `tenfold.go` through `go build -overlay`. Each steady phase is then scheduled for 56 s, not 64. The offered, completed and renewals rows count against figures from the same constant, so they need not fail. | `tenfold.report`. |

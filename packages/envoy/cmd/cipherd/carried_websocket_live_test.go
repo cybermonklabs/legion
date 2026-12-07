@@ -1,15 +1,18 @@
 // cmd/cipherd/carried_websocket_live_test.go
 // A row against the REAL compiled broker: a real RFC 6455 WebSocket that the broker's airlock
 // decrypted, swapped and joined to a stand-in service ends within fifteen seconds of the grant's
-// revocation through the broker's own route, and the process's own metrics port counts the call
-// and its grant while the socket runs, and neither once it has ended.
+// revocation through the broker's own route, sent just after the grant's first watch read, and
+// the process's own metrics port counts the call and its grant while the socket runs, and neither
+// once it has ended.
 package main
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"sync"
 	"testing"
@@ -22,17 +25,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// carriedWatchInterval is the airlock proxy's watch interval (proxy's watchInterval): the longest a
-// call the proxy carries may run once its grant has ended, which the spec bounds at fifteen
-// seconds.
-const carriedWatchInterval = 15 * time.Second
+// carriedWatchInterval is the airlock proxy's watch interval (proxy's watchInterval), thirteen
+// seconds (spec R11): the grant's watch reads it again at most this long after its revocation
+// commits, even when the revocation commits just after a read.
+const carriedWatchInterval = 13 * time.Second
 
-// carriedPhase is how long the row's WebSocket runs before the revocation is sent. The proxy's
-// watch of the socket's grant reads it first one watch interval after the socket's call joined
-// the watch, so that read comes at least this long before fifteen seconds have passed since the
-// revocation was sent: the bound the row holds the end to then measures the watch, and not which
-// of the watch's read and the revocation's commit came first.
-const carriedPhase = time.Second
+// carriedCloseBound is how long after its grant's revocation R11 lets an open call run: the next
+// watch read, at most carriedWatchInterval after the commit, and two seconds for that read, its
+// hold check, any values it reads and the cut.
+const carriedCloseBound = 15 * time.Second
+
+// carriedPhase is how long after the grant's first watch read the row sends the revocation. The
+// socket's upgrade made the grant's watch entry, so the entry's grid starts between the upgrade
+// request and the 101, and its first read begins one watch interval after that, one interval
+// after the 101 at the latest. Sent carriedPhase after that moment, the revocation commits just
+// after the read, the case R11 names: the next read is then nearly a whole interval away.
+const carriedPhase = 300 * time.Millisecond
+
+// carriedUpgradeWindow is the longest upgrade window the row phases its revocation on, and
+// carriedUpgradeTries how many times it opens the socket for one that short: the wider the window,
+// the less the revocation's phase on the grid is known (c-runtime-airlock).
+const (
+	carriedUpgradeWindow = 100 * time.Millisecond
+	carriedUpgradeTries  = 10
+)
 
 // carriedSocketPath is the path the stand-in service answers the WebSocket at.
 const carriedSocketPath = "/v1/socket"
@@ -114,12 +130,16 @@ func liveExchange(t *testing.T, conn *websocket.Conn, message string) {
 // carries a WebSocket of a grant to a stand-in service: gorilla/websocket's Dialer, with the proxy
 // as its HTTPS proxy and the grant's proxy password, opens the socket through the proxy's own TLS,
 // the service reads the real value in the upgrade's Authorization, and messages cross both ways,
-// the command's frames masked, which the service's reader refuses otherwise. The metrics port then
-// counts one carried call and one carried grant. The pod revokes the grant through the broker's
-// own route, and the socket ends at the command, with no close frame, within fifteen seconds of
-// the moment the row sent the revocation, which is before its commit; the service's side ends
-// too, the broker logs the close of the joined connection in the grant's 407 words, and both
-// gauges fall to 0.
+// the command's frames masked, which the service's reader refuses otherwise. The grant has no
+// other open call, so the socket's upgrade makes the grant's watch entry: the metrics port counts
+// no carried call and no carried grant before it and one of each after it. The row reads the
+// upgrade's window on its monotonic clock, from just before the upgrade request is written to the
+// 101's first byte, and opens the socket again while that window is longer than
+// carriedUpgradeWindow. The pod revokes the grant through the broker's own route carriedPhase
+// after the grant's first watch read, and the socket ends at the command, with no close frame,
+// within fifteen seconds of the moment the row sent the revocation, which is before its commit;
+// the service's side ends too, the broker logs the close of the joined connection in the grant's
+// 407 words, and both gauges fall to 0.
 func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the socket's end within fifteen seconds of wall-clock time from the revocation's send).
 	const boundHost = "socket.airlock.test"
@@ -149,16 +169,59 @@ func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) 
 		t.Fatalf("the grant's client goes through a %T; want an *http.Transport", token.client.Transport)
 	}
 	dialer := websocket.Dialer{Proxy: transport.Proxy, TLSClientConfig: transport.TLSClientConfig}
-	conn, upgraded, err := dialer.DialContext(testwait.Context(t), "wss://"+boundHost+carriedSocketPath, http.Header{"Authorization": {"Bearer " + token.placeholder}})
-	if err != nil {
-		status := 0
-		if upgraded != nil {
-			status = upgraded.StatusCode
+	// open dials the socket and answers the window the socket's call made the grant's watch entry
+	// in: from just before gorilla/websocket writes the upgrade request, once the proxy's TLS is
+	// up (TLSHandshakeDone), to the first byte of the 101 (GotFirstResponseByte).
+	open := func() (*websocket.Conn, *http.Response, time.Time, time.Time) {
+		t.Helper()
+		var sent, answered time.Time
+		trace := &httptrace.ClientTrace{
+			TLSHandshakeDone:     func(tls.ConnectionState, error) { sent = time.Now() },
+			GotFirstResponseByte: func() { answered = time.Now() },
 		}
-		t.Fatalf("the WebSocket through the airlock's proxy: %v (answered %d)", err, status)
+		conn, upgraded, err := dialer.DialContext(httptrace.WithClientTrace(testwait.Context(t), trace),
+			"wss://"+boundHost+carriedSocketPath, http.Header{"Authorization": {"Bearer " + token.placeholder}})
+		if err != nil {
+			status := 0
+			if upgraded != nil {
+				status = upgraded.StatusCode
+			}
+			t.Fatalf("the WebSocket through the airlock's proxy: %v (answered %d)", err, status)
+		}
+		if sent.IsZero() || answered.IsZero() {
+			_ = conn.Close()
+			t.Fatal("the dial's trace read no upgrade request or no 101; want both moments")
+		}
+		return conn, upgraded, sent, answered
+	}
+	var conn *websocket.Conn
+	var upgraded *http.Response
+	var sent, answered time.Time
+	for opens := 1; ; opens++ {
+		if got := carried(); got != [2]float64{0, 0} {
+			t.Fatalf("broker_airlock_carried_calls and broker_airlock_carried_grants = %v before the upgrade; want 0 and 0, so that the upgrade makes the grant's watch entry", got)
+		}
+		conn, upgraded, sent, answered = open()
+		if got := carried(); got != [2]float64{1, 1} {
+			_ = conn.Close()
+			t.Fatalf("broker_airlock_carried_calls and broker_airlock_carried_grants = %v with the WebSocket open; want 1 and 1", got)
+		}
+		if answered.Sub(sent) <= carriedUpgradeWindow {
+			break
+		}
+		_ = conn.Close()
+		if opens == carriedUpgradeTries {
+			t.Fatalf("each of %d upgrades took longer than %s from its request to its 101, the last %s; want one within it, to phase the revocation on",
+				opens, carriedUpgradeWindow, answered.Sub(sent).Round(time.Millisecond))
+		}
+		// The closed socket's call leaves the watch, and its entry with it, before the next upgrade.
+		testwait.Receive(t, "the service's read to end at the closed socket", service.ended)
+		testwait.Until(t, "broker_airlock_carried_calls and broker_airlock_carried_grants to read 0 once the closed socket's call left", func() (string, bool) {
+			got := carried()
+			return fmt.Sprint(got), got == [2]float64{0, 0}
+		})
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	opened := time.Now()
 	if upgraded.StatusCode != http.StatusSwitchingProtocols || upgraded.Header.Get("Cipher-Proxy-Forwarded") != "true" {
 		t.Fatalf("the upgrade was answered %d, Cipher-Proxy-Forwarded %q; want the service's 101", upgraded.StatusCode, upgraded.Header.Get("Cipher-Proxy-Forwarded"))
 	}
@@ -166,17 +229,22 @@ func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) 
 	if header, _ := service.read(); header.Get("Authorization") != "Bearer "+cacheTokenValue {
 		t.Fatal("the service's upgrade did not carry the grant's real value in Authorization; want it swapped in")
 	}
-	if got := carried(); got != [2]float64{1, 1} {
-		t.Fatalf("broker_airlock_carried_calls and broker_airlock_carried_grants = %v with the WebSocket open; want 1 and 1", got)
-	}
-	// The socket runs for carriedPhase before the revocation, and still carries a message then.
-	time.Sleep(carriedPhase - time.Since(opened))
-	liveExchange(t, conn, "a message just before the revocation")
-
+	// The grant's first watch read begins one interval after its entry was made, one interval
+	// after the 101 at the latest. The socket still carries a message then, and the revocation
+	// is sent carriedPhase after it.
+	firstRead := answered.Add(carriedWatchInterval)
+	revokeAt := firstRead.Add(carriedPhase)
+	time.Sleep(time.Until(firstRead))
+	liveExchange(t, conn, "a message as the grant's first watch read is due")
+	time.Sleep(time.Until(revokeAt))
 	revokeSent := time.Now()
+	if late := revokeSent.Sub(revokeAt); late > carriedPhase {
+		t.Fatalf("the revocation was sent %s after its moment; want it within %s, so that it still comes just after the grant's first watch read", late.Round(time.Millisecond), carriedPhase)
+	}
 	if status, revoked := r.api.signed(r.pod, "/v1/grants/"+token.grantID+"/revoke", nil); status != http.StatusOK {
 		t.Fatalf("the pod's revoke of grant %s = %d %s; want 200", token.grantID, status, revoked)
 	}
+	answeredRevoke := time.Now()
 	if deadline, bounded := testwait.GiveUpAt(t); bounded {
 		if err := conn.SetReadDeadline(deadline); err != nil {
 			t.Fatalf("set the read deadline: %v", err)
@@ -191,15 +259,18 @@ func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) 
 	if err == nil || websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		t.Fatalf("the command's read ended with %v; want the socket ended by the airlock, with no close frame", err)
 	}
-	if took > carriedWatchInterval {
-		t.Fatalf("the WebSocket ended %s after the revocation was sent; want %s at most", took.Round(time.Millisecond), carriedWatchInterval)
+	if took > carriedCloseBound {
+		t.Fatalf("the WebSocket ended %s after the revocation was sent; want %s at most", took.Round(time.Millisecond), carriedCloseBound)
 	}
-	t.Logf("the WebSocket ended %s after the revocation was sent", took.Round(time.Millisecond))
+	t.Logf("the upgrade took %s from its request to its 101; the revocation was sent %s to %s after the grant's first watch read was due and answered %s later; the WebSocket ended %s after it was sent",
+		answered.Sub(sent).Round(time.Millisecond), revokeSent.Sub(firstRead).Round(time.Millisecond),
+		revokeSent.Sub(sent.Add(carriedWatchInterval)).Round(time.Millisecond), answeredRevoke.Sub(revokeSent).Round(time.Millisecond),
+		took.Round(time.Millisecond))
 
 	if ended := testwait.Receive(t, "the service's read to end once the airlock ended the socket", service.ended); websocket.IsCloseError(ended, websocket.CloseNormalClosure) {
 		t.Fatalf("the service's read ended with %v; want the socket ended under it, not a close from the command", ended)
 	}
-	if _, messages := service.read(); !slices.Equal(messages, []string{"a message while the grant lives", "a message just before the revocation"}) {
+	if _, messages := service.read(); !slices.Equal(messages, []string{"a message while the grant lives", "a message as the grant's first watch read is due"}) {
 		t.Fatalf("the service read %q; want the two messages from before the revocation", messages)
 	}
 	r.broker.AwaitRecord(t, joinedConnectionLine, map[string]any{

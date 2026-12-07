@@ -3055,19 +3055,24 @@ A metric sample shows that the gauge exists, but its arrival time is no evidence
 
 The airlock's proxy carries each call to a bound host for as long as the service answers.
 Some calls run for a long time: a WebSocket that the proxy joined, a streamed answer, a long poll or an upload.
-The proxy reads no later request on such a call, so a watch reads the call's grant again every 15 seconds.
+The proxy reads no later request on such a call, so a watch reads the call's grant again every 13 seconds.
 The watch ends the call when the grant no longer carries it.
 
 Each pod keeps one watch for each grant that at least one of its carried calls depends on.
-The first call of a grant on a pod starts the grant's watch, and the watch reads the grant 15 seconds later.
+The first call of a grant on a pod starts the grant's watch, and the watch reads the grant 13 seconds later.
 Later calls of that grant on that pod join the same watch.
-At each 15-second moment, the watch reads the grant once, whatever the number of its calls.
+At each 13-second moment, the watch reads the grant once, whatever the number of its calls.
 Then it checks each call against that one read, in memory, for the call's own name and slot.
 A request can be handled for another live grant of its connection's session.
 The call of such a request depends on both grants, joins the watch of each grant, and is checked against the reads of both.
-A watch reads at most once in each 15 seconds.
-An interval that passes while a read runs adds no read later: the next read is at the watch's next 15-second moment.
+A watch reads at most once in each 13 seconds.
+An interval that passes while a read runs adds no read later: the next read is at the watch's next 13-second moment.
 When the last call of a grant on a pod ends, the watch of that grant stops.
+
+So the next watch read begins at most 13 seconds after a revocation commits, also when the revocation commits just after a read.
+The revoked grant's calls end within 15 seconds of the commit while that read, its hold check, any values it reads and the end of the calls finish within 2 seconds of the read's start.
+A slower read ends the calls when it finishes.
+A read that fails ends no call, so a database failover cuts no call that the proxy carries, and the next read decides.
 
 A watch read ends calls as follows:
 
@@ -3088,7 +3093,7 @@ A watch read that did not happen does not refuse or serve a request either.
 `broker_airlock_carried_calls` counts the calls that a pod carries now ([Metrics](#metrics)).
 Each call to a bound host counts while it runs, so the gauge includes the requests in flight.
 `broker_airlock_carried_grants` counts the grants that those calls depend on.
-That is also the number of grant reads that the pod's watches make in each 15 seconds.
+That is also the number of grant reads that the pod's watches make in each 13 seconds.
 A call handled for another grant of its session counts once in the calls gauge, and once for each of its two grants in the grants gauge.
 
 ### The value read
@@ -3216,7 +3221,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles. |
 | `broker_airlock_value_entries` | gauge | | The grant entries whose real values the airlock's proxy holds on this pod now ([The airlock's value cache](#the-airlocks-value-cache)). An access token the proxy exchanged for an `azure-login` name is part of its grant's entry and does not count on its own. It falls by the count each `Cipher-Proxy-Values-Removed` header of this pod reports, and it is 0 on a pod that holds no grant's values. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_carried_calls` | gauge | | The calls to a bound host that the airlock's proxy carries on this pod now ([The watch of carried calls](#the-watch-of-carried-calls)): each call while it runs, a WebSocket the proxy joined, a streamed answer and a long poll among them. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
-| `broker_airlock_carried_grants` | gauge | | The grants that the calls this pod carries now depend on, one watch for each, which reads its grant once in each 15 seconds for all of its calls ([The watch of carried calls](#the-watch-of-carried-calls)). A call handled for another grant of its session depends on two grants and counts for each. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
+| `broker_airlock_carried_grants` | gauge | | The grants that the calls this pod carries now depend on, one watch for each, which reads its grant once in each 13 seconds for all of its calls ([The watch of carried calls](#the-watch-of-carried-calls)). A call handled for another grant of its session depends on two grants and counts for each. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_github_calls_total` | counter | `installation`, `profile`, `repeat` | Each call that the airlock's proxy on this pod forwarded to the GitHub API host and that GitHub answered, a `304` among them ([GitHub calls and repeats](#github-calls-and-repeats)). `installation` is the id of the GitHub App installation whose token the proxy swapped in, from the value generation it selected, and empty for a credential of no installation. `profile` is the configured profile or secret name the call was handled for. `repeat` is `true` for a `GITHUB_READ` REST `GET` of a URL that a `GITHUB_READ` REST `GET` of the same grant, one GitHub answered, already sent from this pod in the same UTC hour, and `false` for every other call. No label holds a credential, a placeholder, a grant id or a URL. A broker with no airlock proxy port exports no such counter. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret's reread, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: the broker logs no line for a load, or for a reread asked of this pod, whose secrets it serves. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |

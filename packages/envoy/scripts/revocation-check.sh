@@ -60,6 +60,11 @@
 #            header-shim       the probe adds Cipher-Proxy-Values-Removed to every 407 that carries
 #                              none, deleting nothing; airlock.evict.http1, airlock.evict.http2 and
 #                              airlock.evict.unknown-placeholder (the gauge comparison).
+#            watch-16s         the candidate's broker built from this checkout with
+#                              controls/watch-16s.patch over internal/cipher/proxy, so its watch
+#                              reads a carried call's grant every 16 s: phased the same way, the
+#                              read after the revocation comes more than 15 s after its send;
+#                              airlock.ws.revoked-closes.
 #   tenfold  receipt-validity  as above; tenfold.*.revocation.scalar and tenfold.*.revocation.batch.
 #            shared-bucket     both brokers built from this checkout with controls/shared-bucket.patch
 #                              over internal/cipher/api, so token reads spend the shared 50/s
@@ -74,6 +79,13 @@
 #            introspect-503    after the warm-up the probe answers every hundredth unaffected
 #            introspect-timeout  introspection 503, or holds it past its deadline, with the offered
 #                              schedule kept; tenfold.*.scalar.completed.
+#
+# Airlock mode's WebSocket rows phase each revocation on the candidate role's watch interval: the
+# script reads watchInterval from internal/cipher/proxy/proxy.go in the source that role's broker
+# is built from (this checkout's, which is CIPHER_COMMIT's, or the watch-16s patch's copy) and
+# passes it to the probe as --watch-interval. The baseline control phases on this checkout's
+# interval. Two of those rows hold or cancel a watch read with a lock in the run's own database,
+# which the probe reaches through REVOCATION_PROBE_DATABASE_URL and checks by name first.
 #
 # Output: each row is one JSON object on a line of REVOCATION_CHECK_SUMMARY, {mode, row, pass,
 # expected, observed, control (when one runs), at, detail (when there is any)}, and one PASS or FAIL
@@ -115,7 +127,7 @@ tokens)
   RUN_DEFAULT=2400
   ;;
 airlock)
-  CONTROLS="baseline header-shim"
+  CONTROLS="baseline header-shim watch-16s"
   ROLES=(candidate)
   RUN_DEFAULT=1500
   ;;
@@ -138,7 +150,7 @@ fi
 
 tools=(go git jq psql curl)
 [ "$MODE" != tokens ] || tools+=(tar)
-case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady) tools+=(patch) ;; esac
+case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s) tools+=(patch) ;; esac
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
 done
@@ -374,6 +386,8 @@ fi
 
 CANDIDATE_ROLE_BINARY="$CANDIDATE_BINARY"
 CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT"
+# The source of the candidate role's broker, whose watchInterval the airlock rows phase on.
+WATCH_SOURCE="$ENVOY_DIR/internal/cipher/proxy/proxy.go"
 case "$CONTROL" in
 shared-bucket)
   echo "revocation-check: building the shared-bucket control's broker from this checkout..." >&2
@@ -385,11 +399,28 @@ shared-bucket)
   CANDIDATE_ROLE_BINARY="$BIN/cipherd-shared-bucket"
   CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/shared-bucket.patch"
   ;;
+watch-16s)
+  echo "revocation-check: building the watch-16s control's broker from this checkout..." >&2
+  control_overlay watch-16s ||
+    stack_failed "controls/watch-16s.patch does not apply to this checkout's internal/cipher/proxy"
+  (cd "$ENVOY_DIR" && go build -overlay "$SRC/watch-16s/overlay.json" -ldflags "-X main.buildCommit=$CIPHER_COMMIT" \
+    -o "$BIN/cipherd-watch-16s" ./cmd/cipherd) ||
+    stack_failed "the watch-16s control's broker did not build from this checkout"
+  CANDIDATE_ROLE_BINARY="$BIN/cipherd-watch-16s"
+  CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/watch-16s.patch"
+  WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/proxy.go"
+  ;;
 baseline)
   CANDIDATE_ROLE_BINARY="$BASELINE_BINARY"
   CANDIDATE_ROLE_IDENTITY="the baseline $CIPHER_BASELINE_COMMIT, in the candidate's place"
   ;;
 esac
+WATCH_INTERVAL=""
+if [ "$MODE" = airlock ]; then
+  WATCH_INTERVAL="$(sed -n 's/^const watchInterval = \([1-9][0-9]*\) \* time\.Second$/\1s/p' "$WATCH_SOURCE")"
+  [[ "$WATCH_INTERVAL" =~ ^[1-9][0-9]*s$ ]] ||
+    stack_failed "$WATCH_SOURCE states no 'const watchInterval = <n> * time.Second' for the airlock rows to phase on"
+fi
 
 # --- Each role's binary, database and clock. The candidate's introspection clock is the offset
 # file the probe moves (BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE); a baseline broker has none. ---
@@ -458,6 +489,7 @@ echo "revocation-check: starting the probe..." >&2
 probe_args=("$MODE" --dir "$PROBE_DIR" --summary "$SUMMARY" --head "$CIPHER_COMMIT")
 [ -z "$CONTROL" ] || probe_args+=(--control "$CONTROL")
 [ "$NEEDS_BASELINE" = false ] || probe_args+=(--baseline "$CIPHER_BASELINE_COMMIT")
+[ "$MODE" != airlock ] || probe_args+=(--watch-interval "$WATCH_INTERVAL")
 if [ "$MODE" = tokens ]; then
   probe_args+=(--cipher-binary "$CANDIDATE_BINARY" --candidate-holder "$BIN/candidate-holder" --baseline-holder "$BIN/baseline-holder")
 fi

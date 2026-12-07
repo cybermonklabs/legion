@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -42,6 +43,8 @@ var airlockRows = []string{
 	"airlock.ws.open-both",
 	"airlock.ws.revoked-closes",
 	"airlock.ws.other-stays",
+	"airlock.ws.delayed-read-closes",
+	"airlock.ws.failed-read-next-closes",
 	"airlock.protocols.both-versions",
 	"airlock.evict.http1",
 	"airlock.evict.http2",
@@ -64,7 +67,7 @@ const (
 	githubInstalled = 7
 	githubAppID     = "123456"
 	// carriedBound is how long after a grant's revocation its open call may still run (spec
-	// R11's watch interval): the bound on the WebSocket's end and the eviction's 407.
+	// R11): the bound on the WebSocket's end and the eviction's 407.
 	carriedBound = 15 * time.Second
 	// removedHeader is the count of value cache entries a 407 reports it removed (spec R12).
 	removedHeader = "Cipher-Proxy-Values-Removed"
@@ -326,6 +329,8 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 	w.mintRows(ctx)
 	revoked, kept := w.socketRows(ctx)
 	w.protocolRows(ctx, revoked, kept)
+	w.delayedReadRow(ctx)
+	w.failedReadRow(ctx)
 	w.evictRow(ctx, "airlock.evict.http1", "REVOCATION_EVICT_HTTP1", false)
 	w.evictRow(ctx, "airlock.evict.http2", "REVOCATION_EVICT_HTTP2", true)
 	w.unknownPlaceholderRow(ctx)
@@ -631,6 +636,34 @@ func (w *airlockWorld) moveAppValue() error {
 
 // --- A revoked grant's open WebSocket (R11) --------------------------------------------------------
 
+// How the socket rows phase a revocation on the watch's grid (c-runtime-airlock). A socket's
+// upgrade makes its grant's watch entry, whose grid of reads starts between the upgrade request
+// and the 101, so a row reads that window on the probe's monotonic clock and opens the socket
+// again while the window is longer than upgradeWindowBound, up to upgradeTries upgrades. The k-th
+// watch read of the grant then begins k watch intervals (options.watchInterval) after the window's
+// start at the earliest and after its end at the latest. A row sends the revocation
+// revokeAfterRead after the first read's latest moment, so the revocation commits just after a
+// read, the case R11 names, and the next read is nearly a whole interval away. readDelay is how
+// long the delayed-read row holds the read after the revocation, and lockLead how long before
+// that read's earliest moment a row takes the lock it holds it with. readBudget is the 2 s of the
+// 15 s bound that R11 leaves the read after the revocation, its hold check, any values it reads
+// and the cut, from that read's start: the failed-read row's next read must have ended the socket
+// within it.
+const (
+	upgradeWindowBound = 100 * time.Millisecond
+	upgradeTries       = 10
+	revokeAfterRead    = 300 * time.Millisecond
+	readDelay          = 1500 * time.Millisecond
+	lockLead           = time.Second
+	readBudget         = 2 * time.Second
+)
+
+// The carried gauges on the broker's metrics port (proxy's NewCarriedCalls and NewCarriedGrants).
+const (
+	carriedCallsMetric  = "broker_airlock_carried_calls"
+	carriedGrantsMetric = "broker_airlock_carried_grants"
+)
+
 // keptConnection is a client of the revoked grant's, holding the one connection it opened before
 // the revocation, and the call that opened it.
 type keptConnection struct {
@@ -638,50 +671,231 @@ type keptConnection struct {
 	warm   call
 }
 
-// socketRows opens two grants' WebSockets, revokes the first and watches each. Before the
-// revocation it also opens the first grant's HTTP/1.1 and HTTP/2 connections through the proxy and
-// calls once on each, and answers that grant and those two connections for protocolRows, which
-// calls again on them.
-func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]keptConnection) {
-	var kept [2]keptConnection
-	a, errA := w.grantOf(ctx, w.first, "REVOCATION_SOCKET_A")
-	b, errB := w.grantOf(ctx, w.second, "REVOCATION_SOCKET_B")
-	if errA != nil || errB != nil {
-		w.rep.add("airlock.ws.open-both", false, "two grants' WebSockets open through the proxy", "the grants: "+errText(errA)+"; "+errText(errB), nil)
-		return proxied{}, kept
+// gauge is the unlabelled gauge name on the broker's metrics port.
+func (w *airlockWorld) gauge(ctx context.Context, name string) (float64, error) {
+	samples, err := w.b.metric(ctx, name)
+	if err != nil {
+		return 0, err
 	}
-	open := func(g proxied) (*websocket.Conn, error) {
-		dialer := websocket.Dialer{Proxy: http.ProxyURL(w.proxyURL(g)), TLSClientConfig: w.tlsConfig(), HandshakeTimeout: 20 * time.Second}
-		conn, upgraded, err := dialer.DialContext(ctx, "wss://"+socketHost+socketPath, http.Header{"Authorization": {"Bearer " + g.placeholder}})
-		if err != nil {
-			status := 0
-			if upgraded != nil {
-				status = upgraded.StatusCode
-			}
-			return nil, fmt.Errorf("the upgrade answered %d: %w", status, err)
-		}
-		return conn, nil
+	value, ok := samples[""]
+	if !ok {
+		return 0, errors.New("the metrics port names no " + name)
 	}
-	exchange := func(conn *websocket.Conn, message string) error {
-		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
-			return err
+	return value, nil
+}
+
+// quiet waits, at most 10 s, until the broker's proxy carries no call: what a row opened before
+// has left the watch, so the next upgrade is the one that makes its grant's entry.
+func (w *airlockWorld) quiet(ctx context.Context) error {
+	var calls float64
+	var err error
+	if until(ctx, 10*time.Second, 50*time.Millisecond, func() bool {
+		calls, err = w.gauge(ctx, carriedCallsMetric)
+		return err == nil && calls == 0
+	}) {
+		return nil
+	}
+	return fmt.Errorf("the proxy still carried %v calls after 10 s (the gauge's read: %s); want none before a socket row's upgrade", calls, errText(err))
+}
+
+// dialSocket opens g's WebSocket to the socket host through the proxy, under ctx, which may carry
+// a client trace.
+func (w *airlockWorld) dialSocket(ctx context.Context, g proxied) (*websocket.Conn, error) {
+	dialer := websocket.Dialer{Proxy: http.ProxyURL(w.proxyURL(g)), TLSClientConfig: w.tlsConfig(), HandshakeTimeout: 20 * time.Second}
+	conn, upgraded, err := dialer.DialContext(ctx, "wss://"+socketHost+socketPath, http.Header{"Authorization": {"Bearer " + g.placeholder}})
+	if err != nil {
+		status := 0
+		if upgraded != nil {
+			status = upgraded.StatusCode
 		}
-		_, got, err := conn.ReadMessage()
-		if err == nil && string(got) != "the service read "+message {
-			err = fmt.Errorf("the service answered %d bytes that are not its echo", len(got))
-		}
+		return nil, fmt.Errorf("the upgrade answered %d: %w", status, err)
+	}
+	return conn, nil
+}
+
+// exchange sends message on conn and reads the upstream's echo of it.
+func exchange(conn *websocket.Conn, message string) error {
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
 		return err
 	}
-	connA, errA := open(a)
-	connB, errB := open(b)
-	if errA == nil {
-		defer connA.Close()
-		errA = exchange(connA, "a message while grant A lives")
+	_, got, err := conn.ReadMessage()
+	if err == nil && string(got) != "the service read "+message {
+		err = fmt.Errorf("the service answered %d bytes that are not its echo", len(got))
 	}
+	return err
+}
+
+// phasedSocket is one grant's WebSocket through the proxy whose upgrade made the grant's watch
+// entry: sent and upgraded are the probe's monotonic readings of just before the upgrade request
+// was written and of the 101's first byte, the window the entry's grid starts in; opens is how
+// many upgrades it took to open one within upgradeWindowBound, and grants the carried-grants gauge
+// before and after that upgrade.
+type phasedSocket struct {
+	g              proxied
+	conn           *websocket.Conn
+	sent, upgraded time.Time
+	opens          int
+	grants         [2]float64
+}
+
+func (s phasedSocket) window() time.Duration { return s.upgraded.Sub(s.sent) }
+
+// readAt is the earliest and the latest moment the k-th watch read of the socket's grant begins,
+// on a grid of interval.
+func (s phasedSocket) readAt(k int, interval time.Duration) (earliest, latest time.Time) {
+	return s.sent.Add(time.Duration(k) * interval), s.upgraded.Add(time.Duration(k) * interval)
+}
+
+// openPhased opens g's WebSocket so that its upgrade makes g's watch entry, and reads the
+// upgrade's window: from just before gorilla/websocket writes the upgrade request, once the
+// proxy's TLS is up (TLSHandshakeDone), to the 101's first byte (GotFirstResponseByte). g has no
+// other open call, so broker_airlock_carried_grants must rise by one across the upgrade. While the
+// window is longer than upgradeWindowBound it closes the socket, waits for the gauge to fall back,
+// which says the socket's call left and took the entry with it, and opens it again.
+func (w *airlockWorld) openPhased(ctx context.Context, g proxied) (phasedSocket, error) {
+	s := phasedSocket{g: g}
+	for s.opens < upgradeTries {
+		before, err := w.gauge(ctx, carriedGrantsMetric)
+		if err != nil {
+			return s, err
+		}
+		var sent, upgraded time.Time
+		trace := &httptrace.ClientTrace{
+			TLSHandshakeDone:     func(tls.ConnectionState, error) { sent = time.Now() },
+			GotFirstResponseByte: func() { upgraded = time.Now() },
+		}
+		conn, err := w.dialSocket(httptrace.WithClientTrace(ctx, trace), g)
+		if err != nil {
+			return s, err
+		}
+		s.opens++
+		after, err := w.gauge(ctx, carriedGrantsMetric)
+		s.sent, s.upgraded, s.grants = sent, upgraded, [2]float64{before, after}
+		switch {
+		case err != nil:
+		case sent.IsZero() || upgraded.IsZero():
+			err = errors.New("the dial's trace read no upgrade request or no 101")
+		case after != before+1:
+			err = fmt.Errorf("broker_airlock_carried_grants went from %v to %v across the upgrade; want one more, the entry the socket's call made", before, after)
+		}
+		if err != nil {
+			_ = conn.Close()
+			return s, err
+		}
+		if s.window() <= upgradeWindowBound {
+			s.conn = conn
+			return s, nil
+		}
+		_ = conn.Close()
+		if !until(ctx, 10*time.Second, 50*time.Millisecond, func() bool {
+			now, err := w.gauge(ctx, carriedGrantsMetric)
+			return err == nil && now == before
+		}) {
+			return s, fmt.Errorf("broker_airlock_carried_grants did not fall back to %v within 10 s of closing a socket whose upgrade took %s", before, s.window())
+		}
+	}
+	return s, fmt.Errorf("each of %d upgrades took longer than %s from its request to its 101, the last %s", s.opens, upgradeWindowBound, s.window())
+}
+
+// revocation is a phased revocation of a socket's grant: when it was sent and when it was
+// answered, on the probe's monotonic clock, its commit between the two, and its error.
+type revocation struct {
+	sent, answered time.Time
+	err            error
+}
+
+// revokePhased sends the revocation of s's grant, as p, revokeAfterRead after the latest moment
+// the grant's first watch read begins.
+func (w *airlockWorld) revokePhased(ctx context.Context, p pod, s phasedSocket) revocation {
+	_, first := s.readAt(1, w.o.watchInterval)
+	pause(ctx, time.Until(first.Add(revokeAfterRead)))
+	r := revocation{sent: time.Now()}
+	r.err = w.b.revokeGrant(ctx, p, s.g.grant)
+	r.answered = time.Now()
+	return r
+}
+
+// phase is the detail each socket row records of its phased revocation r: the watch interval it
+// was phased on, the upgrade's window and how many upgrades it took, the carried-grants gauge
+// across the upgrade, the revocation's phase on the grid (how long after the latest and the
+// earliest moment of the first watch read it was sent), how long after its send the next read
+// begins at the earliest and the latest, and how long it took to be answered.
+func (w *airlockWorld) phase(s phasedSocket, r revocation) map[string]any {
+	firstEarliest, firstLatest := s.readAt(1, w.o.watchInterval)
+	nextEarliest, nextLatest := s.readAt(2, w.o.watchInterval)
+	return map[string]any{
+		"watch_interval_seconds":             seconds(w.o.watchInterval),
+		"upgrade_window_seconds":             seconds(s.window()),
+		"upgrades":                           s.opens,
+		"carried_grants_across_upgrade":      s.grants,
+		"revoked_after_first_read_seconds":   []float64{seconds(r.sent.Sub(firstLatest)), seconds(r.sent.Sub(firstEarliest))},
+		"next_read_after_revocation_seconds": []float64{seconds(nextEarliest.Sub(r.sent)), seconds(nextLatest.Sub(r.sent))},
+		"revocation_answered_seconds":        seconds(r.answered.Sub(r.sent)),
+	}
+}
+
+// phaseWords is phase in a row's words.
+func (w *airlockWorld) phaseWords(s phasedSocket, r revocation) string {
+	firstEarliest, firstLatest := s.readAt(1, w.o.watchInterval)
+	return fmt.Sprintf("the upgrade took %.3f s (%d upgrades); the revocation was sent %.3f-%.3f s after the grant's first watch read on its %s grid began and answered %s after %.3f s",
+		s.window().Seconds(), s.opens, r.sent.Sub(firstLatest).Seconds(), r.sent.Sub(firstEarliest).Seconds(), w.o.watchInterval,
+		errText(r.err), r.answered.Sub(r.sent).Seconds())
+}
+
+// socketEnd is how a socket's read ended: when, with what error, whether its deadline ran out,
+// and whether the command read a close frame.
+type socketEnd struct {
+	at       time.Time
+	err      error
+	timedOut bool
+	normal   bool
+}
+
+// awaitEnd reads conn until its read ends, at deadline at the latest.
+func awaitEnd(conn *websocket.Conn, deadline time.Time) socketEnd {
+	_ = conn.SetReadDeadline(deadline)
+	_, _, err := conn.ReadMessage()
+	end := socketEnd{at: time.Now(), err: err}
+	var timeout net.Error
+	end.timedOut = errors.As(err, &timeout) && timeout.Timeout()
+	end.normal = websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway)
+	return end
+}
+
+// cut is whether the proxy ended the socket: a read that ended with no deadline and no close
+// frame.
+func (e socketEnd) cut() bool { return e.err != nil && !e.timedOut && !e.normal }
+
+func (e socketEnd) String() string {
+	return fmt.Sprintf("%s (timed out %t, a normal close %t)", errText(e.err), e.timedOut, e.normal)
+}
+
+// socketRows opens two grants' WebSockets, each grant with no other open call, revokes the first,
+// phased just after its first watch read, and watches each. Before the revocation it also opens
+// the first grant's HTTP/1.1 and HTTP/2 connections through the proxy and calls once on each, and
+// answers that grant and those two connections for protocolRows, which calls again on them.
+func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]keptConnection) {
+	var kept [2]keptConnection
+	expected := fmt.Sprintf("two grants' RFC 6455 WebSockets open through the proxy, each grant with no other open call, so that its upgrade makes its watch entry (broker_airlock_carried_grants one more across it), each upgrade %s or less from its request to its 101, one upgrade reaching the service with grant A's real value for each of A's and one with grant B's for each of B's, and each socket carries a message both ways", upgradeWindowBound)
+	a, errA := w.grantOf(ctx, w.first, "REVOCATION_SOCKET_A")
+	b, errB := w.grantOf(ctx, w.second, "REVOCATION_SOCKET_B")
+	if errA == nil && errB == nil {
+		errA = w.quiet(ctx)
+	}
+	if errA != nil || errB != nil {
+		w.rep.add("airlock.ws.open-both", false, expected, "the grants: "+errText(errA)+"; "+errText(errB), nil)
+		return proxied{}, kept
+	}
+	sockA, errA := w.openPhased(ctx, a)
+	if errA == nil {
+		defer sockA.conn.Close()
+		errA = exchange(sockA.conn, "a message while grant A lives")
+	}
+	sockB, errB := w.openPhased(ctx, b)
 	if errB == nil {
-		defer connB.Close()
-		errB = exchange(connB, "a message while grant B lives")
+		defer sockB.conn.Close()
+		errB = exchange(sockB.conn, "a message while grant B lives")
 	}
 	seenA, seenB := 0, 0
 	for _, authorization := range w.up.socketsSeen() {
@@ -692,9 +906,10 @@ func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]keptConnecti
 			seenB++
 		}
 	}
-	w.rep.check("airlock.ws.open-both", errA == nil && errB == nil && seenA == 1 && seenB == 1,
-		"two grants' RFC 6455 WebSockets open through the proxy, one upgrade reaching the service with grant A's real value and one with grant B's, and each carries a message both ways",
-		fmt.Sprintf("grant A's socket: %s; grant B's: %s; upgrades that carried A's real value: %d, B's: %d", errText(errA), errText(errB), seenA, seenB), nil)
+	w.rep.check("airlock.ws.open-both", errA == nil && errB == nil && seenA == sockA.opens && seenB == sockB.opens, expected,
+		fmt.Sprintf("grant A's socket: %s, its upgrade %.3f s after %d upgrades, broker_airlock_carried_grants %v; grant B's: %s, its upgrade %.3f s after %d upgrades, broker_airlock_carried_grants %v; upgrades that carried A's real value: %d, B's: %d",
+			errText(errA), sockA.window().Seconds(), sockA.opens, sockA.grants, errText(errB), sockB.window().Seconds(), sockB.opens, sockB.grants, seenA, seenB),
+		map[string]any{"upgrade_window_seconds": []float64{seconds(sockA.window()), seconds(sockB.window())}, "upgrades": []int{sockA.opens, sockB.opens}})
 	if errA != nil || errB != nil {
 		return proxied{}, kept
 	}
@@ -702,25 +917,259 @@ func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]keptConnecti
 		kept[i].client = w.client(a, http2)
 		kept[i].warm = w.get(ctx, kept[i].client, a, http.MethodGet, socketHost, "/v1/probe")
 	}
-	pause(ctx, time.Second)
-	revokeSent := time.Now()
-	errRevoke := w.b.revokeGrant(ctx, w.first, a.grant)
-	_ = connA.SetReadDeadline(revokeSent.Add(carriedBound + 10*time.Second))
-	_, _, endA := connA.ReadMessage()
-	took := time.Since(revokeSent)
-	var timeout net.Error
-	timedOut := errors.As(endA, &timeout) && timeout.Timeout()
-	normal := websocket.IsCloseError(endA, websocket.CloseNormalClosure, websocket.CloseGoingAway)
-	w.rep.check("airlock.ws.revoked-closes", errRevoke == nil && endA != nil && !timedOut && !normal && took <= carriedBound,
-		"the revoked grant's open WebSocket ends, with no close frame of the command's, at most 15 s after the revocation was sent",
-		fmt.Sprintf("the revocation answered %s; grant A's socket ended %.3f s after it was sent (timed out %t, a normal close %t)", errText(errRevoke), took.Seconds(), timedOut, normal),
-		map[string]any{"ended_after_seconds": seconds(took)})
-	pause(ctx, time.Until(revokeSent.Add(carriedBound+time.Second)))
-	errB = exchange(connB, "a message after grant A was revoked")
+	revoked := w.revokePhased(ctx, w.first, sockA)
+	end := awaitEnd(sockA.conn, revoked.sent.Add(carriedBound+10*time.Second))
+	took := end.at.Sub(revoked.sent)
+	detail := w.phase(sockA, revoked)
+	detail["ended_after_seconds"] = seconds(took)
+	w.rep.check("airlock.ws.revoked-closes", revoked.err == nil && end.cut() && took <= carriedBound,
+		fmt.Sprintf("the revoked grant's open WebSocket ends, with no close frame of the command's, at most 15 s after the revocation was sent %s after the grant's first watch read", revokeAfterRead),
+		fmt.Sprintf("%s; grant A's socket ended %.3f s after the revocation was sent: %s", w.phaseWords(sockA, revoked), took.Seconds(), end), detail)
+	pause(ctx, time.Until(revoked.sent.Add(carriedBound+time.Second)))
+	errB = exchange(sockB.conn, "a message after grant A was revoked")
 	w.rep.check("airlock.ws.other-stays", errB == nil,
 		"the other grant's WebSocket still carries a message both ways after the first ended and its watch interval passed",
-		fmt.Sprintf("grant B's socket %.1f s after A's revocation: %s", time.Since(revokeSent).Seconds(), errText(errB)), nil)
+		fmt.Sprintf("grant B's socket %.1f s after A's revocation: %s", time.Since(revoked.sent).Seconds(), errText(errB)), nil)
 	return a, kept
+}
+
+// openRevocable grants REVOCATION_SOCKET_A to the first pod afresh, once the proxy carries no
+// call, and opens its WebSocket as openPhased does, carrying one message both ways: the socket of
+// a read row, whose grant the row revokes.
+func (w *airlockWorld) openRevocable(ctx context.Context) (phasedSocket, error) {
+	g, err := w.grantOf(ctx, w.first, "REVOCATION_SOCKET_A")
+	if err == nil {
+		err = w.quiet(ctx)
+	}
+	if err != nil {
+		return phasedSocket{}, err
+	}
+	s, err := w.openPhased(ctx, g)
+	if err != nil {
+		return s, err
+	}
+	if err := exchange(s.conn, "a message while the grant lives"); err != nil {
+		_ = s.conn.Close()
+		return s, err
+	}
+	return s, nil
+}
+
+// connectionReadStatement is a part of the statement of AirlockConnection (requests.Machine), the
+// read of a grant that every watch read begins with, by which a read row tells a watch read's
+// backend from any other that waits on its lock.
+const connectionReadStatement = "where p.placeholder_sha256 = $1"
+
+// readHold is a lock that holds the watch reads of the run's own database: airlock_placeholders in
+// access exclusive mode, the one mode a plain select waits on, and that table is the first of the
+// connection read a watch read begins with. holder holds the lock in a transaction of its own;
+// watcher reads, on a connection of its own and outside that transaction (pg_stat_activity keeps
+// one reading for a whole transaction), the backends that wait on holder (pg_blocking_pids), and
+// cancels their statements.
+type readHold struct {
+	holder, watcher *pgx.Conn
+	tx              pgx.Tx
+	pid             int32
+	taken           time.Time
+}
+
+// connectOwn connects to the run's own database, REVOCATION_PROBE_DATABASE_URL, and answers the
+// connection once the server names it REVOCATION_PROBE_DATABASE, the database the script made for
+// this run, so no lock or cancel of a read row reaches another database.
+func connectOwn(ctx context.Context, o options) (*pgx.Conn, error) {
+	if o.databaseURL == "" || o.databaseName == "" {
+		return nil, errors.New("the script named no database of the run's (REVOCATION_PROBE_DATABASE_URL, REVOCATION_PROBE_DATABASE)")
+	}
+	conn, err := pgx.Connect(ctx, o.databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("connect to the run's database: %w", err)
+	}
+	var name string
+	if err := conn.QueryRow(ctx, "select current_database()").Scan(&name); err != nil || name != o.databaseName {
+		_ = conn.Close(ctx)
+		return nil, fmt.Errorf("REVOCATION_PROBE_DATABASE_URL reaches database %q, not the run's %q (the name's read: %s)", name, o.databaseName, errText(err))
+	}
+	return conn, nil
+}
+
+// holdReads takes the lock of a readHold.
+func (w *airlockWorld) holdReads(ctx context.Context) (*readHold, error) {
+	h := &readHold{}
+	var err error
+	if h.holder, err = connectOwn(ctx, w.o); err != nil {
+		return nil, err
+	}
+	if h.watcher, err = connectOwn(ctx, w.o); err == nil {
+		err = h.holder.QueryRow(ctx, "select pg_backend_pid()").Scan(&h.pid)
+	}
+	if err == nil {
+		h.tx, err = h.holder.Begin(ctx)
+	}
+	if err == nil {
+		_, err = h.tx.Exec(ctx, "lock table airlock_placeholders in access exclusive mode")
+	}
+	if err != nil {
+		h.release(ctx)
+		return nil, fmt.Errorf("lock airlock_placeholders in the run's database: %w", err)
+	}
+	h.taken = time.Now()
+	return h, nil
+}
+
+// awaitRead waits, until by, for a backend of the run's database to wait on h's lock in the
+// connection read a watch read begins with, and answers the pid of each such backend and when the
+// first was seen.
+func (h *readHold) awaitRead(ctx context.Context, by time.Time) ([]int32, time.Time, error) {
+	var pids []int32
+	var err error
+	if until(ctx, time.Until(by), 10*time.Millisecond, func() bool {
+		var rows pgx.Rows
+		if rows, err = h.watcher.Query(ctx, `select pid from pg_stat_activity
+			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)) and position($2 in query) > 0`, h.pid, connectionReadStatement); err != nil {
+			return true
+		}
+		pids, err = pgx.CollectRows(rows, pgx.RowTo[int32])
+		return err != nil || len(pids) > 0
+	}) && err == nil {
+		return pids, time.Now(), nil
+	}
+	if err == nil {
+		err = errors.New("no watch read of the grant waited on the lock of airlock_placeholders")
+	}
+	return nil, time.Time{}, err
+}
+
+// cancel cancels the statement of each of pids that still waits on h's lock in the run's database
+// (pg_cancel_backend), and answers how many it cancelled.
+func (h *readHold) cancel(ctx context.Context, pids []int32) (int, error) {
+	cancelled := 0
+	for _, pid := range pids {
+		var done bool
+		err := h.watcher.QueryRow(ctx, `select pg_cancel_backend(pid) from pg_stat_activity
+			where pid = $1 and datname = current_database() and $2::int = any(pg_blocking_pids(pid))`, pid, h.pid).Scan(&done)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return cancelled, err
+		}
+		if done {
+			cancelled++
+		}
+	}
+	return cancelled, nil
+}
+
+// release ends the lock's transaction, which lets every read that waits on it go on, closes both
+// connections, and answers when the lock was let go. It runs on a context of its own, so a run
+// that is being stopped still lets the lock go.
+func (h *readHold) release(ctx context.Context) time.Time {
+	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stop()
+	if h.tx != nil {
+		_ = h.tx.Rollback(ctx)
+	}
+	released := time.Now()
+	for _, conn := range []*pgx.Conn{h.holder, h.watcher} {
+		if conn != nil {
+			_ = conn.Close(ctx)
+		}
+	}
+	return released
+}
+
+// delayedReadRow is airlock.ws.delayed-read-closes: a grant's WebSocket, opened and revoked as
+// socketRows does, whose watch read after the revocation waits readDelay on a lock in the run's
+// database (readHold), from when the row first sees it wait. The socket must still end within
+// carriedBound of the revocation's send.
+func (w *airlockWorld) delayedReadRow(ctx context.Context) {
+	const id = "airlock.ws.delayed-read-closes"
+	expected := fmt.Sprintf("with the watch read after the revocation held %s on a lock of airlock_placeholders in the run's database, taken before that read's earliest moment, the revoked grant's WebSocket still ends, with no close frame of the command's, at most 15 s after the revocation was sent %s after the grant's first watch read", readDelay, revokeAfterRead)
+	s, err := w.openRevocable(ctx)
+	if err != nil {
+		w.rep.add(id, false, expected, "the socket: "+err.Error(), nil)
+		return
+	}
+	defer s.conn.Close()
+	revoked := w.revokePhased(ctx, w.first, s)
+	earliest, latest := s.readAt(2, w.o.watchInterval)
+	pause(ctx, time.Until(earliest.Add(-lockLead)))
+	var waiting []int32
+	var seen, released time.Time
+	hold, err := w.holdReads(ctx)
+	if err == nil {
+		waiting, seen, err = hold.awaitRead(ctx, latest.Add(readBudget))
+		if err == nil {
+			pause(ctx, time.Until(seen.Add(readDelay)))
+		}
+		released = hold.release(ctx)
+	}
+	end := awaitEnd(s.conn, revoked.sent.Add(carriedBound+10*time.Second))
+	took := end.at.Sub(revoked.sent)
+	detail := w.phase(s, revoked)
+	detail["ended_after_seconds"] = seconds(took)
+	words := fmt.Sprintf("%s; the lock: %s", w.phaseWords(s, revoked), errText(err))
+	ok := revoked.err == nil && err == nil && end.cut() && took <= carriedBound
+	if hold != nil && err == nil {
+		takenBefore, held := earliest.Sub(hold.taken), released.Sub(seen)
+		ok = ok && takenBefore > 0 && held >= readDelay
+		detail["lock_taken_before_read_seconds"], detail["read_held_seconds"], detail["waiting_reads"] = seconds(takenBefore), seconds(held), len(waiting)
+		words += fmt.Sprintf(", taken %.3f s before the read's earliest moment; %d watch read waited on it, let go %.3f s after it was seen waiting", takenBefore.Seconds(), len(waiting), held.Seconds())
+	}
+	w.rep.check(id, ok, expected, fmt.Sprintf("%s; the socket ended %.3f s after the revocation was sent: %s", words, took.Seconds(), end), detail)
+}
+
+// failedReadRow is airlock.ws.failed-read-next-closes: a grant's WebSocket, opened and revoked as
+// socketRows does, whose watch read after the revocation fails in the run's database: it waits on
+// a lock there (readHold), and the row cancels its statement (pg_cancel_backend), so the broker's
+// read answers an error that says nothing of the grant. That read ends no call: a second after the
+// lock is let go, the socket still carries a message both ways. The next read, one interval on,
+// is the next that succeeds, and it ends the socket: no earlier than its earliest moment, and
+// within readBudget of its latest.
+func (w *airlockWorld) failedReadRow(ctx context.Context) {
+	const id = "airlock.ws.failed-read-next-closes"
+	expected := fmt.Sprintf("with the watch read after the revocation cancelled in the run's database as it waits on a lock of airlock_placeholders, that read ends no call: the revoked grant's WebSocket still carries a message both ways a second after the lock is let go; the next watch read, one interval on, ends the socket with no close frame of the command's, no earlier than its earliest moment and within %s of its latest", readBudget)
+	s, err := w.openRevocable(ctx)
+	if err != nil {
+		w.rep.add(id, false, expected, "the socket: "+err.Error(), nil)
+		return
+	}
+	defer s.conn.Close()
+	revoked := w.revokePhased(ctx, w.first, s)
+	failEarliest, failLatest := s.readAt(2, w.o.watchInterval)
+	nextEarliest, nextLatest := s.readAt(3, w.o.watchInterval)
+	pause(ctx, time.Until(failEarliest.Add(-lockLead)))
+	cancelled := 0
+	var waiting []int32
+	hold, err := w.holdReads(ctx)
+	if err == nil {
+		waiting, _, err = hold.awaitRead(ctx, failLatest.Add(readBudget))
+		if err == nil {
+			cancelled, err = hold.cancel(ctx, waiting)
+		}
+		hold.release(ctx)
+	}
+	errAfter := errors.New("not reached")
+	if err == nil {
+		pause(ctx, time.Second)
+		errAfter = exchange(s.conn, "a message after the failed watch read")
+	}
+	end := awaitEnd(s.conn, nextLatest.Add(readBudget+10*time.Second))
+	detail := w.phase(s, revoked)
+	detail["cancelled_reads"], detail["ended_after_revocation_seconds"] = cancelled, seconds(end.at.Sub(revoked.sent))
+	detail["ended_after_next_read_seconds"] = []float64{seconds(end.at.Sub(nextLatest)), seconds(end.at.Sub(nextEarliest))}
+	ok := revoked.err == nil && err == nil && cancelled > 0 && errAfter == nil && end.cut() &&
+		!end.at.Before(nextEarliest) && !end.at.After(nextLatest.Add(readBudget))
+	words := fmt.Sprintf("%s; the lock: %s", w.phaseWords(s, revoked), errText(err))
+	if hold != nil && err == nil {
+		takenBefore := failEarliest.Sub(hold.taken)
+		ok = ok && takenBefore > 0
+		detail["lock_taken_before_read_seconds"] = seconds(takenBefore)
+		words += fmt.Sprintf(", taken %.3f s before the read's earliest moment; %d of %d watch reads waiting on it cancelled", takenBefore.Seconds(), cancelled, len(waiting))
+	}
+	w.rep.check(id, ok, expected,
+		fmt.Sprintf("%s; a message after the failed read: %s; the socket ended %.3f-%.3f s after the next read's latest and earliest moment: %s",
+			words, errText(errAfter), end.at.Sub(nextLatest).Seconds(), end.at.Sub(nextEarliest).Seconds(), end), detail)
 }
 
 // protocolRows calls the live grant on a new connection of each proxy HTTP version, and the
@@ -762,15 +1211,7 @@ func (w *airlockWorld) protocolRows(ctx context.Context, revoked proxied, kept [
 
 // entries is broker_airlock_value_entries on the broker's metrics port.
 func (w *airlockWorld) entries(ctx context.Context) (float64, error) {
-	samples, err := w.b.metric(ctx, "broker_airlock_value_entries")
-	if err != nil {
-		return 0, err
-	}
-	value, ok := samples[""]
-	if !ok {
-		return 0, errors.New("the metrics port names no broker_airlock_value_entries")
-	}
-	return value, nil
+	return w.gauge(ctx, "broker_airlock_value_entries")
 }
 
 // evictRow keeps one proxy connection for a grant's call, revokes the grant through the broker's

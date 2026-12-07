@@ -985,17 +985,33 @@ func exchange(t *testing.T, conn *websocket.Conn, kind int, message string) {
 	}
 }
 
+// carriedCloseBound is how long after its grant's revocation commits spec R11 lets an open call
+// run, and carriedReadBudget the part of it that the watch read after the revocation, its hold
+// check, any values it reads and the cut may take from that read's start (the parent's ruling,
+// dispatch://INFRA-7125/comment/775cf115-e357-49f0-bfb4-320b7f1f3157). So that read must begin
+// within carriedCloseBound less carriedReadBudget of the revocation, thirteen seconds, whatever
+// moment of the interval the revocation commits at.
+const (
+	carriedCloseBound = 15 * time.Second
+	carriedReadBudget = 2 * time.Second
+)
+
+// revokedAfterRead is how long after a watch read the WebSocket row revokes the grant: just after
+// the read, the worst case R11 names, since the next read is then nearly a whole interval away.
+const revokedAfterRead = 300 * time.Millisecond
+
 // TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds: a real RFC 6455 WebSocket through the
 // airlock, gorilla/websocket at both ends. Its handshake is swapped and carried: the service reads
 // the real value in the upgrade's Authorization and answers 101 with the Sec-WebSocket-Accept the
 // command's Dialer checks. Text and binary messages cross both ways; every frame the command sent
 // reached the service masked, read off the service's own socket, and the service's frames reached
 // the command unmasked, which the Dialer's reader refuses otherwise. A close the command sends is
-// carried to the service and answered, and the call then leaves the watch. A grant revoked part
-// way through a watch interval ends its open WebSocket at the watch's next read, with the proxy's
-// clock moved no further than that read, fifteen seconds at most after the revocation: the
-// command's read ends with no close frame, the service's ends too, the close's line names the
-// grant's end, and the grant's values leave the pod.
+// carried to the service and answered, and the call then leaves the watch. A grant revoked just
+// after a watch read that found it live ends its open WebSocket at the watch's next read, with the
+// proxy's clock moved no further than that read: thirteen seconds at most after the revocation, so
+// two of R11's fifteen are left for the read and the cut. The command's read ends with no close
+// frame, the service's ends too, the close's line names the grant's end, and the grant's values
+// leave the pod.
 func TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds(t *testing.T) {
 	t.Run("the handshake, masked frames both ways and the close cross the airlock", func(t *testing.T) {
 		r, _, registry := newCarriedRig(t, testRules())
@@ -1034,23 +1050,34 @@ func TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds(t *testing.T) {
 		awaitCalls(t, registry, 0)
 		wantGrants(t, r, registry)
 	})
-	t.Run("a revoked grant's WebSocket ends at the watch's next read", func(t *testing.T) {
+	t.Run("a grant revoked just after a watch read has its WebSocket ended at the next read", func(t *testing.T) {
 		r, watched, registry := newCarriedRig(t, testRules())
 		stand := newSocketStand(r)
 		fake := r.fake(t)
-		due := fake.Now().Add(watchInterval)
+		first := fake.Now().Add(watchInterval)
 		conn, _ := dialSocket(t, r, workerPlaceholder)
 		exchange(t, conn, websocket.TextMessage, "a message while the grant carries the socket")
 		awaitCalls(t, registry, 1)
-		fake.AwaitArmedAt(t, "the watch of the WebSocket's grant", due)
+		fake.AwaitArmedAt(t, "the watch of the WebSocket's grant", first)
 		entry := heldEntry(r.proxy, testGrantID)
 
-		// The grant is revoked part way through the interval, and the watch's next read is due at
-		// the end of it.
-		fake.Advance(7 * time.Second)
+		// The watch's first read, one interval after the socket's call made the grant's entry,
+		// finds the grant live, and the socket carries on.
+		reads := len(watched.readsOf(workerPlaceholder))
+		fake.Set(first)
+		next := first.Add(watchInterval)
+		awaitWatchesArmed(t, r, next)
+		if got := watched.readsOf(workerPlaceholder)[reads:]; len(got) != 1 || !got[0].Equal(first) {
+			t.Fatalf("the watch read the grant at %v; want once, at %v", got, first)
+		}
+		exchange(t, conn, websocket.TextMessage, "a message after the watch's first read")
+
+		// The grant is revoked just after that read, and the watch's next read is due one interval
+		// after it.
+		fake.Advance(revokedAfterRead)
 		revoked := fake.Now()
 		watched.endGrant(workerPlaceholder, testGrantID)
-		fake.Set(due)
+		fake.Set(next)
 		if err := conn.SetReadDeadline(readDeadline(t)); err != nil {
 			t.Fatalf("set the read deadline: %v", err)
 		}
@@ -1062,15 +1089,16 @@ func TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds(t *testing.T) {
 		if err == nil || websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 			t.Fatalf("the command's read ended with %v; want the socket ended by the proxy, with no close frame", err)
 		}
-		if took := fake.Now().Sub(revoked); took > watchInterval {
-			t.Fatalf("the WebSocket ended %s after the revocation on the proxy's clock; want %s at most", took, watchInterval)
+		if took := fake.Now().Sub(revoked); took > carriedCloseBound-carriedReadBudget {
+			t.Fatalf("the WebSocket ended %s after the revocation on the proxy's clock, at the watch's next read; want %s at most, so that %s of the %s bound are left for that read and the cut",
+				took, carriedCloseBound-carriedReadBudget, carriedReadBudget, carriedCloseBound)
 		}
 		ended := testwait.Receive(t, "the service's read to end once the proxy ended the socket", stand.ended)
 		if websocket.IsCloseError(ended, websocket.CloseNormalClosure) {
 			t.Fatalf("the service's read ended with %v; want the socket ended under it, not a close from the command", ended)
 		}
-		if got := stand.read(); !slices.Equal(got, []string{"a message while the grant carries the socket"}) {
-			t.Fatalf("the service read %q; want the one message from before the revocation", got)
+		if got := stand.read(); !slices.Equal(got, []string{"a message while the grant carries the socket", "a message after the watch's first read"}) {
+			t.Fatalf("the service read %q; want the two messages from before the revocation", got)
 		}
 		joins := r.logs.joins()
 		if len(joins) != 1 || joins[0].fields["reason"] != requests.ErrGrantNotLive.Error() ||
