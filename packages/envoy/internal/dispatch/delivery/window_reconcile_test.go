@@ -88,6 +88,11 @@ type windowTestGitHub struct {
 	queueRateLimited bool
 	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
 	restRateLimited bool
+	// limitedInstallation, when set, is the installation (installationIDFromToken) whose every
+	// query GitHub answers with its spent GraphQL budget, or, with limitRules, whose every read of
+	// a branch's rules it answers with its spent REST budget.
+	limitedInstallation int64
+	limitRules          bool
 	// restRefused answers every REST read of a pull request with GitHub's 500.
 	restRefused bool
 	// restForbidden answers every REST read of a pull request with GitHub's 403 for a resource the
@@ -179,6 +184,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		defer state.mu.Unlock()
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 		var errs []any
+		if state.limitedInstallation != 0 && !state.limitRules && installationIDFromToken(req) == state.limitedInstallation {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "RATE_LIMITED", "message": "API rate limit exceeded for installation"}}})
+			return
+		}
 		switch {
 		case strings.Contains(body.Query, "mergeQueue") && state.queueRateLimited:
 			state.queueReads++
@@ -258,7 +269,15 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
 		etag := state.rulesETag
+		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
 		state.mu.Unlock()
+		if limited {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			mustEncode(t, w, map[string]any{"message": "API rate limit exceeded for installation"})
+			return
+		}
 		if etag != "" {
 			w.Header().Set("ETag", etag)
 			if req.Header.Get("If-None-Match") == etag {
@@ -548,6 +567,151 @@ func TestAFailedReconcileMarksNothingUnread(t *testing.T) {
 	if got := readAt("acme/other"); !got.After(other) {
 		t.Fatalf("acme/other's read_at = %v, want it after %v: the failure of acme/widgets stopped its read", got, other)
 	}
+}
+
+// onInstallationTwo puts acme/other on installation 2 of the fake App, apart from acme/widgets'
+// installation 1, with #7 open there as on acme/widgets and a read of its issue link that found
+// none, so its rank is read.
+func onInstallationTwo(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
+	t.Helper()
+	checked := time.Now()
+	if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{Repo: "acme/other", Number: 7, HeadSHA: "head-7", HeadRef: "branch-7",
+		BaseRef: "main", State: "open", CheckedAt: &checked, AttributionComplete: true}); err != nil {
+		t.Fatalf("seed acme/other#7's head row: %v", err)
+	}
+	fake.app.handle("GET /repos/acme/other/installation", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": 2, "app_slug": "delivery-test", "permissions": fake.app.permissions})
+	})
+}
+
+// requireOnlyLimit fails the test unless the shared ledger holds a limit in force under scope and
+// none under the other scopes of the App and its two installations.
+func requireOnlyLimit(t *testing.T, r *WindowReconcile, scope string) {
+	t.Helper()
+	limits := ratelimit.New(r.pool)
+	for _, held := range []string{githubapp.AppScope, githubapp.GraphQLScope, githubapp.InstallationScope(1), githubapp.InstallationScope(2), "graphql:installation:1", "graphql:installation:2"} {
+		_, found, err := limits.InForce(t.Context(), held)
+		if err != nil {
+			t.Fatalf("read the limit under %s: %v", held, err)
+		}
+		if found != (held == scope) {
+			t.Errorf("a limit in force under %s: %v; want one under %s alone", held, found, scope)
+		}
+	}
+}
+
+// A rate limit met while a complete pass reads one repository ends that repository's read alone.
+// GitHub budgets each installation of the App apart, GraphQL points as well as REST calls, so
+// acme/other, on installation 2, is read whole while acme/widgets' installation 1 is limited: its
+// queue, rules, approvals and pull requests, and its last complete read, from which the evaluator
+// judges it as read. acme/widgets keeps no complete read, and the pass's error names it alone, as
+// a rate limit. The limit is held under installation 1's scope alone, for a GraphQL limit
+// installation 1's GraphQL scope. Negative control: a pass that breaks off at the rate limit reads
+// nothing of acme/other, and the row fails.
+func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// rules is whether installation 1's rules read meets the limit, a REST one, rather than
+		// its first query, the queue read, a GraphQL one.
+		rules bool
+		scope string
+	}{
+		{"a GraphQL limit at the queue read", false, "graphql:installation:1"},
+		{"a REST limit at the rules read", true, githubapp.InstallationScope(1)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
+			onInstallationTwo(t, r, fake)
+			fake.mu.Lock()
+			fake.limitedInstallation, fake.limitRules = 1, row.rules
+			fake.mu.Unlock()
+
+			err := r.Pass(t.Context())
+			if _, limited := githubapp.AsRateLimit(err); !limited || !strings.Contains(err.Error(), "merge window acme/widgets: ") || strings.Contains(err.Error(), "acme/other") {
+				t.Fatalf("the pass = %v, want a rate limit naming acme/widgets alone", err)
+			}
+			var read []string
+			if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(repo order by repo), '{}') from merge_window_repositories`).Scan(&read); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(read, []string{"acme/other"}) {
+				t.Fatalf("the repositories with a complete read = %v, want acme/other alone", read)
+			}
+			other, err := ReadWindow(t.Context(), r.pool, "acme/other")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if other.Repository == nil || other.Repository.DefaultBranch != "main" || other.Repository.BaseSHA != "base" || !slices.Equal(other.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
+				t.Fatalf("acme/other's queue and rules read = %+v, want main at base requiring CodeQL and ci-ok", other.Repository)
+			}
+			if len(other.PullRequests) != 1 || len(other.PullRequests[0].Reviews) != 1 || other.PullRequests[0].Reviews[0].Reviewer != "alice" || other.PullRequests[0].Facts == nil {
+				t.Fatalf("acme/other's pull requests = %+v, want #7 with its facts and alice's approval, which ReadWindow answers once a writers-only read returned it", other.PullRequests)
+			}
+			snapshot := func(repo string) mergewindow.Snapshot {
+				t.Helper()
+				s, err := LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
+				if err != nil {
+					t.Fatalf("load %s's snapshot: %v", repo, err)
+				}
+				return s
+			}
+			if s := snapshot("acme/widgets"); s.Unread != "GitHub not read yet" {
+				t.Errorf("acme/widgets' snapshot reads GitHub as %q, want it not read yet", s.Unread)
+			}
+			s := snapshot("acme/other")
+			if verdicts := mergewindow.Evaluate(s, nil).Heads; s.Unread != "" || len(verdicts) != 1 || verdicts[0].Head != "head-7" || verdicts[0].PullRequests[0].Kind != mergewindow.Free {
+				t.Fatalf("acme/other's snapshot reads GitHub as %q, its verdicts %+v; want it read and #7 judged free from that read", s.Unread, verdicts)
+			}
+			requireOnlyLimit(t, r, row.scope)
+		})
+	}
+}
+
+// A rate limit met while a refresh reads one repository ends that repository's part of the
+// refresh alone: acme/other, on installation 2, has the approval its review event recorded read
+// writers-only, so it counts, while acme/widgets' approval, whose read installation 1's GraphQL
+// limit stopped, reads as unknown. The refresh's error names acme/widgets alone. Negative control:
+// a refresh that breaks off at the rate limit leaves acme/other's approval unread, and the test
+// fails.
+func TestWindowReconcileRefreshReadsAnotherInstallationPastARateLimit(t *testing.T) {
+	t.Parallel()
+	repos := []string{"acme/widgets", "acme/other"}
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repos...)
+	onInstallationTwo(t, r, fake)
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	for _, repo := range repos {
+		payload := fmt.Sprintf(`{"kind":"review","action":"submitted","repo":%q,"number":"7","head_sha":"head-7","author":"bob","review_id":"77","state":"approved","commit_id":"head-7","submitted_at":"2026-01-01T00:07:00Z"}`, repo)
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, repos, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	fake.direct[7] = windowTestPull(7, "main")
+	fake.direct[7]["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
+		map[string]any{"databaseId": 77, "state": "APPROVED", "submittedAt": "2026-01-01T00:07:00Z", "author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}},
+	}
+	fake.limitedInstallation = 1
+	fake.mu.Unlock()
+
+	err := r.Refresh(t.Context())
+	if _, limited := githubapp.AsRateLimit(err); !limited || !strings.Contains(err.Error(), "acme/widgets") || strings.Contains(err.Error(), "acme/other") {
+		t.Fatalf("the refresh = %v, want a rate limit naming acme/widgets alone", err)
+	}
+	var counted bool
+	if err := r.pool.QueryRow(t.Context(), `select write_access from pull_request_reviews where repo = 'acme/other' and number = 7 and reviewer = 'bob'`).Scan(&counted); err != nil || !counted {
+		t.Fatalf("bob's approval of acme/other#7: write access %t (%v), want it read writers-only past installation 1's limit", counted, err)
+	}
+	if windowReviewsUnread(t, r, "acme/other", 7) {
+		t.Fatal("acme/other#7's reviews are unread after the refresh read them")
+	}
+	if !windowReviewsUnread(t, r, "acme/widgets", 7) {
+		t.Fatal("acme/widgets#7's approval, whose read the limit stopped, is not unread")
+	}
+	requireOnlyLimit(t, r, "graphql:installation:1")
 }
 
 // A direct read GitHub answers null for one pull request marks that pull request's state and
