@@ -83,6 +83,7 @@ import { ownerTextReads } from "./owner-text-reads";
 import {
   answerAfter,
   boundClause,
+  BOUND_CLAUSE,
   byNumber,
   cellVerdict,
   endedAtBound,
@@ -299,19 +300,24 @@ export function ownerCases(
   ];
   if (bounded.length > 0)
     clauses.push({
-      ...boundClause(dir, false),
+      id: BOUND_CLAUSE.id,
+      clause: BOUND_CLAUSE.sentence,
+      pass: false,
+      counts: {},
       evidence: bounded
         .map((session) => `${session.who}${boundClause(session.dir, false).evidence}`)
         .join("; "),
     });
   const noRouteLog = path.join(dir, "case", "no-route.log");
+  const allPlans = runPlans(evidence);
+  const subPlans = subOwnerPlans(evidence);
   const score = Score.parse({
     run,
     clauses,
     reported: [],
     reach: reachOf(dir, run),
     planned: plans.size,
-    refused: refusedPlans(runPlans(evidence)),
+    refused: refusedPlans(allPlans),
     uncaptured: [
       ...new Set(reads.filter((read) => !read.captured && !read.withheld).map((read) => read.path)),
     ],
@@ -391,8 +397,9 @@ export function ownerCases(
         records,
         task: readFileSync(taskFile, "utf8"),
         fact: record.fact,
-        plans: runPlans(evidence),
-        subOwners: subOwnerPlans(evidence),
+        plans: allPlans,
+        owners: plans,
+        subOwners: subPlans,
       })
     );
   }
@@ -627,9 +634,10 @@ interface UnrunSet {
 }
 /** The sets that did not run, as the original source head's features decide them (sourceHead,
  * ownerCasesSet), never a control's deliberately removed text: each set that head does not run (a
- * head that holds sub-owners runs none), and each of B3 and split it runs whose case list holds no
- * case of it, with whether that head requires it and why it did not run. A set that runs and holds
- * cases has none: its cells are the arms' own. With no record to read, no set is named. */
+ * head that holds sub-owners and its label launches none), and each of B3 and split it runs whose
+ * case list holds no case of it, with whether that head requires it and why it did not run.
+ * A set that runs and holds cases has none: its cells are the arms' own. With no record to read, no
+ * set is named. */
 function unrunSets(rows: OwnerCasesRow[], source: LabelFeatures | undefined): UnrunSet[] {
   const head = sourceHead(rows, source);
   if (head === undefined) return [];

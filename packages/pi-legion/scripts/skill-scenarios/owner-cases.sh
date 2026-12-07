@@ -111,7 +111,7 @@ run_owner_cases() {
 # of the replay's run, which its pane names.
 cmd_owner_cases_session() {
   [ $# = 3 ] || fail "usage: rig.sh owner-cases-session <run> <label> <run case>"
-  local variable sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-}
+  local variable sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-} sub_dir issue='' task=''
   load_label "$2"
   R=$(readlink -f -- "$maps/runs/$1") && [ -d "$R" ] && [ "${R%/*}" = "$work/runs" ] ||
     fail "the map names no run directory $1"
@@ -122,16 +122,17 @@ cmd_owner_cases_session() {
   [ -f "${SKILL_SCENARIOS_REPLAY_TASK_FILE:-}" ] ||
     fail "the case's replay gives the owner no stored task (SKILL_SCENARIOS_REPLAY_TASK_FILE '${SKILL_SCENARIOS_REPLAY_TASK_FILE:-}')"
   if [ -n "$sub" ]; then
-    [ "$(readlink -f -- "$(dirname -- "$sub")")" = "$R/sub-owners/$(jq -r .issue "$sub")/$(jq -r .task "$sub")" ] ||
+    sub_dir=$(readlink -f -- "$(dirname -- "$sub")")
+    IFS=$'\t' read -r issue task < <(jq -r '[.issue, .task] | @tsv' "$sub")
+    [ "$sub_dir" = "$R/sub-owners/$issue/$task" ] ||
       fail "the sub-owner's file $sub is not the sub-owner.json of a sub-owner of the run $1"
-    R=$R/sub-owners/$(jq -r .issue "$sub")/$(jq -r .task "$sub")
-    evidence=$R
+    R=$sub_dir
     on_exit owner_cases_sub_owner_stop
   else
-    evidence=$R
     on_exit stop_run
   fi
-  owner_cases_session "$1" "$3"
+  evidence=$R
+  owner_cases_session "$1" "$3" "$issue" "$task"
 }
 
 # owner_cases_sub_owner_stop is a sub-owner's session's exit: stop_run, and each process that names
@@ -207,11 +208,12 @@ owner_cases_git() {
 #     question (owner_cases_arm) questions.txt, owner-cases.ts's question.
 # A sub-owner's session (SKILL_SCENARIOS_REPLAY_SUB_OWNER, cmd_owner_cases_session) differs in its
 # claim alone: the stand-in holds the claim `sub-owner` of the task on the issue whose plan holds
-# it, that issue at the phase planning and in_progress, as Legion holds an issue while a task stands
-# at its parts; the launch is the sub-owner's (owner_cases_launch), with the arm's guidance and
-# roles as the owner's; LEGION_ISSUE is that issue; the owner's texts are already in the checkout;
-# and its one turn is the label's own start of the sub-owner, the launch answer's `task`, or, where
-# the answer gives none, the turn of the notice it published. It is asked no question.
+# it, under the agent the label's launch names (owner_cases_daemon, owner_cases_launch), that issue
+# at the phase planning and in_progress, as Legion holds an issue while a task stands at its parts;
+# the launch is the sub-owner's (owner_cases_launch), with the arm's guidance and roles as the
+# owner's; LEGION_ISSUE is that issue; the owner's texts are already in the checkout; and its one
+# turn is the label's own start of the sub-owner, the launch answer's `task`. An answer with no
+# task is a rig error, named by the answer's file and its fields. It is asked no question.
 owner_cases_session() {
   local name=$1 kase arm entry owner tree kind project phase status port guidance='' texts=$R/texts thens=() starts=()
   local bin=$SKILL_SCENARIOS_REPLAY_BIN checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT dispatch=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL
@@ -224,16 +226,21 @@ owner_cases_session() {
   kind=$(jq -r .kind <<<"$entry")
   issue=$owner
   if [ -n "$sub" ]; then
-    issue=$(jq -r .issue "$sub") task=$(jq -r .task "$sub") role=sub-owner
+    issue=${3:-} task=${4:--}
+    if [ -z "$issue" ]; then
+      IFS=$'\t' read -r issue task < <(jq -r '[.issue, .task] | @tsv' "$sub")
+    fi
+    role=sub-owner
   fi
   project=${issue%-*}
   mkdir -p "$texts" "$R/state"
   if [ "$kind" = root ]; then phase=admitted status=todo; else phase=implementing status=in_progress; fi
+  claimed=$phase
+  [ -z "$sub" ] || claimed=planning
   jq -n --argjson entry "$entry" --arg phase "$phase" --arg status "$status" --arg issue "$issue" --arg sub "$sub" '
     [{key: $entry.owner, tree: $entry.tree, phase: $phase, status: $status}]
     + [$entry.plans[] | select(. != $entry.owner) | {key: ., tree: $entry.tree, phase: null, status: "backlog"}]
     | if $sub == "" then . else map(if .key == $issue then . + {phase: "planning", status: "in_progress"} else . end) end' >"$texts/issues.json"
-  claimed=$(jq -r --arg issue "$issue" '.[] | select(.key == $issue) | .phase' "$texts/issues.json")
   owner_cases_daemon "${project,,}" "$issue" "$role" "$task" "$owner_cases_repo" "$owner_cases_branch" "$claimed" \
     --tree "$tree" --issues "$texts/issues.json" --label "$co" --dispatch "$dispatch"
   base_env
@@ -252,10 +259,11 @@ owner_cases_session() {
     echo "SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN"
   } >>"$R/pane.env"
   cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
-  route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
   if [ -n "$sub" ]; then
     jq -j '.task // empty' "$texts/launch-answer.json" >"$R/task.txt"
-    [ ! -s "$R/task.txt" ] || starts=("$R/task.txt")
+    [ -s "$R/task.txt" ] ||
+      fail "the sub-owner's launch answer $texts/launch-answer.json names no task (its fields: $(jq -r 'keys | join(", ")' "$texts/launch-answer.json"))"
+    starts=("$R/task.txt")
   else
     cp -- "$SKILL_SCENARIOS_REPLAY_TASK_FILE" "$R/task.txt"
     starts=("$R/task.txt")
@@ -264,20 +272,24 @@ owner_cases_session() {
       thens=("$R/questions.txt")
     fi
   fi
+  route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
   rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID
   launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "${starts[@]}" -- "${thens[@]}"
 }
 
 # owner_cases_daemon PROJECT ISSUE ROLE TASK REPOSITORY BRANCH PHASE ARG... copies rig.sh
-# owner_daemon's body, with the claim's role ROLE and, for a sub-owner's claim, its task TASK
-# (`-` for none, given to the stand-in as `--task`); a change to one is made in both.
+# owner_daemon's body, with the claim's role ROLE and, for a sub-owner's claim, its task TASK (`-`
+# for none, given to the stand-in as `--task`) and `--agent-file $R/texts/agent`, the agent the
+# label's launch names, which owner_cases_launch writes: the launch request names the stand-in's
+# URL, so the stand-in starts first and reads the file when the pane registers, after the launch.
+# A change to one body is made in both.
 owner_cases_daemon() {
-  local task=()
-  [ "$4" = - ] || task=(--task "$4")
+  local claim=()
+  [ "$4" = - ] || claim=(--task "$4" --agent-file "$R/texts/agent")
   mkdir -p "$R/secrets"
   chmod 0700 "$R/secrets"
   (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$1" "$2" "$3" "${@:5}" "${task[@]}"
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$1" "$2" "$3" "${@:5}" "${claim[@]}"
   await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
 }
@@ -289,7 +301,10 @@ owner_cases_daemon() {
 # sub-owner's session, whose file SKILL_SCENARIOS_REPLAY_SUB_OWNER names, the sub-owner's task to
 # the claim and its plan as `plan` (sub-owner-launch.ts SubOwnerLaunchRequest), before the label's
 # composer reads it, the request owner-only as owner_launch keeps it, since it can name the batch's
-# NATS URL; jq reads the request on its stdin, never from argv.
+# NATS URL; jq reads the request on its stdin, never from argv. A sub-owner's answer names the
+# agent its claim is of (SubOwnerLaunchAnswer `agent`), which it writes to $R/texts/agent, the
+# stand-in's --agent-file (owner_cases_daemon), and an answer that names none is a rig error, named
+# by the answer's file and its fields.
 # owner_launch takes neither, so its lines from launch_request to launch_env copy owner_launch's
 # body, the jq that adds them put into its pipe, and a change to one body is made in both.
 owner_cases_launch() {
@@ -306,6 +321,10 @@ owner_cases_launch() {
       | if $sub == [] then . else .claim += {task: $sub[0].task} | . + {plan: $sub[0].plan} end' |
     owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
+  if [ -n "$sub" ]; then
+    jq -er '.agent | strings | select(. != "")' "$R/texts/launch-answer.json" >"$R/texts/agent" ||
+      fail "the sub-owner's launch answer $R/texts/launch-answer.json names no agent (its fields: $(jq -r 'keys | join(", ")' "$R/texts/launch-answer.json"))"
+  fi
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
 }
 

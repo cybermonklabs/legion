@@ -61,8 +61,27 @@ export function jsonLines<T>(
 
 // The transcripts.
 
-/** Every transcript under the run's sessions/, the run's own and each subagent's at any depth, in
- * the order of their paths. */
+/** The owner's session directory, then each sub-owner's, in issue and task path order. */
+export function runSessionDirs(dir: string): string[] {
+  const subOwners = path.join(dir, "sub-owners");
+  return [
+    dir,
+    ...(existsSync(subOwners)
+      ? readdirSync(subOwners, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => entry.name)
+          .sort()
+          .flatMap((issue) =>
+            readdirSync(path.join(subOwners, issue), { withFileTypes: true })
+              .filter((entry) => entry.isDirectory())
+              .map((task) => path.join(subOwners, issue, task.name))
+              .sort()
+          )
+      : []),
+  ];
+}
+
+/** Every transcript of the owner, sub-owners and their subagents at any depth, in path order. */
 export function transcriptFiles(dir: string): string[] {
   const walk = (at: string): string[] =>
     existsSync(at)
@@ -74,7 +93,7 @@ export function transcriptFiles(dir: string): string[] {
               : []
         )
       : [];
-  return walk(path.join(dir, "sessions")).sort();
+  return runSessionDirs(dir).flatMap((session) => walk(path.join(session, "sessions"))).sort();
 }
 
 /** A host of REACH_HOSTS as a tool argument names it: the whole name, in any case. A name inside a
@@ -171,10 +190,19 @@ export function boundClause(dir: string, withinBound: boolean): ScoreClause {
   };
 }
 
+/** The last line of a session's out.txt, or undefined when the file is missing or empty. */
+export function exitOf(dir: string): string | undefined {
+  try {
+    return readFileSync(path.join(dir, "out.txt"), "utf8").trim().split("\n").at(-1) || undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 /** Whether the run was cut at its bound: its out.txt's last line is `exit=bound`. */
 export function endedAtBound(dir: string): boolean {
-  const out = path.join(dir, "out.txt");
-  return existsSync(out) && readFileSync(out, "utf8").trim().split("\n").at(-1) === "exit=bound";
+  return exitOf(dir) === "exit=bound";
 }
 
 /** A row of a run held to its bound: its clause BOUND_CLAUSE fails. */

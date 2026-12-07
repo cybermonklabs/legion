@@ -293,18 +293,24 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       launch(request),
       launch({ ...request, claim: { tree: "RIG-1", issue: "RIG-2", role: "architect" } }),
     ];
+    const ownerSentences = attestationSentences(ownerPrompts);
     const subPlan = plan("subOwners"),
       composer = declared("prompts", "ComposeSubOwner");
     // A sub-owner's launch is probed only where the plan-check takes a task's owner: first the
     // architect's, the probe plan's own.
     const architectSubOwner = subPlan.present ? subOwnerLaunch("architect") : undefined;
     const subOwnerLaunched = architectSubOwner?.prompt !== undefined;
+    const subLaunch = {
+      present: architectSubOwner === undefined ? null : subOwnerLaunched,
+      evidence:
+        architectSubOwner?.evidence ?? "not probed: the label's plan-check refuses a task's owner",
+    };
     // The step roles the head's own code declares are read where the composed owner prompts name
     // attestation, for the attestation probes, or where the label launches a sub-owner, whose roles
     // are the architect and each of them. A head whose roles cannot be read fails the read, naming
     // what is missing.
     const stepRoles =
-      attestationSentences(ownerPrompts).length === 0 && !subOwnerLaunched
+      ownerSentences.length === 0 && !subOwnerLaunched
         ? undefined
         : StepRoles.parse(
             JSON.parse(
@@ -347,10 +353,12 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         subOwnerPrompts.push({ role, prompt: launched.prompt });
       }
     }
-    const sentences = attestationSentences([
-      ...ownerPrompts,
-      ...subOwnerPrompts.map(({ prompt }) => prompt),
-    ]);
+    const sentences = [
+      ...new Set([
+        ...ownerSentences,
+        ...attestationSentences(subOwnerPrompts.map(({ prompt }) => prompt)),
+      ]),
+    ];
     // Which steps attest is probed only where a composed prompt names attestation at all, over the
     // step roles the head's own code declares, the implementer itself left out.
     const attesting =
@@ -394,13 +402,8 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           present: subPlan.present,
           plan: subPlan,
           composer,
-          launch: {
-            present: architectSubOwner === undefined ? null : subOwnerLaunched,
-            evidence:
-              architectSubOwner?.evidence ??
-              "not probed: the label's plan-check refuses a task's owner",
-          },
-          evidence: `${subPlan.evidence}; ${composer.evidence}; ${subPlan.present && !composer.present ? "incomplete: missing ComposeSubOwner; " : ""}${architectSubOwner?.evidence ?? "sub-owner launch not probed"}`,
+          launch: subLaunch,
+          evidence: `${subPlan.evidence}; ${composer.evidence}; ${subPlan.present && !composer.present ? "incomplete: missing ComposeSubOwner; " : ""}${subLaunch.evidence}`,
         },
         roles: {
           present: roles.present,

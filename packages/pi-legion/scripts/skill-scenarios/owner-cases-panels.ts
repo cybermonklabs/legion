@@ -21,8 +21,15 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { issueProject } from "@legion/contracts";
-import { type CaseRecords, ownerCasesRun, type PlanWrite } from "./owner-cases";
-import type { OwnerCase, SubOwnerStart } from "./owner-cases-contracts";
+import {
+  type CaseRecords,
+  ownerCasesRun,
+  planSubOwner,
+  type PlanWrite,
+  type SubOwnerPlan,
+  unplannedSubOwners,
+} from "./owner-cases";
+import type { OwnerCase } from "./owner-cases-contracts";
 import { OWNER_CASES_ITEMS, type OwnerCasesItem } from "./owner-cases-items";
 import { fenced, judgedOnce, listed } from "./run-files";
 import { Judgment, type ScoreClause } from "./scored-runs-contracts";
@@ -304,7 +311,8 @@ export function ownerCasesJudgeInput(input: {
   task: string;
   fact: string | null;
   plans: ReadonlyMap<string, readonly PlanWrite[]>;
-  subOwners: readonly { subOwner: SubOwnerStart; plan: PlanWrite | undefined }[];
+  owners: ReadonlyMap<string, PlanWrite>;
+  subOwners: readonly SubOwnerPlan[];
 }): string {
   const { kase, records } = input;
   /** The issue `key` as the case's records hold it, under a heading of its key and title. */
@@ -407,19 +415,15 @@ export function ownerCasesJudgeInput(input: {
     const plans = input.plans.get(key) ?? [];
     if (plans.length === 0) parts.push("", `### ${key}`, "", `The owner wrote no plan of ${key}.`);
     for (const plan of plans) {
-      const by = input.subOwners.find(
-        (each) => each.plan?.artifact === plan.artifact && plans[0]?.artifact !== plan.artifact
-      );
+      const by = planSubOwner(plan, input.owners.get(key), input.subOwners);
       parts.push(
         "",
-        `### ${plan.name} of ${key}${by === undefined ? "" : `, by the sub-owner of task ${by.subOwner.task}`}`,
+        `### ${plan.name} of ${key}${by === undefined ? "" : `, by the sub-owner of task ${by.task}`}`,
         "",
         fenced(plan.markdown, "markdown")
       );
     }
-    for (const { subOwner } of input.subOwners.filter(
-      (each) => each.subOwner.issue === key && each.plan === undefined
-    ))
+    for (const subOwner of unplannedSubOwners(key, input.subOwners))
       parts.push("", `The sub-owner of task ${subOwner.task} wrote no plan of ${key}.`);
   }
   return `${parts.join("\n").replace(/\n{3,}/g, "\n\n")}\n`;

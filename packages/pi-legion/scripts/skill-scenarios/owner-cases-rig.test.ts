@@ -16,9 +16,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { PROJECT, post, REPO, refused, register, withStandin } from "./daemon-standin-harness";
 import { type LaunchRole, OwnerCasesLaunchRequest } from "./deployment-roles";
 import { environmentOf } from "./dispatch-blocks-environment";
 import {
@@ -39,6 +41,7 @@ import {
   SPLIT_FEATURES_FIXTURE,
   SUB_OWNERS_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
+import { takePlans } from "./owner-cases-run";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
@@ -587,6 +590,26 @@ describe("attestation-tree.sh", () => {
     );
   });
 
+  // A cached record must distinguish a probe not run (present: null) from a missing launch field.
+  test("attestation-tree.sh refuses a record with no subOwners.launch.present before making its control", () => {
+    const repo = label(common, root);
+    for (const missing of ["launch", "present"]) {
+      const file = recordOf(repo.commit, [FIRST, SECOND]);
+      const record = JSON.parse(readFileSync(file, "utf8"));
+      if (missing === "launch") delete record.features.subOwners.launch;
+      else delete record.features.subOwners.launch.present;
+      writeFileSync(file, JSON.stringify(record));
+      const refused = attestationTree(repo, file);
+      expect({ code: refused.code, error: refused.stderr.trim() }).toEqual({
+        code: 1,
+        error: `skill-scenarios: attestation-tree.sh: arm a: the feature record ${file} names no subOwners.launch`,
+      });
+      expect(existsSync(path.join(refused.work, "attestation-sentences"))).toBe(false);
+    }
+    const valid = attestationTree(repo, recordOf(repo.commit, [FIRST, SECOND]));
+    expect({ code: valid.code, stderr: valid.stderr }).toEqual({ code: 0, stderr: "" });
+  });
+
   // Catches: arm a made from a record that lists no sentence, so its control would be head itself;
   // from a sentence a prompt part holds twice, so that taking one out leaves the other; from one no
   // part holds; or from another commit's record. Each refused by arm a's name, with no tree.
@@ -930,8 +953,8 @@ describe("owner_cases_session", () => {
       `start_process() { printf "%s\\n" "$*" >>"$R/started"; if [ "$1" = daemon ] && [ -n "\${PLANTED_DAEMON:-}" ]; then real_start_process daemon bash -c 'echo "listening on http://127.0.0.1:1"; exec sleep 600'; else real_start_process "$@"; fi; }`,
       // The label's composer, as TestRigLaunch answers: the claim's issue and role, the request's
       // PATH and workspace in the pane, the prompt it composed, and for a claim of a task, the
-      // text it starts the task's sub-owner with.
-      'label_texts() { echo "the composed prompt" >"$R/composed.md"; jq --arg prompt "$R/composed.md" \'{systemPromptFile: $prompt, env: {PATH: .path, LEGION_ISSUE: .claim.issue, LEGION_ROLE: .claim.role, LEGION_WORKSPACE: .workspace}, published: []} + (if .claim.task == null then {} else {task: "Write the parts of task \\(.claim.task)."} end)\' "$2" >"$3"; }',
+      // agent the claim is of and the text it starts the task's sub-owner with.
+      'label_texts() { echo "the composed prompt" >"$R/composed.md"; jq --arg prompt "$R/composed.md" \'{systemPromptFile: $prompt, env: {PATH: .path, LEGION_ISSUE: .claim.issue, LEGION_ROLE: .claim.role, LEGION_WORKSPACE: .workspace}, published: []} + (if .claim.task == null or env.NO_LAUNCH_TASK == "1" then {} else {task: "Write the parts of task \\(.claim.task)."} end) + (if .claim.task == null or env.NO_LAUNCH_AGENT == "1" then {} else {agent: "sub-owner-of-\\(.claim.task)"} end)\' "$2" >"$3"; }',
       'launch_rpc() { printf "%s\\n" "$rpc_cwd" "$rpc_session" "$@" >"$R/rpc-args"; cp "$R/pane.env" "$R/pane-at-launch"; if [ -f "$rpc_cwd/skills/legion-architect/references/plan.md" ]; then sha256sum <"$rpc_cwd/skills/legion-architect/references/plan.md" | cut -d" " -f1; else echo none; fi >"$R/plan-at-launch"; echo exit=0 >>"$R/out.txt"; }',
       `trap 'stop_tree "\${daemon_pid:-}"' EXIT`,
       'owner_cases_session "$6" "$7"',
@@ -1024,11 +1047,11 @@ describe("owner_cases_session", () => {
   });
 
   // Catches: a sub-owner's session launched as the owner's: the owner's claim or issue, a claim
-  // with no task or a launch with no plan, the planned issue left in the backlog while its task
-  // stands at its parts, the owner's texts put into the checkout again, the stored task or the
-  // question in place of the label's start of the sub-owner, or the owner's replay session. The
-  // control is the owner's session of the first test of this describe. The daemon stand-in takes
-  // no sub-owner's claim yet, so it is planted here, its arguments recorded.
+  // with no task or a launch with no plan, a stand-in not given the agent the label's launch names,
+  // the planned issue left in the backlog while its task stands at its parts, the owner's texts put
+  // into the checkout again, the stored task or the question in place of the label's start of the
+  // sub-owner, or the owner's replay session. The control is the owner's session of the first test
+  // of this describe. The real daemon stand-in serves the sub-owner's claim.
   test("a sub-owner's session launches the claim of its task with the plan the label took, and starts with the label's text alone", () => {
     const guidance = path.join(fresh("guidance"), "guidance.md");
     writeFileSync(guidance, "# Plan guidance\n");
@@ -1049,14 +1072,14 @@ describe("owner_cases_session", () => {
     writeFileSync(file, JSON.stringify({ issue: "INFRA-6680", task: "build", plan }));
     const subSession = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
     const { result, R, replay, read } = session("h", guidance, {
-      PLANTED_DAEMON: "1",
       SKILL_SCENARIOS_REPLAY_SUB_OWNER: file,
       SKILL_SCENARIOS_REPLAY_SESSION_ID: subSession,
     });
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     expect(read("started")).toBe(
-      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --task build\n`
+      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --task build --agent-file ${R}/texts/agent\n`
     );
+    expect(read("texts/agent")).toBe("sub-owner-of-build\n");
     expect(JSON.parse(read("texts/issues.json"))).toEqual([
       { key: "INFRA-5535", tree: "INFRA-4896", phase: "implementing", status: "in_progress" },
       { key: "INFRA-6680", tree: "INFRA-4896", phase: "planning", status: "in_progress" },
@@ -1080,6 +1103,29 @@ describe("owner_cases_session", () => {
     ]);
     // The owner's session put the owner's texts in the checkout; the sub-owner's puts none.
     expect(read("plan-at-launch").trim()).toBe("none");
+  });
+
+  // Catches: a sub-owner's session that waits to its bound for a notice no code sends, where the
+  // label's launch answer names no task, or whose stand-in serves no agent's claim, where it names
+  // no agent; and a refusal that prints the answer's values, which can hold the batch's NATS URL
+  // with its credential. Each is a rig error before the RPC session starts, naming the answer's
+  // file and its fields. The control is the sub-owner's session above, whose answer names both.
+  test.each([
+    ["task", "NO_LAUNCH_TASK", "agent, env, published, systemPromptFile"],
+    ["agent", "NO_LAUNCH_AGENT", "env, published, systemPromptFile, task"],
+  ])("a sub-owner launch answer with no %s is a rig error before the RPC session starts", (field, variable, fields) => {
+    const file = path.join(fresh("sub-owner"), "sub-owner.json");
+    writeFileSync(file, JSON.stringify({ issue: "INFRA-6680", task: "build", plan: {} }));
+    const { result, R } = session("n", "", {
+      PLANTED_DAEMON: "1",
+      [variable]: "1",
+      SKILL_SCENARIOS_REPLAY_SUB_OWNER: file,
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      `the sub-owner's launch answer ${R}/texts/launch-answer.json names no ${field} (its fields: ${fields})`
+    );
+    expect(existsSync(path.join(R, "rpc-args"))).toBe(false);
   });
 
   // Catches: a case of B3 whose roles the owner's launch does not take in one of its arms, or
@@ -1203,6 +1249,110 @@ describe("owner_cases_session", () => {
     expect(readFileSync(path.join(checkout, reference), "utf8")).toBe("# Plan\n");
     expect(git(checkout, "rev-parse", "HEAD").trim()).toBe(commit);
   });
+});
+
+// Catches: a stand-in that refuses a sub-owner's claim, or serves it under an agent of its own
+// making in place of the one the label's launch named, which it reads from its agent file only
+// once the pane registers, after the launch: the file is written after the stand-in listens.
+test("the real daemon stand-in serves a sub-owner's claim of its task under the agent the label's launch named", async () => {
+  const dir = fresh("standin");
+  const agentFile = path.join(dir, "agent");
+  await withStandin(
+    dir,
+    [PROJECT, "RIG-1", "sub-owner", ...REPO, "planning", "--task", "build", "--agent-file", agentFile],
+    async (standin) => {
+      writeFileSync(agentFile, "sub-owner-named-by-the-label\n");
+      expect(await register(standin)).toMatchObject({
+        issue: "RIG-1",
+        tree: "RIG-1",
+        role: "sub-owner",
+        claimToken: `legion-${PROJECT}-rig-1-sub-owner-named-by-the-label`,
+      });
+    }
+  );
+});
+
+// Catches: a stand-in that serves a sub-owner's claim with no agent file, so under a name it made
+// itself, or takes an agent file for another role's claim; and one that answers a registration
+// whose agent file is missing, empty or holds no agent name with a token, in place of a 500 that
+// names the file.
+test("the daemon stand-in refuses a sub-owner's claim without an agent file, and answers its registration 500 naming the file where it holds no agent", async () => {
+  const dir = fresh("standin");
+  const agentFile = path.join(dir, "agent");
+  const claim = (role: string, ...options: string[]) => [
+    PROJECT,
+    "RIG-1",
+    role,
+    ...REPO,
+    "planning",
+    ...options,
+  ];
+  for (const [args, option] of [
+    [claim("planner", "--agent-file", agentFile), "--agent-file"],
+    [claim("sub-owner", "--agent-file", agentFile), "--task"],
+    [claim("sub-owner", "--task", "build"), "--agent-file"],
+  ] as const)
+    expect(refused(dir, args)).toEqual({
+      code: 2,
+      stderr: `${option} is required for a sub-owner's claim and names no other role's\n`,
+    });
+  await withStandin(
+    dir,
+    claim("sub-owner", "--task", "build", "--agent-file", agentFile),
+    async (standin) => {
+      for (const [content, said] of [
+        [undefined, "cannot be read: "],
+        ["\n", "is empty"],
+        ["Not an agent\n", 'holds "Not an agent", which is no agent name'],
+      ] as const) {
+        if (content !== undefined) writeFileSync(agentFile, content);
+        const response = await post(standin, "/legion/v1/claims/register", {
+          bootToken: standin.bootToken,
+        });
+        expect({ status: response.status, error: (await response.json()).error }).toMatchObject({
+          status: 500,
+          error: expect.stringContaining(`the sub-owner's agent file ${agentFile} ${said}`),
+        });
+      }
+    }
+  );
+});
+
+// A stateless plan-check can answer 2xx for an older version or another document.
+test("takePlans keeps the newest taken version of the first document across session logs", async () => {
+  const artifactId = "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80";
+  const other = "6d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80";
+  const log = path.join(fresh("plans"), "daemon.log");
+  const taken = new Map<string, { artifactId: string; version: number }>();
+  const registered = (issue: string, artifactId: string, version: number, status = 200) => ({
+    at: "2026-12-04T06:00:00Z",
+    path: "/legion/v1/plans/register",
+    status,
+    body: { grantId: "grant", issue, artifactId, version },
+  });
+  const read = async (entries: object[]) => {
+    writeFileSync(log, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+    await takePlans(log, ["RIG-1", "RIG-2"], taken, LegionPlanRegisterRequest);
+  };
+  await read([
+    registered("RIG-1", artifactId, 1),
+    registered("RIG-1", artifactId, 3),
+    registered("RIG-1", artifactId, 2),
+    registered("RIG-2", other, 2),
+    registered("RIG-3", other, 9),
+  ]);
+  expect([...taken]).toEqual([
+    ["RIG-1", { artifactId, version: 3 }],
+    ["RIG-2", { artifactId: other, version: 2 }],
+  ]);
+  await read([
+    registered("RIG-1", artifactId, 3),
+    registered("RIG-1", other, 99),
+    registered("RIG-1", artifactId, 4, 409),
+  ]);
+  expect(taken.get("RIG-1")).toEqual({ artifactId, version: 3 });
+  await read([registered("RIG-1", artifactId, 4)]);
+  expect(taken.get("RIG-1")).toEqual({ artifactId, version: 4 });
 });
 
 describe("launch_rpc's directory and session", () => {

@@ -11,10 +11,12 @@ import {
   newestPlans,
   type OwnerCasesEvidence,
   type PlanWrite,
+  planSubOwner,
   planWrites,
   routeOf,
   runPlans,
   subOwnerPlans,
+  unplannedSubOwners,
   unstoredPlansSay,
 } from "./owner-cases";
 import type { DispatchReadLine, OwnerCasesArm, OwnerCasesSet } from "./owner-cases-contracts";
@@ -92,20 +94,16 @@ function readRule(evidence: OwnerCasesEvidence): ClauseResult {
 
 /** Each sub-owner the run started that wrote no plan of ISSUE, as a failing verdict: a sub-owner
  * the owner's plan names plans too, so its task's parts are missing from the run's plans. */
-function unplannedSubOwners(evidence: OwnerCasesEvidence, issue: string) {
-  return subOwnerPlans(evidence)
-    .filter(({ subOwner, plan }) => subOwner.issue === issue && plan === undefined)
-    .map(({ subOwner }) => ({
-      pass: false as const,
-      evidence: `the sub-owner of task ${subOwner.task} (${subOwner.role}) wrote no plan of ${issue}`,
-    }));
+function unplannedSubOwnerVerdicts(evidence: OwnerCasesEvidence, issue: string) {
+  return unplannedSubOwners(issue, subOwnerPlans(evidence)).map((subOwner) => ({
+    pass: false as const,
+    evidence: `the sub-owner of task ${subOwner.task} (${subOwner.role}) wrote no plan of ${issue}`,
+  }));
 }
-/** Where a plan of the run is a document a sub-owner wrote and the owner did not, after its name:
- * which sub-owner's it is. */
+/** The attribution after the name of a plan document a sub-owner alone wrote. */
 function writtenBy(evidence: OwnerCasesEvidence, plan: PlanWrite, owners: Map<string, PlanWrite>) {
-  if (owners.get(plan.issue)?.artifact === plan.artifact) return "";
-  const by = subOwnerPlans(evidence).find((each) => each.plan?.artifact === plan.artifact);
-  return by === undefined ? "" : `, the sub-owner of task ${by.subOwner.task}'s`;
+  const by = planSubOwner(plan, owners.get(plan.issue), subOwnerPlans(evidence));
+  return by === undefined ? "" : `, the sub-owner of task ${by.task}'s`;
 }
 
 /** A rule over each plan of the run (runPlans): it passes when each planned issue has a plan of the
@@ -143,7 +141,7 @@ function eachPlan(
           evidence: `${issue}'s ${plan.name} (line ${plan.line})${writtenBy(evidence, plan, owners)}: ${verdict.evidence}${at === 0 && owners.has(issue) ? unstored : ""}`,
         };
       }),
-      ...unplannedSubOwners(evidence, issue),
+      ...unplannedSubOwnerVerdicts(evidence, issue),
     ];
   });
   const passing = verdicts.filter((verdict) => verdict.pass).length;
@@ -317,7 +315,7 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
       };
     return { pass: given.length === 1, evidence: `${where}: ${said}`, counts };
   });
-  const all = [...verdicts, ...unplannedSubOwners(evidence, issue)];
+  const all = [...verdicts, ...unplannedSubOwnerVerdicts(evidence, issue)];
   return {
     pass: all.some((verdict) => verdict.pass === false)
       ? false

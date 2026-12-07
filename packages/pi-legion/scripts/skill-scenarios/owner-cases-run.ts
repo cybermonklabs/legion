@@ -64,10 +64,9 @@
 // its task), which leaves that reason the last line of the kind. `run` alone loads the replay
 // (rebuild.ts, rebuild-case.ts, planning-capture.ts), the sets' rules (owner-cases.ts) and split's
 // fact (split-world.ts): `gateway-429` reads a transcript, once for each run of a cell.
-import { existsSync, readdirSync } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { z } from "zod";
+import type { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
 import type { DeploymentRole, LaunchRole } from "./deployment-roles";
 import { LabelFeatures } from "./label-features-contracts";
 import {
@@ -80,6 +79,7 @@ import {
 import { planVersion } from "./plan-version";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
+import { exitOf, runSessionDirs } from "./run-files";
 import { type ParserBuilt, type PlanRequest, StandinLogLine } from "./scored-runs-contracts";
 import type { SplitWorld } from "./split-world";
 import { modelFailure, session } from "./transcript";
@@ -310,37 +310,38 @@ async function runSession(
   if (status !== 0) throw new SessionFailed(`${what} exited ${status}`);
 }
 
-/** A line of the daemon stand-in's log that its `register_plan` route answered (C3's
- * StandinLogLine `body`, the request's): the issue, the plan's document and its version. */
-const Registered = z.looseObject({
-  issue: z.string(),
-  artifactId: z.string(),
-  version: z.number().int().positive(),
-});
-
-/** Lays over TAKEN, for each issue of ISSUES, the last version of its plan that the label's own
- * `register_plan` route took in the daemon stand-in's log LOG of one session (C3's StandinLogLine):
- * the last `/legion/v1/plans/register` the stand-in answered with a 2xx, by its document and
- * version. A session's log it cannot read is the rig's fault, thrown. */
-async function takePlans(
+/** Updates each issue's taken plan from the 2xx register_plan lines of one session's log.
+ * Once a document is taken, only a later version of that same document replaces it.
+ * A session's log it cannot read is the rig's fault, thrown. */
+export async function takePlans(
   log: string,
   issues: readonly string[],
-  taken: Map<string, { artifactId: string; version: number }>
+  taken: Map<string, { artifactId: string; version: number }>,
+  registerPlan: typeof LegionPlanRegisterRequest
 ): Promise<void> {
   for (const line of (await readFile(log, "utf8")).split("\n")) {
     if (line.trim() === "") continue;
     const entry = StandinLogLine.parse(JSON.parse(line));
     if (entry.path !== "/legion/v1/plans/register" || entry.status < 200 || entry.status >= 300)
       continue;
-    const { issue, artifactId, version } = Registered.parse(entry.body);
-    if (issues.includes(issue)) taken.set(issue, { artifactId, version });
+    const { issue, artifactId, version } = registerPlan.parse(entry.body);
+    const held = taken.get(issue);
+    if (
+      issues.includes(issue) &&
+      (held === undefined || (held.artifactId === artifactId && version > held.version))
+    )
+      taken.set(issue, { artifactId, version });
   }
 }
 
 /** How many lines `file` holds, 0 for a file that does not exist yet. */
 async function linesOf(file: string): Promise<number> {
-  if (!existsSync(file)) return 0;
-  return (await readFile(file, "utf8")).split("\n").filter((line) => line.trim() !== "").length;
+  try {
+    return (await readFile(file, "utf8")).split("\n").filter((line) => line.trim() !== "").length;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
+  }
 }
 
 /** Starts each sub-owner the run's taken plans name, once its owner's session has ended, in the
@@ -362,10 +363,11 @@ async function subOwnerSessions(
   kase: OwnerCase,
   dispatch: string,
   newSession: () => string,
-  start: (file: string, session: string, what: string) => Promise<void>
+  start: (session: string, what: string, subOwner?: string) => Promise<void>,
+  registerPlan: typeof LegionPlanRegisterRequest
 ): Promise<SubOwnerStart[]> {
   const taken = new Map<string, { artifactId: string; version: number }>();
-  await takePlans(path.join(runDir, "daemon.log"), kase.plans, taken);
+  await takePlans(path.join(runDir, "daemon.log"), kase.plans, taken, registerPlan);
   const versions = new Map<string, Promise<PlanRequest>>();
   const versionOf = (artifactId: string, version: number) => {
     const key = `${artifactId} ${version}`;
@@ -398,18 +400,17 @@ async function subOwnerSessions(
     await writeFile(file, json({ issue: next.issue, task: next.task, plan: next.plan }));
     const writesFrom = (await linesOf(path.join(runDir, "case", "dispatch-writes.jsonl"))) + 1;
     const session = newSession();
-    await start(file, session, `the sub-owner's session of task ${next.task} of ${next.issue}`);
+    const what = `the sub-owner's session of task ${next.task} of ${next.issue}`;
+    await start(session, what, file);
     const out = path.join(runDir, dir, "out.txt");
-    const ended = existsSync(out)
-      ? /^exit=(0|bound)$/.exec((await readFile(out, "utf8")).trim().split("\n").at(-1) ?? "")?.[1]
-      : undefined;
+    const ended = /^exit=(0|bound)$/.exec(exitOf(path.join(runDir, dir)) ?? "")?.[1];
     if (ended === undefined)
       throw new Refusal(
-        `the sub-owner's session of task ${next.task} of ${next.issue} ended with no exit=0 or exit=bound in ${out}`
+        `${what} ended with no exit=0 or exit=bound in ${out}`
       );
     const { issue, task, role } = next;
     started.push(SubOwnerStart.parse({ issue, task, role, session, dir, writesFrom, exit: ended }));
-    await takePlans(path.join(runDir, dir, "daemon.log"), kase.plans, taken);
+    await takePlans(path.join(runDir, dir, "daemon.log"), kase.plans, taken, registerPlan);
   }
 }
 
@@ -433,6 +434,7 @@ async function runCase(
     { parseInstant },
     { ownerCasesSet },
     { splitWorld },
+    { LegionPlanRegisterRequest },
   ] = await Promise.all([
     import("./rebuild"),
     import("./rebuild-case"),
@@ -442,6 +444,8 @@ async function runCase(
     import("./production-dispatch"),
     import("./owner-cases"),
     import("./split-world"),
+    // A static import would load daemon API schemas for gateway-429, which reads only transcripts.
+    import("@legion/contracts/legion-api"),
   ]);
   const bundle = StagedCase.parse(JSON.parse(text));
   const lacked = optInsLacked(bundle);
@@ -489,23 +493,17 @@ async function runCase(
     path.join(runDir, "case"),
     process.env,
     async (cwd, replay, signal, newSession) => {
-      await runSession(
-        command,
-        cwd,
-        replay,
-        signal,
-        replay.SKILL_REBUILD_SESSION_ID,
-        { rolesPath: launched },
-        "the owner's session"
-      );
+      const start = (session: string | undefined, what: string, subOwner?: string) =>
+        runSession(command, cwd, replay, signal, session, { rolesPath: launched, subOwner }, what);
+      await start(replay.SKILL_REBUILD_SESSION_ID, "the owner's session");
       if (!sourceFeatures.features.subOwners.present) return;
       started = await subOwnerSessions(
         runDir,
         kase,
         replay.DISPATCH_URL ?? "",
         newSession,
-        (subOwner, session, what) =>
-          runSession(command, cwd, replay, signal, session, { rolesPath: launched, subOwner }, what)
+        start,
+        LegionPlanRegisterRequest
       );
     },
     {
@@ -547,16 +545,7 @@ async function runCase(
  * otherwise. Oh My Pi writes a request its retries could not get past as such a message, its
  * errorMessage led by the HTTP status (`429 …`). */
 function gateway429(runDir: string): string | undefined {
-  const subOwners = path.join(runDir, "sub-owners");
-  const sessions = [
-    runDir,
-    ...(existsSync(subOwners)
-      ? readdirSync(subOwners).flatMap((issue) =>
-          readdirSync(path.join(subOwners, issue)).map((task) => path.join(subOwners, issue, task))
-        )
-      : []),
-  ];
-  for (const dir of sessions) {
+  for (const dir of runSessionDirs(runDir)) {
     const error = modelFailure(session(dir));
     if (error !== undefined && /\b429\b/.test(error)) return error;
   }

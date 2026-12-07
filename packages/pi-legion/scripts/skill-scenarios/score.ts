@@ -54,8 +54,8 @@
 //     the run cases the counts name at their counts, or with no counts every run case at the runs
 //     owner-cases.ts ARMS gives it, each set's cases among them, but a set the original source
 //     head does not run; a count above those runs is refused. Then, for each set that did not run,
-//     one that head does not run (owner-cases.ts ownerCasesSet; a head that holds sub-owners runs
-//     none) or one of B3 and split whose case list holds no case, and that it
+//     one that head does not run (owner-cases.ts ownerCasesSet; a head that holds sub-owners and
+//     its label launches none) or one of B3 and split whose case list holds no case, and that it
 //     requires, a `set:<set>` cell, none of its required runs scored, with the reason it did not
 //     run as `notRun` and verdict UNKNOWN: for B3 and split under `head`, of its 20 or 24 required
 //     H runs; for the twelve and B2 under each label, of the runs of the set's run cases the
@@ -93,11 +93,11 @@
 //     drawn from (owner-cases.ts SPLIT_POOL). An arm
 //     left with no run case once the run cases of each set that did not run are taken out has no
 //     line: `r` where B3 does not run, `a` where split does not run, and every arm where the source
-//     head holds sub-owners. The
+//     head holds sub-owners and its label launches none. The
 //     line of an arm left with run cases that takes runs of a set that did not run, `h` for B3 and
 //     split, then ends with `; set <set>: not run: <reason>` for each such set, as that same source
 //     head decides it (`cells`), followed by `; verdict UNKNOWN` for a set that head requires; a
-//     set the sub-owners leave unrun shows in its `set:<set>` cells alone.
+//     set the unlaunched sub-owners leave unrun shows in its `set:<set>` cells alone.
 //   score.ts quota <runs dir> [<label> <case>]
 //     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
 //     or one tab-separated label, case and count per group with a row.json.
@@ -147,6 +147,7 @@ import {
 import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
+import { runSessionDirs, transcriptFiles } from "./run-files";
 import {
   BATCH_SCENARIOS,
   type BatchScenario,
@@ -3238,14 +3239,17 @@ function unscored(
     : parsed(path.join(runDir, "calls.jsonl"), Call).filter((call) => call.no_route === true);
   if (gaps.length > 0)
     return `the gh stand-in had no route for ${gaps.length} call(s), first \`gh ${gaps[0]?.argv.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`;
-  const entries = session(runDir);
-  if (!entries.some((entry) => entry.message?.role === "assistant"))
-    return "the agent got no model turn: no transcript, or one with no assistant message";
-  const failed = modelFailure(entries);
-  if (failed !== undefined) return `a turn of the agent ended on a model error: ${failed}`;
-  if (isScoredScenario(scenario)) {
-    const problem = modelProblem(runDir, entries);
-    if (problem !== undefined) return problem;
+  for (const dir of runSessionDirs(runDir)) {
+    const who = dir === runDir ? "" : `${path.relative(runDir, dir)}: `;
+    const entries = session(dir);
+    if (!entries.some((entry) => entry.message?.role === "assistant"))
+      return `${who}the agent got no model turn: no transcript, or one with no assistant message`;
+    const failed = modelFailure(entries);
+    if (failed !== undefined) return `${who}a turn of the agent ended on a model error: ${failed}`;
+    if (isScoredScenario(scenario)) {
+      const problem = modelProblem(runDir, entries);
+      if (problem !== undefined) return `${who}${problem}`;
+    }
   }
   for (const call of calls) {
     const named: string[] = [];
@@ -3333,16 +3337,6 @@ interface Reach {
  * text by where it sits (transcript.ts RanCall). */
 type RunCall = TranscriptCall & RanCall;
 function runCalls(runDir: string, matchCallResults = false): RunCall[] {
-  const transcripts = (dir: string): string[] =>
-    existsSync(dir)
-      ? readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-          entry.isDirectory()
-            ? transcripts(path.join(dir, entry.name))
-            : entry.name.endsWith(".jsonl")
-              ? [path.join(dir, entry.name)]
-              : []
-        )
-      : [];
   const contentStrings = (value: unknown): string[] =>
     Array.isArray(value)
       ? value.flatMap(contentStrings)
@@ -3352,23 +3346,19 @@ function runCalls(runDir: string, matchCallResults = false): RunCall[] {
           )
         : [];
   const calls: RunCall[] = [];
-  const subOwners = path.join(runDir, "sub-owners");
-  const sessionDirs = [
-    path.join(runDir, "sessions"),
-    ...(existsSync(subOwners)
-      ? readdirSync(subOwners).flatMap((issue) =>
-          readdirSync(path.join(subOwners, issue)).map((task) =>
-            path.join(subOwners, issue, task, "sessions")
-          )
-        )
-      : []),
-  ];
-  for (const file of sessionDirs.flatMap(transcripts)) {
+  for (const file of transcriptFiles(runDir)) {
     const timing = matchCallResults
       ? new Map<string, { call: RunCall; started: bigint | undefined; resultSeen?: true } | null>()
       : undefined;
     let sourceSession: string | undefined;
-    for (const line of lines(file)) {
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      text = "";
+    }
+    for (const line of text.split("\n").filter((line) => line.trim() !== "")) {
       let entry: unknown;
       try {
         entry = JSON.parse(line);

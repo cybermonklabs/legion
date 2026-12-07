@@ -55,7 +55,7 @@ count=$(jq -er '.features.attestation.sentences | length' "$features" 2>/dev/nul
   fail "arm a: the feature record $features holds no attestation.sentences"
 [ "$count" != 0 ] ||
   fail "arm a: the source head's record of $commit lists no sentence of the owner's prompt that names attestation (attestation.sentences), so it has no control ctl-a"
-launched=$(jq -r '.features.subOwners.launch.present' "$features" 2>/dev/null) &&
+launched=$(jq -r '.features.subOwners.launch | select(has("present")) | .present' "$features" 2>/dev/null) &&
   [[ $launched =~ ^(true|false|null)$ ]] || fail "arm a: the feature record $features names no subOwners.launch"
 if [ "$launched" = true ]; then
   listed=$(git -C "$co" ls-files -- 'packages/daemon/internal/prompts/roles/*.md' 'packages/daemon/internal/prompts/go/*.md') &&
@@ -64,6 +64,8 @@ else
   listed=$(bun "$here/owner-cases.ts" parts) && [ -n "$listed" ] || fail "owner-cases.ts parts failed"
 fi
 mapfile -t parts <<<"$listed"
+present=()
+for part in "${parts[@]}"; do [ ! -f "$co/$part" ] || present+=("$co/$part"); done
 dir=$work/attestation-sentences/$name
 [ ! -e "$dir" ] || fail "$dir exists; remove it to make the label tree $name again"
 mkdir -p "$dir"
@@ -78,12 +80,19 @@ for ((n = 1; n <= count; n++)); do
   [ "$(wc -l <"$dir/$text")" = 0 ] ||
     fail "arm a: sentence $n of the source head's record of $commit spans lines, and a sentence of its composed prompt spans none"
   holders=()
-  for part in "${parts[@]}"; do
-    [ -f "$co/$part" ] || continue
-    times=$({ LC_ALL=C grep -o -F -- "$sentence" "$co/$part" || true; } | wc -l)
-    [ "$times" -le 1 ] ||
-      fail "arm a: the prompt part $part at $commit holds the sentence '$sentence' $times times, and its control takes out a sentence that each part holds once"
-    [ "$times" = 0 ] || holders+=("$part")
+  matches=$({ [ ${#present[@]} = 0 ] || LC_ALL=C grep -o -F -H -- "$sentence" "${present[@]}"; } || true)
+  declare -A times=()
+  while IFS= read -r match; do
+    [ -n "$match" ] || continue
+    file=${match%:"$sentence"}
+    times["$file"]=$((${times["$file"]:-0} + 1))
+  done <<<"$matches"
+  for file in "${present[@]}"; do
+    occurrences=${times["$file"]:-0}
+    part=${file#"$co/"}
+    [ "$occurrences" -le 1 ] ||
+      fail "arm a: the prompt part $part at $commit holds the sentence '$sentence' $occurrences times, and its control takes out a sentence that each part holds once"
+    [ "$occurrences" = 0 ] || holders+=("$part")
   done
   [ ${#holders[@]} -gt 0 ] ||
     fail "arm a: no prompt part at $commit holds the sentence '$sentence', and its control takes out a sentence a part holds"

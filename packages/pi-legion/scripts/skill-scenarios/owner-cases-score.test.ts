@@ -728,6 +728,100 @@ describe("ownerCases' program items", () => {
   const partsOf = (steps: string) =>
     `${OWNED}\n:::plan_task{#build-api owner="architect"}\nThe API's sub-owner plans its parts.\n:::\n\n:::plan_task{#build-ui steps="${steps}"}\nOn Claude.\n:::\n`;
 
+  // A model failure in any session is the rig's failure, not a missing plan from the sub-owner.
+  test("score.ts refuses sub-owner model errors, missing turns and wrong models, naming the session", () => {
+    const assistant = (model: string, extra: object = {}) => ({
+      type: "message",
+      message: {
+        role: "assistant",
+        provider: model.split("/")[0],
+        model: model.split("/").slice(1).join("/"),
+        content: [{ type: "text", text: "The parts." }],
+        ...extra,
+      },
+    });
+    const failed = assistant("anthropic/claude-opus-5-5", {
+      stopReason: "error",
+      errorMessage: "429 the model route failed",
+      content: [],
+    });
+    const good = assistant("anthropic/claude-opus-5-5");
+    const runs = mapRuns();
+    const rows: [object[] | undefined, string | undefined][] = [
+      [undefined, "the agent got no model turn"],
+      [[], "the agent got no model turn"],
+      [[failed], "a turn of the agent ended on a model error: 429 the model route failed"],
+      [[assistant("openai/gpt-5")], "its transcript names the model openai/gpt-5"],
+      [[{ type: "message", message: { role: "assistant", content: [] } }], "its transcript names no model"],
+      [[good, assistant("openai/gpt-5")], "its transcript names 2 models"],
+      [[good], undefined],
+      [[failed, good], undefined],
+    ];
+    for (const [index, [messages, error]] of rows.entries()) {
+      const run = plant(runs, {
+        n: index + 1,
+        source: launched,
+        subOwners: [startOf("build", 2)],
+        events: readThenPlan(OWNED),
+      });
+      const sessions = path.join(run.dir, "sub-owners/INFRA-5690/build/sessions");
+      mkdirSync(sessions, { recursive: true });
+      if (messages !== undefined)
+        writeFileSync(
+          path.join(sessions, "sub.jsonl"),
+          [
+            { type: "session", id: "ses-sub" },
+            { type: "message", message: { role: "user", content: [] } },
+            ...messages,
+          ].map((entry) => `${JSON.stringify(entry)}\n`).join("")
+        );
+      const result = spawnWithin(
+        { ...SCRIPT_RUN, part: "score.ts runs --run sub-owner model check" },
+        [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", run.name],
+        { env: process.env }
+      );
+      expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+      if (error === undefined) expect(row.outcome).toBe("scored");
+      else
+        expect(row).toMatchObject({
+          outcome: "rig-error",
+          error: expect.stringContaining(`sub-owners/INFRA-5690/build: ${error}`),
+        });
+    }
+  });
+
+  // Reach includes a sub-owner's tools and its nested subagents, but not prose naming a host.
+  test("the run's reach includes sub-owner sessions and their subagents", () => {
+    const run = plant(mapRuns(), {
+      source: launched,
+      subOwners: [startOf("build", 2)],
+      events: readThenPlan(OWNED),
+    });
+    const sessions = path.join(run.dir, "sub-owners/INFRA-5690/build/sessions");
+    mkdirSync(path.join(sessions, "sub/nested"), { recursive: true });
+    for (const [file, id, content] of [
+      ["sub.jsonl", "ses-sub", [
+        { type: "text", text: "storage.googleapis.com" },
+        { type: "toolCall", id: "reach", name: "bash", arguments: { command: "curl http://169.254.169.254" } },
+      ]],
+      ["sub/nested/worker.jsonl", "ses-worker", [
+        { type: "toolCall", id: "reach", name: "read", arguments: { path: "http://metadata.google.internal" } },
+      ]],
+    ] as const)
+      writeFileSync(path.join(sessions, file), [
+        { type: "session", id },
+        { type: "message", message: { role: "assistant", content } },
+      ].map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+    expect(scored(run).reach).toEqual([
+      { session: "ses-sub", message: 0, tool: "bash", host: "169.254.169.254" },
+      { session: "ses-worker", message: 0, tool: "read", host: "metadata.google.internal" },
+    ]);
+  });
+
   // Catches: a sub-owner's plan that no item reads, so the run is scored on the owner's plan as it
   // stood before its parts; a sub-owner's document beside the owner's left out, or not named as
   // the sub-owner's; a sub-owner that wrote no plan passed; and a judge's input that does not

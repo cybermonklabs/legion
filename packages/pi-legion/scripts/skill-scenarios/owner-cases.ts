@@ -642,18 +642,41 @@ export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite
   }
   return plans;
 }
+export interface SubOwnerPlan {
+  subOwner: SubOwnerStart;
+  plan: PlanWrite | undefined;
+}
+
 /** Each sub-owner the run started, in the order it started, with its plan of the issue whose
  * plan holds its task: of the documents its own session wrote, chosen as the owner's are
  * (newestPlans), as the run left it; undefined where it wrote none. A sub-owner writes its parts
  * into the issue's plan document, so its plan is most often the owner's document with its parts. */
 export function subOwnerPlans(
   evidence: OwnerCasesEvidence
-): { subOwner: SubOwnerStart; plan: PlanWrite | undefined }[] {
+): SubOwnerPlan[] {
   return sessionStates(evidence).subOwners.map(({ subOwner, states }) => ({
     subOwner,
     plan: finalPlan(evidence, newestDocument(states, subOwner.issue)),
   }));
 }
+
+/** The sub-owner that wrote a plan document the owner did not write, if any. */
+export function planSubOwner(
+  plan: PlanWrite,
+  owner: PlanWrite | undefined,
+  subOwners: readonly SubOwnerPlan[]
+): SubOwnerStart | undefined {
+  if (owner?.artifact === plan.artifact) return undefined;
+  return subOwners.find((each) => each.plan?.artifact === plan.artifact)?.subOwner;
+}
+
+/** The sub-owners of an issue whose sessions wrote no plan. */
+export function unplannedSubOwners(issue: string, subOwners: readonly SubOwnerPlan[]) {
+  return subOwners
+    .filter((each) => each.subOwner.issue === issue && each.plan === undefined)
+    .map((each) => each.subOwner);
+}
+
 /** The run's plans of each planned issue that has one, in the order of the case's plans: the
  * owner's (newestPlans), then each sub-owner's plan of that issue (subOwnerPlans) of a document
  * not already listed. Each item that reads plans reads each of them: a sub-owner's plan joins the

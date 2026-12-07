@@ -54,8 +54,8 @@
 # family; without --case, every run case of the group's arms of the family SKILL_SCENARIOS_FAMILY
 # names. Once head's features are read, the Job leaves out each run case whose set the original
 # source head does not run (`owner-cases.ts unrun`), saying why, and stops where it leaves out
-# every one, as it does at a head that holds sub-owners, which runs no set, after it prints the
-# cells of those run cases, each set the head requires UNKNOWN with the reason (`score.ts cells`):
+# every one, as it does at a head that holds sub-owners and its label launches none, after it prints
+# the cells of those run cases, each set the head requires UNKNOWN with the reason (`score.ts cells`):
 # so a Job at a head whose launch takes no roles makes no ctl-r tree, runs its other arms, and its
 # cells record B3 as not run, and a Job whose split cases do not run makes no ctl-a tree. --count is
 # each run case's scored runs, by default its arm's runs (owner-cases.ts cases), and a --count above

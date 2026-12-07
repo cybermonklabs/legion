@@ -9,7 +9,7 @@ import { z } from "zod";
 import { DeploymentRoles } from "./deployment-roles";
 import { RunFeatures } from "./label-features-contracts";
 import { StoredText } from "./plan-tasks";
-import { commitId, issueKey, nonEmpty } from "./record-values";
+import { commitId, issueKey, nonEmpty, taskId } from "./record-values";
 import {
   absolutePath,
   approvalPath,
@@ -136,10 +136,6 @@ export function rolesAndFactFaults(
     refusedRoles: false,
   };
 }
-
-/** A task's id in the task form (`steprecord.TaskIDHolds`: lowercase letters, digits and hyphens,
- * a letter or a digit first, at most 64 bytes). */
-export const taskId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 
 /** An issue that a case of split turns into a task of the owner's plan (split-world.ts): the issue,
  * its status at the turn's start, and the id of the task it became (taskId). */
