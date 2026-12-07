@@ -1127,7 +1127,10 @@ func (w *scratchWorld) judge(name, question, artifact string) worldVerdict {
 			w.fails("reader", "read the gateway's key for the reader %s: %v", name, err)
 		}
 	}
-	body, _ := json.Marshal(map[string]any{"model": model, "max_tokens": 16000, "temperature": 0, "stream": false,
+	// No temperature: the gateway refuses temperature 0 for a model that takes only its default
+	// (claude-opus-5-5 answers 400 UnsupportedParamsError), and the verdict is read from the
+	// reader's quoted evidence, not from a fixed sampling.
+	body, _ := json.Marshal(map[string]any{"model": model, "max_tokens": 16000, "stream": false,
 		"thinking": map[string]any{"type": "disabled"},
 		"messages": []any{map[string]any{"role": "user", "content": prompt}}})
 	req, err := http.NewRequest(http.MethodPost, strings.TrimSuffix(base, "/")+"/v1/messages", bytes.NewReader(body))
