@@ -98,8 +98,8 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 // stack branch. A queue stay comes from the same row as the pull request's queue facts, and the
 // merge queue from the last read of it recorded. The approval check is the read's, and each pull
 // request's approval check is read only where the repository is in check mode for it
-// (mergewindow.ApprovalCheck.CheckMode): in review mode, and with no approval check, every pull
-// request is what it was before the window had one.
+// (mergewindow.ApprovalCheck.CheckMode): in review mode, and with no approval check, no approval
+// check is read, and a pull request holds none and no mark of one unread (windowPullRequest).
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
 	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
 	var check mergewindow.ApprovalCheck

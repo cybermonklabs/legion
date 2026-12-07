@@ -11,8 +11,9 @@ import (
 // that mode an approving review alone, a run of the same name by another App and a run at an
 // older head supply none, and no approval stands across a merge of the base: the check's writer
 // posts the check at the resulting head. A queued pull request stays ready by its queue place in
-// both modes. The CI view below never lists the approval check as passed: the CI record keys
-// runs by name with no App, so check mode reads the check only from PullRequest.ApprovalCheck.
+// both modes. One row lists the approval check as passed in the CI view, by another App, and it
+// still supplies no approval: the CI record keys runs by name with no App, so check mode reads the
+// check only from PullRequest.ApprovalCheck.
 func TestReadinessApprovalSource(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"

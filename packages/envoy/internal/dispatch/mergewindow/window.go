@@ -176,22 +176,7 @@ func newWindow(s Snapshot) *window {
 	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
 		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}}
-	// LoadWindowSnapshot keeps a HeadRef only for the reader's selected in-repository layer.
-	// This map consumes that choice; it does not choose among alternate branch candidates, so a
-	// branch that two pull requests name is ambiguous, and no chain steps onto it.
-	byHeadRef, ambiguous := map[string]int{}, map[string]bool{}
-	for i, p := range prs {
-		if p.HeadRef == "" {
-			continue
-		}
-		if _, seen := byHeadRef[p.HeadRef]; seen {
-			ambiguous[p.HeadRef] = true
-		}
-		byHeadRef[p.HeadRef] = i
-	}
-	for ref := range ambiguous {
-		delete(byHeadRef, ref)
-	}
+	byHeadRef := layersByHeadRef(prs)
 	for i, p := range prs {
 		w.readiness[i] = Ready(p, s.RequiredChecks, s.ApprovalCheck)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
@@ -213,6 +198,30 @@ func newWindow(s Snapshot) *window {
 		}
 	}
 	return w
+}
+
+// layersByHeadRef indexes prs by head branch: each pull request that keeps a HeadRef, the layer a
+// chain steps onto for that branch, by its place in prs. LoadWindowSnapshot keeps a HeadRef only
+// for the layer it selected of each head branch (delivery's windowLayers), so no loaded snapshot
+// names a branch twice; of a snapshot built otherwise, a branch that two pull requests name is
+// left out, so no chain steps onto it and its head is the head of no base. newWindow walks the
+// chains on it and the carry reads each base branch's head from it (baseHeads), so the two pair
+// the layers one way.
+func layersByHeadRef(prs []PullRequest) map[string]int {
+	byHeadRef, ambiguous := map[string]int{}, map[string]bool{}
+	for i, p := range prs {
+		if p.HeadRef == "" {
+			continue
+		}
+		if _, seen := byHeadRef[p.HeadRef]; seen {
+			ambiguous[p.HeadRef] = true
+		}
+		byHeadRef[p.HeadRef] = i
+	}
+	for ref := range ambiguous {
+		delete(byHeadRef, ref)
+	}
+	return byHeadRef
 }
 
 // lend adds to each pull request the ranks it inherits. A ready upper layer that lands on the
@@ -338,8 +347,9 @@ func (w *window) approvalEvidence(p PullRequest) bool {
 }
 
 // checkEvidence is the approval evidence of a pull request in check mode, as a standing approval
-// at any commit is in review mode: a run of the approval check read at its facts' head
-// (PullRequest.ApprovalCheck), whatever its head, App or conclusion, or that check not read.
+// at any commit is in review mode: a run of the approval check read at Head
+// (PullRequest.ApprovalCheck), whatever its App or conclusion, which Ready judges, or that check
+// not read.
 func checkEvidence(p PullRequest) bool {
 	return p.ApprovalCheck != nil || slices.Contains(p.Unread, UnreadApprovalCheck)
 }

@@ -79,8 +79,10 @@ type StackPlace struct {
 // readiness: an approval in Approvals must stand at Head or carry through clean base merges.
 // Approvals, FirstApproved and ApprovalReads are the approval evidence of a repository in review
 // mode; ApprovalCheck is that of one in check mode (Ready): GitHub's newest run of the configured
-// approval check by the trusted App at FactsHead, nil where the loader's read at FactsHead found
-// none. Each mode reads only its own evidence.
+// approval check by the trusted App at Head, the head row's head, as the loader's last read there
+// found it. It is nil where that read found none, and also where the check is unread (Unread holds
+// UnreadApprovalCheck) and in review mode, where the loader reads none. Each mode reads only its
+// own evidence.
 // FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
 // check run and commit status there passed, and RunningChecks every name with a check run or a
 // status there still running and none failed: delivery derives the three from one view of the

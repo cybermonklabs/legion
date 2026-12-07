@@ -57,6 +57,13 @@ func approvalCheckRun(id int64, conclusion string) map[string]any {
 	return namedCheckRun(windowTestApprovalCheck.Name, id, conclusion)
 }
 
+// runIgnoringTheFilter is run, a namedCheckRun, which GitHub answers whatever the read's run
+// filter names.
+func runIgnoringTheFilter(run map[string]any) map[string]any {
+	run["filterIgnored"] = true
+	return run
+}
+
 // namedCheckRun is a run named name in an approvalCheckSuite, id, still in progress where
 // conclusion is "", and otherwise completed at windowTestApprovalCompleted with conclusion, as
 // GitHub's GraphQL spells the word.
@@ -71,9 +78,10 @@ func namedCheckRun(name string, id int64, conclusion string) map[string]any {
 // windowApprovalCheckAnswered is check, a pull request's approval check fixture, as GitHub answers
 // query, which windowTestGitHub's reads answer with (windowWritersPull): of each commit's suites,
 // those its CheckSuiteFilter selects, by their App (appId) and by GitHub's own name of the suite
-// (checkName), and of each the runs its CheckRunFilter selects by their name (checkName). A suite
-// fixture marked filterIgnored is answered whatever the suite filter says, as a suite GitHub did
-// not filter out. The fixture's own keys, which name no field the query asks for, are left out.
+// (checkName), and of each the runs its CheckRunFilter selects by their name (checkName), each
+// with its name. A suite or run fixture marked filterIgnored is answered whatever the filter says,
+// as one GitHub did not filter out. The fixture's own keys, which name no field the query asks
+// for, are left out.
 func windowApprovalCheckAnswered(query string, check map[string]any) map[string]any {
 	suiteFilter, runFilter := windowTestQueryFilter(query, "checkSuites("), windowTestQueryFilter(query, "checkRuns(")
 	nodes := []any{}
@@ -91,10 +99,10 @@ func windowApprovalCheckAnswered(query string, check map[string]any) map[string]
 			answeredRuns := []any{}
 			for _, r := range runs["nodes"].([]any) {
 				run := maps.Clone(r.(map[string]any))
-				if runFilter.named && run["name"] != runFilter.name {
+				if run["filterIgnored"] != true && runFilter.named && run["name"] != runFilter.name {
 					continue
 				}
-				delete(run, "name")
+				delete(run, "filterIgnored")
 				answeredRuns = append(answeredRuns, run)
 			}
 			answered := maps.Clone(suite)
@@ -196,12 +204,12 @@ func requireApprovalCheck(t *testing.T, step string, r *WindowReconcile, number 
 
 // recordApprovalSettlement records the settlement of acme/widgets#number at head, as the intake
 // records one with windowTestApprovalCheck configured (Intake.route): ci-ok and CodeQL passed, as
-// windowGreenRecord has them, and run of the approval check's name concluded success. The CI
-// record keys the run by its name and names no App.
-func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, run uint64) {
+// windowGreenRecord has them, and run of the approval check's name concluded conclusion, "" for a
+// run still in progress. The CI record keys the run by its name and names no App.
+func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, run uint64, conclusion string) {
 	t.Helper()
 	s := cistore.SummaryOf(windowGreenRecord)
-	s.CheckRuns = append(s.CheckRuns, cistore.CheckRunRef{Name: windowTestApprovalCheck.Name, ID: run, Conclusion: "success"})
+	s.CheckRuns = append(s.CheckRuns, cistore.CheckRunRef{Name: windowTestApprovalCheck.Name, ID: run, Conclusion: conclusion})
 	s.Repo, s.Number, s.SHA, s.Generation = "acme/widgets", strconv.Itoa(number), head, run
 	raw, err := json.Marshal(s)
 	if err != nil {
@@ -224,21 +232,33 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 // selects suites by their App and by GitHub's own name of the suite, which is not the check's, and
 // runs by their name.
 //
-//   - The selection: with no approval check configured the reconcile asks GitHub what it asked
-//     before, byte for byte, and with one the runs' filter names the check as a GraphQL string,
-//     however it is spelled.
+//   - The selection: with no approval check configured the reconcile asks the plain selection
+//     alone (windowPullSelection), and with one the runs' filter names the check as a GraphQL
+//     string, however it is spelled.
 //   - The trusted App's success at the head counts, and #7 is ready on it; a run of another name
 //     in the same suite, with a greater id, is no run of the check.
+//   - A run of another name in the trusted App's suite with a greater id, the window's own
+//     merge-window, which GitHub answers although the read's run filter names the check, counts
+//     for nothing: #7 has no run of the approval check.
 //   - A run of the same name by another App, which GitHub answers although the read's filter names
 //     the trusted App, counts for nothing: #7 has no run of the approval check.
 //   - A run whose commit is an older head counts for nothing either.
 //   - A pull request whose only approval is the check, #8, which the list of open pull requests
 //     does not record, since no review approves it, is read because its head's checks name a run
 //     of the check, and the snapshot holds it, ready.
-//   - The event: a settlement that names a run of the check the stored read does not hold
-//     completed asks one direct read, which makes #7 ready at that refresh; a second settlement of
-//     the same run asks none; a newer run id, another App's that the filtered read never returns,
-//     asks one; and a second settlement of that one asks none.
+//   - Another App's run that the head's checks named before the first complete read, when no
+//     settlement asks a read, is unread only until one read: the read raises the ids answered past
+//     it, and #7 is ready on the trusted App's run.
+//   - The event: a settlement that says run 701 completed, where the stored read holds it still
+//     running, leaves the check unread until the direct read it asks for, which makes #7 ready at
+//     that refresh; a second settlement of the same run asks none; a newer run id, another App's
+//     that the filtered read never returns, asks one; and a second settlement of that one asks
+//     none.
+//   - A newer run: after a read stored run 701's success, the trusted App's run 702 fails at the
+//     same head. Its settlement leaves #7's check unread, not ready on 701, before any read; a
+//     refresh whose direct read GitHub refuses ends the ask and leaves the check unread, and a
+//     second refresh reads nothing; the complete pass's read of run 702 makes #7 not ready on its
+//     failure.
 //   - Review mode: once the rules no longer require the check, the snapshot holds every pull
 //     request as with no approval check configured, a mark of an unread approval check included,
 //     and the window gives every head the same verdict.
@@ -247,7 +267,13 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 // answer makes #7 ready on the other App's run, and one that takes the run's head from headRefOid
 // rather than from the run's commit makes it ready on the run at the older head. A selection that
 // filters the suites by the check's name, which GitHub reads as the suite's own name, finds no
-// run of the check at all: #7 is not ready on the trusted App's success, and #8 is no subject.
+// run of the check at all: #7 is not ready on the trusted App's success, and #8 is no subject. A
+// read that takes a run of any name makes #7 ready on merge-window's run. A loader that takes the
+// stored read whatever the head's checks name makes #7 ready on run 701 after run 702's settlement,
+// and still running after the settlement that says run 701 completed; a refresh that ends the ask
+// of a failed read without the unread mark leaves #7 ready on run 701; a read that leaves the mark
+// keeps #7 unread after the read of run 702; and a read that raises no answered id leaves #7 unread
+// on the other App's run.
 func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 	t.Parallel()
 	check := windowTestApprovalCheck
@@ -282,6 +308,11 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 				Since: windowTestApprovalCompleted},
 		},
 		{
+			name:      "a run of another name the filter left in counts for nothing",
+			suite:     approvalCheckSuite(check.AppID, "head-7", runIgnoringTheFilter(namedCheckRun(mergewindow.CheckRunName, 799, "success"))),
+			readiness: noRun,
+		},
+		{
 			name:      "a run of another App the filter left in counts for nothing",
 			suite:     approvalCheckSuiteIgnoringTheFilter(9999, "head-7", approvalCheckRun(702, "success")),
 			readiness: noRun,
@@ -313,7 +344,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		ctx := t.Context()
 		seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
 		recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "8", "head_sha": "head-8", "base_ref": "main", "draft": "false"})
-		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 801)
+		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 801, "success")
 		pull := windowTestPull(8, "main")
 		pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
 		pull["approvalCheck"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, "success")))
@@ -328,15 +359,42 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 			mergewindow.Readiness{Ready: true, Basis: "approval check legion-approval passed at head-8", Since: windowTestApprovalCompleted})
 	})
 
+	// answer is #7 at head-7 as GitHub answers it, its approval check the trusted App's run, and
+	// passed, ready and unread are #7's approval check and readiness in check mode where run 701
+	// passed and where the check is unread.
+	answer := func(run map[string]any) map[string]any {
+		pull := windowTestPull(7, "main")
+		pull["approvalCheck"] = approvalCheckAnswer("head-7", approvalCheckSuite(check.AppID, "head-7", run))
+		return pull
+	}
+	passed := &mergewindow.ApprovalCheckRun{Head: "head-7", AppID: check.AppID, ID: 701, Conclusion: "success", CompletedAt: windowTestApprovalCompleted}
+	ready := mergewindow.Readiness{Ready: true, Basis: "approval check legion-approval passed at head-7", Since: windowTestApprovalCompleted}
+	unread := mergewindow.Readiness{Unread: "the approval check of #7 at head-7"}
+	directReadsOf := func(fake *windowTestGitHub) int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.directReads
+	}
+
+	t.Run("a run of another App the head's checks named before the first read", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newApprovalCheckReconcile(t)
+		ctx := t.Context()
+		// No complete read has given the repository's rules yet, so the settlement asks no read.
+		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 702, "success")
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{answer(approvalCheckRun(701, "success"))}
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+		requireApprovalCheck(t, "after the pass", r, 7, passed, ready)
+	})
+
 	t.Run("a settlement asks one direct read of each new run", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newApprovalCheckReconcile(t)
 		ctx := t.Context()
-		answer := func(run map[string]any) map[string]any {
-			pull := windowTestPull(7, "main")
-			pull["approvalCheck"] = approvalCheckAnswer("head-7", approvalCheckSuite(check.AppID, "head-7", run))
-			return pull
-		}
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{answer(approvalCheckRun(701, ""))}
 		fake.mu.Unlock()
@@ -352,30 +410,87 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		fake.mu.Lock()
 		fake.pulls, fake.direct[7] = []map[string]any{done}, done
 		fake.mu.Unlock()
-		directReads := func() int {
-			fake.mu.Lock()
-			defer fake.mu.Unlock()
-			return fake.directReads
-		}
-		settle := func(step string, run uint64, reads int) {
+		// record records a settlement of run completed at head-7 and answers the direct reads before
+		// it; refresh refreshes and fails the test unless it read #7 directly reads times since before.
+		record := func(run uint64) int {
 			t.Helper()
-			before := directReads()
-			recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", run)
+			before := directReadsOf(fake)
+			recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", run, "success")
+			return before
+		}
+		refresh := func(step string, before, reads int) {
+			t.Helper()
 			if err := r.Refresh(ctx); err != nil {
 				t.Fatalf("%s: Refresh: %v", step, err)
 			}
-			if got := directReads() - before; got != reads {
+			if got := directReadsOf(fake) - before; got != reads {
 				t.Fatalf("%s: the refresh read #7 directly %d times, want %d", step, got, reads)
 			}
 		}
-		passed := &mergewindow.ApprovalCheckRun{Head: "head-7", AppID: check.AppID, ID: 701, Conclusion: "success", CompletedAt: windowTestApprovalCompleted}
-		ready := mergewindow.Readiness{Ready: true, Basis: "approval check legion-approval passed at head-7", Since: windowTestApprovalCompleted}
-		settle("run 701 settles completed", 701, 1)
+		// The settlement says run 701 completed, where the stored read holds it still running.
+		before := record(701)
+		requireApprovalCheck(t, "after run 701's settlement, before the read", r, 7, nil, unread)
+		refresh("run 701 settles completed", before, 1)
 		requireApprovalCheck(t, "after run 701's settlement", r, 7, passed, ready)
-		settle("run 701 settles again", 701, 0)
-		settle("run 702, another App's, settles", 702, 1)
+		refresh("run 701 settles again", record(701), 0)
+		refresh("run 702, another App's, settles", record(702), 1)
 		requireApprovalCheck(t, "after run 702's settlement", r, 7, passed, ready)
-		settle("run 702 settles again", 702, 0)
+		refresh("run 702 settles again", record(702), 0)
+	})
+
+	t.Run("a newer run of the trusted App at the same head", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newApprovalCheckReconcile(t)
+		ctx := t.Context()
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{answer(approvalCheckRun(701, "success"))}
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+		requireApprovalCheck(t, "after the read of run 701", r, 7, passed, ready)
+
+		// The trusted App posts run 702 at head-7, and it fails.
+		failed := answer(approvalCheckRun(702, "failure"))
+		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 702, "failure")
+		requireApprovalCheck(t, "after run 702's settlement, before any read", r, 7, nil, unread)
+
+		fake.mu.Lock()
+		fake.pulls, fake.direct[7], fake.directRefused = []map[string]any{failed}, failed, true
+		fake.mu.Unlock()
+		before := directReadsOf(fake)
+		if err := r.Refresh(ctx); err == nil {
+			t.Fatal("a refresh whose direct read GitHub refused returned no error")
+		}
+		if got := directReadsOf(fake) - before; got != 1 {
+			t.Fatalf("the refresh read #7 directly %d times, want once", got)
+		}
+		requireApprovalCheck(t, "after the refused refresh", r, 7, nil, unread)
+		var asked *time.Time
+		if err := r.pool.QueryRow(ctx, `select approval_check_asked_at from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&asked); err != nil {
+			t.Fatal(err)
+		}
+		if asked != nil {
+			t.Fatalf("the refused refresh left the ask of #7 due, asked at %s: want it ended", asked)
+		}
+		before = directReadsOf(fake)
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatalf("the second refresh: %v", err)
+		}
+		if got := directReadsOf(fake) - before; got != 0 {
+			t.Fatalf("the second refresh read #7 directly %d times, want none: the complete pass reads it", got)
+		}
+		requireApprovalCheck(t, "after the second refresh", r, 7, nil, unread)
+
+		fake.mu.Lock()
+		fake.directRefused = false
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+		requireApprovalCheck(t, "after the read of run 702", r, 7,
+			&mergewindow.ApprovalCheckRun{Head: "head-7", AppID: check.AppID, ID: 702, Conclusion: "failure", CompletedAt: windowTestApprovalCompleted},
+			mergewindow.Readiness{Reason: "the approval check legion-approval concluded failure at head-7"})
 	})
 
 	t.Run("review mode reads none of it", func(t *testing.T) {

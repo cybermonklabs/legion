@@ -18,7 +18,7 @@ type ApprovalCheck struct {
 }
 
 // ApprovalCheckRun is GitHub's newest run of the approval check by the trusted App at a commit,
-// as the loader read it from GitHub's check run.
+// as the reconcile read it from GitHub's check run and the loader holds it.
 type ApprovalCheckRun struct {
 	Head        string    // the commit GitHub's run is at
 	AppID       int64     // the App GitHub's run names

@@ -450,24 +450,15 @@ func approvalPairs(p PullRequest, base string) []conflicts.ForwardMergePair {
 }
 
 // baseHeads is, by name, each base branch whose head s knows: the default branch's, s.BaseSHA,
-// and the head branch of each open, in-repository pull request of s, its head, but a branch that
-// two pull requests name, as newWindow pairs the layers of a stack (byHeadRef). An approval
-// carries across merges of its pull request's own base branch, so a stacked layer's merges of the
-// layer below it are read against that layer's head, not the default branch's.
+// and the head branch of each layer a chain of s steps onto, its head, which layersByHeadRef pairs
+// as newWindow does. An approval carries across merges of its pull request's own base branch, so a
+// stacked layer's merges of the layer below it are read against that layer's head, not the
+// default branch's.
 func baseHeads(s Snapshot) map[string]string {
-	heads := make(map[string]string, len(s.PullRequests)+1)
-	ambiguous := map[string]bool{}
-	for _, p := range s.PullRequests {
-		if p.HeadRef == "" {
-			continue
-		}
-		if _, seen := heads[p.HeadRef]; seen {
-			ambiguous[p.HeadRef] = true
-		}
-		heads[p.HeadRef] = p.Head
-	}
-	for ref := range ambiguous {
-		delete(heads, ref)
+	layers := layersByHeadRef(s.PullRequests)
+	heads := make(map[string]string, len(layers)+1)
+	for ref, i := range layers {
+		heads[ref] = s.PullRequests[i].Head
 	}
 	if s.DefaultBranch != "" {
 		heads[s.DefaultBranch] = s.BaseSHA

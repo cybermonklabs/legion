@@ -9,15 +9,16 @@ package delivery
 // reviewDecision reads APPROVED. Every read of a pull request's current opinions asks GitHub for
 // the reviews of accounts that can write to the repository alone (writersOnly), the one source of
 // an approval that counts. Historical approvals instead carry each review's
-// authorCanPushToRepository evidence. For approved pull requests it reads failed checks from the
-// listener's CI record, not GitHub's check rollup. An open pull request with no head row gets one
-// through Attributor.RefreshPullRequestHead, and so do an open pull request whose head row holds
-// another head, head branch or base than the read answered, a pull request the read answered
-// closed or merged over an open head row (headRow), and an open pull request an issue link changed
+// authorCanPushToRepository evidence. For approved pull requests, and those with a run of the
+// approval check read at their head, it reads the checks from the listener's CI record, not
+// GitHub's check rollup. An open pull request with no head row gets one through
+// Attributor.RefreshPullRequestHead, and so do an open pull request whose head row holds another
+// head, head branch or base than the read answered, a pull request the read answered closed or
+// merged over an open head row (headRow), and an open pull request an issue link changed
 // (readLinkedHeads). Where an approval check is configured (WithApprovalCheck), each read of a pull
 // request also reads GitHub's runs of it at the head, and in a repository whose rules require it a
-// pass also reads directly each pull request whose head's checks name a run of it that no read
-// answered (readRetained).
+// pass also reads directly each pull request whose head's checks name a run of it that the stored
+// read does not hold (readRetained).
 //
 // A failed pass leaves read_at at the time of the last complete read. When the queue read fails,
 // the last observed membership stays unread. A read that cannot be used for one pull request
@@ -323,9 +324,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 //     is configured, each open pull request a checks settlement asked a read of that check for
 //     (approval_check_asked_at, recordWindowChecks), so a run of it counts at the refresh its
 //     settlement wakes rather than at the next complete pass. The read ends each ask it took,
-//     whether it wrote, GitHub answered no pull request or it failed, which leaves the fact to the
-//     complete pass; only an ask an event's fence stamped again (writePull) or a later settlement
-//     asked again stays due;
+//     whether it wrote, GitHub answered no pull request or it failed, and an ask it did not answer
+//     ends with the check marked unread (answerApprovalCheckAsks), which the complete pass reads
+//     (readRetained) rather than each wake. Only an ask an event's fence stamped again (writePull)
+//     or a later settlement asked again stays due;
 //   - the merge queue, where a queue move waits for a read (pull_request_window_facts.queue_request)
 //     and no failed read holds the repository's refreshes off (queue_retry_at): readQueue's read,
 //     which answers every move recorded before it began;
@@ -496,10 +498,17 @@ func (r *WindowReconcile) approvalCheckAsks(ctx context.Context, repo string) (w
 }
 
 // answerApprovalCheckAsks ends the asks a refresh took and read, each only while its row still
-// holds the ask the refresh took: a settlement that asked again during the read, or an event that
-// fenced the read off and stamped the ask again (writePull), keeps its ask due. It writes on a
-// context of its own, as markReviewsUnread does, so a read cut short by its deadline still ends the
-// asks it took and asks nothing more: the complete pass reads what it left (readRetained).
+// holds the ask the refresh took, and marks the approval check of each such row unread
+// (mergewindow.UnreadApprovalCheck): the refresh's write of each open pull request it read has
+// ended that pull request's ask already (writePull), so an ask still as the refresh took it is
+// one no read of an open pull request answered: the read failed or was cut short, or GitHub
+// answered no pull request or a closed one. The mark keeps the check unread until a read answers
+// it (windowApprovalCheck), and the complete pass reads it (readRetained) rather than each wake. A
+// settlement that asked again during the read, or an event that fenced the read off and stamped
+// the ask again (writePull), keeps its ask due and gets no mark. It writes on a context of its
+// own, as markReviewsUnread does, so a read cut short by its deadline still ends the asks it took
+// and asks nothing more, and it leaves updated_at as it is: the mark is no read of the pull
+// request.
 func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo string, asks windowApprovalCheckAsks) error {
 	if len(asks.numbers) == 0 {
 		return nil
@@ -507,10 +516,10 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	_, err := r.pool.Exec(writeCtx, `
-		update pull_request_window_facts f set approval_check_asked_at = null
+		update pull_request_window_facts f set approval_check_asked_at = null, unread = `+unreadEditOf("f.unread", "$4", "$5")+`
 		from unnest($2::integer[], $3::timestamptz[]) as asked(number, at)
 		where f.repo = $1 and f.number = asked.number and f.approval_check_asked_at = asked.at`,
-		repo, asks.numbers, asks.at)
+		repo, asks.numbers, asks.at, windowNames(mergewindow.UnreadApprovalCheck), windowNames())
 	return err
 }
 
@@ -839,22 +848,28 @@ const windowPullSelection = `number state updatedAt headRefOid headRefName baseR
 
 // windowApprovalCheckPage is the most check suites of the App, and the most runs of the check's
 // name in each suite, a read of the approval check takes: an answer with more pages of either is
-// none the window can read whole (windowApprovalCheckOf).
-const windowApprovalCheckPage = 5
+// none the window can read whole (windowApprovalCheckOf), and leaves the check unread. An App has
+// one suite at a commit unless it creates more, and the runs' filter (CheckRunType LATEST, by the
+// check's name) answers one run in a suite, so a second suite or run is rare. On 2026-12-07
+// GitHub's dry run priced a list page of 100 pull requests that asks the selection alone at 4
+// points with two of each, 7 with five of each, and 1 without the selection
+// (cmd/dispatch/README.md).
+const windowApprovalCheckPage = 2
 
 // windowApprovalCheckSelection is what the list and the direct read also ask of each pull
 // request where check is configured (WithApprovalCheck): the last commit of its head branch
 // (PullRequest.commits), and there the check suites of check's App (Commit.checkSuites,
 // CheckSuiteFilter.appId), each with its own App and commit, and each suite's latest run of check's
-// name (CheckSuite.checkRuns, CheckRunFilter.checkName, CheckRunType LATEST), with its id, status,
-// conclusion and completion time. The suites are filtered by their App alone:
+// name (CheckSuite.checkRuns, CheckRunFilter.checkName, CheckRunType LATEST), with its id, name,
+// status, conclusion and completion time. The suites are filtered by their App alone:
 // CheckSuiteFilter.checkName selects a suite by the suite's own name, not by a run's, so a suite
 // that holds a run of the check's name would be filtered out. The filters are a request GitHub may
-// not keep, and windowApprovalCheckOf takes nothing on their word. The name goes into the query as
-// a GraphQL string: its JSON encoding, whose escapes are all GraphQL's.
+// not keep, and windowApprovalCheckOf takes nothing on their word: it reads each run's App, commit
+// and name from the answer. The name goes into the query as a GraphQL string: its JSON encoding,
+// whose escapes are all GraphQL's.
 func windowApprovalCheckSelection(check mergewindow.ApprovalCheck) string {
 	name, _ := json.Marshal(check.Name)
-	return fmt.Sprintf(`approvalCheck:commits(last:1){nodes{commit{oid checkSuites(first:%d,filterBy:{appId:%d}){pageInfo{hasNextPage} nodes{app{databaseId} commit{oid} checkRuns(first:%d,filterBy:{checkName:%s,checkType:LATEST}){pageInfo{hasNextPage} nodes{databaseId status conclusion completedAt}}}}}}}`,
+	return fmt.Sprintf(`approvalCheck:commits(last:1){nodes{commit{oid checkSuites(first:%d,filterBy:{appId:%d}){pageInfo{hasNextPage} nodes{app{databaseId} commit{oid} checkRuns(first:%d,filterBy:{checkName:%s,checkType:LATEST}){pageInfo{hasNextPage} nodes{databaseId name status conclusion completedAt}}}}}}}`,
 		windowApprovalCheckPage, check.AppID, windowApprovalCheckPage, name)
 }
 
@@ -885,6 +900,7 @@ type windowApprovalCheckSuite struct {
 		PageInfo windowPage `json:"pageInfo"`
 		Nodes    []*struct {
 			DatabaseID  int64      `json:"databaseId"`
+			Name        string     `json:"name"`
 			Status      string     `json:"status"`
 			Conclusion  string     `json:"conclusion"`
 			CompletedAt *time.Time `json:"completedAt"`
@@ -894,14 +910,14 @@ type windowApprovalCheckSuite struct {
 
 // windowApprovalCheckOf is GitHub's newest run of check at p's head as p's answer gives it, nil
 // where none counts, and whether that answer is a read of it. A filter is a request, not proof: a
-// run counts only where the answer itself names check's App as its suite's App and p's head
-// (headRefOid) as its suite's commit, and of those that count the newest is the one with the
-// greatest id. Its head and App are the answer's own, and its conclusion is GitHub's word in lower
-// case, as REST and the webhooks spell it, "" with its completion time zero while it has not
-// completed. An answer GitHub refused a part of (ApprovalCheckUnread), one that holds no approval
-// check, one whose last commit is not p's head, one with a null where a counting suite or run
-// should be or a counting run with no id, and one with more suites or runs than a page holds is no
-// read: never an answer that no run counts.
+// run counts only where the answer itself names check's App as its suite's App, p's head
+// (headRefOid) as its suite's commit and check's name as its own name, and of those that count the
+// newest is the one with the greatest id. Its head and App are the answer's own, and its
+// conclusion is GitHub's word in lower case, as REST and the webhooks spell it, "" with its
+// completion time zero while it has not completed. An answer GitHub refused a part of
+// (ApprovalCheckUnread), one that holds no approval check, one whose last commit is not p's head,
+// one with a null where a counting suite or run should be or a counting run with no id, and one
+// with more suites or runs than a page holds is no read: never an answer that no run counts.
 func windowApprovalCheckOf(p windowGitHubPull, check mergewindow.ApprovalCheck) (*mergewindow.ApprovalCheckRun, bool) {
 	answer := p.ApprovalCheck
 	if p.ApprovalCheckUnread || answer == nil || p.Head == "" || len(answer.Nodes) == 0 {
@@ -922,10 +938,14 @@ func windowApprovalCheckOf(p windowGitHubPull, check mergewindow.ApprovalCheck) 
 			return nil, false
 		}
 		for _, run := range suite.Runs.Nodes {
-			if run == nil || run.DatabaseID <= 0 {
+			switch {
+			case run == nil:
 				return nil, false
-			}
-			if newest != nil && run.DatabaseID <= newest.ID {
+			case run.Name != check.Name:
+				continue
+			case run.DatabaseID <= 0:
+				return nil, false
+			case newest != nil && run.DatabaseID <= newest.ID:
 				continue
 			}
 			newest = &mergewindow.ApprovalCheckRun{Head: suite.Commit.OID, AppID: suite.App.DatabaseID, ID: run.DatabaseID}
@@ -1137,10 +1157,11 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 // check at that head does not hold, or holds still running where the checks say it completed; each
 // whose approval check is unread (mergewindow.UnreadApprovalCheck); and each whose last read found
 // a run at another head than the head row's, or of another name. The CI record keys runs by name
-// and names no App, so GitHub's answer decides (windowApprovalCheckOf), and the loader takes each
-// of these as unread until this read (windowApprovalCheck). A run of that name by another App is
-// read again at each pass while the checks name it, since no answer holds it. In review mode, or
-// with no approval check, it reads nothing more.
+// and names no App, so GitHub's answer decides (windowApprovalCheckOf). The loader takes each of
+// these as unread until a read answers it (windowApprovalCheck), but for a run an earlier read
+// answered, as one read answers a run of that name by another App: this reads such a run again at
+// each pass while the checks name it, since no read holds it. In review mode, or with no approval
+// check, it reads nothing more.
 func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, seen map[int]bool, checkMode bool, cost *windowPassCost) error {
 	statement, args := windowRetained, []any{repo.full, mergewindow.UnreadReviews}
 	if checkMode {
@@ -1569,14 +1590,19 @@ func (r *WindowReconcile) readReviewDismissals(ctx context.Context, repo windowR
 //
 // Where an approval check is configured, the read of it at the head this read answered goes in
 // the same fenced write too: checkRun and checkAnswered are p's answer of it
-// (windowApprovalCheckOf, which readPull reads once). Where the answer is a read of it, the write
-// records GitHub's newest run of it by its App there, or none, and takes the check from unread;
-// where it is not, it adds mergewindow.UnreadApprovalCheck and writes nothing of the check, so the
-// last read stands as the read of the head it was made at. Either way it ends a settlement's ask
-// recorded before this read began (approval_check_asked_at, recordWindowChecks): the read
-// answered what the ask asked for, and one that is no read leaves the check to the next complete
-// pass (readRetained). With none configured, this read asks GitHub nothing of it and writes
-// nothing of it.
+// (windowApprovalCheckOf, which readPull reads once). Of an open pull request, where the answer is
+// a read of it, the write records GitHub's newest run of it by its App there, or none, and takes
+// the check from unread; where it is not, it adds mergewindow.UnreadApprovalCheck and writes
+// nothing of the check, so the last read stands as the read of the head it was made at. A read of
+// it also raises approval_check_asked, the greatest run id a read has answered, to the greatest id
+// of a run of the check's name in the head's checks as they stood before this read began (a
+// pull_request_window_checks row written before started): GitHub answered after each of those
+// runs, so its answer holds the trusted App's newest run, and a run of another App among them is
+// answered too (windowApprovalCheckOvertaken). Either way the write of an open pull request ends a
+// settlement's ask recorded before this read began (approval_check_asked_at, recordWindowChecks):
+// the read answered what the ask asked for, and one that is no read leaves the check to the next
+// complete pass (readRetained). With none configured, this read asks GitHub nothing of it and
+// writes nothing of it.
 func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time, checkRun *mergewindow.ApprovalCheckRun, checkAnswered bool) (wrote bool, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1714,6 +1740,11 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			approval_check_app_id = case when $17 then $20::bigint else approval_check_app_id end,
 			approval_check_conclusion = case when $17 then $21::text else approval_check_conclusion end,
 			approval_check_completed_at = case when $17 then $22::timestamptz else approval_check_completed_at end,
+			approval_check_asked = case when $17 then greatest(approval_check_asked, (
+				select max((run->>'id')::bigint) from pull_request_window_checks c
+				cross join jsonb_array_elements(case jsonb_typeof(c.settlement->'check_runs') when 'array' then c.settlement->'check_runs' else '[]' end) run
+				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $24 and run->>'name' = $18))
+				else approval_check_asked end,
 			approval_check_asked_at = case when $23 and approval_check_asked_at < $24 then null else approval_check_asked_at end,
 			unread = `+unreadEdit("$11", "$12")+`
 		from stamp where repo = $1 and number = $2`,

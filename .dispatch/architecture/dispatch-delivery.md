@@ -97,11 +97,14 @@ They write it with the other facts under the same event fence.
 `UNKNOWN` or no answer retains the last pair.
 `ReadWindow` reads that answer only at the head row's head and base.
 With an approval check configured (`WindowReconcile.WithApprovalCheck`, `Attributor.WithApprovalCheck`), the list and direct read also request GitHub's check run of it at the head: the configured App's check suites at the head branch's last commit, each with its own App and commit, and each suite's latest run of the check's name.
-A run counts only where the answer itself names that App and the head; an answer GitHub refused a part of, or whose last commit is not the head, marks the check unread rather than answering no run.
+A run counts only where the answer itself names that App, the head and the check's name; an answer GitHub refused a part of, or whose last commit is not the head, marks the check unread rather than answering no run.
 The read is stored in `pull_request_window_facts` (`approval_check_*`) under the same event fence, and `Attributor.LoadWindowSnapshot` reads it only at the head row's head and only in a repository whose rules require the check.
 There a pull request with a run of the check read at its head, or with the check unread, is read into the snapshot as an approved one is in review mode.
-In such a repository a checks settlement at the head of a pull request's facts that names a run of the check asks the refresh for one direct read (`approval_check_asked`) where the run's id is greater than any asked for before, and the read stored at that head holds neither a newer run nor this run, completed where the settlement says it completed.
+In such a repository a checks settlement at the head of a pull request's facts that names a run of the check asks the refresh for one direct read (`approval_check_asked`) where the run's id is greater than any asked for or answered before, and the read stored at that head holds neither a newer run nor this run, completed where the settlement says it completed.
 A complete read also reads directly each pull request whose head's checks name a run of the check that the stored read at that head does not hold, since the list records a pull request by its approving reviews alone and the listener's CI record names no App.
+The snapshot takes the check as unread, not as the stored read, while the head's checks name a run of it that no read has answered: one whose id is greater than the stored run's and every id a read has answered, or the stored run, completed where the read holds it still running (`windowApprovalCheckOvertaken`).
+A read answers each run the head's checks named before it began, so a run of another App's is unread only until one read.
+Where a refresh's read of an asked pull request answers nothing of it, as the read failed or found the pull request missing or closed, the refresh ends the ask and marks the check unread (`answerApprovalCheckAsks`), which the complete pass reads.
 A failed list or rules read does not advance the repository's last complete read time.
 A complete read revalidates an unchanged, complete short first page of the default branch's rules with a conditional read, and reuses the decoded rules only for the same repository, branch and App installation.
 Each complete read and each refresh counts every HTTP request it sends to GitHub, by endpoint, repository, installation and answer, through an observer on the read's context (`githubapp.WithRequestObserver`), and logs the counts as `requests`.
@@ -121,14 +124,16 @@ It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`
 A confirmed queue entry remains ready regardless of approval evidence.
 Outside the queue, a head GitHub answered `CONFLICTING` at its current head and base is not ready and holds nothing.
 The check summary includes the refusal reason.
-Otherwise approval readiness needs a standing approval at the head or carried there through clean base merges alone.
+In review mode approval readiness otherwise needs a standing approval at the head or carried there through clean base merges alone.
 The worker proves a clean carry by re-merging each two-parent base merge and comparing its tree.
-With such an approval, the pull request is ready only once each check the repository requires, other than the window's own check run, has passed at its current head.
+In check mode it needs a run of the approval check by its App at the current head, concluded `success`, and the basis says `approval check <name> passed at <sha7>`; an approving review alone, a run of another App, a run at an older head and a carry across a merge of the base supply none.
+A run still in progress, one that concluded otherwise, or none at the head leaves the pull request not ready, and an approval check that was not read leaves readiness unread.
+With such an approval, the pull request is ready only once each check the repository requires, other than the window's own check run and, in check mode, the approval check, has passed at its current head.
 A required check that failed, still runs or has no run there leaves it not ready, and the verdict names the check; a check the repository does not require holds nothing.
 A view of an older head's checks says nothing of the current head, whose checks stay unread until a settlement or a read of its CI record reaches it.
 
 Historical coverage is separate from standing eligibility.
-Each conflict-resolving base merge strictly after the first approved commit needs an approval at that merge or a later commit.
+In review mode, each conflict-resolving base merge strictly after the first approved commit needs an approval at that merge or a later commit; in check mode the window reads no merge.
 Its reviewer must differ from both linked accounts of that merge's author and committer.
 A missing account link on a required merge makes the pull request not ready, with the merge named.
 Merges at or before the first approved commit need no such proof.
@@ -136,9 +141,9 @@ With complete history, a first approval at the current head needs no worker or a
 Stale approvals can record independent reads, and different reviewers can cover different merges, including each other's merges.
 
 A base merge, in the carry and in historical coverage alike, is a merge of the pull request's own base branch.
-For a layer of a stack, that branch is the head branch of the one open, in-repository pull request below it (`baseHeads`, which pairs the layers as `newWindow` does).
+For a layer of a stack, that branch is the head branch of the one open, in-repository pull request below it (`baseHeads`, which pairs the layers by `layersByHeadRef`, as `newWindow` does).
 The evaluator asks the worker about the layer's merges at that pull request's head, so a merge of the lower layer into the layer is judged as a merge of the default branch is.
-Where no open pull request, or more than one, has that head branch, the head of the base is not known, and each approval that needs the merges since an earlier commit is not ready, its verdict naming the branch (`proveBaseUnknown`).
+Where no open pull request has that head branch, the head of the base is not known, and each approval that needs the merges since an earlier commit is not ready, its verdict naming the branch (`proveBaseUnknown`).
 That is a refusal rather than an unread fact, since it holds until the pull request is retargeted or such a pull request opens.
 
 `Evaluator.carry` obtains immutable Git proofs from the worker memo and current commit-account links for each changed input, including a new review ID.

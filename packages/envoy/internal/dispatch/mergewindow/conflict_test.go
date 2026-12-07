@@ -205,8 +205,8 @@ func TestForwardMergeOnly(t *testing.T) {
 	if before.Git["merge-tree"].Calls != 5 {
 		t.Fatalf("re-merged %d commits, want the five distinct two-parent base merges", before.Git["merge-tree"].Calls)
 	}
-	// Move the base without absorbing these heads, then ask the same ranges again.
-	// Re-merge verdicts name no generated object, so clearing loose objects cannot invalidate them.
+	// Advance main without absorbing these heads, then ask the same ranges at its new head: the
+	// request moves no recorded base, and each merge's re-merge verdict is reused.
 	newBase := o.Commit(t, work, base, "advance main", map[string]string{"new-base.txt": "next\n"})
 	again, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: newBase, Pairs: pairs})
 	if err != nil {
@@ -230,8 +230,8 @@ func TestForwardMergeOnly(t *testing.T) {
 		if len(before.BaseMoves) == 0 || before.BaseMoves[len(before.BaseMoves)-1].Error != "" {
 			t.Fatalf("the comparison recorded no successful base move: %+v", before.BaseMoves)
 		}
-		// Forward-merge requests no longer move the recorded base. Repeat the original ranges
-		// after the comparison's actual move to keep proving that re-merge verdicts survive it.
+		// A forward-merge request moves no recorded base, so the comparison above makes the move.
+		// Repeat the original ranges after it to prove that re-merge verdicts survive it.
 		repeated, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: newBase, Pairs: pairs})
 		if err != nil {
 			t.Fatal(err)
