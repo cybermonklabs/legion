@@ -76,14 +76,14 @@
  * open - the thread a click opens, the page a navigation draws, a read of the page's first load -
  * that finds such a fetch out: TanStack's observer joins that fetch rather than starting another,
  * so the read the person waits on would otherwise wait behind the budget, which no read of a
- * person's does. A press that joins such a fetch with no call of the client and no mount - Show
- * more meeting the history's own read of the next page - says so itself (`promoteFetchOut`). A
- * fetch the network paused as it started has no read yet, since its function has not run. Where
- * its fetch metadata says a background read, a person's read that meets it marks that fetch, and
- * the fetch's first call of its function decides its read as one already promoted. That mark
- * goes once the query is idle with no read decided for it, or once the query leaves the cache. A
- * fetch whose query leaves the cache is released (`ReadOwner.released`), so a wait to send it
- * ends without sending.
+ * person's does. A press that joins such a fetch with no call of the client and no mount - the
+ * thread list's Show the next 20 joining an event's refresh of its route - says so itself
+ * (`promoteFetchOut`). A fetch the network paused as it started has no read yet, since its
+ * function has not run. Where its fetch metadata says a background read, a person's read that
+ * meets it marks that fetch, and the fetch's first call of its function decides its read as one
+ * already promoted. That mark goes once the query is idle with no read decided for it, or once
+ * the query leaves the cache. A fetch whose query leaves the cache is released
+ * (`ReadOwner.released`), so a wait to send it ends without sending.
  *
  * A fetch that is no longer its query's fetch out ends (`ReadOwner.ended`). That is so once
  * TanStack gave it up with a cancel (`cancelQueries`) or a reset, either of which leaves the query

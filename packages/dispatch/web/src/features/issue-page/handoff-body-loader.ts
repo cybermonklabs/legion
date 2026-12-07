@@ -3,7 +3,6 @@ import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query
 
 import { api } from "../../api/client";
 import { INTERACTIVE_READ } from "../../api/read-purpose";
-import type { ReadRequestContext } from "../../api/request-context";
 import type { HandoffBodies, HandoffBody } from "../../api/types";
 
 /** How long after an answer is drawn the ids it left, and the entries past one request's
@@ -53,13 +52,9 @@ type Standing = "queued" | "out" | "waiting";
  * when it comes back. A failed request fails each id it asked for, and an answer's `null` fails
  * its id; a Retry asks again for every id of that failure still in the band, its own among them.
  *
- * Each request names what it is for. What the reader does - opening Details, which lands the
- * history, scrolling it, which moves the band, a Retry - makes a person's read
- * (`INTERACTIVE_READ`), and so does the request that follows an answer, which asks for what
- * those queued while the one before it was out. So does the request `LEFT_WAIT_MS` sends once an
- * answer is drawn, though a timer sends it. Every id it asks for is of fields drawn open within
- * one screen of Details' view, since the band holds no other. Each of those fields shows its
- * loading line until the body comes, and the person who drew them open waits on it.
+ * Every request is a person's read (`INTERACTIVE_READ`), the one a timer sends `LEFT_WAIT_MS`
+ * after an answer is drawn among them: each id it asks for is of a field drawn open within one
+ * screen of Details' view, which shows its loading line until the body comes.
  *
  * A body is kept in the query cache under `handoffBodyKey` while an entry draws it and for the
  * cache's 5 minutes after (`handoffBodyQuery`), and a version never changes once written, so a
@@ -110,11 +105,11 @@ export class HandoffBodyLoader {
       changed = true;
     }
     if (changed) this.#changed();
-    this.#send(INTERACTIVE_READ);
+    this.#send();
   }
 
   scrolled(): void {
-    this.#askLeft(INTERACTIVE_READ);
+    this.#askLeft();
   }
 
   drawn(): void {
@@ -123,7 +118,7 @@ export class HandoffBodyLoader {
     if (this.#timer !== undefined || ![...this.#standing.values()].includes("waiting")) return;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
-      this.#askLeft(INTERACTIVE_READ);
+      this.#askLeft();
     }, LEFT_WAIT_MS);
   }
 
@@ -137,7 +132,7 @@ export class HandoffBodyLoader {
       this.#standing.set(first, "queued");
       this.#changed();
     }
-    this.#send(INTERACTIVE_READ);
+    this.#send();
   }
 
   retry(id: string): void {
@@ -153,7 +148,7 @@ export class HandoffBodyLoader {
       this.#standing.set(each, "queued");
     }
     this.#changed();
-    this.#send(INTERACTIVE_READ);
+    this.#send();
   }
 
   close(): void {
@@ -176,7 +171,7 @@ export class HandoffBodyLoader {
     return this.#client.getQueryData(handoffBodyKey(id)) !== undefined;
   }
 
-  #askLeft(read: ReadRequestContext): void {
+  #askLeft(): void {
     let changed = false;
     for (const [id, standing] of this.#standing) {
       if (standing === "waiting") {
@@ -185,10 +180,10 @@ export class HandoffBodyLoader {
       }
     }
     if (changed) this.#changed();
-    this.#send(read);
+    this.#send();
   }
 
-  #send(read: ReadRequestContext): void {
+  #send(): void {
     if (this.#closed || this.#out || !this.#landed || !this.#bandTold) return;
     const ids: string[] = [];
     for (const id of this.#first) {
@@ -212,7 +207,7 @@ export class HandoffBodyLoader {
     this.#out = true;
     this.#changed();
     api
-      .reading(read)
+      .reading(INTERACTIVE_READ)
       .getHandoffBodies(this.#issueKey, ids)
       .then(
         (answer) => this.#answered(ids, answer),
@@ -243,7 +238,7 @@ export class HandoffBodyLoader {
     }
     this.#undrawn = true;
     this.#changed();
-    this.#send(INTERACTIVE_READ);
+    this.#send();
   }
 
   #refused(ids: readonly string[]): void {
@@ -255,7 +250,7 @@ export class HandoffBodyLoader {
     }
     this.#undrawn = true;
     this.#changed();
-    this.#send(INTERACTIVE_READ);
+    this.#send();
   }
 
   #fail(id: string, failure: number): void {
