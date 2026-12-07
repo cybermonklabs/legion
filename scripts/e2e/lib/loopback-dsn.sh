@@ -85,7 +85,7 @@
 # libpq does not know, the text of an error and a NUL byte, leave the host as libpq reads it.
 # And all four run Dispatch with DISPATCH_DEV_SIGNIN=1, whose boot reads the host again with
 # pgx.ParseConfig and refuses one that is neither a loopback name nor a Unix-socket directory
-# (loopbackDatabase, packages/envoy/cmd/dispatch/main.go:2638-2653).
+# (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go).
 #
 # Nothing enforces that pin. The pin is `github.com/jackc/pgx/v5 v5.13.0` in
 # packages/envoy/go.mod:40 and packages/daemon/go.mod:14, with its checksum in each go.sum.
