@@ -462,7 +462,7 @@ The Go replays use `modelreplay.Quint(t).Run(t, modelreplay.RunOptions{...})` an
 The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has these parts:
 
 - **Properties.** 180 Quint properties and 4 Go properties.
-  - The 21 non-temporal properties (12 holds, 2 violates and 7 witnesses) name `depths: ["deep"]` and no stage: at `deep` the simulator checks each on `merge_window_full` and TLC on `merge_window_deep`, at that depth's bounds.
+  - The 21 non-temporal properties (12 holds, 2 violates and 7 witnesses) name `depths: ["deep"]` and no stage: at `deep` the simulator checks each on `merge_window_full`, and TLC checks the violates and witnesses on `merge_window_deep`, at that depth's bounds. The 12 holds' `exhaustive` rows come from their induction proofs on `merge_window_deep` instead ("Results from induction and from TLC").
   - Their 21 `<p>AtCi` aliases in `merge_window_checks` name `stage: simulate` and `depths: ["ci"]`: the fast check's simulator decides each on the fifteen fixtures, and so its planted faults. TLC never runs them, so no exhaustive baseline can leave a simulated fault without a result.
   - The 9 temporal ones name `stage: exhaustive` and a selector on a module of `merge_window_fast.qnt`, so every depth checks them on one small instance ("The fast check at `ci`"). The `deep` depth checks the same bodies on the full environment, on the fixtures and on the scenarios through the aliases below.
   - 129 properties run at `deep` alone with their own selectors ("Every original check and where it runs"). Each names `depths: ["deep"]`.
@@ -483,14 +483,15 @@ The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has 
   - The `test` stage runs `merge_window_test.qnt`, `merge_window_fast_test.qnt`, the guard of the fast instances' literal starts ("Literal starts"), and `merge_window_deep_test.qnt`, the regressions of the inductive invariants ("Induction predicate and finite carriers"), at the depth's 2,000 samples.
 - **`deep` depth, the scheduled run on `main`.** It checks every row of "Every original check and where it runs" with the bound, fairness and selectors that row was registered with.
   - `simulate` samples `merge_window_full` with 50,000 samples of 30 steps and a new seed for each run. Each simulation has 6,300 seconds: twice the 3,135 s that 50,000 samples take at the rate measured in a development pod on 2026-12-06 (2,000 samples of 30 steps of the twelve holds in 132 s, 16 samples a second), since the runner's default of 600 s is below the need. The three new holds add to each sample's cost, which no run has measured at 50,000 samples.
-  - `exhaustive` runs TLC on `merge_window_deep`, the full environment, and Apalache for the Apalache rows, with 8 workers and a 16 GiB heap. The rows with selectors run on their own entries, and each Apalache row names the heap of its archived run ("Per-row bounds").
-  - Each hold group has 17,200 seconds, the bound the census rows were registered with: twice the longest archived single-fixture safety run (8,600 seconds). Each transpile has 1,800 seconds, the default those rows had. The original properties' other runs keep the depth's earlier bounds: 600 seconds for each temporal run, 60 for each violate, 240 for each witness and 300 for each fault. Every census row that had a kind's bound before names it as its own `timeout` ("Per-row bounds").
-  - The runner runs the stage one build Job per row, by the manifest's selectors. The original properties' holds share the hold group of `merge_window_deep` with their `<p>Deep` aliases; their 2 violates and 7 witnesses make rows of their own on that entry. The cap-and-gap fixtures' hold group, `someGaveWay`, `someGaveWayDeep`, `someGaveWayOnCapGap`, `inductiveInvariantStepRemoveTail` and `holdersInvariantStepRemoveTail` remain.
+  - `exhaustive` runs TLC on `merge_window_deep`, the full environment, with 8 workers and a 16 GiB heap: its temporal properties, violates and witnesses, and every planted fault on it. It runs Apalache for the Apalache rows, among them the induction proofs that give the unpatched rows of the full environment's 24 holds, which no TLC run checks ("Results from induction and from TLC"). The rows with selectors run on their own entries, and each Apalache row names the heap of its archived run ("Per-row bounds").
+  - Each hold group that TLC runs has 17,200 seconds, the bound the census rows were registered with: twice the longest archived single-fixture safety run (8,600 seconds). Each transpile has 1,800 seconds, the default those rows had. The original properties' other runs keep the depth's earlier bounds: 600 seconds for each temporal run, 60 for each violate, 240 for each witness and 300 for each fault. Every census row that had a kind's bound before names it as its own `timeout` ("Per-row bounds").
+  - The runner runs the stage one build Job per row, by the manifest's selectors. The original properties' holds and their `<p>Deep` aliases form the row `holds:merge_window_deep.qnt:merge_window_deep`, which runs their 20 induction proofs and their faults and no TLC hold run; their 2 violates and 7 witnesses make rows of their own on that entry. The cap-and-gap fixtures' hold group, `someGaveWay`, `someGaveWayDeep`, `someGaveWayOnCapGap` and `holdersInvariantStepRemoveTail` remain rows of their own; `inductiveInvariantStepRemoveTail`, like every other induction proof that a hold names, runs in that row.
   - The queue cap's setting, the read gaps and the tail removal are in the full environment's step, so every row on `merge_window_deep`'s step, on `stepWithin(K)` and on `race_bounds`' steps explores a larger state space than its archived run did, and the fixtures' rows from `init` take the four new fixtures too; the stack rows (`stackInit`) and the scenarios' rows explore what they did. Each Apalache row's start chooses the new fields of the facts and of a verdict. No registered bound was raised or lowered for that growth; the archived timings measure the smaller spaces.
   - Version 41 removes R19's former rank setting from every start and facts copy. `merge_window_deep`, `race_bounds`, `merge_window_full`, the fixtures, fast instances, temporal scenarios and both Apalache starts now use board rank alone with the `blocked_by` rule. Each Apalache facts copy chooses `blocks`, `finished` and the four check results. The full environment adds one `blocking` event and lets a checks event report any of those four results. All selectors, state/action bounds, sample counts, seeds, timeouts, heaps, worker counts and fairness assumptions remain registered as before. No TLC or Apalache row was run for this change.
   - The readiness clauses add two base-conflict changes to the full environment and a `resolved` choice to forward pushes, without removing any old choice. Both Apalache starts choose the new pull fields for every facts copy. Fixture `init` includes both new readiness starts; stack and cap-gap starts remain unchanged. Every remaining deep selector, backend, heap, worker count, duration, state/action bound and fairness assumption stays as registered. Before/after deep measurements and CI timing are reported separately by their checker invocation; none was run for this change in the development pod.
 
 Six rows pass the 86,400 s a build Job may run and continue from TLC's checkpoint in later Jobs: `staleBecomesCurrentDeep`, whose every check is a TLC run, and five that also run simulations, each of which fits one Job (6,300 s): `holds:merge_window_deep.qnt:merge_window_deep` and `topReachesQueueDeep`, with the observation matrices of the faults planted on them, and `holds:merge_window_checks.qnt:merge_window_checks`, `staleBecomesCurrentOnFixtures` and `topReachesQueueOnFixtures`, with the `<fault>-on-fixtures` matrices.
+`holds:merge_window_deep.qnt:merge_window_deep` also runs the 20 induction proofs of its holds, each Apalache check whole in one Job, so its Job takes their 200 GiB heap ("Results from induction and from TLC").
 The bounds stay as registered; no bound and no observation is cut to fit a Job ("Bounds below the archived need, for the runner coordination").
 
 ## The fast check at `ci`
@@ -635,7 +636,7 @@ The `ci-states.txt` rows ran on twelve fixtures. Nine of those fixtures remain, 
 | `h-reconcile.txt:1` | `h-step-reconcile` | | `--init=holdersInit --step=stepReconcile --max-steps=1 --invariant=holdersInvariant` | `holdersInvariantStepReconcile` | deep, `holdersInit`, `stepReconcile`, Apalache, 1 step | 13,680 s |
 | `h-stutter.txt:1` | `h-step-stutter` | | `--init=holdersInit --step=stepStutter --max-steps=1 --invariant=holdersInvariant` | `holdersInvariantStepStutter` | deep, `holdersInit`, `stepStutter`, Apalache, 1 step | 13,680 s |
 | `holderEventuallyReleased.txt:1` | `holderEventuallyReleased` | | `--temporal=holderEventuallyReleased` | `holderEventuallyReleasedDeep` | deep, `init`, `step`, TLC | 81,000 s |
-| `holds.txt:1` | `holds` | | `--invariants` S6 `noRaceInOneTransition` | `<p>Deep` for S6, `noRaceInOneTransition` and N2 | deep, `init`, `step`, TLC | hold group |
+| `holds.txt:1` | `holds` | | `--invariants` S6 `noRaceInOneTransition` | `<p>Deep` for S6, `noRaceInOneTransition` and N2 | deep, `init`, `step`, TLC | none: no TLC hold run; their induction proofs' own bounds |
 | `ind-ac.txt:1` | `ind-init` | | `--init=init --max-steps=0 --invariant=inductiveInvariant` | `inductiveInvariantAtInit` | deep, `init`, Apalache, 0 steps | 410 s |
 | `ind-ac.txt:2` | `ind-implies` | | `--init=inductiveInit --max-steps=0 --invariants` S6 | `<p>FromInductiveStart` for S6 and N2 | deep, `inductiveInit`, Apalache, 0 steps | 2,200 s each |
 | `ind-b-control.txt:1` | `ind-step-approval-only` | `approval-only` | `--init=inductiveInit --step=step --max-steps=1 --invariant=inductiveInvariant` | fault `approval-only-inductive-step` on `inductiveInvariantStep` | deep, `inductiveInit`, `step`, Apalache, 1 step | 18,720 s |
@@ -694,11 +695,12 @@ The property lists of six rows also owe each property added since they were writ
 
 - The seven remaining original faults with an observation matrix ran it on the fixtures, at the default fault bound of 1,800 seconds. At `deep` each runs there as `<fault>-on-fixtures`, a fault on `<p>OnFixtures` with that matrix and that bound ("Planted faults").
 
-**Every census row keeps its target.** This revision changes no registered census row: each of the 72 rows above maps to the same property, selector and bound as before, and the shared target of `stack-native.txt:2` and `:9` is unchanged.
+**Every census row keeps its target.** Each of the 72 rows above maps to the same property and selector as before, and each but `holds.txt:1` to the same bound; the shared target of `stack-native.txt:2` and `:9` is unchanged.
+The holds of `holds.txt:1` have no TLC hold run, so no hold-group bound: their unpatched results come from their induction proofs, each at its own bound ("Results from induction and from TLC").
 
-**Every deep check of `24137c8d` keeps its selector and bound.** Beside the census rows, `24137c8d` checked the original properties without a stage at `deep`, by the simulator on `merge_window_full` and by TLC on `merge_window_deep`, with their faults, at the depth's bounds. Each of those 81 checks runs at `deep` in this revision, by its name or by an alias of the same definition, in the same stage, on the same main file, module, init and step, with no smaller bound, heap or worker count:
+**Every deep check of `24137c8d` keeps its selector and bound.** Beside the census rows, `24137c8d` checked the original properties without a stage at `deep`, by the simulator on `merge_window_full` and by TLC on `merge_window_deep`, with their faults, at the depth's bounds. Each of those 81 checks runs at `deep` in this revision, by its name or by an alias of the same definition, in the same stage, on the same main file, module, init and step, with no smaller bound, heap or worker count, except that the holds' unpatched `exhaustive` checks come from their induction proofs on that module, not from TLC ("Results from induction and from TLC"):
 
-- The 12 original non-temporal holds, 2 violates and 8 witnesses keep their names and no stage, with `depths: ["deep"]`, and the three holds of the queue cap and the read gap and `someGaveWay` are registered the same way. Their simulations keep 50,000 samples of 30 steps, now with 6,300 s each; their holds share the depth's hold group, now 17,200 s; the violates keep 60 s and the witnesses 240 s.
+- The 12 original non-temporal holds, 2 violates and 8 witnesses keep their names and no stage, with `depths: ["deep"]`, and the three holds of the queue cap and the read gap and `someGaveWay` are registered the same way. Their simulations keep 50,000 samples of 30 steps, now with 6,300 s each; their holds' `exhaustive` rows now come from their induction proofs, in place of the depth's hold group; the violates keep 60 s and the witnesses 240 s.
 - The three temporal holds and six temporal violates that `24137c8d` checked at `deep` on `merge_window_deep` at the depth's 600-second temporal bound run there as their `<p>Deep` census aliases, with that bound or a larger one (600 s to 81,000 s).
 - The 7 remaining original faults of a non-temporal property that ran there keep their names on the original properties, both stages, the 300-second fault bound and the matrices of three of them, and the three of the queue cap and the read gap run the same way; `shared-head-per-member`, `no-inheritance` and `same-stack-alias-deadlock`, whose property `topReachesQueue` now names a fast instance, run on `topReachesQueueDeep` as `<fault>-at-deep` at 300 s, with `shared-head-per-member`'s matrix.
 - The original four code faults and four Go properties remain registered.
@@ -707,7 +709,7 @@ The fast check reaches these properties through their `<p>AtCi` aliases instead 
 
 **New obligations of the queue cap, the tail removal and the read gap**, each at `deep`:
 
-- The full environment's hold group takes `capRespectedDeep`, `capByRankDeep` and `giveWayOnlyPastReadGapDeep` (hold group), with the witness `someGaveWayDeep` (the depth's 240-second witness bound).
+- The full environment's holds take `capRespectedDeep`, `capByRankDeep` and `giveWayOnlyPastReadGapDeep`, whose unpatched rows come from their induction proofs as the other `<p>Deep` holds' do ("Results from induction and from TLC"), with the witness `someGaveWayDeep` (the depth's 240-second witness bound).
 - The fixtures' hold group from `init` takes `<p>OnFixtures` of the three new holds; `init` holds the four new fixtures.
 - A new hold group from `capGapInit`, the four new fixtures alone: `capRespectedOnCapGap`, `capByRankOnCapGap`, `giveWayOnlyPastReadGapOnCapGap` and `windowNeverDequeuesOnCapGap` (hold group), with the witness `someGaveWayOnCapGap` (240 s) and the faults `no-cap-on-cap-gap`, `cap-lowest-first-on-cap-gap` and `early-give-way-on-cap-gap` (1,800 s each, the default fault bound the fixture faults were registered with).
 - `race_bounds`' `depthThree` group takes `<p>InDepthThree` of the three new holds.
@@ -715,9 +717,9 @@ The fast check reaches these properties through their `<p>AtCi` aliases instead 
 - The inductive invariants carry the new fields in their typing lemmas (`factsTyped`, `bookkeepingTyped`, `verdictSound`), and their starts choose them; `postsOfOnePass` compares the posts with `postAll`, which applies the cap and the give-way.
 - The primary candidate's implications of the queue cap's and the read gap's holds and the race's minimality: `capRespectedFromInductiveStart`, `capByRankFromInductiveStart`, `giveWayOnlyPastReadGapFromInductiveStart` and `noRaceInOneTransitionFromInductiveStart` (deep, `inductiveInit`, Apalache, 0 steps; 2,200 s and 60 GiB each, the bound and heap of the other `<p>FromInductiveStart` rows). Each aliases its property and adds no lemma for it.
 
-  With them, each of the twelve non-temporal holds of the three-request instance has three induction rows: `inductiveInvariantAtInit`, `inductiveInvariantStep` with its seven parts, and its own `<p>FromInductiveStart`. The race's row covers both `noRaceInOneTransition` and `noRaceInOneTransitionDeep`, which TLC checks on this instance with one definition. The four-request `race_bounds` rows and the fixtures' `noRaceInOneTransitionOnFixtures` and `noRaceInOneTransitionOnStacks` check other instances and stay as registered.
+  With them, each of the twelve non-temporal holds of the three-request instance has three kinds of induction row: `inductiveInvariantAtInit`, the seven parts of `inductiveInvariantStep`, and its own `<p>FromInductiveStart`, which the hold's `induction` and its `<p>Deep` alias's name; `inductiveInvariantStep`, the whole step, keeps a row of its own. The race's row covers both `noRaceInOneTransition` and `noRaceInOneTransitionDeep`, one definition on this instance. The four-request `race_bounds` rows and the fixtures' `noRaceInOneTransitionOnFixtures` and `noRaceInOneTransitionOnStacks` check other instances and stay as registered.
 
-  None of these rows has passed. The full environment's TLC hold group (`holds:merge_window_deep.qnt:merge_window_deep`) stays registered with every fault on it: the runner decides a fault only after its unpatched property passes in the same stage (`quintFault`, `tools/models/internal/runner/fault.go`), and an induction row is not yet such a baseline.
+  None of these rows has passed. The full environment's 24 holds take their unpatched `exhaustive` rows from these proofs, and the row `holds:merge_window_deep.qnt:merge_window_deep` runs no TLC hold search: each fault on those holds still runs TLC and reads the hold's induction row as its unpatched baseline (`quintFault`, `tools/models/internal/runner/fault.go`; "Results from induction and from TLC").
 
 The two start controls of the Apalache rows are registered too:
 
@@ -742,9 +744,65 @@ Two original invocations were not check rows, and the manifest registers neither
 
 - The call that wrote the saved race, a replay fixture and no check ("Trace contract for the Go replays").
 
+### Results from induction and from TLC
+
+The plan's proof execution decision replaces the full environment's unpatched TLC hold search with induction proofs at the same instance (dispatch://INFRA-6540/artifact/plan-md, task `model`, "Proof execution decision" and "Narrow baseline exception for replaced hold searches").
+The manifest gives 24 holds an `induction` ([the manifest's fields](../README.md#manifest)): the 12 non-temporal holds that name `depths: ["deep"]` and no stage, `entryRespectsCurrent` to `giveWayOnlyPastReadGap`, and their 12 `<p>Deep` aliases on `merge_window_deep.qnt`.
+No other property has one, and no property, fault, selector, bound, heap or check was added, removed or renamed for them.
+
+At `deep`, the unpatched `exhaustive` row of each of the 24 holds comes from its three kinds of proof, each an Apalache row of `merge_window_deep`: `inductiveInvariantAtInit`, that `init` meets `inductiveInvariant`; the seven step parts, that each keeps it in one step from `inductiveInit`; and the hold's own `<p>FromInductiveStart`, that it gives the hold.
+The seven parts are exactly `step`'s union (`merge_window_deep.qnt` lines 46 to 58).
+`step` (lines 46 to 49) takes one of `W::environment`, `W::evaluate`, `W::reconcile`, `W::enterAny`, `queueResult`, `W::removeTail` and `W::stutter`, with the counter's update; `stepEnvironment`, `stepEvaluate`, `stepReconcile`, `stepEnter`, `stepQueue`, `stepRemoveTail` and `stepStutter` (lines 52 to 58) each take one of those seven actions with the same update, `nextTransitions` (line 51).
+`inductiveInvariantStep`, the proof of the whole `step`, is in no hold's `induction` and keeps its own row with its fault `approval-only-inductive-step`, as the `holdersInvariant*` rows, `holdersStartIsEmpty` and `noRaceFromInductiveStart` keep theirs.
+
+The row `holds:merge_window_deep.qnt:merge_window_deep` holds the 24 holds and their faults.
+It runs their 20 proofs, each once, before the holds' faults, and has no combined TLC hold run.
+No proof forms a row of its own: each runs in the row of the first hold that names it, which is this one.
+So this row's Job takes the step proofs' 200 GiB heap, and with its setup the row needs 358,010 s: it continues across Jobs, and each Apalache proof runs whole in one Job ("How the shared runner runs this model").
+
+Every planted fault of those holds still runs TLC from `init` and `step` of `merge_window_deep` on its patched tree, at its bound: the depth's 300-second fault bound, or the fault's own `timeout` where it names one.
+Each reads its hold's induction row as its unpatched `exhaustive` baseline, so it runs once that row passed (`quintFault`, `tools/models/internal/runner/fault.go`).
+The `deep` simulator still samples the 12 holds without a stage, and their faults, on `merge_window_full`; a sample passes no property.
+Every other check keeps its checker: each fault observation keeps its stage, TLC for an `exhaustive` one and the simulator for a `simulate` one, and every temporal property, the race's shortest trace (the violates `noRaceInTwoTransitions`, `noRaceInTwoTransitionsDeep` and `noRaceInDepthTwo`, with `noRace` and `noRaceDeep`) and every small-instance hold group (`<p>OnFixtures`, `<p>OnStacks`, `<p>OnCapGap`, `<p>InDepthThree` and `noRaceInDepthOne`) keep TLC.
+
+A missing, failed or timed-out proof leaves the hold at NORESULT, naming the first proof that did not pass, and so leaves each of its faults at NORESULT.
+The hold's row is never FAIL: a proof that does not pass is no counterexample to the hold, and the proof's own row carries its failure or missing result.
+No proof has passed yet.
+The one-step 200 GiB `inductiveInvariantStepRemoveTail` checks ended in capacity failures of the backend ("Induction predicate and finite carriers"; dispatch://INFRA-6540/comment/9ab1c8cc-2b86-4611-82b1-94d1d8574d6f), and no other step row has given a result ("Other runs" under "Measurements of earlier revisions").
+
+In the table below, P7 is `inductiveInvariantStepEnvironment`, `inductiveInvariantStepEvaluate`, `inductiveInvariantStepReconcile`, `inductiveInvariantStepEnter`, `inductiveInvariantStepQueue`, `inductiveInvariantStepRemoveTail` and `inductiveInvariantStepStutter`, in that order: the `steps` of each hold's `induction`.
+
+| Hold | `init` proof | `steps` proofs | `implies` proof |
+| --- | --- | --- | --- |
+| `entryRespectsCurrent` | `inductiveInvariantAtInit` | P7 | `entryRespectsCurrentFromInductiveStart` |
+| `entryRespectsCurrentDeep` | `inductiveInvariantAtInit` | P7 | `entryRespectsCurrentFromInductiveStart` |
+| `holdersReady` | `inductiveInvariantAtInit` | P7 | `holdersReadyFromInductiveStart` |
+| `holdersReadyDeep` | `inductiveInvariantAtInit` | P7 | `holdersReadyFromInductiveStart` |
+| `holdersHigher` | `inductiveInvariantAtInit` | P7 | `holdersHigherFromInductiveStart` |
+| `holdersHigherDeep` | `inductiveInvariantAtInit` | P7 | `holdersHigherFromInductiveStart` |
+| `holdersConflict` | `inductiveInvariantAtInit` | P7 | `holdersConflictFromInductiveStart` |
+| `holdersConflictDeep` | `inductiveInvariantAtInit` | P7 | `holdersConflictFromInductiveStart` |
+| `highestNeverHeld` | `inductiveInvariantAtInit` | P7 | `highestNeverHeldFromInductiveStart` |
+| `highestNeverHeldDeep` | `inductiveInvariantAtInit` | P7 | `highestNeverHeldFromInductiveStart` |
+| `windowNeverDequeues` | `inductiveInvariantAtInit` | P7 | `windowNeverDequeuesFromInductiveStart` |
+| `windowNeverDequeuesDeep` | `inductiveInvariantAtInit` | P7 | `windowNeverDequeuesFromInductiveStart` |
+| `stackNeverHoldsItself` | `inductiveInvariantAtInit` | P7 | `stackNeverHoldsItselfFromInductiveStart` |
+| `stackNeverHoldsItselfDeep` | `inductiveInvariantAtInit` | P7 | `stackNeverHoldsItselfFromInductiveStart` |
+| `queuedConflictNeverFree` | `inductiveInvariantAtInit` | P7 | `queuedConflictNeverFreeFromInductiveStart` |
+| `queuedConflictNeverFreeDeep` | `inductiveInvariantAtInit` | P7 | `queuedConflictNeverFreeFromInductiveStart` |
+| `noRaceInOneTransition` | `inductiveInvariantAtInit` | P7 | `noRaceInOneTransitionFromInductiveStart` |
+| `noRaceInOneTransitionDeep` | `inductiveInvariantAtInit` | P7 | `noRaceInOneTransitionFromInductiveStart` |
+| `capRespected` | `inductiveInvariantAtInit` | P7 | `capRespectedFromInductiveStart` |
+| `capRespectedDeep` | `inductiveInvariantAtInit` | P7 | `capRespectedFromInductiveStart` |
+| `capByRank` | `inductiveInvariantAtInit` | P7 | `capByRankFromInductiveStart` |
+| `capByRankDeep` | `inductiveInvariantAtInit` | P7 | `capByRankFromInductiveStart` |
+| `giveWayOnlyPastReadGap` | `inductiveInvariantAtInit` | P7 | `giveWayOnlyPastReadGapFromInductiveStart` |
+| `giveWayOnlyPastReadGapDeep` | `inductiveInvariantAtInit` | P7 | `giveWayOnlyPastReadGapFromInductiveStart` |
+
 ### Per-row bounds
 
 A non-temporal TLC hold names no bound of its own: the holds of one entry, init, step and backend share one run under the `deep` depth's `hold` bound, 17,200 seconds ([TLC time bounds](../README.md#tlc-time-bounds)).
+The 24 holds with `induction` have no such run: each of their proofs keeps its own bound below, and each of their faults its own ("Results from induction and from TLC").
 Every other selector row and selector fault names its bound from the archived run of the same check ("Measurements of earlier revisions"), by one rule.
 The bound is twice the archived wall time, scaled by the archived run's parallelism over the 4 workers the rows were registered with where the run had more, rounded up to 10 seconds, and at least 60 seconds. The `deep` depth gives them 8 workers, so each bound is the same or more than the rule asks of the run there.
 The parallelism is the run's TLC worker count, or 13 for the `stepWithin(K)` runs, whose record says TLC's liveness checks kept 7 to 13 cores busy; an Apalache run had one solver thread.
@@ -826,6 +884,7 @@ No patch changes a start. `startState` posts with the sound rule whatever `evalu
 Each original fault names the property the model's spec gives it (R4 for the first six, and for the three of the queue cap and the read gap).
 The root R4 list now has eleven semantic faults, including these two readiness faults; it is not a physical-patch count or a manifest-registration count.
 A fault of a non-temporal property runs at `deep` on the original property, as at `24137c8d`: the simulator on `merge_window_full` and TLC on `merge_window_deep` at the depth's 300-second fault bound, with the observation matrix `24137c8d` gave `unread-as-none`, `ignore-conflicts` and `no-queue-hold`. At `ci` the same patch runs on the property's `<p>AtCi` alias, as `<fault>-at-ci`; `approval-only` and `window-dequeues` keep the `ci`-only registrations they had there, on `holdersReadyAtCi` and `windowNeverDequeuesAtCi`, and run at `deep` through their selector registrations below. A fault of a temporal property runs at both depths on its fast instance ("The fast check at `ci`").
+The faults of the 24 holds with `induction` read the hold's induction row as their unpatched `exhaustive` baseline, and each still runs TLC from `init` and `step` on its patched tree ("Results from induction and from TLC").
 Each of the three new faults violates its property on the old rule's own terms: `no-cap` is the rule before R26; `cap-lowest-first` and `early-give-way` change one comparison of the rule. `capFullTest`, `capByRankTest` and `giveWayAfterGapTest` failed on the evaluator before it applied the cap and the give-way ("Results at this revision").
 
 The five `code-*.patch` change the window's production code, not the model. Each is a fault of the Go replay that must catch it, at both depths, and the runner runs it in `go-tests`, the replay again on a tree with the patch:
@@ -1139,8 +1198,8 @@ NORESULT is never a pass, so none of these narrows a proof.
 | --- | --- | --- |
 | `deep` fault 300 s | the original faults on non-temporal properties, when the simulator misses them and TLC decides on the full environment | archived: `approval-only`, `window-dequeues`, `unread-as-none` and `ignore-conflicts` in 9 to 29 s with 30 workers; the stack faults have no full-environment run |
 | 1,800 s on `own-push-only-on-fixtures` and `shared-head-per-member-on-fixtures`, faults on temporal properties | the fault bound these rows ran with | the fixture temporal holds they patch carry 12,900 s by the same reasoning |
-| `deep` hold group 17,200 s | the full environment's holds, `<p>Deep` (`holds.txt`) | no result at 30 min with 90 workers, and extrapolated not to finish within 350 min on that machine; a hold takes no bound of its own |
-| one build Job, 86,400 s with its 1,800 s of setup, for a row that runs a simulation | `holds:merge_window_checks.qnt:merge_window_checks`, `staleBecomesCurrentOnFixtures` and `topReachesQueueOnFixtures` | 314,590 s, 150,600 s and 106,500 s: their matrix faults' `simulate` observations and baselines each take a 6,300-second simulation, and such a row cannot continue from a checkpoint ("How the shared runner runs this model") |
+| `deep` hold group 17,200 s | none now: the full environment's holds, `<p>Deep` (`holds.txt`), run no TLC hold search, and their unpatched rows come from their induction proofs ("Results from induction and from TLC") | the replaced search gave no result at 30 min with 90 workers, and was extrapolated not to finish within 350 min on that machine; a hold takes no bound of its own |
+| one build Job, 86,400 s with its 1,800 s of setup, for a row that runs a simulation | none now: `holds:merge_window_checks.qnt:merge_window_checks`, `staleBecomesCurrentOnFixtures` and `topReachesQueueOnFixtures` continue across Jobs ("How the shared runner runs this model"): each 6,300-second simulation fits one Job, a later Job reuses the record of every check that ended (`checkRecord`, `tools/models/internal/runner/checkpoint.go`), and a TLC check resumes from its checkpoint | 314,590 s, 150,600 s and 106,500 s: their matrix faults' `simulate` observations and baselines each take a 6,300-second simulation |
 
 Before this change, with the census rows at `ci`, `validate` counted 17,680 s at `deep`, and `job merge-window --depth ci --stage exhaustive` set a deadline of 1,750,510 seconds.
 Each Apalache row now names its archived heap, of 12 to 200 GiB; the build classes measured on 2026-12-05 admitted 16 CPUs and 240 GiB and committed a 200 GiB heap.

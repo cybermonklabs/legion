@@ -267,18 +267,222 @@
         ]
       },
       "properties": [
-        { "name": "entryRespectsCurrent", "kind": "hold", "depths": ["deep"] },
-        { "name": "holdersReady", "kind": "hold", "depths": ["deep"] },
-        { "name": "holdersHigher", "kind": "hold", "depths": ["deep"] },
-        { "name": "holdersConflict", "kind": "hold", "depths": ["deep"] },
-        { "name": "highestNeverHeld", "kind": "hold", "depths": ["deep"] },
-        { "name": "windowNeverDequeues", "kind": "hold", "depths": ["deep"] },
-        { "name": "stackNeverHoldsItself", "kind": "hold", "depths": ["deep"] },
-        { "name": "queuedConflictNeverFree", "kind": "hold", "depths": ["deep"] },
-        { "name": "noRaceInOneTransition", "kind": "hold", "depths": ["deep"] },
-        { "name": "capRespected", "kind": "hold", "depths": ["deep"] },
-        { "name": "capByRank", "kind": "hold", "depths": ["deep"] },
-        { "name": "giveWayOnlyPastReadGap", "kind": "hold", "depths": ["deep"] },
+        {
+          "name": "entryRespectsCurrent",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "entryRespectsCurrentFromInductiveStart"
+          }
+        },
+        {
+          "name": "holdersReady",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "holdersReadyFromInductiveStart"
+          }
+        },
+        {
+          "name": "holdersHigher",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "holdersHigherFromInductiveStart"
+          }
+        },
+        {
+          "name": "holdersConflict",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "holdersConflictFromInductiveStart"
+          }
+        },
+        {
+          "name": "highestNeverHeld",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "highestNeverHeldFromInductiveStart"
+          }
+        },
+        {
+          "name": "windowNeverDequeues",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "windowNeverDequeuesFromInductiveStart"
+          }
+        },
+        {
+          "name": "stackNeverHoldsItself",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "stackNeverHoldsItselfFromInductiveStart"
+          }
+        },
+        {
+          "name": "queuedConflictNeverFree",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "queuedConflictNeverFreeFromInductiveStart"
+          }
+        },
+        {
+          "name": "noRaceInOneTransition",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "noRaceInOneTransitionFromInductiveStart"
+          }
+        },
+        {
+          "name": "capRespected",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "capRespectedFromInductiveStart"
+          }
+        },
+        {
+          "name": "capByRank",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "capByRankFromInductiveStart"
+          }
+        },
+        {
+          "name": "giveWayOnlyPastReadGap",
+          "kind": "hold",
+          "depths": ["deep"],
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "giveWayOnlyPastReadGapFromInductiveStart"
+          }
+        },
         {
           "name": "staleBecomesCurrent",
           "kind": "hold",
@@ -428,63 +632,180 @@
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "entryRespectsCurrentFromInductiveStart"
+          }
         },
         {
           "name": "holdersReadyDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "holdersReadyFromInductiveStart"
+          }
         },
         {
           "name": "holdersHigherDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "holdersHigherFromInductiveStart"
+          }
         },
         {
           "name": "holdersConflictDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "holdersConflictFromInductiveStart"
+          }
         },
         {
           "name": "highestNeverHeldDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "highestNeverHeldFromInductiveStart"
+          }
         },
         {
           "name": "windowNeverDequeuesDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "windowNeverDequeuesFromInductiveStart"
+          }
         },
         {
           "name": "noRaceInOneTransitionDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "noRaceInOneTransitionFromInductiveStart"
+          }
         },
         {
           "name": "stackNeverHoldsItselfDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "stackNeverHoldsItselfFromInductiveStart"
+          }
         },
         {
           "name": "queuedConflictNeverFreeDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "queuedConflictNeverFreeFromInductiveStart"
+          }
         },
         {
           "name": "staleBecomesCurrentDeep",
@@ -1760,21 +2081,60 @@
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "capRespectedFromInductiveStart"
+          }
         },
         {
           "name": "capByRankDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "capByRankFromInductiveStart"
+          }
         },
         {
           "name": "giveWayOnlyPastReadGapDeep",
           "kind": "hold",
           "stage": "exhaustive",
           "depths": ["deep"],
-          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" },
+          "induction": {
+            "init": "inductiveInvariantAtInit",
+            "steps": [
+              "inductiveInvariantStepEnvironment",
+              "inductiveInvariantStepEvaluate",
+              "inductiveInvariantStepReconcile",
+              "inductiveInvariantStepEnter",
+              "inductiveInvariantStepQueue",
+              "inductiveInvariantStepRemoveTail",
+              "inductiveInvariantStepStutter"
+            ],
+            "implies": "giveWayOnlyPastReadGapFromInductiveStart"
+          }
         },
         {
           "name": "someGaveWayDeep",
