@@ -384,7 +384,7 @@ func MakeReviewerStartDir(dir string) error {
 }
 
 // stateDirOf is the state directory of a path layoutDepth below it: a workspace, a shared clone
-// or a reviewer's clone.
+// or a retired review clone an earlier build kept.
 func stateDirOf(dir string) string {
 	for range layoutDepth {
 		dir = filepath.Dir(dir)
