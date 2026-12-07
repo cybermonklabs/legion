@@ -1244,11 +1244,17 @@ function InboxBody({
   // nothing. The address is the whole memory - a filter the reader can link, and nothing kept
   // behind their back.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
+  // Every Inbox reader draws the assignee control and few open it, so what it alone reads - the
+  // people, and every other person's asks it counts beside their names while the list holds the
+  // reader's own alone - is fetched on its first open and kept from then on: a reader who never
+  // filters costs no `/api/v1/users` and no `/api/v1/asks/open`.
+  const [peopleWanted, setPeopleWanted] = useState(false);
   // The asks this list holds: the reader's own from the one read, and every other person's from
   // the open asks while the selection shows them (`useInboxAsks`, `one-read.ts`, which
-  // `useInboxThreadRows` below follows for the threads). The list is a client-side partition of
-  // those reads, so an answered row leaves every surface that reads them at once.
-  const inboxAsks = useInboxAsks(selection, viewer);
+  // `useInboxThreadRows` below follows for the threads), or, once the assignee control has opened,
+  // for its counts alone. The list is a client-side partition of those reads, so an answered row
+  // leaves every surface that reads them at once.
+  const inboxAsks = useInboxAsks(selection, viewer, peopleWanted);
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of
    *  it. A thread stays in the Inbox, read or not, until it is dismissed. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -1295,9 +1301,7 @@ function InboxBody({
   // Escape is a panel's while one stands open, never the selection's. A field's popover stands
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
-  // Every Inbox reader draws the assignee control and few open it, so the people are fetched on
-  // its first open and kept from then on: a reader who never filters costs no `/api/v1/users`.
-  const [peopleWanted, setPeopleWanted] = useState(false);
+  // The people the assignee control lists, read on its first open (`peopleWanted`, above).
   const people = useQuery({ ...usersQuery(), enabled: peopleWanted });
   const changeFilter = (next: InboxRoute) => {
     if (onFilterChange) {
@@ -1570,18 +1574,23 @@ function InboxBody({
   // thread: one is about what an agent asked, the other about what waits on the reader now. The
   // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.
   const asksOnly = agent !== undefined || filter.section === "needs-you";
-  const fromAgent =
+  /** The asks of `asks` the agent narrowing keeps: every one while it is off. */
+  const fromAgentOf = (asks: readonly OpenAskRow[]): readonly OpenAskRow[] =>
     agent === undefined
-      ? (adoptedInbox ?? [])
-      : (adoptedInbox ?? []).filter(
-          (ask) => ask.author.kind === "session" && ask.author.id === agent
-        );
-  const askRows: InboxListRow[] = showDismissed
-    ? []
-    : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => ({
-        ask,
-        kind: "ask",
-      }));
+      ? asks
+      : asks.filter((ask) => ask.author.kind === "session" && ask.author.id === agent);
+  /** The rows this list makes of asks the agent narrowing kept: none in the Dismissed view, and
+   *  under `?section=needs-you` only those waiting on a person. The assignee control counts the
+   *  asks the list leaves out by the same rule (`renderFilterControls`). */
+  const askRowsOf = (kept: readonly OpenAskRow[]): InboxListRow[] =>
+    showDismissed
+      ? []
+      : (filter.section === "needs-you" ? waitingOnHuman(kept) : kept).map((ask) => ({
+          ask,
+          kind: "ask",
+        }));
+  const fromAgent = fromAgentOf(adoptedInbox ?? []);
+  const askRows = askRowsOf(fromAgent);
   // The thread side of this list, in one hook: the reader's Inbox or what they dismissed out of
   // it, the read mark a write over that list carries, and the page behind **Show more**.
   const threads = useInboxThreadRows({ asksOnly, listRef, show });
@@ -3027,12 +3036,22 @@ function InboxBody({
       ...listedPeople,
       ...selection.filter((value) => !listedPeople.includes(value)),
     ];
+    // A person's count counts every row that waits on them, the list's own and every other
+    // person's asks the list leaves out (`useInboxAsks`'s `unlisted`), which the reader's own list
+    // holds none of: those come from the read of the open asks the control's first open makes,
+    // kept by the list's own rule (`askRowsOf`).
+    const unlisted = inboxAsks.unlisted;
     const assigneeCounts = filterCounts(
-      candidates,
+      [...candidates, ...askRowsOf(fromAgentOf(unlisted ?? []))],
       "assignee",
       (row) => matchesOtherFields(row, "assignee"),
       viewer
     );
+    // Whether a person's count is drawn: once the thread read has answered, as every field's count
+    // is, and for anybody but the reader once the read of their asks has answered too, so no 0
+    // stands for rows nobody has read.
+    const personCounted = (value: string) =>
+      threads.answered && (value === viewer || unlisted !== undefined);
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -3078,7 +3097,7 @@ function InboxBody({
             first. Unassigned lists what the server resolved no person for, and every project
             naming a default assignee leaves nothing: it reads 0 and lists nothing, which is
             what the filter saying so is for. A person's count counts asks and threads, so it is
-            drawn only once the thread read has answered, as every field's above is. */}
+            drawn only once the reads of both have answered (`personCounted`). */}
         <MultiSelect
           emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
           error={people.isError ? "Could not load the people list." : null}
@@ -3091,12 +3110,12 @@ function InboxBody({
           open={filterPanel("assignee").open}
           optionDetail={(value) => {
             const you = value === viewer;
-            if (!threads.answered) return you ? "you" : undefined;
+            if (!personCounted(value)) return you ? "you" : undefined;
             return `${you ? "you · " : ""}${assigneeCounts.get(value) ?? 0}`;
           }}
           optionDetailLabel={(value) => {
-            // While the thread read is out, the detail as drawn names the row: "you" or none.
-            if (!threads.answered) return undefined;
+            // While a read it counts is out, the detail as drawn names the row: "you" or none.
+            if (!personCounted(value)) return undefined;
             return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
           }}
           optionLabel={(value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value)}

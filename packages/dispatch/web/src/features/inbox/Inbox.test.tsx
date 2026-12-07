@@ -79,6 +79,7 @@ import {
   type OneReadHeld,
   oneReadAnswer,
   oneReadReply,
+  openAsksAnswer,
   refetchInboxReads,
   withWaitingOnPerson,
 } from "./inbox-fixture";
@@ -2336,7 +2337,7 @@ test("an address without ?assignee= lists the reader's own questions alone, unde
 });
 
 // The reader's own list is the one read's alone: the open asks of everybody else are read only
-// while the filter shows somebody else.
+// while the filter shows somebody else, or once the assignee control opens to count them (below).
 test("the reader's own list reads no open asks", async () => {
   const rows = filterRows();
   const listOpenAsks = mockInboxReads(rows);
@@ -2349,6 +2350,51 @@ test("the reader's own list reads no open asks", async () => {
     expect(listOpenAsks).not.toHaveBeenCalled();
   } finally {
     unmount();
+    getAsk.mockRestore();
+    listOpenAsks.mockRestore();
+  }
+});
+
+// The assignee control counts each person's questions beside their name whoever the list is for.
+// The reader's own list holds nobody else's, so the control's first open reads the open asks for
+// those counts; until that read answers nobody but the reader carries a count, never a 0 that
+// stands for rows nobody has read, and the list stays the reader's own throughout.
+test("the reader's own list counts every other person's questions in the assignee control once it opens", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const listOpenAsks = mockInboxReads(rows);
+  const othersRead = Promise.withResolvers<void>();
+  listOpenAsks.mockImplementationOnce(async () => {
+    await othersRead.promise;
+    return openAsksAnswer(rows);
+  });
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/");
+  try {
+    await screen.findByText("Which approach?");
+    expect(listOpenAsks).not.toHaveBeenCalled();
+
+    await openAssignee(user);
+    const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
+    await within(listbox).findByRole("option", { name: /bob/ });
+    expect(listOpenAsks).toHaveBeenCalledTimes(1);
+    expect(listOpenAsks).toHaveBeenCalledWith({});
+    // The read is out: the reader's own count stands, and nobody else's is drawn.
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
+
+    othersRead.resolve();
+    // Unassigned reads 0: the two rows nobody holds or was handed fall to their project's default
+    // assignee (`FIXTURE_PROJECT_DEFAULT`), as the server's third step puts them.
+    await waitFor(async () =>
+      expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "✓aliceyou · 1", "bob1"])
+    );
+    expect(rowIds()).toEqual(["ask-mine"]);
+    expect(listOpenAsks).toHaveBeenCalledTimes(1);
+  } finally {
+    othersRead.resolve();
+    unmount();
+    listUsers.mockRestore();
     getAsk.mockRestore();
     listOpenAsks.mockRestore();
   }
