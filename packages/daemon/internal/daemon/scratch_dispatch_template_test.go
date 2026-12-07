@@ -49,7 +49,8 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	t.Helper()
 	server := os.Getenv("LEGION_TEST_PG_DSN")
 	if server == "" {
-		t.Skip(testdb.SkipMessage)
+		// With no Postgres, testdb.PlainDatabase skips t, with testdb's own message.
+		testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
 	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	template := scratchDispatchTemplateOf(t, server, binary, root)

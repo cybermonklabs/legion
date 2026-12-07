@@ -152,7 +152,7 @@ func heldAfterReads(t *testing.T, reached <-chan struct{}, answered <-chan route
 	select {
 	case <-reached:
 	case answer := <-answered:
-		if errors.Is(answer.err, context.DeadlineExceeded) || errors.Is(answer.err, context.Canceled) {
+		if errors.Is(answer.err, context.DeadlineExceeded) {
 			t.Fatalf("the registration was never held after its Dispatch reads before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
 		}
 		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
@@ -165,7 +165,7 @@ func heldAfterReads(t *testing.T, reached <-chan struct{}, answered <-chan route
 func releasedAnswer(t *testing.T, answered <-chan routeAnswer) routeAnswer {
 	t.Helper()
 	answer := <-answered
-	if errors.Is(answer.err, context.DeadlineExceeded) || errors.Is(answer.err, context.Canceled) {
+	if errors.Is(answer.err, context.DeadlineExceeded) {
 		t.Fatalf("the released registration never answered before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
 	}
 	return answer
