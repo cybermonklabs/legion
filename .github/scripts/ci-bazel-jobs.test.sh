@@ -23,9 +23,14 @@
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
-#                              their context_files, and each go_tree aggregate the go_library
-#                              targets under its directory: the script's --check mode passes, and
-#                              the script with no argument writes what they lack.
+#                              their context_files, each go_tree aggregate the go_files of every
+#                              package under its directory outside a Go module of its own below
+#                              it, and each go_tree_srcs the go_library targets there: the
+#                              script's --check mode passes, and the script with no argument
+#                              writes what they lack. The script's nested(), which says whether a
+#                              package is in a Go module of its own below a directory, gives each
+#                              of the ROWS of the NESTED program below its answer over a scratch
+#                              tree.
 #   lock-inputs                bun.lock, .bun-version, each file: tarball a manifest installs, each
 #                              patch under patches/ and the root manifest's package_fields (its
 #                              read fields, bun_manifest_fields of bazel/bun/defs.bzl) are inputs
@@ -642,22 +647,72 @@ STEP_TRANSITIVE_READS = [
     (
         "//.github/scripts:dispatch_envoy_boundary",
         "packages/envoy/internal/dispatch/",
-        "lint's boundary step runs golangci-lint over ./internal/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
+        "lint's boundary target checks every package of ./internal/dispatch/... against the module notes and runs golangci-lint over the patterns dispatch-modules prints, so its files, tests among them, are where a denied import or a raw NATS handle would be written",
     ),
     (
         "//.github/scripts:dispatch_envoy_boundary",
         "packages/envoy/cmd/dispatch/",
-        "lint's boundary step runs golangci-lint over ./cmd/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
+        "lint's boundary target checks every package of ./cmd/dispatch/... against the module notes and runs golangci-lint over the patterns dispatch-modules prints, so its files, tests among them, are where a denied import or a raw NATS handle would be written",
     ),
     (
         "//.github/scripts:dispatch_envoy_boundary",
         "packages/envoy/internal/pgmigrate/identity.go",
-        "golangci-lint type-checks the Dispatch server's packages, so it reads the packages they import outside both directories (the go_tree aggregates)",
+        "golangci-lint type-checks the Dispatch server's packages, so it reads the packages they import outside both directories (packages/envoy's go_tree)",
     ),
     (
         "//.github/scripts:dispatch_envoy_boundary",
         "packages/envoy/internal/testpg/testdb/testdb.go",
-        "golangci-lint type-checks the test helpers under internal/dispatch too, so it reads the packages they import, which no release command imports (the go_tree aggregates)",
+        "golangci-lint type-checks the test helpers under internal/dispatch too, so it reads the packages they import, which no release command imports (packages/envoy's go_tree)",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        ".dispatch/architecture/",
+        "lint's boundary step runs dispatch-modules' check and prove, which read the module notes, and prove copies the directory whole into its scratch trees",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/internal/dispatch/tables/lint-packages.txt",
+        "dispatch-modules' check holds the list to the module notes, and its patterns print the packages golangci-lint loads from it",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/cmd/dispatch-modules/baseline.txt",
+        "dispatch-modules' check and prove read the baseline, from whose lines write makes the lint's exclusions",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/cmd/dispatch-modules/check.go",
+        "lint's boundary step runs `go run ./cmd/dispatch-modules`, which builds the command from its sources (packages/envoy's go_tree)",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/clitest/clitest.go",
+        "dispatch-modules' check walks every package of packages/envoy, and the test-support rule write makes denies each package of test support, whether a module holds it or not (packages/envoy's go_tree)",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/go.mod",
+        "dispatch-modules' check reads the ignore lines of packages/envoy/go.mod, below which go's ... wildcard loads no package",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        ".github/scripts/dispatch-modules-mode.sh",
+        "lint's boundary step runs it first, from packages/envoy, to choose check or check --exact",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        ".github/scripts/fetch-depth-if-shallow.sh",
+        "dispatch-modules-mode.sh fetches the first parent of the run's commit through it",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "tools/moves/registry/registry_test.go",
+        "dispatch-modules-mode.sh reads whether the head holds it, and a move's manifest beside it, to tell a move from another change",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "packages/envoy/cmd/cipherd/test_time_unit.go",
+        "dispatch-modules' check reads every non-test Go file of packages/envoy whatever its build constraint, and Gazelle reads this one's tag, cipher_test_time_unit, as false, so it is in no go_library (packages/envoy's go_tree holds it by its globs)",
     ),
     (
         "//packages/envoy/scripts:dispatch_head_build",
@@ -776,6 +831,53 @@ for mode in modes:
     (out_dir / f"{mode}.status").write_text("1" if problems else "0")
 PY
 
+# bazel/tree-aggregates.sh's nested(), read out of the script's program and run over a scratch
+# tree in which d holds a go.mod (the module whose directory the aggregate is for), d/n holds one
+# (a module of its own below d), and d/a/b holds none: each row is a package and its answer.
+read -r -d '' NESTED <<'PY' || true
+import ast
+import sys
+import tempfile
+from pathlib import Path
+
+script = Path("bazel/tree-aggregates.sh").read_text()
+program = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+found = [node for node in ast.parse(program).body if isinstance(node, ast.FunctionDef) and node.name == "nested"]
+if len(found) != 1:
+    sys.exit("bazel/tree-aggregates.sh: its program defines no one nested() to test")
+namespace = {"Path": Path}
+exec(compile(ast.Module(body=found, type_ignores=[]), "bazel/tree-aggregates.sh", "exec"), namespace)
+nested = namespace["nested"]
+
+ROWS = [
+    ("d", False, "the directory itself, whose go.mod is its own module's"),
+    ("d/a/b", False, "a package with no go.mod between it and the directory"),
+    ("d/n", True, "a package that holds a go.mod of its own"),
+    ("d/n/p", True, "a package below a go.mod under the directory"),
+]
+failed = False
+with tempfile.TemporaryDirectory() as root:
+    for directory in ("d/a/b", "d/n/p"):
+        Path(root, directory).mkdir(parents=True)
+    for module in ("d", "d/n"):
+        Path(root, module, "go.mod").write_text("module example.com/m\n")
+    for package, want, what in ROWS:
+        got = nested(f"{root}/d", f"{root}/{package}")
+        if got != want:
+            print(f"bazel/tree-aggregates.sh: nested(d, {package}) is {got}, not {want}: {what}")
+            failed = True
+sys.exit(1 if failed else 0)
+PY
+
+# tree_aggregates_complete: NESTED's rows, then bazel/tree-aggregates.sh --check; fails when either
+# fails.
+tree_aggregates_complete() {
+  local status=0
+  env PYTHONDONTWRITEBYTECODE=1 python3 -c "$NESTED" || status=1
+  bazel/tree-aggregates.sh --check || status=1
+  return "$status"
+}
+
 # run_case <case> <command…>: runs one case, prints what it found, and counts it.
 run_case() {
   local name=$1 out status
@@ -824,7 +926,7 @@ fi
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
-    tree-aggregates-complete) run_case "$name" bazel/tree-aggregates.sh --check ;;
+    tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
     step-transitive-reads | ignored-directories-untracked) ;&
     configurations-match-targets | every-test-target-in-a-configuration | lock-inputs | pin-inputs)

@@ -1,6 +1,6 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("//bazel/dispatch:defs.bzl", "dispatch_build")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "GO_FILES", "GO_FILES_EXCLUDED")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
@@ -717,6 +717,17 @@ filegroup(
     srcs = glob(
         ["**"],
         exclude = CONTEXT_EXCLUDED,
+    ),
+    visibility = ["//visibility:public"],
+)
+
+# This package's non-test Go files, whatever their build constraint (bazel/go/defs.bzl, go_files).
+filegroup(
+    name = "go_files",
+    srcs = glob(
+        GO_FILES,
+        allow_empty = True,
+        exclude = GO_FILES_EXCLUDED,
     ),
     visibility = ["//visibility:public"],
 )

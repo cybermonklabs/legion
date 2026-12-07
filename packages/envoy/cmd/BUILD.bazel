@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "GO_FILES", "GO_FILES_EXCLUDED")  # keep
 
 # The directory of the envoy module's commands, a package only for the aggregate of its packages
 # below, which the tests that read every command's source hold (bazel/tree-aggregates.sh).
@@ -16,6 +16,17 @@ filegroup(
     srcs = glob(
         ["**"],
         exclude = CONTEXT_EXCLUDED,
+    ),
+    visibility = ["//visibility:public"],
+)
+
+# This package's non-test Go files, whatever their build constraint (bazel/go/defs.bzl, go_files).
+filegroup(
+    name = "go_files",
+    srcs = glob(
+        GO_FILES,
+        allow_empty = True,
+        exclude = GO_FILES_EXCLUDED,
     ),
     visibility = ["//visibility:public"],
 )
@@ -38,6 +49,7 @@ filegroup(
         "//packages/envoy/cmd/dev-oidc-issuer:all_files",
         "//packages/envoy/cmd/dev-proxy-stands:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/listener:all_files",

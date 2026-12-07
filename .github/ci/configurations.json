@@ -1409,7 +1409,7 @@
       "architecture": "arm64",
       "job": "lint",
       "command": "test",
-      "flags": [],
+      "flags": ["--test_timeout=60,300,900,2200"],
       "pattern_sets": [
         {
           "from": "lint/steps",
@@ -1437,7 +1437,6 @@
             "//.github/scripts:gofmt_check",
             "//.github/scripts:check_legion_release_paths",
             "//.github/scripts:go_release_notices",
-            "//.github/scripts:dispatch_envoy_boundary",
             "//.github/scripts:quality_class_check",
             "//.github/scripts:check_private_names_public",
             "//packages/dispatch:census_names",
@@ -1474,7 +1473,8 @@
           "from": "lint/base-reading-steps",
           "patterns": [
             "//.github/scripts:check_daemon_api_contract",
-            "//.github/scripts:shellcheck_check"
+            "//.github/scripts:shellcheck_check",
+            "//.github/scripts:dispatch_envoy_boundary"
           ]
         },
         {

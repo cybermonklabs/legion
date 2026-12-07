@@ -197,8 +197,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, for gh-read.sh's wait
         run: .github/scripts/ci-request.sh
-      # The one base policy runs before Bazel. Only the normalized registry check mode depends
-      # on the event/ref; its dedicated configuration declares it without changing other keys.
+      # The one base policy runs before Bazel. Two base readers also depend on the event: the
+      # normalized registry check mode, which its dedicated configuration declares, and
+      # //.github/scripts:dispatch_envoy_boundary, which inherits GITHUB_EVENT_NAME; neither changes
+      # another target's key.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the base every base-reading check uses
         id: base
@@ -618,10 +620,13 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.lint_planned == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') && !needs.changes.outputs.same_head_run && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
-    # The lint configuration's targets, which the lint job's Bazel steps ran in 10.3 minutes at
-    # most on green pull-request runs, the Runner.Worker case, the uploads, and the quality report,
-    # which ends 3 minutes before this limit (its --job-timeout).
-    timeout-minutes: 30
+    # The lint configurations' targets, which a run with no Go build cache it can hit takes about 28
+    # minutes over (its lint job in run 47846105895, go_release_notices 1,095.4 s of it), the
+    # Runner.Worker case, the uploads, and the quality report, which ends 3 minutes before this
+    # limit (its --job-timeout). A fork's run and a run that cannot read the bucket are cold at
+    # every time, so the limit holds a cold run.
+    # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read # the ci-ok-report step reads this run's jobs
@@ -632,7 +637,7 @@ jobs:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - *checkout
       - name: Set up Bazel
@@ -643,6 +648,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          # Main's newest go-notices entry on every run, with no end condition: the build cache
+          # //.github/scripts:go_release_notices compiles from.
+          # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry
+          go-notices: always
       - *shard_plan
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - *git_history
