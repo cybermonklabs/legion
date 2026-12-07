@@ -980,6 +980,7 @@ A launch of a configured role reads these parts in order:
 
 The replacement omits `core/common.md`, `core/<role>.md` and `roles/<role>.md`.
 It keeps `go/worker-common.md`.
+A replaced reviewer keeps the rules of how it and the agents it starts read the shared workspace, because `go/reviewer.md` holds them: evidence from `legion review-read` alone, and no commit, push, `jj status`, `jj new`, `jj restore`, cleanup, fetch or working-tree read in `$LEGION_WORKSPACE`.
 The backend's own prompt part, claim addressing and deployment instructions follow as usual.
 If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
 Roles without an entry keep their default prompts.

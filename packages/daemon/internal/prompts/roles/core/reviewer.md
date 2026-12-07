@@ -40,9 +40,6 @@ Review the full diff as well after a base merge, including the conflict resoluti
 After a base merge, require results at the recorded head for the checks the merge or its resolution can affect.
 Do not carry a pass for the check the merge was needed to run.
 Check all prior findings against the new head.
-The working copy and CodeGraph provide context, not evidence: the working copy can hold another commit, so a check you run there proves nothing about the recorded head.
-If a verified read fails, tell the architect why and end the turn without a verdict.
-Do not substitute an ordinary Git read.
 
 Your process reads only your recorded review head.
 If the pull request stands at another head, end the turn with no review, no handoff and no completion.
