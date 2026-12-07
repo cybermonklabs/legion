@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -15,12 +16,27 @@ import (
 // writeNodeVisibility writes the store's node of kind and id at visibility, by privateAuthor and
 // under no event (graphstore.NoEvent): a write that moves the node's visibility and nothing a
 // route writes beside it, as reserving a node for its author or giving it back to its project is.
+// The node is of the type its own writer gives it, which the store holds
+// (graphstore.ErrSupertagNotHeld): a document's is `document`, and an ask's, a comment's and a
+// message's their kind's. A node reserved for its author is seeded straight into the store as such
+// a write would store it (graphseedtest.SeedAuthorOnly), since the store's writers take no node
+// reserved for its author of these kinds (graphstore.ErrVisibilityNotAdmitted); one given back
+// goes through the writer.
 func writeNodeVisibility(t *testing.T, tx pgx.Tx, kind, id, visibility string) {
 	t.Helper()
-	if err := graphstore.Write(context.Background(), tx, []graphstore.Node{{
-		Kind: kind, ID: id, Supertag: kind, Visibility: visibility, State: graphstore.StateLive,
+	supertag := kind
+	if kind == graphstore.KindArtifact {
+		supertag = graphstore.SupertagDocument
+	}
+	node := graphstore.Node{
+		Kind: kind, ID: id, Supertag: supertag, Visibility: visibility, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: privateAuthor, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
+	}
+	write := func() error { return graphstore.Write(context.Background(), tx, []graphstore.Node{node}, nil) }
+	if visibility == graphstore.VisibilityAuthor {
+		write = func() error { return graphseedtest.SeedAuthorOnly(context.Background(), tx, node) }
+	}
+	if err := write(); err != nil {
 		t.Fatalf("write the %s %s at visibility %s: %v", kind, id, visibility, err)
 	}
 }

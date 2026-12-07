@@ -64,6 +64,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/answertreetest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1481,10 +1482,13 @@ func setScopedDocumentVisibility(t *testing.T, database *store.Store, refKey, vi
 	setScopedNodeVisibility(t, database, graphstore.KindArtifact, refKey, privateNodeAuthor(), visibility)
 }
 
-// setScopedNodeVisibility writes the store's node of kind and id again with visibility, through
-// the store's own writer: no route reserves a node yet. It writes no event and no row of the
-// node's own. The node must be author's, or no reader would see it once it is reserved and the
-// author's read would prove nothing.
+// setScopedNodeVisibility writes the store's node of kind and id again with visibility: no route
+// reserves a node yet. A move to its author is seeded straight into the store as such a write
+// would store it (graphseedtest.SeedAuthorOnly), since the store's writers take no node reserved
+// for its author of these kinds (graphstore.ErrVisibilityNotAdmitted); a move back to its project
+// goes through the store's own writer. It writes no event and no row of the node's own. The node
+// must be author's, or no reader would see it once it is reserved and the author's read would
+// prove nothing.
 //
 // The move is stated under no event (graphstore.NoEvent), as a write that appends no event states
 // it, so the store appends its visibility tuple every time. The node read back carries the event
@@ -1509,6 +1513,9 @@ func setScopedNodeVisibility(t *testing.T, database *store.Store, kind, id strin
 		}
 		node.Visibility = visibility
 		node.SourceEvent = graphstore.NoEvent
+		if visibility == graphstore.VisibilityAuthor {
+			return graphseedtest.SeedAuthorOnly(ctx, tx, node)
+		}
 		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
 	}); err != nil {
 		t.Fatalf("write %s %s's visibility %s: %v", kind, id, visibility, err)

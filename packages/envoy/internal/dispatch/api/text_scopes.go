@@ -26,13 +26,13 @@ const eventDocumentsText = "An event of a comment's, an ask's or a message's tex
 	"caller. A comment's event that quotes the question of the ask it replies to also carries ask_question_document, " +
 	"the ask's document for the caller. Neither member is stored or carried by the live feed."
 
-// readerCredential is the reader a reader-specific answer is validated and kept under: the
-// author who's credential proved, as every visibility predicate binds it (graphstore.ActingAuthor,
-// the bytes of refs.VisibilityArg), "" for a reader that proves no author, which every such
-// predicate reads as nobody's.
+// readerCredential is the reader a reader-specific answer is validated and kept under: the acting
+// credential as every visibility predicate binds it (graphstore.ActingCredentialBytes, the bytes
+// of refs.VisibilityArg), "" for a reader that proves no author, which every such predicate reads
+// as nobody's.
 func readerCredential(who model.Actor) string {
-	if author, proved := graphstore.ActingAuthor(who); proved {
-		return string(author)
+	if credential, proved := graphstore.ActingCredentialBytes(who); proved {
+		return string(credential)
 	}
 	return ""
 }
