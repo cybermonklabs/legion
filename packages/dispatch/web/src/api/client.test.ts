@@ -1,7 +1,12 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { QueryClient, type QueryFunctionContext, QueryObserver } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  type QueryFunctionContext,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { IDBFactory } from "fake-indexeddb";
 
 import { onFakeClock } from "../__tests__/fake-clock";
@@ -29,7 +34,12 @@ import {
   type UploadImplementation,
 } from "./client";
 import { DispatchQueryClient, queryRetry } from "./query-client";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "./query-refresh";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  type RefreshTarget,
+  refreshQueries,
+  trackQueryFetches,
+} from "./query-refresh";
 import {
   BACKGROUND_READ,
   INTERACTIVE_READ,
@@ -933,13 +943,21 @@ test("a transport that throws as it is called still releases its admitted start"
   expect(held.starts()).toBe(1);
 });
 
-// In the tab that replayed, the whole-cache refresh after an incomplete replay queues a recovery
-// read of every query the tab holds. An event that names one of those queries while its read
-// still waits for its start moves that very read to `targeted` (`retargetFetchOut`): the budget
-// admits it next, ahead of every recovery read asked before it. It had sent nothing, so its
-// answer is composed after the event and pays the event's refresh: no second fetch of that query
-// follows it.
-test("in one tab, a targeted refresh of a query whose recovery read waits for its start makes that read the next admitted, and no second fetch follows it", async () => {
+/** One tab that replayed, as the rows below draw it: five issues (`keys`), each holding an answer
+ *  and drawn through one query client over the tab's admission, while the browser's budget holds
+ *  no token, so the whole-cache refresh after an incomplete replay fetches each again and each of
+ *  those reads waits for its start. `sent` lists each request as transport took it, and
+ *  `fetches` counts each issue's fetches. */
+interface ReplayedTab {
+  readonly tab: Tab;
+  readonly queryClient: DispatchQueryClient;
+  readonly keys: readonly string[];
+  readonly sent: string[];
+  readonly fetches: Record<string, number>;
+}
+
+/** Runs `row` on the fake clock over a `ReplayedTab`, and lets its queries go after it. */
+async function onReplayedTab(row: (page: ReplayedTab) => Promise<void>): Promise<void> {
   await onFakeClock(async () => {
     const shared = new IDBFactory();
     const tab = openTab(shared);
@@ -974,25 +992,165 @@ test("in one tab, a targeted refresh of a query whose recovery read waits for it
     });
     try {
       await budgetOf(shared, 0);
+      await row({ fetches, keys, queryClient, sent, tab });
+    } finally {
+      for (const unsubscribe of observers) unsubscribe();
+      queryClient.clear();
+    }
+  });
+}
+
+/** On `page`, the whole-cache refresh after an incomplete replay queues a read of each issue, and
+ *  100 ms on, while each read still waits for its start, an event refreshes `target`. */
+async function targetWhileRecoveryWaits(
+  { queryClient, sent, tab }: ReplayedTab,
+  target: RefreshTarget
+): Promise<void> {
+  refreshQueries(queryClient);
+  await runUntil(
+    [tab],
+    [tab.waits],
+    () => tab.waits.ends.size > 0,
+    "the recovery reads waiting for a token"
+  );
+  expect({ sent, waiting: tab.waiting() }).toEqual({ sent: [], waiting: 5 });
+  jest.advanceTimersByTime(100);
+  refreshQueries(queryClient, [target]);
+}
+
+/** Runs `page` until it has sent `sends` requests, and on long past the second after the last
+ *  fetch began, when a fetch an issue still owed would start. Answers each issue's fetches, the
+ *  requests sent, and how many still wait for their start. */
+async function afterSends(
+  { fetches, sent, tab }: ReplayedTab,
+  sends: number
+): Promise<{ fetches: Record<string, number>; sent: string[]; waiting: number }> {
+  await runUntil([tab], [tab.waits], () => sent.length === sends, `${sends} reads sent`);
+  jest.advanceTimersByTime(2 * MIN_REFETCH_INTERVAL_MS);
+  for (let round = 0; round < 20; round += 1) await turn();
+  return { fetches, sent, waiting: tab.waiting() };
+}
+
+// In the tab that replayed, the whole-cache refresh after an incomplete replay queues a recovery
+// read of every query the tab holds. An event that names one of those queries while its read
+// still waits for its start moves that very read to `targeted` (`retargetFetchOut`): the budget
+// admits it next, ahead of every recovery read asked before it. It had sent nothing, so its
+// answer is composed after the event and pays the event's refresh: no second fetch of that query
+// follows it.
+test("in one tab, a targeted refresh of a query whose recovery read waits for its start makes that read the next admitted, and no second fetch follows it", async () => {
+  await onReplayedTab(async (page) => {
+    const { fetches, keys, sent, tab } = page;
+    await targetWhileRecoveryWaits(page, { exact: true, queryKey: ["issue", "CORE-5"] });
+    await runUntil([tab], [tab.waits], () => sent.length === 1, "the first read sent");
+    expect(sent).toEqual(["/api/v1/issues/CORE-5"]);
+    await runUntil([tab], [tab.waits], () => sent.length === keys.length, "every read sent");
+    // Long past the second after CORE-5's fetch began, when a fetch it still owed would start.
+    jest.advanceTimersByTime(2 * MIN_REFETCH_INTERVAL_MS);
+    for (let round = 0; round < 20; round += 1) await turn();
+    expect({ fetches, sent, waiting: tab.waiting() }).toEqual({
+      fetches: { "CORE-1": 1, "CORE-2": 1, "CORE-3": 1, "CORE-4": 1, "CORE-5": 1 },
+      sent: [
+        "/api/v1/issues/CORE-5",
+        "/api/v1/issues/CORE-1",
+        "/api/v1/issues/CORE-2",
+        "/api/v1/issues/CORE-3",
+        "/api/v1/issues/CORE-4",
+      ],
+      waiting: 0,
+    });
+  });
+});
+
+// An event's target that tests the answer (`RefreshTarget.when`) of a query whose recovery read
+// waits for its start does not wait for that read's answer: the read composes all of its answer
+// after the event (`fetchOutComposesAfterNow`), so the test is judged on the answer the query
+// holds, as for a query with no read out. Accepted, the read is moved to `targeted` as for a
+// target with no test: the budget admits it next, and no second fetch of that query follows it.
+test("in one tab, a targeted refresh whose test accepts the answer held by a query whose recovery read waits for its start makes that read the next admitted, and no second fetch follows it", async () => {
+  await onReplayedTab(async (page) => {
+    const { keys, sent, tab } = page;
+    await targetWhileRecoveryWaits(page, {
+      exact: true,
+      queryKey: ["issue", "CORE-5"],
+      when: (data) => data !== undefined,
+    });
+    await runUntil([tab], [tab.waits], () => sent.length === 1, "the first read sent");
+    expect(sent).toEqual(["/api/v1/issues/CORE-5"]);
+    expect(await afterSends(page, keys.length)).toEqual({
+      fetches: { "CORE-1": 1, "CORE-2": 1, "CORE-3": 1, "CORE-4": 1, "CORE-5": 1 },
+      sent: [
+        "/api/v1/issues/CORE-5",
+        "/api/v1/issues/CORE-1",
+        "/api/v1/issues/CORE-2",
+        "/api/v1/issues/CORE-3",
+        "/api/v1/issues/CORE-4",
+      ],
+      waiting: 0,
+    });
+  });
+});
+
+// The same target, whose test rejects the answer the query holds, moves nothing: the read keeps
+// its place behind the recovery reads asked before it. Its test would accept any other answer,
+// the one that read brings among them, but that answer is composed after the event, so no test
+// judges it, and no second fetch of that query follows it.
+test("in one tab, a targeted refresh whose test rejects the answer held by a query whose recovery read waits for its start moves nothing, and no second fetch follows that read", async () => {
+  await onReplayedTab(async (page) => {
+    const held = page.queryClient.getQueryData(["issue", "CORE-5"]);
+    await targetWhileRecoveryWaits(page, {
+      exact: true,
+      queryKey: ["issue", "CORE-5"],
+      when: (data) => data !== held,
+    });
+    expect(await afterSends(page, page.keys.length)).toEqual({
+      fetches: { "CORE-1": 1, "CORE-2": 1, "CORE-3": 1, "CORE-4": 1, "CORE-5": 1 },
+      sent: [
+        "/api/v1/issues/CORE-1",
+        "/api/v1/issues/CORE-2",
+        "/api/v1/issues/CORE-3",
+        "/api/v1/issues/CORE-4",
+        "/api/v1/issues/CORE-5",
+      ],
+      waiting: 0,
+    });
+  });
+});
+
+// Offline, TanStack pauses each fetch of the whole-cache refresh as it starts, before its query
+// function runs, so no read is decided for it yet. An event that names one of those queries marks
+// its fetch (`retargetFetchOut`), and once the network returns that fetch's read is decided as a
+// recovery read already moved to `targeted`: the budget admits it ahead of the recovery reads
+// whose requests were asked before it. It may be given up before it ever runs, so it pays
+// nothing of the event's refresh: a targeted fetch of that query follows it, once the second
+// since the paused fetch began has passed, and the budget admits that one ahead of them too.
+test("in one tab, a recovery fetch the network paused as it started, which a targeted refresh reached, is admitted before the recovery reads asked before it once the network returns", async () => {
+  await onReplayedTab(async (page) => {
+    const { fetches, keys, queryClient, sent, tab } = page;
+    // A mounted client resumes its paused fetches when the network returns, as the page's does
+    // (`QueryClientProvider` mounts it).
+    queryClient.mount();
+    onlineManager.setOnline(false);
+    try {
       refreshQueries(queryClient);
-      await runUntil(
-        [tab],
-        [tab.waits],
-        () => tab.waits.ends.size > 0,
-        "the recovery reads waiting for a token"
-      );
-      expect({ sent, waiting: tab.waiting() }).toEqual({ sent: [], waiting: 5 });
       jest.advanceTimersByTime(100);
       refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-5"] }]);
+      for (let round = 0; round < 20; round += 1) await turn();
+      expect({
+        fetches,
+        fetchStatus: keys.map((key) => queryClient.getQueryState(["issue", key])?.fetchStatus),
+        sent,
+        waiting: tab.waiting(),
+      }).toEqual({ fetches: {}, fetchStatus: keys.map(() => "paused"), sent: [], waiting: 0 });
+      onlineManager.setOnline(true);
+      await turnsUntil(() => tab.waiting() === keys.length, "every read waiting for its start");
+      // Their functions ran in the cache's order, so CORE-5's request was asked last.
+      expect(Object.keys(fetches)).toEqual(keys);
       await runUntil([tab], [tab.waits], () => sent.length === 1, "the first read sent");
       expect(sent).toEqual(["/api/v1/issues/CORE-5"]);
-      await runUntil([tab], [tab.waits], () => sent.length === keys.length, "every read sent");
-      // Long past the second after CORE-5's fetch began, when a fetch it still owed would start.
-      jest.advanceTimersByTime(2 * MIN_REFETCH_INTERVAL_MS);
-      for (let round = 0; round < 20; round += 1) await turn();
-      expect({ fetches, sent, waiting: tab.waiting() }).toEqual({
-        fetches: { "CORE-1": 1, "CORE-2": 1, "CORE-3": 1, "CORE-4": 1, "CORE-5": 1 },
+      expect(await afterSends(page, keys.length + 1)).toEqual({
+        fetches: { "CORE-1": 1, "CORE-2": 1, "CORE-3": 1, "CORE-4": 1, "CORE-5": 2 },
         sent: [
+          "/api/v1/issues/CORE-5",
           "/api/v1/issues/CORE-5",
           "/api/v1/issues/CORE-1",
           "/api/v1/issues/CORE-2",
@@ -1002,8 +1160,8 @@ test("in one tab, a targeted refresh of a query whose recovery read waits for it
         waiting: 0,
       });
     } finally {
-      for (const unsubscribe of observers) unsubscribe();
-      queryClient.clear();
+      onlineManager.setOnline(true);
+      queryClient.unmount();
     }
   });
 });

@@ -8,7 +8,7 @@ import {
 
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
-import { readFetchMeta, retargetFetchOut } from "./read-purpose";
+import { fetchOutComposesAfterNow, readFetchMeta, retargetFetchOut } from "./read-purpose";
 import type { ReadOrigin } from "./request-context";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
@@ -64,9 +64,14 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * read of the query out moves that read to `targeted` (`retargetFetchOut`), so what is left of it
  * waits for the background budget before the replay's backlog. Where that read has composed
  * nothing of its answer yet - it still waits for its start, say - its answer is composed after the
- * refresh was asked, so it pays the refresh and no fetch follows it. A target that tests the
- * answer (`RefreshTarget.when`) of a recovery read still waiting for its start waits for that
- * answer, so it waits behind the replay's backlog with that read.
+ * refresh was asked, so it pays the refresh and no fetch follows it. A recovery fetch the network
+ * paused as it started has no read yet. The refresh marks it, so it waits as a targeted read once
+ * the network returns. It pays nothing, since it may be given up before it runs, so a fetch
+ * follows it. A target that tests the answer (`RefreshTarget.when`) of a query whose fetch out
+ * composes its whole answer after the refresh was asked (`fetchOutComposesAfterNow`) tests the
+ * query's data at the refresh, as for an idle query. Accepted, the query is refreshed as any
+ * target's is, which moves that fetch. Rejected, it is left alone and owes nothing, since that
+ * fetch's answer is composed after the refresh anyway.
  */
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
@@ -80,7 +85,9 @@ export const MIN_REFETCH_INTERVAL_MS = 1_000;
  * body, such as a 404 a later event cannot change (`answeredNotFound`). For a query with a fetch
  * out - a first load or a refetch - it runs on the response that lands, not on the data that
  * response replaces, which is then fetched again if `when` accepts it; a body composed after the
- * event is not.
+ * event is not. A fetch out that composes its whole answer after the event
+ * (`fetchOutComposesAfterNow`) is the exception: `when` runs at the flush, on the data that fetch
+ * replaces, as for a query with none out.
  */
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
@@ -284,7 +291,8 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     // In flight: the cache subscription drives it again when it settles. A targeted refresh moves
     // a recovery read out to `targeted`, so what is left of it waits for the budget before the
     // replay's backlog. Where that read has composed nothing of its answer yet, its answer is
-    // composed after the request and pays it (`retargetFetchOut`).
+    // composed after the request and pays it (`retargetFetchOut`). A recovery fetch the network
+    // paused before its read was decided is marked to be decided as moved, and pays nothing.
     if (state.origins.get(hash) === "targeted" && retargetFetchOut(queryClient, query)) {
       forgive(state, hash);
     }
@@ -421,15 +429,20 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
     }
   }
   // Judge all checks ready now before any mark or fetch, so this refresh's marks decide none.
-  // A check with a fetch out is judged on its answer, after this refresh's marks.
+  // A check with a fetch out is judged on its answer, after this refresh's marks, unless that
+  // fetch composes its whole answer after now.
   const accepted: Query[] = [];
   for (const [query, condition] of reached) {
     if (isLiveQuery(query)) {
       continue;
     }
     if (condition !== true) {
-      // A fetch is out: its response replaces the data here, so the test waits for it.
-      if (query.state.fetchStatus !== "idle") {
+      // A fetch is out: its response replaces the data here, so the test waits for it. A fetch
+      // that composes its whole answer after now (`fetchOutComposesAfterNow`) brings an answer
+      // composed after this refresh whatever the test says, so the test is judged on the data
+      // here, as for an idle query: accepted, the query is driven below, which moves that fetch
+      // ahead (`drive`); rejected, it owes nothing.
+      if (query.state.fetchStatus !== "idle" && !fetchOutComposesAfterNow(queryClient, query)) {
         const pending = state.deferred.get(query.queryHash);
         state.deferred.set(query.queryHash, {
           requestedAt: Math.max(pending?.requestedAt ?? requestedAt, requestedAt),
