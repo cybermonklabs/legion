@@ -176,7 +176,7 @@ func (startup *startupState) startStoreLoops() {
 	})
 	// Documents the compaction queues let go - every room a restart, a Shutdown or a Quiesce
 	// dropped from one - fold on RunCompactionSweep's default hourly ticker with
-	// boot.LeaseInterval zero, whether or not NATS is configured (INFRA-593). A nonzero value,
+	// boot.LeaseInterval zero, whether or not NATS is configured. A nonzero value,
 	// which only a test sets (DISPATCH_TEST_LEASE_INTERVAL), replaces the ticker and lease period.
 	runner.startJob(jobCompactionSweep, func() {
 		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
