@@ -18,10 +18,12 @@ body: |-
     the send again is written is dropped and charges nothing. Where the shim still holds the
     released prompt when the send again comes under the same delivery id, the shim answers that send
     with the prompt's refusal, and the daemon charges it once, as that send's own answer. A
-    confirmation that rests on held prompts alone, or on a send with no answer, is marked on the
-    delivery's row (migration 20261204100329_tentative_confirmation, which adds the nullable column
+    confirmation that rests on held prompts alone is marked on the delivery's row (migration
+    20261204100329_tentative_confirmation, which adds the nullable column
     pending_task_deliveries.tentative_confirmed_at), and a daemon restart or a claim's rebuild takes
-    it back: the claim asks the agent before it sends the task again. After a daemon restart, a task
+    it back: the claim asks the agent before it sends the task again. A confirmation that rests on a
+    send with no answer is not marked: after a restart or a rebuild it waits for the task's own
+    result, and the task goes out again if none comes. After a daemon restart, a task
     that was dropped while the claim's session was being compacted, or whose retirement the store did
     not take at once, no longer leaves the next task to be taken for a turn the agent started by
     itself: before, that next task was confirmed and retired without ever being sent. The daemon

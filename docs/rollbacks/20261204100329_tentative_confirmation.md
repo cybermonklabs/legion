@@ -1,10 +1,11 @@
-20261204100329_tentative_confirmation, of dispatch://INFRA-7662, adds the nullable column `pending_task_deliveries.tentative_confirmed_at`, the `confirmed_at` of a confirmation that rests on held prompts alone or on a send with no answer, null on every row it finds; it touches none of the six columns the phase entry's block drops, so that block holds over it ([Rolling back the release that marks a tentative confirmation](#rolling-back-the-release-that-marks-a-tentative-confirmation)).
+20261204100329_tentative_confirmation, of dispatch://INFRA-7662, adds the nullable column `pending_task_deliveries.tentative_confirmed_at`, the `confirmed_at` of a confirmation that rests on held prompts alone, null on every row it finds; it touches none of the six columns the phase entry's block drops, so that block holds over it ([Rolling back the release that marks a tentative confirmation](#rolling-back-the-release-that-marks-a-tentative-confirmation)).
 
 #### Rolling back the release that marks a tentative confirmation
 
 This release's migration `20261204100329_tentative_confirmation.up.sql` adds the nullable column `pending_task_deliveries.tentative_confirmed_at`, null on every row it finds.
-The column holds the `confirmed_at` of a pending task's confirmation that rests on held prompts alone, or on a send with no answer, and null for every other delivery.
-A daemon of this release reads such a confirmation as no proof that the task ran after a daemon restart, or after it reads a claim again from the store when the store refused a write of that claim.
+The column holds the `confirmed_at` of a pending task's confirmation that rests on held prompts alone, and null for every other delivery.
+A confirmation that rests on a send with no answer is not marked: a daemon start or a read after a refused write finds it with no result recorded and waits for that result, as dispatch://INFRA-7658 does.
+A daemon of this release reads a marked confirmation as no proof that the task ran after a daemon restart, or after it reads a claim again from the store when the store refused a write of that claim.
 It takes the confirmation back and sends the task again under its delivery id.
 
 A daemon of the release before boots with the column in place.

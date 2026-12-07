@@ -1,16 +1,18 @@
 -- 20261204100329_tentative_confirmation.up.sql — a pending task's confirmation that rests on held
--- prompts alone, or on a send with no answer, is marked so on its delivery's row.
+-- prompts alone is marked so on its delivery's row.
 --
 -- pending_task_deliveries.tentative_confirmed_at is the confirmed_at of such a confirmation: a turn
--- took the task for its own while the only prompts of it outstanding were held past their wait, or
--- while its send had no answer (supervise's sendUnproven), so nothing yet says the turn was the
--- task's. Each delivery write of the claim store writes it (putDelivery): the confirmation's
--- moment where the write marks it (supervise.Delivery.ConfirmedTentatively), null where it does
--- not, and the write after the proof, the send's acknowledgement or the prompt's result, writes it
--- null again. The claim read reads a mark only where the column equals confirmed_at (claimSelect),
--- and the restore after a daemon restart and the rebuild after a refused claim write take such a
--- confirmation back, since neither holds the prompt or the send it rested on. It is a nullable
--- timestamptz, null on every row the table holds now: no release before this one marks one.
+-- took the task for its own while the only prompts of it outstanding were held past their wait
+-- (supervise's tentative), so nothing yet says the turn was the task's. A confirmation that rests
+-- on a send with no answer is not marked: a build reads it in doubt from the result its row does
+-- not record (carried_ran), and waits for that result. Each delivery write of the claim store
+-- writes the column (putDelivery): the confirmation's moment where the write marks it
+-- (supervise.Delivery.ConfirmedTentatively), null where it does not, and the write after the
+-- proof, the prompt's late acknowledgement or its result, writes it null again. The claim read
+-- reads a mark only where the column equals confirmed_at (claimSelect), and the restore after a
+-- daemon restart and the rebuild after a refused claim write take such a confirmation back, since
+-- neither holds the prompts it rested on. It is a nullable timestamptz, null on every row the table
+-- holds now: no release before this one marks one.
 --
 -- The release before this one names each column of pending_task_deliveries it reads and writes
 -- (the claim store's claimSelect and putDelivery), so it neither reads nor writes this one. Its

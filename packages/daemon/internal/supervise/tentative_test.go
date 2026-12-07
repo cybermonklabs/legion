@@ -8,9 +8,8 @@ import (
 
 // wantNoTentativeProof fails unless the claim the machine holds has the task id pending and
 // unconfirmed, the handshake want, and its record of the last let-go untold: a confirmation that
-// rested on held prompts alone, or on a send with no answer, went with the prompt or the send it
-// rested on, as the end of such a prompt or send takes it back (takeBackUnproven), the handshake's
-// and what it told with it.
+// rested on held prompts alone went with the prompts it rested on, as the end of such a prompt
+// takes it back (takeBackUnproven), the handshake's and what it told with it.
 func (h *harness) wantNoTentativeProof(when, id string, handshake EntryHandshake) {
 	h.t.Helper()
 	c := h.claim()
@@ -26,17 +25,20 @@ func (h *harness) wantNoTentativeProof(when, id string, handshake EntryHandshake
 	}
 }
 
-// A confirmation that rests on held prompts alone, or on a send that has no answer, is no proof
-// that the task ran once the daemon holds neither that prompt nor that send: after the claim's
-// rebuild over its stored row, which a claim write the store refuses makes (settleRefusal), and
-// after a daemon restart, which builds a new machine from the store's row, the task is pending and
-// unconfirmed, and the handshake's confirmation and what it told are taken back as the end of such
-// a prompt or send takes them back (takeBackUnproven), or were never stored. So the end of the
-// agent's own turn retires nothing as served, and the task goes again under its delivery id,
-// charged nothing, once nothing holds it. That holds of a prompt held outside a compaction, of a
-// send in flight, and of a send a compaction held, which keeps such a confirmation until then. The
-// rows read the claim the machine holds and the rows the store holds, never how the store marks
-// such a confirmation.
+// A confirmation that rests on held prompts alone is no proof that the task ran once the daemon
+// no longer holds those prompts: after the claim's rebuild over its stored row, which a claim
+// write the store refuses makes (settleRefusal), and after a daemon restart, which builds a new
+// machine from the store's row, the task is pending and unconfirmed, and the handshake's
+// confirmation and what it told are taken back as the end of such a prompt takes them back
+// (takeBackUnproven), or were never stored. So the end of the agent's own turn retires nothing as
+// served, and the task goes again under its delivery id, charged nothing, once nothing holds it.
+// That holds of a prompt held outside a compaction and of a send a compaction held, which keeps
+// such a confirmation until then. A confirmation that rests on a send with no answer is in doubt
+// after the restore, as a build from the store finds any confirmation with no result recorded
+// (Machine.restoredDoubt): the end of the agent's own turn retires nothing, and the task goes out
+// again under the id the take-back gives it when no result of it comes within the bound. The rows
+// read the claim the machine holds and the rows the store holds, never how the store marks such a
+// confirmation.
 func TestATentativeConfirmationIsNoProofAfterARebuildOrARestart(t *testing.T) {
 	// tentative holds the task's prompt in the agent's own run, which ends, and starts a second
 	// turn of the agent's own, which confirms the task tentatively (sendUnproven): its
@@ -129,10 +131,32 @@ func TestATentativeConfirmationIsNoProofAfterARebuildOrARestart(t *testing.T) {
 		h.start(h.store.load(h.token))
 		next := newStandIn()
 		h.conns.Register(h.token, next)
+		next.open()
 
 		h.wantState(StateWorking)
-		h.wantNoTentativeProof("after the restart,", r.sent, handshake)
-		goesAgain(t, h, next, r.sent, handshake, func() { h.mustQuiet(StreamTurnEnd{Claim: h.token}) })
+		wantStillInDoubt(h, r.sent, "the restore")
+		sent := len(next.prompted())
+
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		wantStillInDoubt(h, r.sent, "the end of the agent's own turn")
+		if got := next.prompted()[sent:]; len(got) != 0 {
+			t.Fatalf("at the end of the agent's own turn the connection was sent %v, want nothing: the task waits for its own result", got)
+		}
+
+		h.advance(pastARestartsBound)
+
+		if deliveryRetired(h, r.sent) {
+			t.Fatalf("the delivery writes are %v, want %s never retired", h.store.deliveryLog(), r.sent)
+		}
+		stored, ok := h.store.delivery(h.token)
+		if !ok || stored.ID == r.sent {
+			t.Fatalf("past the bound the store holds the delivery %+v (held %t), want the task taken back under a new id", stored, ok)
+		}
+		if got := next.prompted()[sent:]; !slices.Equal(got, []string{stored.ID}) {
+			t.Fatalf("past the bound the connection was sent %v, want the task again under the id the take-back gave it, %s", got, stored.ID)
+		}
+		wantSentAs(h, wantDoubtLines(h, ResentInDoubtLine, r.sent, doubtByRestart)[0], stored.ID)
+		wantDoubtLines(h, AwaitsResultLine, r.sent, doubtByRestart)
 	})
 
 	t.Run("a compaction's hold", func(t *testing.T) {
