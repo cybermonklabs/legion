@@ -8,4 +8,4 @@ body: |-
   The broker still refuses every non-transactional file.
 time: 2026-12-07T18:11:55Z
 custom:
-  Issue: migration-supersedes
+  Issue: pr7794
