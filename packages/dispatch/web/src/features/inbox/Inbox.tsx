@@ -202,7 +202,6 @@ import { answerFailure, clarificationFailure } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
-import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
@@ -1237,7 +1236,6 @@ function InboxBody({
   }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
-  const inboxCount = useInboxCount();
   const whoAmI = useQuery(whoAmIQuery());
   const viewer = whoAmI.data?.login;
   // Who the list is for: what `?assignee=` carries, and the reader alone when it carries
@@ -3505,9 +3503,6 @@ function InboxBody({
           ? {
               bar: ({ main, options, search }) => (
                 <PhoneInboxBar
-                  // No number while a read it adds up has not answered (`useInboxCount`), as
-                  // the navigation's badge draws none then.
-                  count={inboxCount ?? 0}
                   main={main}
                   narrowingCount={chips.length}
                   onCloseSearch={() => {
