@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -600,6 +602,138 @@ func (s *specPass) skeleton(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridg
 		}
 	}
 	return b.WriteTree(files)
+}
+
+// FileSpecifiers is a file the specifier pass reads, as ResolveSpecifiers gives it: its path, and
+// either TypeScript's parse diagnostics, for a file TypeScript cannot parse, or its relative
+// specifiers in source order, where Resolutions[i] is where Specifiers[i] resolves.
+type FileSpecifiers struct {
+	Path        string
+	Diagnostics []tsbridge.Diagnostic
+	Specifiers  []Specifier
+	Resolutions []tsbridge.Resolution
+}
+
+// ResolveSpecifiers reads, with the bridge tsbridge.Acquire gives ctx, each file of tree that the
+// pass reads (SpecifierFile) and selected selects, in path order, and resolves each of its
+// relative specifiers as the pass resolves it in that tree: the pass's own query of it from its
+// file, against the pass's own skeleton of every path of the tree. A resolution's URL names the
+// skeleton's temporary root, so it is given relative to the tree's root instead (treeURL). With
+// no such file it starts no bridge.
+func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected func(path string) bool) (_ []FileSpecifiers, err error) {
+	treeOID, err := r.Tree(ctx, tree)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := r.LsTree(ctx, treeOID)
+	if err != nil {
+		return nil, err
+	}
+	var read []gitx.Entry
+	var oids []string
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if SpecifierFile(e) && selected(e.Path) {
+			read = append(read, e)
+			if !seen[e.OID] {
+				seen[e.OID] = true
+				oids = append(oids, e.OID)
+			}
+		}
+	}
+	if len(read) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(read, func(a, b gitx.Entry) int { return strings.Compare(a.Path, b.Path) })
+	contents, err := r.Blobs(ctx, oids)
+	if err != nil {
+		return nil, err
+	}
+	b, release, err := tsbridge.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if releaseErr := release(); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+	files := make([]tsbridge.File, len(read))
+	for i, e := range read {
+		files[i] = tsbridge.File{Path: e.Path, Source: contents[e.OID]}
+	}
+	parsed, err := b.Parse(files)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]FileSpecifiers, len(read))
+	var pending []*specCase
+	for i, p := range parsed {
+		out[i].Path = read[i].Path
+		if len(p.Diagnostics) > 0 {
+			out[i].Diagnostics = p.Diagnostics
+			continue
+		}
+		cases, err := specCases(read[i].Path, files[i].Source, p.Specifiers)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Specifiers = make([]Specifier, len(cases))
+		for j := range cases {
+			out[i].Specifiers[j] = cases[j].sp
+			pending = append(pending, &cases[j])
+		}
+	}
+	if len(pending) == 0 {
+		return out, nil
+	}
+	skel, err := (&specPass{entries: entries}).skeleton(ctx, r, b)
+	if err != nil {
+		return nil, err
+	}
+	root := skel.Root()
+	defer func() {
+		if removeErr := skel.Remove(); removeErr != nil {
+			err = errors.Join(err, removeErr)
+		}
+	}()
+	queries := make([]tsbridge.Query, len(pending))
+	for k, c := range pending {
+		queries[k] = c.query(skel, c.file, c.sp.Value)
+	}
+	answers, err := b.Resolve(queries)
+	if err != nil {
+		return nil, err
+	}
+	k := 0
+	for i := range out {
+		out[i].Resolutions = answers[k : k+len(out[i].Specifiers)]
+		for j := range out[i].Resolutions {
+			out[i].Resolutions[j].URL = treeURL(root, out[i].Resolutions[j].URL)
+		}
+		k += len(out[i].Specifiers)
+	}
+	return out, nil
+}
+
+// treeURL is the file URL u of a path under or beside the skeleton at root, written relative to
+// root as the tree's paths are, its "/" at the end, query and fragment kept:
+// "src/shell/roving.ts#top", "src/shell/" for a directory, "./" for the root itself, and
+// "../x" above it. "" (no URL) stays "", as does any URL that is no file URL.
+func treeURL(root, u string) string {
+	parsed, err := url.Parse(u)
+	if u == "" || err != nil || parsed.Scheme != "file" {
+		return u
+	}
+	rel, err := filepath.Rel(root, filepath.FromSlash(parsed.Path))
+	if err != nil {
+		return u
+	}
+	p := filepath.ToSlash(rel)
+	if strings.HasSuffix(parsed.Path, "/") {
+		p += "/"
+	}
+	return (&url.URL{Path: p, RawQuery: parsed.RawQuery, Fragment: parsed.Fragment}).String()
 }
 
 // name sets c's targets from the targets the APIs resolved its value to in the tree, read from its

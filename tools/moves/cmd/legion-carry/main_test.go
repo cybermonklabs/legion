@@ -378,7 +378,7 @@ func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
 // A command line the program does not take is refused like any other refusal: exit 1, with a
 // Next line, never exit 2, which means conflicts left.
 func TestUsageIsARefusal(t *testing.T) {
-	for _, args := range [][]string{{"a", "b"}, {"--no-such-flag"}, {"apply"}} {
+	for _, args := range [][]string{{"a", "b"}, {"--no-such-flag"}, {"apply"}, {"specifiers", "HEAD", "main"}, {"specifiers", "--", "../outside"}} {
 		out := legionCarry(args...)
 		if out.code != 1 || !strings.Contains(out.stderr, "legion-carry: REFUSED [usage]") || !strings.Contains(out.stderr, "\nNext: ") {
 			t.Fatalf("legion-carry %v:\n%s", args, out)
