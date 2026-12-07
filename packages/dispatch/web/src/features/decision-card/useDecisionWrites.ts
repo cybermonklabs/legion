@@ -8,8 +8,8 @@ import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
-  changeInputOf,
   changeSubject,
+  changeWordsOf,
   changeWrite,
   decisionBlockId,
   keptDecisions,
@@ -102,8 +102,7 @@ export function useDecisionWrites({
             change: sendChange,
             error: send.error,
             // The words a kept Change carried, read back from the request it was kept as.
-            kept:
-              kept === undefined ? undefined : { ...kept, body: changeInputOf(kept.body)?.body },
+            kept: kept === undefined ? undefined : { ...kept, body: changeWordsOf(kept.body) },
             pending: reading || send.isPending || send.keptPending,
             quote,
           },

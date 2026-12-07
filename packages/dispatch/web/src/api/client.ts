@@ -1364,21 +1364,13 @@ export class DispatchApiClient {
     );
   }
 
-  /** Timed ask-answer and issue-comment POSTs use this async wrapper.
-   *  Immediate refusals settle at the same async step as untimed calls.
-   *  Timed live Send calls use send directly. */
   private async post<P extends PathsOf<"post">>(
     pattern: P,
     params: PathParams<Op<P, "post">>,
     body: RequestBody<Op<P, "post">> | FormBody<Op<P, "post">>,
-    bounds: WriteBounds,
-    timingRoute?: WritePressRoute
+    bounds: WriteBounds
   ): Promise<Answer<Op<P, "post">>> {
-    return this.send<Answer<Op<P, "post">>>(
-      writeRequest("post", pattern, params, body),
-      bounds,
-      timingRoute
-    );
+    return this.send<Answer<Op<P, "post">>>(writeRequest("post", pattern, params, body), bounds);
   }
 
   private async put<P extends PathsOf<"put">>(

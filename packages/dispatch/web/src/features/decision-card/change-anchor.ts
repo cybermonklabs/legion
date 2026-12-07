@@ -288,14 +288,13 @@ export function changeWrite(issueKey: string, documentId: string, ref: string) {
   };
 }
 
-/** The press a Change's kept request body (`changeCommentInput`) was made of; `undefined` for a
- *  body that is no Change's. Its callers read only the words (`body`): a kept Change's Send posts
- *  them again as a new comment, under an anchor read anew (`readChangeAnchor`). */
-export function changeInputOf(body: unknown): ChangeInput | undefined {
+/** The words a Change's kept request body (`changeCommentInput`) was made of; `undefined` for a
+ *  body that is no Change's. */
+export function changeWordsOf(body: unknown): string | undefined {
   const input = body as CreateCommentInput | undefined;
   const quote = input?.anchor?.quote;
   if (typeof quote !== "string" || typeof input?.body !== "string") return undefined;
-  return { anchor: { occurrence: input.anchor?.occurrence, quote }, body: input.body };
+  return input.body;
 }
 
 /** The decisions read `view` once a Keep of `decision`, of the text whose sum it holds, has landed

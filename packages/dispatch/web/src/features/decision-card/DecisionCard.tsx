@@ -193,8 +193,8 @@ export interface CardKeepAct {
 
 /** A Change of the decision a reload ended without Dispatch's verdict, which the card takes up
  *  from Pending changes while it is drawn (`KeyedWriteResult.kept`), with the reader's words it
- *  carried (`body`), which its Send posts again as a new comment; it goes only as that comment is
- *  sent (`ChangeSend.replacing`). `body` is `undefined` where its request holds none. */
+ *  carried (`body`), which its Send posts again as a new comment (`ChangeSend.replacing`). `body`
+ *  is `undefined` where its request holds none. */
 export type CardKeptChange = KeptSurfaceWrite & { readonly body: string | undefined };
 
 /** Change, as the caller makes it. */
@@ -468,6 +468,7 @@ export function DecisionCard({
           <ul className="space-y-1 text-sm" data-decision-statements="">
             {decision.links.map((link, index) => (
               <StatementLink
+                // One statement can be tied twice, so the key holds the index.
                 key={`${link.block_id}:${index}`}
                 link={link}
                 marks={marks}
@@ -596,13 +597,11 @@ function DecisionActs({
       {/* A Change a reload kept is the decision's, whether or not its form is open. One that
           was not sent offers Retry under its own key, since nothing of it went out, held while
           any write of the decision is out; one Dispatch has not confirmed may have been posted,
-          so its Send is a new comment, as the form's is, and the form opens to show how that
-          send goes, with the kept words in its field (`writeKeptWords`). The kept Change goes
-          only as the new comment is sent, once its anchor is read, and only while it is still
-          the kept Change. Where it lands, the Send's words go from the field and the form closes,
-          as after the form's own Send; where nothing is sent, they go and a form the Send opened
-          closes. Words the reader wrote over them stay, the form open. Its Discard holds as its
-          Send does, so a Change whose replacement is about to go out is never discarded. */}
+          so its Send is a new comment, as the form's is (`useChangeSend`), and the form opens to
+          show how that send goes, with the kept words in its field (`writeKeptWords`). The form
+          closes once the Change lands, as after its own Send, and where nothing is sent a form
+          the Send opened closes, each while the field still holds those words. Its Discard holds
+          as its Send does. */}
       {change?.kept === undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
           {change.kept.refusal instanceof SendInterruptedError ? (

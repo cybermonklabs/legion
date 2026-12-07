@@ -34,8 +34,8 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import {
   anchorBlock,
   anchorQuote,
-  changeInputOf,
   changeSubject,
+  changeWordsOf,
   changeWrite,
   decisionBlockId,
   keptDecisions,
@@ -278,12 +278,11 @@ function DecisionControls({
     onSuccess: () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
     },
-    // A send that ends without landing, refused by Dispatch or stopped by the reader, puts its
-    // words in the field (`fieldAfterChangeError`) and in the draft, and opens the form, which
-    // says so, once: the form keeps them while it is drawn, and a body that closed before the
-    // refusal, or closes after it, opens again with the Change and its words. The mutation runs
-    // this after the controls have gone too, as it runs `onSuccess`. The form that opens takes no
-    // caret: the reader pressed nothing in it.
+    // A send that ends without landing puts its words in the field (`fieldAfterChangeError`) and
+    // in the draft, and opens the form, which says so, once: the form keeps them while it is
+    // drawn, and a body that closed before the refusal, or closes after it, opens again with the
+    // Change and its words. The mutation runs this after the controls have gone too, as it runs
+    // `onSuccess`. The form that opens takes no caret: the reader pressed nothing in it.
     onError: (_error, input) => {
       const words = fieldAfterChangeError(field.now(), input.body);
       drafts?.set(decision.ref, words);
@@ -293,9 +292,8 @@ function DecisionControls({
     },
   });
   const { kept } = send;
-  // What a kept Change carried, read back from the request it was kept as; none where that
-  // request is not a Change's. Its Send posts the words again under an anchor read anew.
-  const keptInput = kept === undefined ? undefined : changeInputOf(kept.body);
+  // The words a kept Change carried, read back from the request it was kept as.
+  const keptWords = kept === undefined ? undefined : changeWordsOf(kept.body);
   // Whether a Send is reading its anchor, and the Send itself, which the form and the kept line
   // press (`useChangeSend`).
   const { reading, sendChange } = useChangeSend({ decision, documentId, queryClient, quote, send });
@@ -362,8 +360,8 @@ function DecisionControls({
         // what never went out; or not confirmed, with Send, a new comment, since the first may
         // have been posted. A line a reader acts on, as the open form is, so its controls take
         // the tab order while it is drawn. Its Retry and Discard hold as its Send does, so a kept
-        // Change never goes out beside another write of the decision, and one whose replacement
-        // is about to go out is never discarded.
+        // Change never goes out beside another write of the decision, and this line never drops
+        // one whose replacement is about to go out.
         <div
           className="flex min-w-0 flex-wrap items-baseline gap-2"
           role={kept.alert ? "alert" : undefined}
@@ -383,23 +381,18 @@ function DecisionControls({
             >
               {CONTROL_LABELS.retry}
             </button>
-          ) : keptInput === undefined || sendChange === undefined ? null : (
+          ) : keptWords === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}
               disabled={pending}
               onClick={() => {
-                // The new comment stands for the kept one, which goes only once the anchor is
-                // read, as the new comment is sent, and only while it is still the kept Change
-                // (`replacing`), so the tab keeps one record of the Change all along; the new
-                // comment is anchored over the document as it is now, as the form's is, and how
-                // the send ends is the form's to say, as its own send's is. An open form takes the
-                // kept words in its field while they are out (`writeKeptWords`); they go from it
-                // once the Change lands, the form with them, or once nothing is sent. A closed form
-                // stays closed until the send ends.
-                const takeBack = changing ? writeKeptWords(field, keptInput.body) : undefined;
+                // An open form takes the kept words in its field while they are out
+                // (`writeKeptWords`), and closes once they land if it still holds them; a closed
+                // form stays closed until the send ends.
+                const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
                 if (takeBack !== undefined) drafts?.delete(decision.ref);
                 sendChange(
-                  keptInput.body,
+                  keptWords,
                   () => {
                     if (takeBack?.()) change(false);
                   },
