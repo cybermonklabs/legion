@@ -14,7 +14,8 @@
  * (micromark) opens one on a raw tag such as `<script>`, on `<!--`, `<?`, `<!` and a letter,
  * `<![CDATA[`, and on a tag of a block-level name such as `<div>`. Go's reader keeps goldmark's
  * block parser, which opens one in two places more: on `meta`, a block-level name to goldmark
- * alone (on a `meta` tag whose name a tab ends, only where nothing follows the tag on its line),
+ * alone (on a `meta` tag whose name a tab ends, only where an attribute follows the tab, only
+ * spaces stand before its `>`, and only spaces after it on its line, as before a soft line break),
  * and on a self-closing raw tag such as `<script/>`, which micromark reads as a complete tag
  * (type 7). Where either reader opens a block, the HTML goes four spaces past the paragraph's
  * content, where no block opens, so the line stays the paragraph's and the spaces are not its
@@ -77,8 +78,8 @@ const GOLDMARK_ATTRIBUTE = `(?:[\\r\\n \\t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[\\r\\n
 const META_COMPLETE_TAG = new RegExp(`^<meta(?=\\t)${GOLDMARK_ATTRIBUTE}+ *\\/?> *$`, "i");
 
 /** Whether `html`, at the start of a paragraph's later line, opens a block of HTML of types 1 to 6
- *  in either reader, which ends the paragraph. `alone` is whether nothing follows it on its line,
- *  which only goldmark's type 7 asks. */
+ *  in either reader, which ends the paragraph. `alone` is whether nothing follows its first line on
+ *  that line, which only goldmark's type 7 asks. */
 function interruptsParagraph(html: string, alone: boolean): boolean {
   return (
     UNNAMED_BLOCK_START.test(html) ||
@@ -140,10 +141,24 @@ function breakBeforeHtmlHandler(
 // the text before escape its own trailing backslash (`x\\`), which is the Go renderer's spelling.
 breakBeforeHtmlHandler.peek = defaultHandlers.break;
 
+/** Whether nothing follows the first line of inline HTML whose value is `value` on that line, `next`
+ *  being the node after it: the value holds a line ending, which ends that line, or nothing follows
+ *  it in its paragraph, or the text after it opens with a line ending. Milkdown's commonmark
+ *  preset writes a soft line break (`hardbreak` with `isInline`) as the text "\n", so a soft break
+ *  after the HTML is such a text, as is a text whose own value opens with a line feed. Anything
+ *  else is written on the HTML's line: a hard break after it, for one, writes its backslash there. */
+function firstLineEnds(value: string, next: Parent["children"][number] | undefined): boolean {
+  return (
+    value.includes("\n") ||
+    next === undefined ||
+    (next.type === "text" && next.value.startsWith("\n"))
+  );
+}
+
 /** remark-stringify `html` handler: the value, after a hard break that left its line ending to it
  *  (`breaksLineBeforeHtml`) the line ending first, and four spaces before a value that would open
- *  a block of HTML there. Nothing follows the value on its line only where it is its parent's last
- *  child: a hard break after it, for one, writes its backslash there. */
+ *  a block of HTML there, which can turn on whether anything follows its first line on that line
+ *  (`firstLineEnds`). */
 function htmlAfterBreakHandler(
   node: Html,
   parent: Parent | undefined,
@@ -154,7 +169,7 @@ function htmlAfterBreakHandler(
   if (parent === undefined) return value;
   const index = indexIn(parent, node, state);
   if (!breaksLineBeforeHtml(parent, index - 1, state, info)) return value;
-  const alone = index === parent.children.length - 1;
+  const alone = firstLineEnds(value, parent.children[index + 1]);
   return `\n${interruptsParagraph(value, alone) ? PAST_ANY_BLOCK : ""}${value}`;
 }
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;

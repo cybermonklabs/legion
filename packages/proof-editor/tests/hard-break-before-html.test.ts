@@ -18,10 +18,11 @@
  * must write exactly the markdown of its row, the two the same bytes, and the headless engine must
  * read that back as the tree. A bullet list writes back with remark's `*`.
  *
- * The last test holds both writers to Go's writing of every row of the grid Go's test of the rule
+ * The last tests hold both writers to Go's writing of every row of the grid Go's test of the rule
  * writes (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
- * packages/envoy/internal/dispatch/pmdoc), and the headless engine to reading that back as the
- * row's tree.
+ * packages/envoy/internal/dispatch/pmdoc), or to the writing that test gives for them where they
+ * spell the row otherwise than Go (a soft line break, a line feed in text, a later line of the
+ * HTML), and the headless engine to reading each writing back as Go's reader does.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -144,37 +145,63 @@ for (const [after, where, written] of rows) {
   });
 }
 
+/** Inline nodes of the grid, as Go's test writes them. */
+type GridNodes = readonly DocumentJSON[];
+
 /** The grid as Go's test writes it: each container's tree, whose first paragraph holds the text
- *  `x` and a hard break, and each value's nodes, which follow the break there to make a row's tree,
- *  with Go's writing of that tree in each container, in the order of `containers`. */
+ *  `x` and a hard break; the html node, whose value each value's HTML replaces; each ending's
+ *  nodes, which follow the HTML, with the nodes both readers read Go's writing of them back as
+ *  where those are otherwise (`read`), and this package's writers' where those are not `read`'s
+ *  (`editorRead`); and each value's HTML and ending (an index of `endings`), which follow the
+ *  break there to make a row's tree, with Go's writing of that tree in each container, in the
+ *  order of `containers`, and this package's writers' where they write it otherwise in one of them
+ *  (`editor`, with Go's `-` for a bullet list's `*`). */
 type Grid = {
   readonly containers: readonly { readonly name: string; readonly tree: DocumentJSON }[];
-  readonly values: readonly {
+  readonly html: DocumentJSON;
+  readonly endings: readonly {
     readonly name: string;
-    readonly after: readonly DocumentJSON[];
+    readonly after: GridNodes;
+    readonly read?: GridNodes;
+    readonly editorRead?: GridNodes;
+  }[];
+  readonly values: readonly {
+    readonly html: string;
+    readonly ending?: number;
     readonly markdown: readonly string[];
+    readonly editor?: readonly string[];
   }[];
 };
 
 /** A row of the grid: its name, whether its paragraph stands in a bullet list item, its tree as Go
- *  reads it (block ids and all) and Go's writing of that tree. */
+ *  reads it (block ids and all), Go's writing of that tree and the tree both readers read that
+ *  writing back as, and this package's writers' writing and the tree both readers read that back
+ *  as. */
 type GridRow = {
   readonly name: string;
   readonly bulleted: boolean;
   readonly tree: DocumentJSON;
   readonly markdown: string;
+  readonly read: DocumentJSON;
+  readonly editor: string;
+  readonly editorRead: DocumentJSON;
 };
 
 /** `node` with `after` following the content of its first paragraph, which each container's first
  *  child holds. */
-function withAfter(node: DocumentJSON, after: readonly DocumentJSON[]): DocumentJSON {
+function withAfter(node: DocumentJSON, after: GridNodes): DocumentJSON {
   if (node.type === "paragraph") return { ...node, content: [...(node.content ?? []), ...after] };
   const [first, ...rest] = node.content ?? [];
   if (first === undefined) throw new Error(`the grid's ${node.type} holds no paragraph`);
   return { ...node, content: [withAfter(first, after), ...rest] };
 }
 
-const { containers: gridContainers, values: gridValues }: Grid = JSON.parse(
+const {
+  containers: gridContainers,
+  html: gridHtml,
+  endings: gridEndings,
+  values: gridValues,
+}: Grid = JSON.parse(
   readFileSync(
     new URL(
       "../../envoy/internal/dispatch/pmdoc/testdata/hard-break-before-html-grid.json",
@@ -183,14 +210,24 @@ const { containers: gridContainers, values: gridValues }: Grid = JSON.parse(
     "utf8"
   )
 );
-const grid: readonly GridRow[] = gridValues.flatMap((value) =>
-  gridContainers.map((container, index) => ({
-    name: `${value.name} ${container.name}`,
-    bulleted: container.name === "in a bullet list item",
-    tree: withAfter(container.tree, value.after),
-    markdown: value.markdown[index] ?? "",
-  }))
-);
+const grid: readonly GridRow[] = gridValues.flatMap((value) => {
+  const ending = gridEndings[value.ending ?? 0];
+  if (ending === undefined) throw new Error(`the grid holds no ending ${value.ending}`);
+  const html = { ...gridHtml, attrs: { ...gridHtml.attrs, value: value.html } };
+  const read = ending.read ?? ending.after;
+  return gridContainers.map((container, index) => {
+    const markdown = value.markdown[index] ?? "";
+    return {
+      name: `${JSON.stringify(value.html)} ${ending.name === "" ? "" : `${ending.name} `}${container.name}`,
+      bulleted: container.name === "in a bullet list item",
+      tree: withAfter(container.tree, [html, ...ending.after]),
+      markdown,
+      read: withAfter(container.tree, [html, ...read]),
+      editor: value.editor?.[index] ?? markdown,
+      editorRead: withAfter(container.tree, [html, ...(ending.editorRead ?? read)]),
+    };
+  });
+});
 
 /** How many of the grid's rows each test below writes: the whole grid takes some seconds, and each
  *  test keeps well inside Bun's default guard. */
@@ -223,16 +260,16 @@ describe("Go's grid", () => {
   });
 
   test("holds every row Go's test writes", () => {
-    expect(grid.length).toBeGreaterThanOrEqual(5000);
+    expect(grid.length).toBeGreaterThanOrEqual(11000);
   });
 
   for (let start = 0; start < grid.length; start += GRID_CHUNK) {
     const rows = grid.slice(start, start + GRID_CHUNK);
-    test(`both writers write rows ${start + 1} to ${start + rows.length} as Go writes them, and the engine reads that back`, () => {
+    test(`both writers write rows ${start + 1} to ${start + rows.length} as Go's test says, and the engine reads that back`, () => {
       const mismatches: string[] = [];
       for (const row of rows) {
         // Go writes a bullet list's marker `-`, remark `*`.
-        const written = row.bulleted ? `*${row.markdown.slice(1)}` : row.markdown;
+        const written = row.bulleted ? `*${row.editor.slice(1)}` : row.editor;
         const tree = documentFromJSON(engine.schema, row.tree);
         live.setDocumentJSON(row.tree);
         for (const [writer, markdown] of [
@@ -241,15 +278,23 @@ describe("Go's grid", () => {
         ] as const) {
           if (markdown !== written) {
             mismatches.push(
-              `${row.name}: ${writer} writes ${JSON.stringify(markdown)}, Go ${JSON.stringify(written)}`
+              `${row.name}: ${writer} writes ${JSON.stringify(markdown)}, want ${JSON.stringify(written)}`
             );
           }
         }
-        const read = withoutBlockIds(engine.parseMarkdown(row.markdown).toJSON() as DocumentJSON);
-        if (!Bun.deepEquals(read, withoutBlockIds(tree.toJSON() as DocumentJSON))) {
-          mismatches.push(
-            `${row.name}: the engine reads ${JSON.stringify(row.markdown)} as ${JSON.stringify(read)}`
-          );
+        // Go's writing, and this package's writers' where it is otherwise.
+        const readings: (readonly [markdown: string, want: DocumentJSON])[] = [
+          [row.markdown, row.read],
+        ];
+        if (row.editor !== row.markdown) readings.push([written, row.editorRead]);
+        for (const [markdown, want] of readings) {
+          const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
+          const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
+          if (!Bun.deepEquals(read, withoutBlockIds(wanted))) {
+            mismatches.push(
+              `${row.name}: the engine reads ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
+            );
+          }
         }
       }
       expect(mismatches).toEqual([]);
