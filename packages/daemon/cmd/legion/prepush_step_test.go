@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // prepushRecordEnv names, to the stand-in push step (prepushStandIn), the directory it records
@@ -59,6 +60,8 @@ func prepushLegion(t *testing.T, script, list string) string {
 // of the first remote, in `git remote` order (sorted, not the order the remotes were added), whose
 // URL names the same listed repository; and with no such remote it is empty. The command passes
 // the name, and the step reads the ref itself (`git rev-parse -q --verify`), so no case makes one.
+// A ref read that fails below its bound, a `git remote` that exits 1, prints one line that says
+// so with git's own words, and the step runs with no ref.
 // No step runs and nothing more is printed for a destination the list does not hold, a push the
 // leak check refuses and a push the leak check clears as local. A list that cannot be read trusts
 // no repository, with one line that says so. A step that cannot start, since its standard input
@@ -93,6 +96,35 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// failingBin is bin with a git in front that exits 1 on `git remote` alone, the listing of the
+	// remotes, and runs the real git for every other call. Its command is git's first argument
+	// that is no option of git's own, past each -c and its setting, since the guard puts its pins
+	// in front of every command (leakguard's gitArgv); `git remote get-url` passes through.
+	failingBin := t.TempDir()
+	if err := execfile.Write(filepath.Join(failingBin, "git"), []byte(`#!/bin/sh
+n=0 skip=
+for a do
+	n=$((n + 1))
+	if [ -n "$skip" ]; then
+		skip=
+		continue
+	fi
+	case $a in
+	-c) skip=1 ;;
+	-*) ;;
+	*)
+		if [ "$a" = remote ] && [ "$n" -eq "$#" ]; then
+			echo "fatal: the stand-in git refuses git remote" >&2
+			exit 1
+		fi
+		break
+		;;
+	esac
+done
+exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	// repo is one case's repository, dir: the commit aPushOfARefusedLine makes and a tag v1 at it.
 	// dest is an empty bare repository, the push's destination, and other a path no case pushes
@@ -125,11 +157,14 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 		noScript bool
 		// noTemp gives the command a TMPDIR that names no directory.
 		noTemp bool
+		// failingRemote puts failingBin first on the command's PATH.
+		failingRemote bool
 		// ran is whether the step runs, and ref the third argument it gets.
 		ran bool
 		ref string
 		// code is the hook's status, and printed a pattern of its whole standard error, where the
-		// step does not run.
+		// step does not run; where it runs, printed is a pattern of what comes before the step's
+		// own line.
 		code    int
 		printed string
 	}{
@@ -149,6 +184,12 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 				return r.dest, r.dest, []string{r.dest}
 			},
 			ran: true, ref: "",
+		},
+		{
+			name: "a push whose git remote fails below the bound", push: byName, failingRemote: true,
+			ran: true, ref: "",
+			printed: regexp.QuoteMeta("prepush: the default branch's remote-tracking ref could not be read: ") +
+				`[^\n]*` + regexp.QuoteMeta("fatal: the stand-in git refuses git remote") + `\n`,
 		},
 		{
 			name: "a destination the list does not hold",
@@ -211,10 +252,14 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 			if tc.noTemp {
 				tmp = "/nonexistent/legion-test-no-tmpdir"
 			}
+			path := bin
+			if tc.failingRemote {
+				path = failingBin + string(os.PathListSeparator) + bin
+			}
 			cmd := exec.Command(legion, "leak-check", "pre-push", remote, url)
 			cmd.Dir = r.dir
 			cmd.Env = append(fixtureenv.Home(t.TempDir()),
-				"PATH="+bin, "TMPDIR="+tmp, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ALLOW_PROTOCOL=file",
+				"PATH="+path, "TMPDIR="+tmp, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ALLOW_PROTOCOL=file",
 				prepushRecordEnv+"="+record)
 			if tc.refuses {
 				cmd.Env = append(cmd.Env, leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
@@ -242,8 +287,8 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 				}
 				return
 			}
-			if code != prepushStandInStatus || stderr.String() != "the stand-in ran\n" {
-				t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr %q; want the step's exit %d and its line alone", remote, url, code, stderr.String(), prepushStandInStatus)
+			if code != prepushStandInStatus || !regexp.MustCompile(`^(?s:`+tc.printed+regexp.QuoteMeta("the stand-in ran\n")+`)$`).MatchString(stderr.String()) {
+				t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr %q; want the step's exit %d and its line after stderr matching %q", remote, url, code, stderr.String(), prepushStandInStatus, tc.printed)
 			}
 			if want := strings.Join([]string{script, remote, url, tc.ref}, "\x00") + "\x00"; args != want {
 				t.Errorf("the push step got argv %q, want %q", args, want)
