@@ -9,7 +9,7 @@ import {
 } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
-import { optionalString } from "./context";
+import { optionalNumber, optionalString } from "./context";
 
 /**
  * A Dispatch refusal carrying its own code in the message the host shows: the code
@@ -143,7 +143,7 @@ function nextSteps(
   const parent = optionalString(written, "parent");
   // A fenced call's status change takes its sequence along; a close takes its reason instead, as
   // the schema refuses expected_sequence beside reason.
-  const fenced = written.expected_sequence !== undefined;
+  const fenced = optionalNumber(written, "expected_sequence") !== undefined;
   const alone = `--status${status === "done" ? " and --reason" : fenced ? " and --expected-sequence" : ""} alone`;
   if (parent !== undefined && parent !== "") {
     // A child holds the rule only against the status the reparent also wrote. The flags that
