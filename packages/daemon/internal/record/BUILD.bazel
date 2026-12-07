@@ -162,6 +162,7 @@ go_test(
         "plan_test.go",
         "priority_test.go",
         "production_check_test.go",
+        "production_checks_test.go",
         "pull_request_tasks_test.go",
         "record_test.go",
         "released_held_test.go",

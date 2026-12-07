@@ -4,6 +4,14 @@ Derivations of `.github/workflows/ci.yaml#formal-models-deep`.
 A value's own arithmetic stays beside the value.
 
 [Source context for “What formal-models runs” copied from ci.md](ci.md#what-formal-models-runs)
+[Source context for “The router: every check a pull request or the merge queue runs” copied from ci.md](ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs)
+
+## The router: every check a pull request or the merge queue runs
+
+Job: `formal-models-deep`
+Jobs started: on a `formal-models-deep` dispatch alone: `formal-models`, then one `formal-models-legs` job for each model
+Runner: arm64
+What it does: the formal models at deep depth (ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth)
 
 ## What formal-models runs
 

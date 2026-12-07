@@ -507,11 +507,12 @@ exports_files(
 # read in this package where a place or a citation now stands: the workflows whose steps run a
 # script of packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
 # guides, whose commands are places of the fourth kind, and the files that cite a section of
-# packages/dispatch/README.md (the guidance group). No target runs those two groups now: the step
-# that ran them, "Check the web package's guides and scripts", left with the dispatch-ui job's
-# workflow, and //packages/dispatch:census_names runs the names group alone. The one holder of
-# this filegroup, //.github/ci/jobs:dispatch-ui_steps (job_steps_test, bazel/sh/job-steps.sh),
-# parses its YAML files and runs no census.
+# packages/dispatch/README.md (the guidance group). //packages/dispatch:census_guidance_scripts
+# runs those two groups in the lint configuration, as the dispatch-ui job's workflow step "Check
+# the web package's guides and scripts" ran them before, and //packages/dispatch:census_names runs
+# the names group; the data of both is the whole tree (//:tree), which holds these files. The one
+# holder of this filegroup, //.github/ci/jobs:dispatch-ui_steps (job_steps_test,
+# bazel/sh/job-steps.sh), parses its YAML files and runs no census.
 # keep
 filegroup(
     name = "reads_dispatch_census",
@@ -585,14 +586,18 @@ filegroup(
 )
 
 # Every architecture note, which envoy-go-build's architecture-check target judges whole
-# (//.github/actions/architecture-check:action_run, the action's inputs.path.default).
+# (//.github/actions/architecture-check:action_run, the action's inputs.path.default), which lint's
+# boundary target reads the module notes among (//.github/scripts:dispatch_envoy_boundary), and
+# which the tests of cmd/dispatch-modules and internal/dispatch/tables read in the checkout.
 # keep
 filegroup(
     name = "dispatch_architecture",
     srcs = glob([".dispatch/architecture/**"]),
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/dispatch-modules:__pkg__",
+        "//packages/envoy/internal/dispatch/tables:__pkg__",
     ],
 )
 
@@ -638,7 +643,6 @@ filegroup(
         "//.github/actions/install-uv:all_files",
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/actions/private-names-release-notes:all_files",
-        "//.github/actions/pull-test-images:all_files",
         "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/actions/spec-check:all_files",
@@ -795,6 +799,7 @@ filegroup(
         "//packages/envoy/cmd/dev-oidc-issuer:all_files",
         "//packages/envoy/cmd/dev-proxy-stands:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/listener:all_files",
@@ -967,6 +972,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/graphcensus:all_files",
         "//packages/envoy/internal/dispatch/graphcensus/censustest:all_files",
         "//packages/envoy/internal/dispatch/graphstore:all_files",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest:all_files",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest:all_files",
         "//packages/envoy/internal/dispatch/horizontest:all_files",
         "//packages/envoy/internal/dispatch/identity:all_files",
@@ -1016,6 +1022,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
+        "//packages/envoy/internal/dispatch/tables:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
         "//packages/envoy/internal/dispatch/texttreefill:all_files",

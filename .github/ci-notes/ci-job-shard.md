@@ -36,9 +36,9 @@ Until INFRA-8065's `bazel/go/services-kept.txt` lands, a shard starts these serv
 ## The router: every check a pull request or the merge queue runs
 
 Job: `shard`
-Jobs started: at most 10
+Jobs started: at most 11
 Runner: the entry's
-What it does: the plan's shard entries (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries)
+What it does: the plan's shard entries, six x86-64 and five arm64 (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries)
 
 ## Why every shard job starts a second Postgres
 

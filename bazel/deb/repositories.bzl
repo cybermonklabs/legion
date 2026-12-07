@@ -61,6 +61,10 @@ def _deb_package_impl(rctx):
     rctx.delete("deb")
 
     triplet = _TRIPLET[machine]
+
+    # bin/ holds the runners, which only a library_path repository writes, and Bazel 8 fails a
+    # glob pattern that matches nothing.
+    patterns = ["bin/**", "root/**"] if rctx.attr.library_path else ["root/**"]
     build = [
         "package(default_visibility = [\"//visibility:public\"])",
         "",
@@ -68,7 +72,7 @@ def _deb_package_impl(rctx):
         "# below holds in its runfiles.",
         "filegroup(",
         "    name = \"files\",",
-        "    srcs = glob([\"bin/**\", \"root/**\"], exclude_directories = 1),",
+        "    srcs = glob(%s, exclude_directories = 1)," % json.encode(patterns),
         ")",
     ]
     for name, path in rctx.attr.executables.items():

@@ -104,7 +104,11 @@
 // its value from the workflow (`${{ ... }}`) is refused, a bare --test_env passes only a variable
 // the job sets that names a service, a tool or the runner (the same string on every runner of one
 // architecture), and a tag's --test_filter is not written but computed (a --test_filter beside a
-// tag is refused).
+// tag is refused). Each shard configuration states --test_timeout, one whole number of seconds or
+// Bazel's four comma-separated ones (short, moderate, long, eternal), each under 3600, the shard
+// job's timeout-minutes of 60, so Bazel ends a hung test before the runner ends the job: a shard
+// configuration that states none, whose eternal tests would take Bazel's default of 3600, one with
+// a value of 3600 or more, and one with a value that is no whole number are refused.
 // A held-back source job's pattern sets each name their lane label suffix in the optional
 // held_back field. Every pattern set of that source job (the part before / in from) must name
 // the same lane; a different lane or a missing held_back is refused. A source-job name holds
@@ -218,7 +222,7 @@
 // module's one skip counter, and runs no test. envoy-go's report reads the Go test logs of the
 // configuration arm64-envoy in internal/cipher and every package under it, cmd/cipherd and
 // internal/holdrecord, and hands the counter each package that has one, as ./<dir>.
-// envoy-go-race-api's reads arm64-race-4200's logs in internal/dispatch/api, and hands it
+// envoy-go-race-api's reads arm64-race-3000's logs in internal/dispatch/api, and hands it
 // ./internal/dispatch/api/. Each report runs on its own, and a failure of one leaves the other to
 // run.
 //

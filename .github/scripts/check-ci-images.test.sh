@@ -120,7 +120,6 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
-    "$root/.github/actions/pull-test-images" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -136,9 +135,11 @@ fixture() {
   cp "$script_dir/edited-migrations-base.sh" "$root/.github/scripts/edited-migrations-base.sh"
   cp "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/fetch-depth-if-shallow.sh"
   echo "1.3.14" > "$root/.bun-version"
-  # Rule 11: the ci configuration's one string of the workflows' `services:` images, which the
-  # fixture's ci.yaml below holds one of.
-  printf 'test:ci --test_env=LEGION_SERVICE_IMAGES=nats=%s@%s\n' "$REGISTRY" "$NATS" > "$root/.bazelrc"
+  # Rule 11: the ci configuration's one string of the workflows' `services:` images, and its one
+  # string of the settings those servers start with, quoted whole as the real file's is; the
+  # fixture's ci.yaml below holds one service, started with one flag.
+  printf '%s\n' "test:ci --test_env=LEGION_SERVICE_IMAGES=nats=$REGISTRY@$NATS" \
+    'test:ci "--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream"' > "$root/.bazelrc"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
 
@@ -165,20 +166,9 @@ jobs:
     services:
       nats:
         image: $REGISTRY@$NATS
+        command: --jetstream
     steps:
-      - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
-YAML
-  cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
-name: Pull the images tests start
-description: Pull the images the tests start.
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: |
-        image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
-        docker pull "$image"
 YAML
   # The Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
   # and the check fails on a reach file that is gone; the row itself is the business of the
@@ -451,6 +441,77 @@ run_check tree "$root"
 check "a .bazelrc with no such line fails" "$(is "$status" 1)"
 check "says what to write" \
   "$(contains "$out" "holds 0 \`test:ci --test_env=LEGION_SERVICE_IMAGES=\` line(s)")"
+
+echo "case: rule 11 — .bazelrc's LEGION_SERVICE_SETTINGS and the settings the workflows start their servers with"
+# The settings of the store job settings_fixture adds: its Postgres service's command: words and
+# the --shm-size of its options:, and the flags after the image of its port-5433 docker run.
+pg_settings='postgres -c fsync=off -c max_connections=1015 --shm-size=1g'
+pg_stat_settings='-c shared_preload_libraries=pg_stat_statements -c max_connections=200'
+settings="nats=--jetstream;postgres-5433=$pg_stat_settings;postgres=$pg_settings"
+
+# settings_fixture <name>: a fixture whose ci.yaml also starts a Postgres service and, in a step,
+# a second Postgres on port 5433, as the real shard job does, and whose .bazelrc names both
+# servers' images and every server's settings. Echoes the fixture root.
+settings_fixture() {
+  local root
+  root=$(fixture "$1")
+  cat >> "$root/.github/workflows/ci.yaml" <<YAML
+  store:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: $REGISTRY@$NATS
+        command: postgres -c fsync=off -c max_connections=1015
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 10s
+    steps:
+      - run: |
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 $REGISTRY@$NATS -c shared_preload_libraries=pg_stat_statements -c max_connections=200
+YAML
+  printf '%s\n' "test:ci --test_env=LEGION_SERVICE_IMAGES=nats=$REGISTRY@$NATS,postgres=$REGISTRY@$NATS" \
+    "test:ci \"--test_env=LEGION_SERVICE_SETTINGS=$settings\"" > "$root/.bazelrc"
+  echo "$root"
+}
+
+root=$(settings_fixture service-settings)
+run_check tree "$root"
+check "a string of each command:, its --shm-size and the port-5433 Postgres's flags passes" \
+  "$(is "$status" 0)"
+
+root=$(settings_fixture service-settings-behind)
+sed -i 's/max_connections=1015/max_connections=1016/' "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a changed max_connections in a service's command: without the .bazelrc change fails" \
+  "$(is "$status" 1)"
+check "names the line, the string it holds and the settings the workflows start with" \
+  "$(contains "$out" "^[.]bazelrc:2: LEGION_SERVICE_SETTINGS is $settings, and the workflows start their servers with nats=--jetstream;postgres-5433=$pg_stat_settings;postgres=postgres -c fsync=off -c max_connections=1016 --shm-size=1g: ")"
+check "names the line to write, the whole flag quoted" \
+  "$(contains "$out" "Write \`test:ci \"--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream;postgres-5433=$pg_stat_settings;postgres=postgres -c fsync=off -c max_connections=1016 --shm-size=1g\"\`[.]$")"
+check "and refuses nothing else" "$(contains "$out" '^::error::1 problem(s)')"
+
+root=$(settings_fixture service-settings-unquoted)
+sed -i '/LEGION_SERVICE_SETTINGS/s/"//g' "$root/.bazelrc"
+run_check tree "$root"
+check "an unquoted string fails" "$(is "$status" 1)"
+check "read up to its first space, as Bazel reads the line" \
+  "$(contains "$out" "LEGION_SERVICE_SETTINGS is nats=--jetstream;postgres-5433=-c, and the workflows")"
+
+root=$(settings_fixture service-settings-opaque)
+sed -i 's/command: postgres .*/command: ${{ matrix.model.command }}/' "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a command: this check cannot read fails" "$(is "$status" 1)"
+check "names the service and its command:" \
+  "$(contains "$out" "the postgres service's \`command:\` is .*, which this check cannot read")"
+
+root=$(fixture service-settings-missing)
+sed -i '/LEGION_SERVICE_SETTINGS/d' "$root/.bazelrc"
+run_check tree "$root"
+check "a .bazelrc with no settings line fails" "$(is "$status" 1)"
+check "says what to write" \
+  "$(contains "$out" "holds 0 \`test:ci --test_env=LEGION_SERVICE_SETTINGS=\` line(s), .*write \`test:ci \"--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream\"\`")"
+check "and holds the images line to the images alone" "$(is "$(contains "$out" 'LEGION_SERVICE_IMAGES')" false)"
 
 echo "case: rule 1 — a row this check cannot read"
 root=$(fixture row-no-tag)
@@ -1006,31 +1067,6 @@ check "a tagged reference fails" "$(is "$status" 1)"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
 check "names the service and its line" "$(contains "$out" "ci.yaml${colon}8: the nats service")"
 
-root=$(fixture action-images-tag-not-digest)
-cat >> "$root/.github/workflows/ci.yaml" <<YAML
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: |
-            $REGISTRY@$NATS
-            $REGISTRY:nats-2.10-0a1b2c3d
-YAML
-run_check tree "$root"
-check "a tagged literal in the action's images input fails" "$(is "$status" 1)"
-check "names the action input and the unpinned line" \
-  "$(contains "$out" "ci.yaml${colon}16: this pull-test-images action's images input")"
-check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
-
-root=$(fixture action-images-unreadable)
-cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: ${{ vars.TEST_IMAGE }}
-YAML
-run_check tree "$root"
-check "an unreadable image supplied through an expression fails" "$(is "$status" 1)"
-check "names the action input and asks for a digest" \
-  "$(contains "$out" "ci.yaml${colon}14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
-
 echo "case: rule 6 — a reference whose digest no row holds"
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
@@ -1300,11 +1336,14 @@ check "a variable from nowhere fails" "$(is "$status" 1)"
 check "says what to do with it" "$(contains "$out" 'add the variable that holds it to IMAGE_FROM')"
 
 echo "case: an IMAGE_FROM entry no docker command uses"
+# The real issue-pod-start-kind.sh runs its volume removal on kind_busybox, which IMAGE_FROM
+# admits; a script that no longer runs it leaves that entry admitting nothing.
 root=$(fixture image-from-stale)
-rm -r "$root/.github/actions/pull-test-images"
+printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/issue-pod-start-kind.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
+check "names the file and the variable" \
+  "$(contains "$out" "scripts/e2e/issue-pod-start-kind.sh${colon}1: IMAGE_FROM names kind_busybox here")"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
 
 echo "case: a FROM that is neither a stage nor an ARG"
@@ -1381,6 +1420,23 @@ rm "$root/packages/envoy/internal/tests3/seaweedfs.go"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says the list names it" "$(contains "$out" "CI's reach names this file, and it is gone")"
+
+echo "case: a composite action of .github/actions, which the second glob reads"
+root=$(fixture action-other-registry)
+mkdir -p "$root/.github/actions/start-nats"
+cat > "$root/.github/actions/start-nats/action.yml" <<'YAML'
+name: Start NATS
+description: Start the NATS server the tests use.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: docker run -d --name nats docker.io/library/nats:2.10
+YAML
+run_check tree "$root"
+check "a third-party image in an action's run: script fails" "$(is "$status" 1)"
+check "names the action file, its line and the registry" \
+  "$(contains "$out" "start-nats/action.yml${colon}7: the image this docker command fetches names docker.io/library/nats")"
 
 echo "case: a workflow spelled .yml, which neither glob reads"
 root=$(fixture workflow-yml)

@@ -128,15 +128,15 @@ func sampleConfigurations(t *testing.T, root string) (configs, cold string, answ
 		t.Fatal(err)
 	}
 	file := configurations.File{Configurations: []configurations.Configuration{
-		{Name: "x86-64", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{},
+		{Name: "x86-64", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=60,300,900,1800"},
 			PatternSets: []configurations.PatternSet{{From: "a/a", Patterns: []string{"//pkg/a/...", "-//pkg/a/skip:all"}}, {From: "b/b", Patterns: []string{"//pkg/shared:shared_test"}}}},
 		{Name: "x86-64-timeout-900", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
 			PatternSets: []configurations.PatternSet{{From: "c/c", Patterns: []string{"//pkg/c/...", "//pkg/shared:shared_test"}}}},
-		{Name: "x86-64-build", Architecture: "x86-64", Job: "shard", Command: "build", Flags: []string{},
+		{Name: "x86-64-build", Architecture: "x86-64", Job: "shard", Command: "build", Flags: []string{"--test_timeout=60,300,900,1800"},
 			PatternSets: []configurations.PatternSet{{From: "d/compile-only", Patterns: []string{"//pkg/d:d_benchdb_build", "//pkg/d"}}, {From: "d/wild", Patterns: []string{"//pkg/d2/..."}}}},
-		{Name: "arm64-memory", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--config=memory"}, Tag: "memory", StartupFlags: []string{"--host_jvm_args=-Xmx1g"},
+		{Name: "arm64-memory", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--config=memory", "--test_timeout=1800"}, Tag: "memory", StartupFlags: []string{"--host_jvm_args=-Xmx1g"},
 			PatternSets: []configurations.PatternSet{{From: "e/e", Patterns: []string{"//pkg/tagged:tagged_test", "//ci/jobs:e_steps"}}}},
-		{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{}, RunUnder: ".github/scripts/race_memory.py",
+		{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=60,300,900,1800"}, RunUnder: ".github/scripts/race_memory.py",
 			PatternSets: []configurations.PatternSet{{From: "f/f", Patterns: []string{"//pkg/f/..."}}}},
 		{Name: "browser-alone", Architecture: "x86-64", Job: "browser", BrowserJob: "alone", Command: "test", Flags: []string{"--test_env=LANG=C.UTF-8"},
 			PatternSets: []configurations.PatternSet{{From: "dispatch-browser/alone", Patterns: []string{"//web:alone_a", "//web:alone_b"}}}},
@@ -481,7 +481,7 @@ func smallestLargestEntry(seconds []float64, entries int) float64 {
 func TestPlanPlacesShardLabelsByColdSeconds(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	shard := func(name, architecture string) configurations.Configuration {
-		return configurations.Configuration{Name: name, Architecture: architecture, Job: "shard", Command: "test", Flags: []string{},
+		return configurations.Configuration{Name: name, Architecture: architecture, Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
 			PatternSets: []configurations.PatternSet{{From: name + "/unit", Patterns: []string{"//" + name + "/..."}}}}
 	}
 	file := configurations.File{Configurations: []configurations.Configuration{
@@ -842,7 +842,7 @@ func TestShardPlanRoundTrip(t *testing.T) {
 // before any query, with the reason.
 func TestPlanRefusesABadConfiguration(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
-	good := configurations.Configuration{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{}, PatternSets: []configurations.PatternSet{{From: "a/a", Patterns: []string{"//a:all"}}}}
+	good := configurations.Configuration{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"}, PatternSets: []configurations.PatternSet{{From: "a/a", Patterns: []string{"//a:all"}}}}
 	cold := evenColdSeconds(t, configurations.File{Configurations: []configurations.Configuration{good}})
 	for _, c := range []struct {
 		why    string
@@ -922,7 +922,7 @@ func TestReadHeldBackPatternSets(t *testing.T) {
 			// Separate configurations prove that a source job's lane is consistent across the file.
 			for i, set := range tc.sets {
 				file.Configurations = append(file.Configurations, configurations.Configuration{
-					Name: fmt.Sprintf("config-%d", i), Architecture: "arm64", Job: "shard", Command: "test",
+					Name: fmt.Sprintf("config-%d", i), Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
 					PatternSets: []configurations.PatternSet{set},
 				})
 			}
@@ -970,6 +970,47 @@ func TestReadRefusesOldHeldBackSuites(t *testing.T) {
 	}
 }
 
+// TestPlanRefusesAShardTestTimeoutTheJobEndsFirst: a shard configuration that states no
+// --test_timeout, which leaves an eternal test Bazel's 3600 seconds, and one whose --test_timeout,
+// or any of its four values, is 3600 seconds or more, which the shard job's timeout-minutes of 60
+// end first, is refused before any query, and the refusal names the configuration and why; one
+// whose every value is under 3600 is taken.
+func TestPlanRefusesAShardTestTimeoutTheJobEndsFirst(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	for _, c := range []struct {
+		name  string
+		flags []string
+		// refusal is what the refusal says after the configuration's name; "" for one taken.
+		refusal string
+	}{
+		{"arm64-race-3600", []string{"--config=race", "--test_timeout=3600"}, "has --test_timeout=3600"},
+		{"arm64-race-3000", []string{"--config=race", "--test_timeout=3000"}, ""},
+		{"arm64-eternal-3600", []string{"--test_timeout=60,300,900,3600"}, "has --test_timeout=60,300,900,3600"},
+		{"arm64-eternal-1800", []string{"--test_timeout=60,300,900,1800"}, ""},
+		{"arm64-no-timeout", []string{"--config=race"}, "runs in the job shard and states no --test_timeout"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			config := configurations.Configuration{Name: c.name, Architecture: "arm64", Job: "shard", Command: "test", Flags: c.flags,
+				PatternSets: []configurations.PatternSet{{From: "a/a", Patterns: []string{"//a:a_test"}}}}
+			file := configurations.File{Configurations: []configurations.Configuration{config}}
+			path := filepath.Join(t.TempDir(), "configurations.json")
+			writeJSON(t, path, file)
+			q := &fakeQuery{answers: map[string][]target{config.Expression(): {{Label: "//a:a_test"}}}}
+			var stdout, stderr bytes.Buffer
+			status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", evenColdSeconds(t, file), "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
+			if c.refusal == "" {
+				if status != 0 {
+					t.Errorf("flags %q: exit %d, want 0; stderr %s", c.flags, status, stderr.String())
+				}
+				return
+			}
+			if want := fmt.Sprintf("configuration %q %s", c.name, c.refusal); status != 2 || q.calls != 0 || !strings.Contains(stderr.String(), want) {
+				t.Errorf("flags %q: exit %d after %d queries, want 2 before any, saying %s; stderr %s", c.flags, status, q.calls, want, stderr.String())
+			}
+		})
+	}
+}
+
 func writePreviousPin(t *testing.T, root, previous string) {
 	t.Helper()
 	file := filepath.Join(root, previousBuildPin)
@@ -993,7 +1034,7 @@ func TestPlanRecordsDispatchAdmissionWithoutSelectingWork(t *testing.T) {
 					{From: "fast/unit", Patterns: []string{"//fast:unit"}},
 					{From: "dispatch-two-builds/previous", HeldBack: "dispatch_two_builds", Patterns: []string{"//pair:go_test"}},
 				}},
-			{Name: "pair-same", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--config=twobuild-same"},
+			{Name: "pair-same", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--config=twobuild-same", "--test_timeout=1800"},
 				PatternSets: []configurations.PatternSet{{From: "dispatch-two-builds/same", HeldBack: "dispatch_two_builds", Patterns: []string{"//pair:go_test"}}}},
 		},
 	}

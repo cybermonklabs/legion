@@ -145,9 +145,12 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the dispatch-ui
-# job's step targets: the census of the Dispatch web package's guides holds this page's citations
-# of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
+# Files the tests of other packages read, each named in the data of that test, and that
+# //.github/ci/jobs:dispatch-ui_steps holds in its data. The census of the Dispatch web package's
+# guides reads this page's citation of packages/dispatch/README.md (its guidance group,
+# packages/dispatch/web/scripts/census/groups/guidance.ts):
+# //packages/dispatch:census_guidance_scripts runs it in the lint configuration, over the whole
+# tree (//:tree).
 exports_files(
     [
         "src/content/docs/dispatch/running-dispatch.md",

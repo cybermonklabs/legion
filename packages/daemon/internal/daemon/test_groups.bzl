@@ -312,6 +312,7 @@ GROUPS = [
         "TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt",
         "TestAnIssueThatRanBeforeTheReleaseGoesOn",
         "TestAnIssueWaitsWhileGitHubHasNotAnsweredForItsRepositoryAndIsAdmittedWhenItDoes",
+        "TestAnIssueWhosePullRequestMergedBeforeItsRunWaitsInVerifyingOnACompleteMergeSnapshot",
         "TestAnIssueWithNoLiveClaimHasItsSandboxReleased",
         "TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch",
         "TestAnOldPodWithDrainingDriftOpensNoRoundAtAnyAge",

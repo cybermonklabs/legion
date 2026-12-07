@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
@@ -23,10 +24,13 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// TestMain gives every go these tests start a build cache it can write. The ci configuration
-// passes the job's GOCACHE to each test (.bazelrc), the sandbox mounts it read-only, and a go that
-// cannot write its cache fails: under Bazel such a test's go builds into a cache of its own under
-// TEST_TMPDIR, empty at the start.
+// TestMain runs the tests in the checkout's directory of this package, as go test does, with a
+// build cache every go they start can write. Under Bazel the test starts in its runfiles tree of
+// links, and the repository TestActualNestedModelCommand reads is the checkout, whose own manifest
+// and paths manifest.Load validates (a runfiles tree of links is not one); this file's link
+// resolves to the checkout's copy. The ci configuration passes the job's GOCACHE to each test
+// (.bazelrc), the sandbox mounts it read-only, and a go that cannot write its cache fails: under
+// Bazel such a test's go builds into a cache of its own under TEST_TMPDIR, empty at the start.
 func TestMain(m *testing.M) {
 	if tmp := os.Getenv("TEST_TMPDIR"); tmp != "" && !writableDir(os.Getenv("GOCACHE")) {
 		if err := os.Setenv("GOCACHE", filepath.Join(tmp, "gocache")); err != nil {
@@ -34,7 +38,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	os.Exit(m.Run())
+	testcheckout.Main(m, "runner_test.go")
 }
 
 // writableDir answers whether dir names a directory a file can be made in.

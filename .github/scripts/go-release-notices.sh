@@ -24,7 +24,9 @@
 # and -buildvcs, and `legion`, for each of its release targets, is built and linked through
 # release-build-legion.sh's link mode, with the release build's environment, -buildvcs and -X list
 # (placeholder values): a compile error on one platform, or an -X the linker refuses, fails the pull
-# request rather than the release after the merge.
+# request rather than the release after the merge. Every go command here takes -trimpath as well
+# (the export below says why), which of the release builds only envoy-infra's takes too: it changes
+# the paths a build records, not which files it compiles or which -X the linker takes.
 #
 # Run from anywhere: .github/scripts/go-release-notices.sh <directory to write the notices into>
 set -euo pipefail
@@ -38,6 +40,18 @@ notices=${1:-}
 mkdir -p "$notices"
 notices=$(cd "$notices" && pwd)
 cd "$(dirname "$0")/../.."
+
+# Every go command below takes -trimpath, through GOFLAGS: these lines', those of
+# release-build-legion.sh's link mode, and those of scripts/go-third-party-notices.sh, its
+# go-licenses build (which puts -mod=readonly after it) and the `go list` go-licenses loads the
+# packages through. Without it, Go writes the absolute directory of each package outside GOROOT
+# into that package's action ID (cmd/go/internal/work/exec.go of go1.27.3, buildActionID), so a
+# build cache filled at other paths holds no compile this script can use: ci-caches.yaml's notices
+# job builds in ~/go/pkg/mod and the runner's checkout, and lint's
+# //.github/scripts:go_release_notices in setup-bazel's GOMODCACHE and the target's runfiles. With
+# it, the action ID names each package's module and version instead of its directory. The release
+# builds keep their own flags.
+export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath"
 
 # One subshell per release target, rather than one around each command: the GOOS, GOARCH and
 # CGO_ENABLED it exports, and the cd below, end with it, so no target's build reaches the next.

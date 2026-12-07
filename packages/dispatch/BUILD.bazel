@@ -213,6 +213,37 @@ step_test(
     ],
 )
 
+# The lint configuration's census of the web package's guides and scripts (`bun run
+# census:structure --group guidance --group scripts`, whose groups are
+# web/scripts/census/groups/guidance.ts and scripts.ts), the dispatch-ui job's step "Check the web
+# package's guides and scripts" before. The guidance group finds the files that cite README.md
+# with git grep, and the scripts group lists every tracked file with git ls-files and reads the
+# workflows and the two packages' BUILD.bazel files among them, so it runs as census_names does,
+# in the checkout with the pinned Bun and @bun_deps' install placed there, whose typescript parses
+# the scripts it reads. Manual, so it runs where the lint configuration names it.
+step_test(
+    name = "census_guidance_scripts",
+    command = [
+        "bun",
+        "run",
+        "census:structure",
+        "--group",
+        "guidance",
+        "--group",
+        "scripts",
+    ],
+    data = ["//:tree"],
+    directory = "packages/dispatch",
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
+)
+
 # dispatch-ui's clone ratchet, formerly its four-minute workflow step. The command scans the
 # dashboard and proof editor sources, and reads the base's baseline at CI_BASE_SHA, passed only
 # by its base-reading configuration. The checkout supplies git's tracked-file inventory.
@@ -763,4 +794,16 @@ exports_files(
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/proof-editor:__pkg__",
     ],
+)
+
+# Files the Dispatch API's tests read from the checkout (//packages/envoy/internal/dispatch/api):
+# premortem_convert_test.go parses the captured pre-mortem, and interaction_credential_test.go
+# holds the web app's NODE_LABELS table to the node kinds the API declares.
+# keep
+exports_files(
+    [
+        "e2e/fixtures/acme-1098-premortem.json",
+        "web/src/features/refs/ReferencedBy.tsx",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )

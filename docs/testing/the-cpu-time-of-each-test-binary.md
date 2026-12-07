@@ -1,6 +1,6 @@
 # The CPU time of each test binary
 
-Each `.github/actions/bazel-test` step of the Go jobs of `envoy-go` passed `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel ran each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`), until those jobs' targets moved into the shard jobs, which run no such wrapper;
+Each Bazel test step of the Go jobs of `envoy-go` passed its composite action (deleted since) `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel ran each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`), until those jobs' targets moved into the shard jobs, which run no such wrapper;
 what follows is what the artifacts of those runs hold, which `go_cpu_record.py` reads.
 The wrapper runs the binary unchanged and exits as it did, and writes one JSON row for each `rules_go` test executable.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
@@ -17,9 +17,9 @@ A row is in one class, tested in this order:
 
 - `nested`: it has a `parent`; its CPU is already in its parent's;
 
-- `outside`: its `cwd` is outside the workspace, such as the temporary checkout of `packages/envoy/scripts/database-skips.test.sh`;
+- `outside`: its `cwd` is outside the workspace;
 
-- `list`: its arguments hold `-test.list`, the listing `packages/envoy/scripts/database-skips.sh` makes;
+- `list`: its arguments hold `-test.list`;
 
 - `run`: its binary does not end in `.test`: a program that `go run` started;
 

@@ -478,10 +478,10 @@ arm64-race-1800	//packages/envoy/internal/session:session_test	145.6	#6877 run 4
 arm64-race-1800	//packages/envoy/internal/store:store_test	158.0	#6877 run 47738906071, job 146369381042: its row (line 1120) PASSED in 219.4 s, times arm64's ratio 0.720
 arm64-race-1800	//packages/envoy/internal/testnats:testnats_test	53.5	run 47736009707, job 146359454251: its row (line 2940) PASSED in 22.6 s of the group's 58.3 test s, Elapsed 137.909 s (line 2936)
 arm64-race-1800	//packages/envoy/natscred:natscred_test	84.4	run 47736009707, job 146359454251: its row (line 2941) PASSED in 35.7 s of the group's 58.3 test s, Elapsed 137.909 s (line 2936)
-arm64-race-4200	//.github/ci/jobs:envoy-go-race-api_steps	1.2	run 47736009707, job 146359454257: its row (line 2057) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 1.203 s (line 2053)
-arm64-race-4200	//packages/envoy/internal/dispatch/api:api_group1_test	126.1	#6877 run 47738906071, job 146369380290: its row (line 1330) PASSED in 175.1 s, times arm64's ratio 0.720
-arm64-race-4200	//packages/envoy/internal/dispatch/api:api_group2_test	213.2	#6877 run 47738906071, job 146369380308: its row (line 1485) PASSED in 296 s, times arm64's ratio 0.720
-arm64-race-4200	//packages/envoy/internal/dispatch/api:api_test	1093.0	#6877 run 47738906071, job 146369380373: its row (line 1377) PASSED in 1517.6 s, times arm64's ratio 0.720
+arm64-race-3000	//.github/ci/jobs:envoy-go-race-api_steps	1.2	run 47736009707, job 146359454257: its row (line 2057) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 1.203 s (line 2053)
+arm64-race-3000	//packages/envoy/internal/dispatch/api:api_group1_test	126.1	#6877 run 47738906071, job 146369380290: its row (line 1330) PASSED in 175.1 s, times arm64's ratio 0.720
+arm64-race-3000	//packages/envoy/internal/dispatch/api:api_group2_test	213.2	#6877 run 47738906071, job 146369380308: its row (line 1485) PASSED in 296 s, times arm64's ratio 0.720
+arm64-race-3000	//packages/envoy/internal/dispatch/api:api_test	1093.0	#6877 run 47738906071, job 146369380373: its row (line 1377) PASSED in 1517.6 s, times arm64's ratio 0.720
 arm64-race-docs	//.github/ci/jobs:envoy-go-race-docs_steps	2.1	run 47736009707, job 146359454257: its row (line 2119) PASSED in 0.3 s of the group's 0.3 test s, Elapsed 2.139 s (line 2115)
 arm64-race-docs	//packages/envoy/internal/dispatch/docs:docs_group1_test	267.6	#6877 run 47738906071, job 146369380832: its row (line 1000) PASSED in 371.5 s, times arm64's ratio 0.720
 arm64-race-docs	//packages/envoy/internal/dispatch/docs:docs_group2_test	279.3	#6877 run 47738906071, job 146369380827: its row (line 1014) PASSED in 387.8 s, times arm64's ratio 0.720
@@ -613,7 +613,6 @@ lint	//.github/scripts:check_zod_version	0.2	run 47736009707, job 146359454269: 
 lint	//.github/scripts:ci_bazel_jobs_test	101.1	run 47736009707, job 146359454269: its row (line 8452) FAILED in 174.8 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:ci_citations_check	7.1	run 47736009707, job 146359454269: its row (line 8437) PASSED in 12.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:ci_citations_test	11.4	run 47736009707, job 146359454269: its row (line 8454) FAILED in 19.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
-lint	//.github/scripts:dispatch_envoy_boundary	114.4	run 47736009707, job 146359454269: its row (line 8438) PASSED in 197.8 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:go_release_notices	521.0	run 47736009707, job 146359454269: its row (line 8448) TIMEOUT in 900.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:gofmt_check	2.3	run 47736009707, job 146359454269: its row (line 8439) PASSED in 3.9 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//.github/scripts:image_build_inputs_check	8.4	run 47736009707, job 146359454269: its row (line 8440) PASSED in 14.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
@@ -627,6 +626,7 @@ lint	//packages/dispatch:check_editor_imports	5.6	run 47736009707, job 146359454
 lint	//scripts/e2e/lib:bun_test_nats_image	7.1	run 47736009707, job 146359454269: its row (line 8446) PASSED in 12.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint	//scripts/e2e/lib:bun_test_worker_tar	3.3	run 47736009707, job 146359454269: its row (line 8447) PASSED in 5.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
 lint-base	//.github/scripts:check_daemon_api_contract	0.3	run 47736009707, job 146359454269: its row (line 8527) PASSED in 0.3 s of the group's 203.7 test s, Elapsed 207.37 s (line 8523)
+lint-base	//.github/scripts:dispatch_envoy_boundary	114.4	run 47736009707, job 146359454269: its row (line 8438) PASSED in 197.8 s of the lint group's 1808.7 test s, Elapsed 1046.16 s (line 8414), in the lint configuration and before the target ran dispatch-modules' check and prove
 lint-base	//.github/scripts:shellcheck_check	203.0	run 47736009707, job 146359454269: its row (line 8528) PASSED in 199.4 s of the group's 203.7 test s, Elapsed 207.37 s (line 8523)
 lint-base	//packages/dispatch:check_clones	4.1	run 47736009707, job 146359454269: its row (line 8529) PASSED in 4 s of the group's 203.7 test s, Elapsed 207.37 s (line 8523)
 x86-64	//.github/ci/jobs:dispatch-two-builds_steps	0.2	run 47736009707, job 146359454291: its row (line 2033) PASSED in 0.2 s of the group's 188.1 test s, Elapsed 185.722 s (line 2028)

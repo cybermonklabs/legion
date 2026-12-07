@@ -32,10 +32,13 @@ filegroup(
 # settings guard what a release pins. This target runs the same build (the context, the
 # Dockerfile, the platform, the build arguments) with no output, so it proves the build; a shard
 # job of ci.yaml runs it under .github/ci/configurations.json's x86-64-worker-image.
-# That configuration passes four build arguments with --test_env: LEGION_REVISION as forty zeroes
-# and the two plugin versions empty, each a fixed value, and the contract entries'
-# merge order (scripts/daemon-contract-order.sh over git history, an input no file holds) bare,
-# from the environment of the job that runs it. The rest are the pins the image shares with
+# That configuration passes three build arguments with --test_env, each a fixed value:
+# LEGION_REVISION as forty zeroes and the two plugin versions empty. The target inherits the
+# fourth, the contract entries' merge order (scripts/daemon-contract-order.sh over git history, an
+# input no file holds), from the environment of the Bazel command (env_inherit), so the stamp is in
+# this target's key and in no other's: ci.yaml's shard job reads it for an entry that holds the
+# configuration (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from),
+# and the Dockerfile's go stage refuses an empty one. The rest are the pins the image shares with
 # CI, which the Dockerfile declares with no default: bazel-pins
 # prints them all from the checkout's
 # .github/ci-tools.yaml, go.work, MODULE.bazel.lock and .bun-version, as the push step's pins
@@ -96,6 +99,7 @@ step_test(
         "//tools:go.mod",
         "//tools:go.sum",
     ],
+    env_inherit = ["LEGION_CONTRACT_ORDER"],
     tags = [
         "no-sandbox",
         "requires-network",

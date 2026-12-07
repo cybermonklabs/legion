@@ -27,7 +27,7 @@ The job downloads `bazel-results-shard-arm64-*` and the shard plan, and runs `ba
 Each report makes go test -json events of its logs with `go tool test2json` and hands them to `database-skips.sh --report`, the one counter; no test runs again.
 So an unexpected skip, an `EXPECTED_SKIPS` line whose test no log holds, and a counted package with test files whose tests all skipped fail the job, as they failed the old reports.
 envoy-go's report reads the logs of `arm64-envoy` in `internal/cipher` and every package under it, `cmd/cipherd` and `internal/holdrecord`, and hands the counter each such package.
-envoy-go-race-api's report reads the logs of `arm64-race-4200` in `internal/dispatch/api`, and hands the counter that package whole.
+envoy-go-race-api's report reads the logs of `arm64-race-3000` in `internal/dispatch/api`, and hands the counter that package whole.
 Each report reads every shard entry that holds a group of its configuration: the plan splits a configuration's labels over the entries, and a package's `EXPECTED_SKIPS` lines must find their tests across all of them.
 The two reports stay apart, as the old ones were.
 

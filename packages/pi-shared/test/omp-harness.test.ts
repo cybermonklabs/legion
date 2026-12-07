@@ -103,26 +103,33 @@ test("a transcript's entries of one custom type carry the moment the host wrote 
 
 /**
  * A relay frame over a NATS connection whose `answer` makes the outcome of each request, numbered
- * from 1, recording each request's subject and timeout, what the row had left when the request
- * was made (`timeLeft()`), and the header set it was sent with. `asks` counts the reads of
- * `stopped.error`: at this head the send's wait reads it once at each ask while the run goes on,
- * so two reads after the ask that sent are two asks after it. `end` makes the run's end what the
- * next read finds. A row that proves a frame is not sent again counts the requests the rig was
- * sent (`sent`), which a resend fails; `asks` only says when that count is read.
+ * from 1, recording each request's subject and timeout, what the row had left (`timeLeft()`) at
+ * the newest ask before the request and when the request was made, and the header set it was
+ * sent with. `asks` counts the reads of `stopped.error`: at this head the send's wait reads it
+ * once at each ask while the run goes on, so two reads after the ask that sent are two asks after
+ * it. `end` makes the run's end what the next read finds. A row that proves a frame is not sent
+ * again counts the requests the rig was sent (`sent`), which a resend fails; `asks` only says when
+ * that count is read.
  */
 function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Array }>) {
   const sent: {
     readonly subject: string;
     readonly timeout: number | undefined;
-    readonly left: number;
+    /** What the row had left at the newest read of `stopped.error` before the request, or when
+     *  the rig was made where none came before it: a reading taken before the send read its
+     *  clock for the request. */
+    readonly leftAtAsk: number;
+    /** What the row had left when the request reached the rig, after the send read its clock. */
+    readonly leftAtRequest: number;
   }[] = [];
   const headerSets: Map<string, string>[] = [];
   let asks = 0;
+  let leftAtAsk = timeLeft();
   let ended: unknown;
   const frame: RelayFrame = {
     connection: {
       request: (subject, _payload, options) => {
-        sent.push({ subject, timeout: options?.timeout, left: timeLeft() });
+        sent.push({ subject, timeout: options?.timeout, leftAtAsk, leftAtRequest: timeLeft() });
         return answer(sent.length);
       },
     },
@@ -139,6 +146,7 @@ function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Arr
     stopped: {
       get error() {
         asks += 1;
+        leftAtAsk = timeLeft();
         return ended;
       },
     },
@@ -169,14 +177,19 @@ test("a frame goes again, as the one frame it is, until the session has subscrib
     Array(3).fill(deliverSubject("ses_relay"))
   );
   // Each request may wait as long as the row has left, in whole milliseconds and never below the
-  // 1 ms nats.js accepts: its timeout is the floor of what the row had left when it was made,
-  // which the rig reads a moment after the send read it.
-  for (const { timeout, left } of rig.sent) {
+  // 1 ms nats.js accepts: its timeout is the floor of what the row had left when the send read its
+  // clock. That read falls between the rig's two readings of the same clock, at the ask that sent
+  // and at the request, and the time a row has left only falls, so the timeout lies between their
+  // floors however long a loaded machine holds the send between the readings.
+  for (const { timeout, leftAtAsk, leftAtRequest } of rig.sent) {
     expect(Number.isInteger(timeout) && (timeout ?? 0) >= 1, `timeout ${timeout}`).toBe(true);
+    expect(timeout, `timeout ${timeout}, left at the ask ${leftAtAsk}`).toBeLessThanOrEqual(
+      Math.floor(leftAtAsk)
+    );
     expect(
-      Math.abs((timeout ?? 0) - Math.floor(left)),
-      `timeout ${timeout}, left ${left}`
-    ).toBeLessThanOrEqual(1);
+      timeout,
+      `timeout ${timeout}, left at the request ${leftAtRequest}`
+    ).toBeGreaterThanOrEqual(Math.floor(leftAtRequest));
   }
   expect(rig.headerSets.map((headers) => Object.fromEntries(headers))).toEqual(
     Array(3).fill({

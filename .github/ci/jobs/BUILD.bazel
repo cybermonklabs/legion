@@ -151,13 +151,6 @@ filegroup(
 )
 
 filegroup(
-    name = "action_pull_test_images",
-    srcs = [
-        "//.github/actions/pull-test-images:all_files",
-    ],
-)
-
-filegroup(
     name = "action_setup_bazel",
     srcs = [
         ":ci_tools",
@@ -202,7 +195,6 @@ filegroup(
         "//:docs/plans/2026-10-14-envoy-infra-plan.md",
         "//:docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md",
         "//:docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md",
-        "//.github/actions/pull-test-images:all_files",
         "//.github/scripts:browser-image.sh",
         "//.github/scripts:check-ci-images.sh",
         "//.github/scripts:ci_images.py",
@@ -344,7 +336,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_claude_code",
         ":action_private_names_packed_plugin",
-        ":action_pull_test_images",
         ":action_setup_bazel",
         ":action_setup_bun",
     ],
@@ -379,15 +370,12 @@ job_steps_test(
         ":action_install_jj",
         ":action_install_omp",
         ":action_install_uv",
-        ":action_pull_test_images",
         ":action_setup_bazel",
         ":ci_tools",
         ":pg_connection_ceiling",
         "//bazel/go:contract-order-status.sh",
         "//packages/daemon:docker/legion-testpg",
         "//packages/daemon:go.mod",
-        "//packages/daemon/internal/testnats:nats.go",
-        "//packages/envoy/internal/testnats:nats.go",
         "//scripts:daemon-contract-order.sh",
     ],
 )
@@ -454,13 +442,14 @@ job_steps_test(
     ],
 )
 
-# dispatch-ui. Beside its actions, what its two checks that run in the checkout read outside the
-# files its targets hold: the census of the web package's guides and scripts reads the workflows,
-# guides and citing files of //:reads_dispatch_census and the citing files of other packages; the
-# clone gate reads the two packages' sources and its baseline, which the targets hold, and on a
-# merge group runs edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh, for
-# main's commit under the group, whose baseline its ratchet reads
-# (packages/dispatch/web/scripts/clone-gate.ts).
+# dispatch-ui: the files the steps of the dispatch-ui job read, a job no workflow holds now; the
+# configuration arm64 requests this target in the pattern set dispatch-ui/dispatch-ui. job-steps.sh
+# parses its actions and YAML files (the workflows of //:reads_dispatch_census and the acceptance
+# compose file) and runs bash -n over its shell scripts; it runs neither of the job's two checks
+# that read the checkout. Those are targets of their own: //packages/dispatch:census_guidance_scripts
+# runs the census of the web package's guides and scripts over the whole tree (//:tree), and
+# //packages/dispatch:check_clones runs the clone gate, which reads its base from the shard plan's
+# CI_BASE_SHA (packages/dispatch/web/scripts/clone-gate.ts).
 job_steps_test(
     name = "dispatch-ui_steps",
     data = [
@@ -493,7 +482,6 @@ job_steps_test(
     name = "envoy-client_steps",
     data = [
         ":action_ci_ok_report",
-        ":action_pull_test_images",
         ":action_setup_bazel",
     ],
 )
@@ -514,14 +502,11 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_install_model_tools",
-        ":action_pull_test_images",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//.github/scripts:go-cpu-exec.py",
         "//:go_work",
         "//packages/envoy:go.mod",
-        "//packages/envoy/internal/testnats:nats.go",
-        "//packages/envoy/internal/tests3:seaweedfs.go",
         "//packages/envoy/scripts:backend-count.sh",
         "//packages/envoy/scripts:database-skips.sh",
     ],
@@ -632,7 +617,6 @@ job_steps_test(
     name = "envoy-infra-go_steps",
     data = [
         ":action_ci_ok_report",
-        ":action_pull_test_images",
         ":action_setup_bazel",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
@@ -640,8 +624,6 @@ job_steps_test(
         "//packages/envoy:go.sum",
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",
-        "//packages/envoy/internal/testnats:nats.go",
-        "//packages/envoy/internal/testpg:testpg.go",
         "//tools:go.mod",
         "//tools:go.sum",
     ],
@@ -671,11 +653,9 @@ job_steps_test(
     name = "envoy-smoke_steps",
     data = [
         ":action_ci_ok_report",
-        ":action_pull_test_images",
         ":action_setup_bazel",
         "//.github/scripts:disk_watch.py",
         "//packages/envoy:docker/Dockerfile",
-        "//packages/envoy/internal/testnats:nats.go",
     ],
 )
 
@@ -809,10 +789,8 @@ job_steps_test(
     name = "step-models-chain_steps",
     data = [
         ":action_ci_ok_report",
-        ":action_pull_test_images",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
-        "//packages/daemon/internal/testnats:nats.go",
     ],
 )
 

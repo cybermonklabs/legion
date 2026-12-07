@@ -26,9 +26,8 @@ import (
 )
 
 // Image is the SeaweedFS image every S3-compatible test container runs: ghcr.io/cybermonklabs/legion/ci,
-// the copy of seaweedfs:3.97 (.github/ci-images.yaml). The envoy-go CI job reads this declaration
-// and pulls the image before its first test step, so no test reaches the registry mid-run; keep it
-// a single-line string constant.
+// the copy of seaweedfs:3.97 (.github/ci-images.yaml). A test's container start pulls it where the
+// machine does not hold it yet (startServer).
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
 // collection holds every object the server stores. one-collection.sh gives the server one rule,

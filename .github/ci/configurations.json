@@ -6,7 +6,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [],
+      "flags": ["--test_timeout=60,300,900,1800"],
       "pattern_sets": [
         {
           "from": "broker-client/broker-client",
@@ -217,6 +217,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=ACTIONLINT_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
       ],
       "pattern_sets": [
@@ -403,7 +404,7 @@
       "command": "test",
       "flags": [
         "--config=memory",
-        "--test_timeout=3600",
+        "--test_timeout=1800",
         "--local_test_jobs=1",
         "--test_env=DISPATCH_TEST_DATABASE_URL"
       ],
@@ -586,12 +587,12 @@
       ]
     },
     {
-      "name": "arm64-race-4200",
+      "name": "arm64-race-3000",
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
-      "flags": ["--config=race", "--test_timeout=4200"],
+      "flags": ["--config=race", "--test_timeout=3000"],
       "pattern_sets": [
         {
           "from": "envoy-go-race-api/legs",
@@ -611,7 +612,7 @@
       "job": "shard",
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
-      "flags": ["--config=race", "--test_timeout=3600", "--test_env=RACE_MEM_LIMIT_KB=8388608"],
+      "flags": ["--config=race", "--test_timeout=1800", "--test_env=RACE_MEM_LIMIT_KB=8388608"],
       "run_under": ".github/scripts/race_memory.py",
       "pattern_sets": [
         {
@@ -759,7 +760,10 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"],
+      "flags": [
+        "--test_timeout=60,300,900,1800",
+        "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
+      ],
       "pattern_sets": [
         {
           "from": "dispatch-two-builds/dispatch-two-builds",
@@ -798,7 +802,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_env=CI_BASE_SHA"],
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=CI_BASE_SHA"],
       "pattern_sets": [
         {
           "from": "ci-images/ci-images",
@@ -829,7 +833,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_env=CI_BASE_SHA"],
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=CI_BASE_SHA"],
       "pattern_sets": [
         {
           "from": "envoy-go-build/differential",
@@ -848,6 +852,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
         "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333",
         "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files",
@@ -874,7 +879,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "build",
-      "flags": [],
+      "flags": ["--test_timeout=60,300,900,1800"],
       "pattern_sets": [
         {
           "from": "envoy-go-build/compile-only",
@@ -949,7 +954,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_env=DATABASE_URL"],
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=DATABASE_URL"],
       "pattern_sets": [
         {
           "from": "docs/site",
@@ -1004,7 +1009,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_env=HOME"],
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=HOME"],
       "pattern_sets": [
         {
           "from": "browser-image/browser-image",
@@ -1017,7 +1022,10 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_env=MERGE_WINDOW_IMAGE=legion-merge-window:ci"],
+      "flags": [
+        "--test_timeout=60,300,900,1800",
+        "--test_env=MERGE_WINDOW_IMAGE=legion-merge-window:ci"
+      ],
       "pattern_sets": [
         {
           "from": "merge-window-image/merge-window-image",
@@ -1033,7 +1041,10 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"],
+      "flags": [
+        "--test_timeout=60,300,900,1800",
+        "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
+      ],
       "pattern_sets": [
         {
           "from": "pi-legion/pi-legion",
@@ -1335,9 +1346,9 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1200",
         "--test_env=HOME",
         "--test_env=LEGION_REVISION=0000000000000000000000000000000000000000",
-        "--test_env=LEGION_CONTRACT_ORDER",
         "--test_env=PI_LEGION_VERSION=",
         "--test_env=PI_ENVOY_VERSION="
       ],
@@ -1447,7 +1458,7 @@
       "architecture": "arm64",
       "job": "lint",
       "command": "test",
-      "flags": [],
+      "flags": ["--test_timeout=60,300,900,2200"],
       "pattern_sets": [
         {
           "from": "lint/steps",
@@ -1475,10 +1486,10 @@
             "//.github/scripts:gofmt_check",
             "//.github/scripts:check_legion_release_paths",
             "//.github/scripts:go_release_notices",
-            "//.github/scripts:dispatch_envoy_boundary",
             "//.github/scripts:quality_class_check",
             "//.github/scripts:check_private_names_public",
             "//packages/dispatch:census_names",
+            "//packages/dispatch:census_guidance_scripts",
             "//packages/dispatch:check_editor_imports"
           ]
         },
@@ -1513,7 +1524,8 @@
           "from": "lint/base-reading-steps",
           "patterns": [
             "//.github/scripts:check_daemon_api_contract",
-            "//.github/scripts:shellcheck_check"
+            "//.github/scripts:shellcheck_check",
+            "//.github/scripts:dispatch_envoy_boundary"
           ]
         },
 

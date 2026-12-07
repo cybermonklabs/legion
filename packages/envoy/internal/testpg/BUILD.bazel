@@ -13,8 +13,8 @@ go_library(
     ],
 )
 
-# The Postgres image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs).
+# The Postgres image pin .github/scripts/check-ci-images.sh reads an image reference out of, for
+# that check's files in //.github/ci/jobs (check_ci_images).
 # keep
 exports_files(
     [

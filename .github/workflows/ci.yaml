@@ -129,8 +129,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ inputs.two-builds-previous && '0' || '1' }}
-      # The one base policy runs before Bazel. Only the normalized registry check mode depends
-      # on the event/ref; its dedicated configuration declares it without changing other keys.
+      # The one base policy runs before Bazel. Two base readers also depend on the event: the
+      # normalized registry check mode, which its dedicated configuration declares, and
+      # //.github/scripts:dispatch_envoy_boundary, which inherits GITHUB_EVENT_NAME; neither changes
+      # another target's key.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the base every base-reading check uses
         id: base
@@ -289,9 +291,10 @@ jobs:
         # The image's entrypoint is nats-server, which takes this line as its flags in place of the
         # image's own command, whose configuration file enables no JetStream.
         command: --jetstream
-    # Every value a test reads from the job is a fixed string, the same in every run of an
+    # Every value the job's env: gives a test is a fixed string, the same in every run of an
     # architecture, so it keeps each key (.bazelrc's ci configuration and the configurations'
-    # bare --test_env flags name them).
+    # bare --test_env flags name them). The worker image's contract-order stamp varies with the
+    # commit: the run step below passes it, and only //packages/daemon:worker_image inherits it.
     # why: .github/ci-notes/ci-job-shard.md#the-services-every-shard-job-starts
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait
@@ -334,6 +337,46 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
+      # The git objects this entry's configuration groups read and the depth-1 checkout lacks,
+      # read off the plan's groups and fetched with no blob before Bazel runs: the plan's
+      # ci_base_sha, one commit deep, for a group whose flags pass --test_env=CI_BASE_SHA; HEAD's
+      # history and main's, which the contract entries' merge order reads, for one whose workspace
+      # status command is bazel/go/contract-order-status.sh or that holds x86-64-worker-image,
+      # fetched as worker-image.yaml's contract_order step fetches it. The fetch with no blob makes
+      # origin the checkout's promisor remote, so a blob a test reads later comes from origin then,
+      # and a test's own fetch from origin takes no blob either, as the move registry's of the
+      # commits from the base to HEAD (tools/moves/registry/registry_test.go). Where the entry holds
+      # x86-64-worker-image, the step then reads the checked-out commit's stamp, as that step reads
+      # it. The browser and lint jobs run this step too.
+      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+      # why: .github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from
+      # why: .github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history
+      - &git_history
+        name: Fetch the git history this entry's configurations read, and read the worker image's stamp
+        id: history
+        timeout-minutes: 3
+        env:
+          JOB: ${{ github.job }}
+          ENTRY: ${{ matrix.entry.entry }}
+        run: |
+          plan=$RUNNER_TEMP/shard-plan/shard-plan.json
+          reads=$(jq -r --arg job "$JOB" --arg entry "$ENTRY" '[.[$job][] | select(.entry == $entry) | .groups[]]
+            | (if any(.[]; .configuration == "x86-64-worker-image" or any(.flags[]; . == "--workspace_status_command=bazel/go/contract-order-status.sh")) then "order" else empty end),
+              (if any(.[].flags[]; . == "--test_env=CI_BASE_SHA") then "base" else empty end),
+              (if any(.[]; .configuration == "x86-64-worker-image") then "stamp" else empty end)' "$plan")
+          [ -n "$reads" ] || exit 0
+          head=$(git rev-parse HEAD)
+          base=$(jq -r .ci_base_sha "$plan")
+          if grep -qx order <<<"$reads"; then
+            git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+          fi
+          if grep -qx base <<<"$reads" && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            .github/scripts/fetch-depth-if-shallow.sh --depth=1 --filter=blob:none --no-tags origin "$base"
+          fi
+          grep -qx stamp <<<"$reads" || exit 0
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$head")
+          [ -n "$stamp" ] || { echo "::error::scripts/daemon-contract-order.sh printed no stamp for $head, whose Dockerfile requires one"; exit 1; }
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
       # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
       # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
       # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
@@ -369,6 +412,8 @@ jobs:
           # architecture; the runner context is a step's, not a job's env.
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
+          # The stamp the step above read, empty in an entry without x86-64-worker-image.
+          LEGION_CONTRACT_ORDER: ${{ steps.history.outputs.stamp }}
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
@@ -479,6 +524,8 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
+      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+      - *git_history
       - name: Run this entry's configuration groups
         env:
           ENTRY: ${{ matrix.entry.entry }}
@@ -533,10 +580,13 @@ jobs:
     needs: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
-    # The lint configuration's targets, which the lint job's Bazel steps ran in 10.3 minutes at
-    # most on green pull-request runs, the Runner.Worker case, the uploads, and the quality report,
-    # which ends 3 minutes before this limit (its --job-timeout).
-    timeout-minutes: 30
+    # The lint configurations' targets, which a run with no Go build cache it can hit takes about 28
+    # minutes over (its lint job in run 47846105895, go_release_notices 1,095.4 s of it), the
+    # Runner.Worker case, the uploads, and the quality report, which ends 3 minutes before this
+    # limit (its --job-timeout). A fork's run and a run that cannot read the bucket are cold at
+    # every time, so the limit holds a cold run.
+    # why: .github/ci-notes/ci-job-lint.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read # the ci-ok-report step reads this run's jobs
@@ -546,7 +596,7 @@ jobs:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -559,12 +609,18 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          # Main's newest go-notices entry on every run, with no end condition: the build cache
+          # //.github/scripts:go_release_notices compiles from.
+          # why: .github/ci-notes/ci-job-lint.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry
+          go-notices: always
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
+      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+      - *git_history
       - name: Run this entry's configuration groups
         env:
           ENTRY: ${{ matrix.entry.entry }}

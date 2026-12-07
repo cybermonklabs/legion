@@ -86,10 +86,18 @@
 #      reads the package. A second image this repository builds is a second build workflow,
 #      and this rule and rule 10 would then name the Dockerfile each of them builds.
 #  11. a .bazelrc whose `test:ci --test_env=LEGION_SERVICE_IMAGES=` line is missing, doubled, or
-#      other than each `name=image` of the workflows' `services:`, sorted and joined with commas.
-#      The ci configuration passes that fixed string to every test, so a new service image is a
-#      new key for every test (R8 of dispatch://INFRA-7803/spec); a string that fell behind the
-#      workflows would keep a test's key while the server it talks to changed.
+#      other than each `name=image` of the workflows' `services:`, sorted and joined with commas,
+#      or whose `test:ci "--test_env=LEGION_SERVICE_SETTINGS=<settings>"` line is missing,
+#      doubled, or other than each `name=settings` of the servers those jobs start, sorted and
+#      joined with semicolons, since a command line can hold a comma. A service's settings are
+#      the words of its `command:`, then the `--shm-size` of its `options:`. The Postgres a
+#      `run:` script starts with a `docker run` that publishes `-p 5433:5432` is
+#      `postgres-5433`, and its settings are the words after that command's image. The ci
+#      configuration passes both fixed strings to every test, so a new service image or a new
+#      setting is a new key for every test (R8 of dispatch://INFRA-7803/spec); a string that
+#      fell behind the workflows would keep a test's key while the server it talks to changed.
+#      A `command:` or `options:` this check cannot read is refused, as an unreadable image is,
+#      and so is a port-5433 `docker run` whose image it cannot find.
 #
 # IN PACKAGE MODE:
 #
@@ -158,7 +166,6 @@
 #     Only a service may use the exact `${{ matrix.<name>.<flag> && '<image>' || '' }}` form:
 #     the nonempty image is a literal, checked just like an unconditional image;
 #   * a buildx `driver-opts` `image=` value;
-#   * each line of `with.images` on a step that calls `./.github/actions/pull-test-images`;
 #   * a `FROM` argument, continuations joined, with each `ARG`'s default substituted into it.
 #     Docker builds `FROM` the default when no `--build-arg` overrides it, so the default is the
 #     image the build fetches. A `FROM` naming an earlier stage of the same Dockerfile is not a
@@ -183,8 +190,9 @@
 # a ground that holds nothing any more is a ground nobody reads again. An entry naming a file
 # the tree does not hold admits nothing, and is left alone. The sweep walks the tree with
 # workflow_paths.walk, which skips .git, .jj, node_modules, .venv and vendor. This sweep skips
-# two more things itself: .legion (Legion's per-issue run data, which a working tree may still
-# carry) and this check's own two files, whose text names the registry to find it.
+# three more things itself: .legion (Legion's per-issue run data, which a working tree may still
+# carry), .codegraph (the code index a Legion pod builds in its checkout, whose database held
+# 1.6 GB in one) and this check's own two files, whose text names the registry to find it.
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally.
@@ -284,6 +292,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -392,8 +401,10 @@ BUN_REPOSITORY = "oven/bun"
 GOLANG_REPOSITORY = "library/golang"
 MIRROR = "mirror.gcr.io"
 # The directories workflow_paths.walk skips (.git, .jj, node_modules, .venv, vendor) are every
-# directory this sweep skips but one, and this set holds that one.
-SWEEP_SKIP_DIRS = {".legion"}
+# directory this sweep skips but two, and this set holds those two: .legion, and .codegraph, the
+# code index a Legion pod builds in its checkout, which git does not track and whose database this
+# sweep would read whole.
+SWEEP_SKIP_DIRS = {".legion", ".codegraph"}
 SELF = {".github/scripts/check-ci-images.sh", ".github/scripts/check-ci-images.test.sh"}
 ACCEPT = ",".join(
     (
@@ -444,13 +455,6 @@ REACH = (
 # Each key is (file, variable name). Its value gives the image's
 # source and why this check does not need to read the image here.
 IMAGE_FROM = {
-    (".github/actions/pull-test-images/action.yml", "image"): (
-        "each image is read from a Go string constant the caller's `consts:` input names "
-        "(packages/daemon/internal/testnats/nats.go, packages/daemon/internal/ompsessions/searchpath_test.go, "
-        "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
-        "packages/envoy/internal/tests3/seaweedfs.go), "
-        "or comes from the `images:` input, which this check reads in the calling step."
-    ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
         "packages/envoy/internal/testnats/nats.go declares, which is in the reach above and whose "
@@ -1495,16 +1499,81 @@ def scan_source(path: Path, lines: list[str]) -> None:
 # Each (service name, image) of a workflow's `services:`, which rule 11 holds .bazelrc's
 # LEGION_SERVICE_IMAGES to.
 service_images: set[tuple[str, str]] = set()
+# Each (server name, settings) of a workflow's `services:` and of the port-5433 Postgres a `run:`
+# script starts, which rule 11 holds .bazelrc's LEGION_SERVICE_SETTINGS to.
+service_settings: set[tuple[str, str]] = set()
 
 SERVICE_IMAGE_IF = re.compile(
     r"\$\{\{ matrix\.[A-Za-z_][A-Za-z0-9_-]*\.[A-Za-z_][A-Za-z0-9_-]* && '([^'{}\s]+)' \|\| '' \}\}"
 )
 
+# ci.yaml's shard job starts its second Postgres in a step, not as a service: a `docker run` that
+# publishes the container's port 5432 on the host's 5433
+# (.github/ci-notes/ci-job-shard.md#why-every-shard-job-starts-a-second-postgres). Its settings are the
+# words after the image.
+PG_STAT_SERVER = "postgres-5433"
+PUBLISHES_5433 = re.compile(r"(?<!\S)(?:-p|--publish)[\s=](?:\S*:)?5433:5432(?:/tcp)?(?!\S)")
+
+
+def service_setting(path: Path, name: str, service: dict) -> str | None:
+    """Rule 11: the settings a service's server starts with, as its job writes them: the words of
+    its `command:`, then the --shm-size of its `options:`, or None after naming a key this check
+    cannot read. Of `options:`, --shm-size alone changes the server a test talks to (Postgres
+    keeps its dynamic shared memory in /dev/shm); the other flags the workflows write there are
+    the health check's, which decide when the job's steps start."""
+    written: dict[str, str] = {}
+    for key in ("command", "options"):
+        value = service.get(key)
+        if value is not None and (not isinstance(value, str) or "${{" in value):
+            problems.append(
+                f"{path}:{key_line(service, key)}: the {name} service's `{key}:` is "
+                f"{one_line(value)}, which this check cannot read, and rule 11 holds .bazelrc's "
+                f"LEGION_SERVICE_SETTINGS to it. Write it as a literal string."
+            )
+            return None
+        written[key] = value or ""
+    try:
+        options = shlex.split(written["options"])
+    except ValueError as error:
+        problems.append(
+            f"{path}:{key_line(service, 'options')}: the {name} service's `options:` are no words "
+            f"this check can read ({one_line(error)}), so rule 11 cannot read its --shm-size. "
+            f"Close each quote."
+        )
+        return None
+    words = written["command"].split()
+    for index, option in enumerate(options):
+        if option.startswith("--shm-size="):
+            words.append(option)
+        elif option == "--shm-size" and index + 1 < len(options):
+            words.append(f"--shm-size={options[index + 1]}")
+    return " ".join(words)
+
+
+def scan_pg_stat(path: Path, script: str, first: int) -> None:
+    """Rule 11 over a `run:` script: the settings of each Postgres it starts on port 5433, the
+    words after the image of the docker command that publishes it."""
+    for line, command in shell_lines(script, first):
+        words = command.split()
+        if not fetches(words) or not PUBLISHES_5433.search(command):
+            continue
+        image = next(
+            (index for index, word in enumerate(words) if reads_as_reference(unquote(word))), None
+        )
+        if image is None:
+            problems.append(
+                f"{path}:{line}: this docker command publishes port 5433 and names no image this "
+                f"check can read, so rule 11 cannot tell the server's settings, the words after "
+                f"the image, from docker's own flags ({one_line(command)}). Name the image."
+            )
+            continue
+        service_settings.add((PG_STAT_SERVER, " ".join(words[image + 1 :])))
+
 
 def scan_workflow(path: Path, lines: list[str]) -> None:
     """Rules 4–7 over a workflow or a composite action: runner and service images, buildx
-    driver-opts image=, pull-test-images inputs, and run: scripts; and each service's image for
-    rule 11."""
+    driver-opts image=, and run: scripts; and each service's image and settings, and the
+    port-5433 Postgres's settings, for rule 11."""
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
@@ -1537,11 +1606,15 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                     if conditional:
                         image = conditional[1]
                     images.append((key_line(service, "image"), image, how))
+                    settings = service_setting(path, str(name), service)
                 else:
                     image = service
                     images.append((key_line(services, name), service, how))
+                    settings = ""
                 if isinstance(image, str) and "${{" not in image:
                     service_images.add((str(name), image))
+                if settings is not None:
+                    service_settings.add((str(name), settings))
         for line, image, how in images:
             if not isinstance(image, str) or "${{" in image:
                 problems.append(
@@ -1567,18 +1640,10 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                             value,
                             "this buildx driver's image",
                         )
-                if step.get("uses") == "./.github/actions/pull-test-images" and "images" in with_:
-                    for image in str(with_["images"]).splitlines():
-                        if image := image.strip():
-                            note(
-                                path,
-                                locate(lines, key_line(with_, "images"), image),
-                                image,
-                                "this pull-test-images action's images input",
-                            )
             script = step.get("run")
             if isinstance(script, str):
                 scan_shell(path, script, key_line(step, "run"), lines)
+                scan_pg_stat(path, script, key_line(step, "run"))
 
 
 for path in reach:
@@ -1611,7 +1676,7 @@ for key, why in sorted(IMAGE_FROM.items()):
             f"({one_line(why)}). Delete the entry."
         )
 
-# ---------------------------------------------------------------- rule 11: LEGION_SERVICE_IMAGES
+# ------------------------------------- rule 11: LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS
 # .bazelrc's ci configuration passes the services' images to every test as one fixed string, so a
 # new service image is a new key for every test. The string is each `name=image` of the
 # workflows' `services:`, sorted and joined with commas, and must be exactly that.
@@ -1640,6 +1705,53 @@ else:
             f"not name would change what a test talks to and keep its key. Write "
             f"`test:ci {SERVICE_IMAGES_FLAG}{want_services}`."
         )
+
+# The settings those servers start with are one fixed string the same way, so a new setting is a
+# new key for every test. The string is each `name=settings` of service_settings, sorted and
+# joined with semicolons, since a command line can hold a comma. The value holds spaces, so the
+# line quotes the whole flag, and this check reads the line's words with the shell's quoting, as
+# Bazel reads a .bazelrc line. The line it asks for escapes each backslash and double quote of
+# the value, so that Bazel reads the value back whole.
+SERVICE_SETTINGS_FLAG = "--test_env=LEGION_SERVICE_SETTINGS="
+want_settings = ";".join(sorted(f"{name}={settings}" for name, settings in service_settings))
+quoted_settings = (SERVICE_SETTINGS_FLAG + want_settings).replace("\\", "\\\\").replace('"', '\\"')
+write_settings = f'test:ci "{quoted_settings}"'
+settings_lines = [
+    (number, line)
+    for number, line in enumerate((bazelrc or "").splitlines(), 1)
+    if line.split()[:1] == ["test:ci"] and SERVICE_SETTINGS_FLAG in line
+]
+if len(settings_lines) != 1:
+    problems.append(
+        f"{BAZELRC}:1: this file holds {len(settings_lines)} `test:ci {SERVICE_SETTINGS_FLAG}` "
+        f"line(s), and one must pass the settings the workflows start their servers with to every "
+        f"test: write `{write_settings}`."
+    )
+else:
+    number, line = settings_lines[0]
+    try:
+        words = shlex.split(line)
+    except ValueError as error:
+        problems.append(
+            f"{BAZELRC}:{number}: this line is no words Bazel can read ({one_line(error)}). Write "
+            f"`{write_settings}`."
+        )
+    else:
+        have = next(
+            (
+                word[len(SERVICE_SETTINGS_FLAG) :]
+                for word in words
+                if word.startswith(SERVICE_SETTINGS_FLAG)
+            ),
+            "",
+        )
+        if have != want_settings:
+            problems.append(
+                f"{BAZELRC}:{number}: LEGION_SERVICE_SETTINGS is {have or 'empty'}, and the "
+                f"workflows start their servers with {want_settings or 'none'}: a setting this "
+                f"string does not name would change the server a test talks to and keep its key. "
+                f"Write `{write_settings}`."
+            )
 
 # ---------------------------------------------------------------- the mirror.gcr.io sweep
 # The walk is workflow_paths.walk, the one check-image-trigger-paths.sh reads the same tree
