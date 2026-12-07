@@ -438,9 +438,9 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 	if received := len(e.dispatch.service.Requests()); received != 1 {
 		t.Errorf("the stand-in for Dispatch received %d writes, want the one inside the grant", received)
 	}
-	if got := e.introspect(t, b, token); got.Active {
-		t.Errorf("the token minted for the ended grant introspects as %+v, want inactive", got)
-	}
+	// e.introspect reads a live answer and refuses one whose exp is not ahead; an inactive answer
+	// carries exp 0, so the ended grant's token is read through requireActive instead.
+	newPlainBroker(b.Addr).requireActive(t, token, e.apiToken, false, "the grant the token was minted for has ended")
 }
 
 // TestTheResultsTokenIntrospectsAsResultsAlone: the token a pod minted for a run's grant, which
