@@ -43,7 +43,7 @@ func lockBlockDocuments(ctx context.Context, tx pgx.Tx, documents []string) erro
 }
 
 // lockDocumentOwners takes the owner row of each document whose artifacts row where picks, an SQL
-// predicate over artifacts with $1 bound to documents: each once, in the order of its owner key
+// predicate over artifacts with $1 bound to documents: each once, in store.LockOwners order
 // (store.LockOwnerRows), the one order over owner rows. A document no row is left of has no owner
 // row to take.
 func lockDocumentOwners(ctx context.Context, tx pgx.Tx, where string, documents []string) error {
