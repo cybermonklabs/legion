@@ -22,10 +22,13 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // parse. Front matter is read apart from it (parseFrontmatterBlock), so an unclosed opener is
 // ordinary markdown. Its list parser opens no empty item that would interrupt a paragraph
 // (emptyItemGuard). display marks the one reader whose parse is for display alone
-// (displayReader), which refuses nothing a reader must still be shown.
+// (displayReader), which refuses nothing a reader must still be shown. stored marks the reader of
+// a stored version's own bytes (storedVersionReader), whose typed-block parser also opens a typed
+// block whose opening line names no attributes (parseStoredDirectiveOpen).
 type markdownReader struct {
 	md      goldmark.Markdown
 	display bool
+	stored  bool
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -406,6 +409,15 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 func parseMarkdown(
 	markdown string, at origin, readFrontmatter bool, within string, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int),
+) (*Node, error) {
+	return readMarkdown(blockReader, markdown, at, readFrontmatter, within, budget, read)
+}
+
+// readMarkdown is parseMarkdown with reader, the goldmark configuration the parse reads with:
+// blockReader for every parse but VersionSource's, which reads with storedVersionReader.
+func readMarkdown(
+	reader markdownReader, markdown string, at origin, readFrontmatter bool, within string, budget *WriteBudget,
+	read func(doc *Node, root ast.Node, source []byte, rest int),
 ) (doc *Node, err error) {
 	defer recoverPanic(&doc, &err, "reading markdown")
 	source := []byte(nulAsReplacement(markdown))
@@ -418,7 +430,7 @@ func parseMarkdown(
 		at.server = max(0, at.server-rest)
 		source = source[rest:]
 	}
-	root, err := blockReader.parse(source, unclosedFrontmatter, budget, at)
+	root, err := reader.parse(source, unclosedFrontmatter, budget, at)
 	if nesting := (nestingError{}); errors.As(err, &nesting) {
 		nesting.line += at.line - 1
 		return nil, nesting
