@@ -95,6 +95,9 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
 
 - Whether the test or the model property that a check names exists, or whether any check ran and passed.
 
+- Whether a check of runner `models` is cited at the commit.
+  `spec-check citations` judges no such check, since its test is the step `check-<check id>` of its job, not a go test of a report: `.github/scripts/model-outcomes.sh` fails that job where a check of the job has no such step or a check step has no check, and the job's results step writes `could_not_run` for a step that ended neither success nor failure.
+
 ## Inputs
 
 - `path`: the spec directory.

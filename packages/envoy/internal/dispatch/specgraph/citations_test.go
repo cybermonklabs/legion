@@ -155,6 +155,14 @@ func TestCitations(t *testing.T) {
 		{name: "the code cannot be searched for the test", change: func(c *citationCase) {
 			c.test("example.com/citations/gone TestA", "go-checks")
 		}, want: fault("test-lookup-failed", "example.com/citations/gone TestA could not be looked up in the code at this commit (no required module provides package)")},
+		// A check of runner models is judged by its job's outcomes step, so Citations judges none:
+		// neither a code that cannot look its test up nor a job with no report refuses it.
+		{name: "a check whose runner is models is not judged", change: func(c *citationCase) {
+			check := citationCheck
+			check.Test = &Test{Runner: "models", Selector: "fixture fixture-model-typechecks", Job: "model-fixture / model-fixture"}
+			c.tree.Checks = []Check{check}
+			c.reports = nil
+		}},
 		// The controls for the other direction: a test that ran leaves its check cited, whatever its
 		// outcome, and a tree with no program check cites nothing.
 		{name: "control: the test ran and passed", change: func(*citationCase) {}},
