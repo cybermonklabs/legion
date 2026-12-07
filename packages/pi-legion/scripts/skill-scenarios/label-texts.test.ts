@@ -372,8 +372,9 @@ test("the daemon verb needs the PASS line and its three files", () => {
 // verb refuses it before the binary starts, naming the variable and printing no URL.
 test("the daemon verb refuses a run with RIG_TEXTS_NATS_URL or RIG_TEXTS_POSTGRES_URL unset", () => {
   requireHostTools("bash", "git");
+  // One run serves both refusals: the verb refuses before it touches the run's directory.
+  const lacking = daemonRun(WHOLE_RUN);
   for (const name of ["RIG_TEXTS_NATS_URL", "RIG_TEXTS_POSTGRES_URL"] as const) {
-    const lacking = daemonRun(WHOLE_RUN);
     const refused = lacking.verb([name]);
     expect({ name, status: refused.status, ran: existsSync(lacking.files.ready) }).toEqual({
       name,

@@ -66,12 +66,6 @@ func TestRigDaemonLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The request names no NATS: its URL can carry a credential, and the run keeps the request.
-	// label-texts.sh daemon refuses a run without this variable, and no message names its value.
-	natsURL := os.Getenv("RIG_TEXTS_NATS_URL")
-	if natsURL == "" {
-		t.Fatal("RIG_TEXTS_NATS_URL is unset: TestRigDaemonLive takes the run's NATS URL from it, and the request names none")
-	}
 	data, err := os.ReadFile(files.request)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +89,7 @@ func TestRigDaemonLive(t *testing.T) {
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(stop)
 
-	l := newRigDaemonLive(t, req, world, natsURL)
+	l := newRigDaemonLive(t, req, world, files.natsURL)
 	var person rigDispatch
 	if world.Child != nil || world.Moment == "retro-closed" {
 		person = l.dispatchPerson()

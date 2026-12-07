@@ -4,9 +4,10 @@ import {
   blockPointerValueProblem,
   parseBlockPointerValue,
   parseCanonicalBlockReference,
+  typedBlockOpeners,
 } from "@legion/contracts";
 import type { z } from "zod";
-import { type CaseDispatch, typedBlockOpeners } from "./forward-world";
+import type { CaseDispatch } from "./forward-world";
 
 const schema: BlockSchema = JSON.parse(
   readFileSync(

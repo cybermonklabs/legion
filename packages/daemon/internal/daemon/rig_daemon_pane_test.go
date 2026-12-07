@@ -309,14 +309,18 @@ func decodeRigDaemonRequest(data []byte) (rigDaemonRequest, error) {
 }
 
 // rigDaemonFiles is the four files of `label-texts.sh daemon`: the request it reads, and the
-// ready, status and record files it writes.
+// ready, status and record files it writes; and the run's NATS URL (natsURL), which the request
+// does not name: the URL can carry a credential, and the run keeps the request.
 type rigDaemonFiles struct {
 	request, ready, status, record string
+	natsURL                        string
 }
 
-// rigDaemonLiveFiles reads the four files' paths from getenv. TestRigDaemonLive has no own case,
-// so a run with no request is refused, naming RIG_TEXTS_REQUEST, and so is a request with no file
-// to write, naming that file's variable.
+// rigDaemonLiveFiles reads the four files' paths, then the run's NATS URL, from getenv.
+// TestRigDaemonLive has no own case, so a run with no request is refused, naming
+// RIG_TEXTS_REQUEST, and so is a request with no file to write, naming that file's variable, and
+// one with no NATS URL, naming RIG_TEXTS_NATS_URL. label-texts.sh daemon refuses a run without
+// that variable, and no message names its value.
 func rigDaemonLiveFiles(getenv func(string) string) (rigDaemonFiles, error) {
 	files := rigDaemonFiles{request: getenv("RIG_TEXTS_REQUEST"), ready: getenv("RIG_TEXTS_READY"),
 		status: getenv("RIG_TEXTS_STATUS"), record: getenv("RIG_TEXTS_RECORD")}
@@ -329,6 +333,10 @@ func rigDaemonLiveFiles(getenv func(string) string) (rigDaemonFiles, error) {
 		if file.value == "" {
 			return rigDaemonFiles{}, fmt.Errorf("RIG_TEXTS_REQUEST names a request and %s is unset: name the file the run writes there", file.name)
 		}
+	}
+	files.natsURL = getenv("RIG_TEXTS_NATS_URL")
+	if files.natsURL == "" {
+		return rigDaemonFiles{}, errors.New("RIG_TEXTS_NATS_URL is unset: TestRigDaemonLive takes the run's NATS URL from it, and the request names none")
 	}
 	return files, nil
 }
@@ -1138,8 +1146,8 @@ func TestRigDaemonLiveRefusesAnUnknownField(t *testing.T) {
 	}
 }
 
-// TestRigDaemonLive with no request fails naming RIG_TEXTS_REQUEST, and with a request and no
-// file to write, naming the file's variable.
+// TestRigDaemonLive with no request fails naming RIG_TEXTS_REQUEST, with a request and no file to
+// write, naming the file's variable, and with no NATS URL, naming RIG_TEXTS_NATS_URL.
 func TestRigDaemonLiveNeedsARequest(t *testing.T) {
 	t.Parallel()
 	env := func(set map[string]string) func(string) string {
@@ -1151,12 +1159,13 @@ func TestRigDaemonLiveNeedsARequest(t *testing.T) {
 		t.Errorf("no request is answered %v, want the refusal that RIG_TEXTS_REQUEST is unset", err)
 	}
 	all := map[string]string{"RIG_TEXTS_REQUEST": "/run/request.json", "RIG_TEXTS_READY": "/run/ready.json",
-		"RIG_TEXTS_STATUS": "/run/status.json", "RIG_TEXTS_RECORD": "/run/record.json"}
+		"RIG_TEXTS_STATUS": "/run/status.json", "RIG_TEXTS_RECORD": "/run/record.json", "RIG_TEXTS_NATS_URL": "nats://127.0.0.1:4222"}
 	files, err := rigDaemonLiveFiles(env(all))
-	if err != nil || files.request != "/run/request.json" || files.ready != "/run/ready.json" || files.status != "/run/status.json" || files.record != "/run/record.json" {
-		t.Errorf("the four files read as %+v, %v", files, err)
+	if err != nil || files.request != "/run/request.json" || files.ready != "/run/ready.json" || files.status != "/run/status.json" || files.record != "/run/record.json" ||
+		files.natsURL != "nats://127.0.0.1:4222" {
+		t.Errorf("the four files and the NATS URL read as %+v, %v", files, err)
 	}
-	for _, name := range []string{"RIG_TEXTS_READY", "RIG_TEXTS_STATUS", "RIG_TEXTS_RECORD"} {
+	for _, name := range []string{"RIG_TEXTS_READY", "RIG_TEXTS_STATUS", "RIG_TEXTS_RECORD", "RIG_TEXTS_NATS_URL"} {
 		lacking := map[string]string{}
 		for key, value := range all {
 			if key != name {

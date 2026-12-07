@@ -1834,7 +1834,7 @@ func (r *retroLive) publishReviewBy(number int, author, footer string) {
 	if err != nil {
 		r.fail("encode the review: %v", err)
 	}
-	r.publish(fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number), "github", fmt.Sprintf("review-%d-%d", number, round), string(payload))
+	r.publish(fmt.Sprintf("%s.pr.%d.review", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("review-%d-%d", number, round), string(payload))
 }
 
 // signOff is the test root's architect answering in a turn of its own and signing off issue, a

@@ -866,6 +866,8 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	stepChild(t, pool, cwChild, phase.Done, nil)
 	seedChildPR(t, pool, record.PullRequestMerged)
 	var twice, sent, unplanned string
+	bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
+	bareTask := composedTask(t, bare, WorkingCopy(bare, nil), record.PhaseRow{}, nil, "the reviewer asked again")
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
 		s, err := engine.standingScope(ctx, tx, issue)
@@ -883,11 +885,6 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 		inTesting := issue
 		inTesting.Phase = phase.Testing
 		if sent, err = engine.withBaseMergeRun(ctx, tx, inTesting, once); err != nil {
-			return err
-		}
-		bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
-		bareTask, err := task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, nil, "the reviewer asked again")
-		if err != nil {
 			return err
 		}
 		unplanned, err = engine.withBaseMergeRun(ctx, tx, inTesting, bareTask)

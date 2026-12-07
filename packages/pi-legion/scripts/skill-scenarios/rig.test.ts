@@ -7963,14 +7963,14 @@ describe("a kept notice", () => {
         : { SKILL_SCENARIOS_POSTGRES_URL: undefined, SKILL_SCENARIOS_NATS_URL: undefined }),
     };
     const rigSh = path.join(scenarios, "rig.sh");
-    const stepBound = 900_000;
+    const spawnBound = 900_000;
     // Each profile is bounded too: a sync spawn holds the event loop, so the row's own timeout
     // could not stop it.
     const profile = (label: string, ...options: string[]) => {
       const ran = Bun.spawnSync(["bash", rigSh, "profile", label, root, ...options], {
         env,
         cwd: root,
-        timeout: stepBound,
+        timeout: spawnBound,
       });
       return { code: ran.exitCode, out: `${ran.stdout}${ran.stderr}` };
     };
@@ -7997,7 +7997,7 @@ describe("a kept notice", () => {
         cwd: root,
         stdout: Bun.file(`${batchLog}.out`),
         stderr: Bun.file(`${batchLog}.err`),
-        timeout: stepBound,
+        timeout: spawnBound,
       }
     );
     started(batch);
@@ -9172,13 +9172,9 @@ describe("a world with daemon: label", () => {
     expect(run.read("stub-argv")).toBe(
       `daemon ${run.R}/daemon-request.json ${run.R}/ready.json ${run.R}/status.json ${run.R}/record.json\n`
     );
-    // The entry gets both URLs in its environment, and the request the run keeps names neither.
+    // The entry gets both URLs in its environment; the request the run keeps names neither, as the
+    // whole request's toEqual below shows.
     expect(run.read("stub-env")).toBe(`${natsUrl}\n${postgresUrl}\n`);
-    const stored = run.read("daemon-request.json");
-    expect({
-      keys: Object.keys(JSON.parse(stored)).filter((key) => /^(natsUrl|postgresUrl)$/.test(key)),
-      urls: [natsUrl, postgresUrl].filter((url) => stored.includes(url)),
-    }).toEqual({ keys: [], urls: [] });
     expect(run.calls).toBe(
       [
         `own_dispatch  ${run.co}`,

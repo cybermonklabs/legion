@@ -3342,8 +3342,9 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // `git show --remerge-diff` for how the merge resolved the conflict and `git diff --stat` against
 // the merge's first parent for the files the base brought in, and for any other new head `git
 // diff` from the old head to the new. Then the worker goes on at the new head. To the merger in
-// merging it also says how to merge the new head (MergedHeadApproval) and that the repository's own
-// required checks and reviews still apply, and the merger's task says the same (workflow's task).
+// merging it also says how to merge the new head (MergedHeadApproval), as the merger's task does
+// (workflow's startReport), and that the repository's own required checks and reviews still
+// apply, which the task does not say.
 //
 // The stored review row (MergeForwardReview) names both heads and
 // the phase, tells the reviewer to read the merge the same way and to approve the new head by its

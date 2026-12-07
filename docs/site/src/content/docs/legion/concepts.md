@@ -1047,8 +1047,9 @@ the architect of the tree's root, which puts it to you as one decision. A requir
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
 its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
 which starts the issue's next change. A pull request that merged into another issue's branch is the
-exception: that issue stays in `merging` until its owner ends it with `done`, so its retro sends an
-unmet requirement to the architect of the tree's root, as after a close.
+exception: that issue stays in `merging` until you, or for a child its architect, end it with
+`done`, so its retro sends an unmet requirement to the architect of the tree's root, as after a
+close.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays

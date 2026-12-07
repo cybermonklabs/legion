@@ -24,7 +24,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -204,10 +203,10 @@ func (p *liveProof) issue(key string) api.Issue {
 	return issue
 }
 
-// subjectRepo is liveRepo as a GitHub envelope's subject spells it: the subject prefix the daemon's
-// GitHub consumer hears it under (intake.GitHubRepositoryPrefix), after `notifications.github.`.
-func (p *liveProof) subjectRepo() string {
-	return strings.TrimPrefix(intake.GitHubRepositoryPrefix(ghrepo.MustParse(liveRepo)), "notifications.github.")
+// githubSubjectPrefix is the subject prefix the daemon's GitHub consumer hears liveRepo's
+// envelopes under (intake.GitHubRepositoryPrefix).
+func (p *liveProof) githubSubjectPrefix() string {
+	return intake.GitHubRepositoryPrefix(ghrepo.MustParse(liveRepo))
 }
 
 // publish puts one Envoy envelope from source on the stream the daemon consumes, and returns its
@@ -244,7 +243,7 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 	if err != nil {
 		p.t.Fatalf("encode the merge payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), number)
+	subject := fmt.Sprintf("%s.pr.%d", p.githubSubjectPrefix(), number)
 	return p.publish(subject, "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
 }
 
@@ -285,7 +284,7 @@ func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID strin
 	if err != nil {
 		p.t.Fatalf("encode the %s payload of pull request #%d: %v", event.action, event.number, err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), event.number)
+	subject := fmt.Sprintf("%s.pr.%d", p.githubSubjectPrefix(), event.number)
 	return p.publish(subject, "github", eventID, string(payload))
 }
 
