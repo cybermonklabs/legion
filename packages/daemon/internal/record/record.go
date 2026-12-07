@@ -2158,7 +2158,9 @@ type PullRequest struct {
 	// which refuses a completion at MergeForward.Head once the record's head has moved off it, or
 	// at the head of any merge forward of Earlier the record's head is not
 	// (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed head as
-	// the head to merge once the checks the repository requires pass.
+	// the head to merge as step 4 of the merger's *A head that conflicts with its base* says: the
+	// daemon starts no review round for it, and a merge that resolved a conflict still needs the
+	// independent approval of that head which the merger's role asks for.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of

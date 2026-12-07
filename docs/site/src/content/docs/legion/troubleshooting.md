@@ -1982,8 +1982,12 @@ These arrive as messages on the Dispatch issue:
   holds.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
-  while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  while the issue stays in `merging`. It merges the new head once the checks the repository
+  requires pass and each check the merge affects has run again. The daemon starts no review round
+  for that head, and a merge that resolved no conflict needs no approval beyond the repository's
+  own required reviews. A merge that resolved a conflict also waits until an agent that made
+  neither the merge nor an implementation commit of the change approves that exact head in a
+  GitHub review. On a merge-queue base it enqueues whatever the repository's
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back

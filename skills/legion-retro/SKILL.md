@@ -108,6 +108,6 @@ Send the command and its output to the architect's topic on your `Legion address
 
 - Each body line you added or changed that says work was done names work this pull request did.
 
-- The comment and the message are posted, and the pull request's head is the head you found.
+- The comment and the message are posted, and the pull request's head is the head you found, or one the merger's `forward merge <old> → <new>` PR comments lead to from it.
 
 - Your `handoff_complete` carries `plan_rating` and `plan_reason`, or neither where your `legion` tool's `handoff_complete` takes neither.

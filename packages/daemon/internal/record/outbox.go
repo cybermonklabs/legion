@@ -3030,8 +3030,10 @@ const (
 // the merger); the hold to a worker of the phase the issue stays in that is neither the role
 // asked, whom the ask tells, nor the architect, whom the checks-red notice tells; the landed to the
 // worker of that phase, the merger included, which in merging made the merge and learns from it
-// to merge the new head once the checks the repository requires pass; the review, which nothing
-// writes, to the reviewer; and the withdrawal to the implementer, whose ask the merger's ends. The
+// to merge the new head as step 4 of its role's *A head that conflicts with its base* says (the
+// daemon starts no review round for that head, and the role still asks for the independent
+// approval a merge that resolved a conflict needs); the review, which nothing writes, to the
+// reviewer; and the withdrawal to the implementer, whose ask the merger's ends. The
 // hold and the landed go to each role that works the head in the
 // workspace every role of the issue shares: the planner, whose step may follow the implementer's,
 // the tester, the reviewer, and the merger, which is held in merging while another role's merge

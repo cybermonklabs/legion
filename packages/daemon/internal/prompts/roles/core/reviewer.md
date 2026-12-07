@@ -7,6 +7,8 @@ Require green checks at the head you review.
 Answer every review thread under the thread rule below.
 Use `dispatch results --issue <issue>` to check every `before_merge` check at all globally required heads.
 Require passes from the implementer and from any tester who worked the change.
+Where no testing step attests the task, your step decides its `before_merge` checks with no `ci_check`: run and record each as that reference says, with `--role reviewer`.
+Asked after your phase finished to judge those passes at a new head, carry or run each again as that reference says, with no handoff and no completion: your phase does not restart.
 
 The command prints excluded results too.
 Passes at another commit, under older check words, or retracted passes do not count.

@@ -35,8 +35,11 @@ A gap that a result lists, and that its author could close with the data and too
   After a push, record each `before_merge` check with no `ci_check` again at the new head.
   Run it again with its negative control only when the change since its pass can affect what it drives or an input it reads.
   Otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'`.
+  A parent's pass names the base commit its tested tree held, and its carried pass names that same commit, read from the earlier result, never from the base's tip today.
+  Where a carry left that commit out, record it again from the same earlier result's evidence, with no new round.
+  Only a parent whose needed child's merge no earlier run proves goes back for that integration, as its architect's rules say.
   After a merge of the base in a later phase, the merger or the architect asks the finished worker of the step that decides each check, on its role topic, to judge its earlier passes at the new head.
-  That step is the task's deciding step under its evidence rule: the testing step decides `before_merge` checks with no `ci_check`, and where no testing step attests the task, an attesting review step decides them.
+  That step is the task's deciding step under its evidence rule: the testing step decides `before_merge` checks with no `ci_check`, and where no testing step attests the task, an attesting review step decides them and records them with `--role reviewer`.
   Its phase does not restart, and it writes no handoff and makes no completion for that judgment.
   A missing carried record is no reason to restart a phase.
   A merge that resolved a conflict also needs the independent approval in `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`.
