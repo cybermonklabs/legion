@@ -109,8 +109,8 @@
 #      job, step number and name, and line. An action's refusal names its file and line, or only
 #      its file if it cannot be read. The rule is
 #      .github/scripts/bun_test_steps.py, whose head lists the forms it does not read; the names
-#      it holds steps and the action to are bun_test_record.py's, which every reader of the
-#      record imports, so they have one spelling.
+#      it holds steps and the action to are defined by bun_test_record.py and imported by the
+#      Python readers. The native Bun runner's report-path copy is held by its runner cases.
 #  11. in every action file of this repository (a file named action.yml or action.yaml at any depth
 #      under .github/actions), a `${{` in any value outside the three fields that take an
 #      expression: everything under `runs`, an input's `default` and an output's `value`. So the

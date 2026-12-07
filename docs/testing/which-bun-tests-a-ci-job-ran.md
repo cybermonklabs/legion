@@ -4,7 +4,8 @@ Every Bun test run of `ci.yaml`'s run is a `bun_test` target (`bazel/bun/defs.bz
 The target runs `bazel/bun/runner.sh`, which runs the target's command (one `bun test`, or a `bun run` of a script that is one `bun test`) under `.github/scripts/bun_test_run.py`.
 That wrapper appends `--reporter=junit --reporter-outfile=<report>` to the command, and where Bun exits non-zero it exits with Bun's status.
 Where Bun exits 0, the wrapper reads the run under the rule of a whole record that `.github/scripts/bun_test_record.py` states, and exits 1 when the run breaks a clause of it (no report, a report that is not Bun's whole JUnit, or a failed entry of a hook or a worker), naming each clause in the target's `test.log`.
-The runner exits with the wrapper's status, and copies the report Bun wrote to the target's `test.xml`, exiting 1 where that copy fails.
+The runner exits with the wrapper's status, and copies the report Bun wrote to the target's `test.xml`.
+Where that copy fails, the runner exits 1 if the wrapper exited 0, and otherwise keeps the wrapper's non-zero status.
 A target with `tmpdir_left_empty` also exits 1 where the wrapper exited 0 and the run left a file in its `TMPDIR`.
 So a `bun_test` target's `test.xml` is Bun's JUnit report, and the target passes only where Bun exited 0 and the rule reads the run as whole.
 A `bun_script_test` (a typecheck, a build, a lint) runs under no wrapper and passes no reporter, and its `test.xml` is the one Bazel writes for a test that wrote none.

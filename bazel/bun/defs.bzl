@@ -6,7 +6,8 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   where bazel/test-inventory.sh finds them.
   The runner runs it under .github/scripts/bun_test_run.py, which appends Bun's JUnit reporter and
   fails a run whose record .github/scripts/bun_test_record.py's rule does not read as whole (no
-  report, or a report that is not whole), and Bazel's test.xml is the report Bun wrote.
+  report, a report that is not whole, or a hook or worker entry that failed), and Bazel's test.xml
+  is the report Bun wrote.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
 bun_manifest_fields: the read fields of one workspace manifest, as package_fields.json beside it

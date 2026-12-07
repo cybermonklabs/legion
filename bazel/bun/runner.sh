@@ -19,7 +19,8 @@
 #                         rule: no report (Bun 1.4.4 writes none after a test calls process.exit),
 #                         a report that is not whole, or a hook or worker entry that failed. The
 #                         runner exits with the wrapper's status, and copies the report Bun wrote
-#                         to Bazel's $XML_OUTPUT_FILE.
+#                         to Bazel's $XML_OUTPUT_FILE: where the wrapper exited 0, it exits 1 when
+#                         that report is missing or the copy fails.
 #                         The target holds the two scripts (//bazel/bun:bun_test_run).
 #   --tmpdir-left-empty   fail when the command leaves anything in its own $TMPDIR
 #   --checkout            run in the checkout itself, with no copy and no install: for a target
@@ -167,16 +168,20 @@ if [ "$junit" = true ]; then
   # The wrapper and the module of the rule it imports from beside it are the copy's real files
   # (the checkout's, with --checkout), not links into the checkout. The command's first word stays
   # `bun`, the one word the wrapper takes there, and the wrapper starts it by name, which PATH
-  # resolves to the pinned Bun. It writes its record under RUNNER_TEMP, at the working directory's
-  # path from GITHUB_WORKSPACE, and refuses a record another run left there: so RUNNER_TEMP is a
-  # new directory of this run's own, outside the copy (and its git index) and outside TMPDIR,
-  # which --tmpdir-left-empty reads.
+  # resolves to the pinned Bun. The wrapper writes its record under RUNNER_TEMP, at the working
+  # directory's path from GITHUB_WORKSPACE, and refuses a record another run left there: so
+  # RUNNER_TEMP is a new directory of this run's own, outside the copy (and its git index) and
+  # outside TMPDIR, which --tmpdir-left-empty reads.
   runner_temp=$(mktemp -d "$TEST_TMPDIR/runner-temp.XXXXXX")
+  # The run's name, which the wrapper takes first and which names its report.
+  name='test'
   GITHUB_WORKSPACE=$ws RUNNER_TEMP=$runner_temp \
-    python3 "$ws/.github/scripts/bun_test_run.py" test "${command[@]}" || status=$?
+    python3 "$ws/.github/scripts/bun_test_run.py" "$name" "${command[@]}" || status=$?
   # The wrapper exits 0 only where Bun wrote the report, so a report the runner does not find
-  # there, or cannot copy, fails the target.
-  report=$runner_temp/bun-test-reports/$directory/test.xml
+  # there, or cannot copy, fails the target. The path holds a copy of
+  # .github/scripts/bun_test_record.py's REPORTS_DIR and REPORT, which the runner's cases of
+  # .github/scripts/bun_test_reports.test.sh hold to the wrapper's.
+  report=$runner_temp/bun-test-reports/$directory/$name.xml
   if [ -f "$report" ]; then
     cp -- "$report" "$XML_OUTPUT_FILE" || [ "$status" -ne 0 ] || status=1
   elif [ "$status" -eq 0 ]; then

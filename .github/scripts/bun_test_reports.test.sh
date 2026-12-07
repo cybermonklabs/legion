@@ -10,7 +10,8 @@
 # test files, but for the shapes of the rule's clauses bun does not give on demand, which a
 # stand-in bun writes; the job list and the artifacts are a store directory read with --offline,
 # or a stand-in gh for the reader's own REST reads. The runner's cases run the real runner on
-# runfiles of their own, and read its exit status and the test.xml it leaves for Bazel.
+# runfiles of their own, and read its exit status and the test.xml it leaves for Bazel, or, where
+# it cannot copy Bun's report there, that report.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test-lib.sh
@@ -1082,8 +1083,11 @@ check "a test that leaves a file there fails the target, though Bun and the wrap
 
 echo "case: a report the runner cannot copy to XML_OUTPUT_FILE fails a run Bun and the wrapper passed"
 NATIVE_XML="$work/no-such-directory/test.xml" native undelivered "$(paired '')" --junit -- bun test
-check "the target fails, and no test.xml stands in for Bun's" \
-  "$(is "$native_status:$([ -e "$native_xml" ] && echo xml || echo none)" 1:none)"
+# The report Bun wrote, where the runner's copy reads it: the wrapper's RUNNER_TEMP, a directory the
+# runner makes in the case's TEST_TMPDIR and leaves there.
+bun_report=("$work"/native-undelivered/tmp/runner-temp.*/bun-test-reports/packages/native/test.xml)
+check "the target fails, though Bun's report, which the runner could not copy, holds both tests, each a pass" \
+  "$(is "$native_status:$(junit_rows "${bun_report[0]}")" '1:tests=2 first:pass second:pass')"
 
 echo "case: a command with no --junit, a bun_script_test's, runs the pinned Bun itself, under no wrapper"
 native script '' -- bun --version
@@ -1284,4 +1288,4 @@ set -e
 check "no gh on PATH: exits 1 with the run line, and no traceback" \
   "$(is "$status:$(contains "$out" '"run": "7", "unknown": "the run.s jobs or artifacts could not be read: gh could not start: '):$(contains "$out" Traceback)" 1:true:false)"
 
-summary "bun_test_record.py, bun_test_run.py, bun_test_reports.py and bazel/bun/runner.sh's --junit"
+summary "bun_test_record.py, bun_test_run.py, bun_test_reports.py and bazel/bun/runner.sh"
