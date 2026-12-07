@@ -11,7 +11,11 @@ body: |-
     `session_token_required`, and the daemon logs the refusal at WARN. No launch
     carries the file or its token, and the loader refuses the key when it names a file a launch
     carries: `envoy_token_file`, `nats_nkey_seed_file`, the private-name rule file,
-    `dispatch_token_file`, `dispatch_token_transition_file`, or a provider key's file.
+    `dispatch_token_file`, `dispatch_token_transition_file`, or a provider key's file. It refuses
+    the key too beside `runtime.kubernetes.agent_secrets.exchange_audience` with no
+    `envoy_token_file`, where the daemon presents its own broker token on every call to the
+    listener, the clean stop included, and the listener holds that stop to the same rule with the
+    daemon's own project.
 time: 2026-12-02T12:00:00Z
 custom:
     Issue: pr6268
