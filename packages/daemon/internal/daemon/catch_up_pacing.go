@@ -104,7 +104,7 @@ func (p *catchUpPacing) priorityChanged(issue string, observation issueWakePrior
 		return
 	}
 	for _, entry := range p.places {
-		if entry.issue == issue && entry.place != nil && observation.priority.Seq >= entry.observation.priority.Seq {
+		if entry.issue == issue && entry.place != nil && observation.supersedes(entry.observation) {
 			entry.place.Reclassify(observation.class, observation.priority)
 			entry.observation = observation
 		}

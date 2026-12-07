@@ -4047,9 +4047,9 @@ type projectRecords struct {
 	wake     func(issue string, kind record.OutboxKind)
 	live     func()
 	catchUps *catchUpPacing
-	// priorityChanged is told each issue PutIssue writes, once its transaction commits, and at once
-	// for a write outside a commit scope, as liveOnCommit asks (workflowRuntime.priorityChanged);
-	// nil tells nothing.
+	// priorityChanged (workflowRuntime.priorityChanged) is told each issue PutIssue writes, once its
+	// transaction commits, and at once for a write outside a commit scope (afterCommit); nil tells
+	// nothing.
 	priorityChanged func(record.Issue)
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
@@ -4069,12 +4069,7 @@ func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if s.priorityChanged != nil {
-		notify := func() { s.priorityChanged(issue) }
-		if store.CommitScoped(ctx) {
-			store.OnCommit(ctx, notify)
-		} else {
-			notify()
-		}
+		s.afterCommit(ctx, func() { s.priorityChanged(issue) })
 	}
 	s.liveOnCommit(ctx)
 	return nil
@@ -4119,18 +4114,24 @@ func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree st
 	return released, nil
 }
 
-// liveOnCommit asks for a read of the live records once the transaction that wrote one commits
-// (store.OnCommit), and at once for a write outside a commit scope, whose read then finds the
-// write or a later one does.
+// liveOnCommit asks for a read of the live records once the transaction that wrote one commits,
+// and at once for a write outside a commit scope (afterCommit), whose read then finds the write or
+// a later one does.
 func (s projectRecords) liveOnCommit(ctx context.Context) {
-	if s.live == nil {
-		return
+	if s.live != nil {
+		s.afterCommit(ctx, s.live)
 	}
+}
+
+// afterCommit runs fn once the transaction of ctx commits (store.OnCommit), and at once outside a
+// commit scope, where there is no commit to wait for. wakeOnCommit takes the same step and also
+// logs a write made outside a scope, so it does not call this.
+func (s projectRecords) afterCommit(ctx context.Context, fn func()) {
 	if store.CommitScoped(ctx) {
-		store.OnCommit(ctx, s.live)
+		store.OnCommit(ctx, fn)
 		return
 	}
-	s.live()
+	fn()
 }
 
 // Issue is the record of key where it is a record of the daemon's project, and nil otherwise.
