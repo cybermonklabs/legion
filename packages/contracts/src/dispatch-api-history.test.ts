@@ -370,11 +370,32 @@ describe("HistoricalTreeAbsentMembers", () => {
     }
   });
 
+  test("a lens finding holds its block id without a document or changed version", () => {
+    const candidate = answer("every-shape");
+    const lens = "80720000-0000-4000-8000-000000000401";
+    at(candidate.body, "nodes", 0, "decision", "links", 0)["to"] = {
+      kind: "lens_block",
+      id: `lens/${lens}#finding`,
+      block_id: "finding",
+      ref: `dispatch://lens/${lens}#b-finding`,
+      parent: { kind: "lens", id: lens, ref: `dispatch://lens/${lens}` },
+      parent_version: null,
+    };
+    candidate.absent = outside(candidate.absent, "/nodes/0/decision/links/0/to/pin");
+    expect(problems(candidate)).toEqual([]);
+  });
+
   test("a member where it does not apply is left out, named nowhere, and never held", () => {
     const pin = "/nodes/0/decision/links/0/to/pin";
     const changed = (candidate: Answer) => {
       at(candidate.body, "nodes", 0, "decision", "links", 0, "to", "pin").state = "changed";
       candidate.absent = without(candidate.absent, `${pin}/state`);
+    };
+    // The decision's link names its issue, a target that is no block, in place of the block.
+    const issueTarget = (candidate: Answer) => {
+      const to = at(candidate.body, "nodes", 0, "decision", "links", 0, "to");
+      Object.assign(to, { kind: "issue", id: "HIST-1", ref: "dispatch://HIST-1" });
+      for (const member of ["block_id", "document", "changed_version"]) delete to[member];
     };
     const shapes = "every-shape";
     const rows: readonly InapplicableRow[] = [
@@ -398,6 +419,7 @@ describe("HistoricalTreeAbsentMembers", () => {
       { name: shapes, pointer: "/nodes/0/edited_at", held: { from: "/nodes/7/edited_at" } },
       { name: shapes, pointer: "/nodes/1/deleted_by", held: { from: "/nodes/8/deleted_by" } },
       { name: shapes, pointer: "/nodes/1/document", held: { from: "/nodes/0/document" } },
+      { name: "a1-spec-v1", pointer: "/nodes/3/block_id", held: { from: "/nodes/0/block_id" } },
       { name: shapes, pointer: "/nodes/0/title", held: { from: "/nodes/9/title" } },
       { name: shapes, pointer: "/nodes/1/anchor", held: { from: "/nodes/8/anchor" } },
       { name: shapes, pointer: "/nodes/0/block_anchor", held: { from: "/nodes/1/block_anchor" } },
@@ -407,6 +429,18 @@ describe("HistoricalTreeAbsentMembers", () => {
         name: shapes,
         pointer: "/nodes/0/decision/links/0/to/deleted_at",
         held: { from: "/nodes/8/deleted_at" },
+      },
+      {
+        name: shapes,
+        pointer: "/nodes/0/decision/links/0/to/document",
+        change: issueTarget,
+        held: { value: "dispatch://HIST-1/spec" },
+      },
+      {
+        name: shapes,
+        pointer: "/nodes/0/decision/links/0/to/block_id",
+        change: issueTarget,
+        held: { value: "r-probe" },
       },
       { name: shapes, pointer: `${pin}/removed_version`, change: changed, held: { value: 2 } },
     ];

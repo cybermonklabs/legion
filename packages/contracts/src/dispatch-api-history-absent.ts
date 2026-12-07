@@ -426,61 +426,69 @@ const POST_MARKS: readonly string[] = ["edited_at", "deleted_at", "deleted_by"];
 const BLOCK_MEMBERS: readonly string[] = ["block_id", "document", "changed_version"];
 
 /** The class a member takes in its object where the object, or the answer around it, decides
- *  whether the member applies, and the member's own class elsewhere. */
+ *  whether the member applies (`inapplicable` where it does not), and undefined elsewhere, where
+ *  the member keeps its own class. */
 function classIn(
   shape: HistoricalTreeShapeName,
   member: string,
   rule: HistoricalTreeMemberRule,
   object: Readonly<Record<string, unknown>>,
   place: HistoricalTreePlace
-): HistoricalTreeMemberClass {
+): HistoricalTreeMemberClass | undefined {
   switch (shape) {
     case "HistoricalIssueTreeRead":
-      if (member === "remaining") return object.cursor === null ? "inapplicable" : "unknown";
+      if (member === "remaining") return object["cursor"] === null ? "inapplicable" : "unknown";
       break;
     case "HistoricalTreeNode":
       return nodeClass(member, rule, object, place.view);
     case "HistoricalTreePlan":
       // An issue's plan has two halves, and a half has none of its own.
       if (member !== "start" && member !== "done") break;
-      return place.half !== true && place.node?.kind === "issue" ? "unknown" : "inapplicable";
+      return place.half !== true && place.node?.["kind"] === "issue" ? "unknown" : "inapplicable";
     case "HistoricalTreeNeed":
-      if (member === "half") return object.kind === "issue" ? "unknown" : "inapplicable";
+      if (member === "half") return object["kind"] === "issue" ? "unknown" : "inapplicable";
       break;
     case "GraphNode":
-      if (BLOCK_MEMBERS.includes(member) && object.kind === "block") return "unknown";
-      if (POST_MARKS.includes(member) && !POST_KINDS.includes(object.kind)) return "inapplicable";
+      if (BLOCK_MEMBERS.includes(member)) {
+        if (object["kind"] === "block") return "unknown";
+        if (member === "block_id" && object["kind"] === "lens_block") return "unknown";
+        return "inapplicable";
+      }
+      if (POST_MARKS.includes(member) && !POST_KINDS.includes(object["kind"])) {
+        return "inapplicable";
+      }
       break;
     case "BlockPin":
-      if (member !== "removed_version" || typeof object.state !== "string") break;
-      return object.state === "removed" ? "unknown" : "inapplicable";
+      if (member !== "removed_version" || typeof object["state"] !== "string") break;
+      return object["state"] === "removed" ? "unknown" : "inapplicable";
     case "HistoricalTreeAsk":
-      if (member === "answer_tree" && object.answer === null) return "inapplicable";
+      if (member === "answer_tree" && object["answer"] === null) return "inapplicable";
       break;
     case "HistoricalTreeDocumentAnchor":
-      if (typeof object.orphaned !== "boolean") break;
-      if (member === "occurrence") return object.orphaned ? "inapplicable" : "unknown";
-      if (member === "container_node_id") return object.orphaned ? "unknown" : "inapplicable";
+      if (typeof object["orphaned"] !== "boolean") break;
+      if (member === "occurrence") return object["orphaned"] ? "inapplicable" : "unknown";
+      if (member === "container_node_id") return object["orphaned"] ? "unknown" : "inapplicable";
       break;
   }
-  return rule.class;
+  return undefined;
 }
 
 /** The class of a node's member where what the node is decides it: a block by its type of typed
- *  block (its supertag), so an ask block is an ask, and any other node by its kind. */
+ *  block (its supertag), so an ask block is an ask, and any other node by its kind; undefined
+ *  where what the node is does not decide it. */
 function nodeClass(
   member: string,
   rule: HistoricalTreeMemberRule,
   node: Readonly<Record<string, unknown>>,
   view: string
-): HistoricalTreeMemberClass {
+): HistoricalTreeMemberClass | undefined {
   if ((HISTORICAL_TREE_ISSUE_MEMBERS as readonly string[]).includes(member)) {
-    return node.kind === "issue" ? "unknown" : "inapplicable";
+    return node["kind"] === "issue" ? "unknown" : "inapplicable";
   }
   if (POST_MARKS.includes(member)) {
-    return POST_KINDS.includes(node.kind) ? rule.class : "inapplicable";
+    return POST_KINDS.includes(node["kind"]) ? rule.class : "inapplicable";
   }
-  const type = node.kind === "block" ? node.supertag : node.kind;
+  const type = node["kind"] === "block" ? node["supertag"] : node["kind"];
   // A member a node of one of types carries: there it takes the class given, on a node of another
   // type it does not apply, and where the version does not record the type it keeps its class.
   const carriedBy = (types: readonly string[], there: HistoricalTreeMemberClass) => {
@@ -499,7 +507,7 @@ function nodeClass(
     case "block_anchor":
       return carriedBy(["ask"], rule.class);
     case "decision":
-      if (type === "ask") return askDecision(node.ask, rule);
+      if (type === "ask") return askDecision(node["ask"], rule);
       return carriedBy(["decision"], "unknown");
     case "plan":
       return carriedBy(
@@ -510,10 +518,13 @@ function nodeClass(
       return carriedBy(["session"], rule.class);
     case "anchor":
       return carriedBy(["comment"], rule.class);
+    case "block_id":
+      // A block always names its block id apart from its node id, and no other node holds one.
+      return node["kind"] === "block" ? "required" : "inapplicable";
     case "document":
-      return node.kind === "block" ? rule.class : "inapplicable";
+      return node["kind"] === "block" ? rule.class : "inapplicable";
   }
-  return rule.class;
+  return undefined;
 }
 
 /** Whether an ask, by the `ask` it carries, is a decision: an ask a person answered is one, an ask
@@ -606,13 +617,14 @@ export function historicalTreeAbsentProblems(
     for (const [member, memberRule] of Object.entries(rule.members)) {
       const pointer = `${path}/${member.replaceAll("~", "~0").replaceAll("/", "~1")}`;
       const held = object[member];
-      const kind = classIn(shape, member, memberRule, object, place);
+      const decided = classIn(shape, member, memberRule, object, place);
+      const kind = decided ?? memberRule.class;
       if (held !== undefined) {
         if (named.has(pointer)) {
           reached.add(pointer);
           problems.push(`${pointer} names a member the answer holds`);
         }
-        if (kind === "inapplicable" && memberRule.class !== "inapplicable") {
+        if (decided === "inapplicable") {
           problems.push(`${pointer} is held where it does not apply`);
           continue;
         }

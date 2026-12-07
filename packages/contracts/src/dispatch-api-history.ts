@@ -133,7 +133,7 @@ export const HistoricalTreeHistorySchema = z
       });
     }
     const pairs = history.incomplete.map(({ part, reason }) => `${part} ${reason}`);
-    if (pairs.some((pair, index) => index > 0 && pair <= pairs[index - 1])) {
+    if (pairs.some((pair, index) => index > 0 && pair <= (pairs[index - 1] ?? ""))) {
       context.addIssue({
         code: "custom",
         path: ["incomplete"],
@@ -373,14 +373,14 @@ export type HistoricalTreeNeed = z.output<typeof HistoricalTreeNeedSchema>;
  *  overtaken; what it needs; its size, left out where its author gave none; its skills and docs;
  *  whether it stands in a cycle; and an issue's two halves, each a plan of its own. */
 export type HistoricalTreePlan = {
-  readonly position?: number | null;
-  readonly needs?: readonly HistoricalTreeNeed[];
-  readonly size?: string;
-  readonly skills?: readonly string[];
-  readonly docs?: readonly string[];
-  readonly cycle?: boolean;
-  readonly start?: HistoricalTreePlan;
-  readonly done?: HistoricalTreePlan;
+  readonly position?: number | null | undefined;
+  readonly needs?: readonly HistoricalTreeNeed[] | undefined;
+  readonly size?: string | undefined;
+  readonly skills?: readonly string[] | undefined;
+  readonly docs?: readonly string[] | undefined;
+  readonly cycle?: boolean | undefined;
+  readonly start?: HistoricalTreePlan | undefined;
+  readonly done?: HistoricalTreePlan | undefined;
 };
 
 export const HistoricalTreePlanSchema: z.ZodType<HistoricalTreePlan> = z.lazy(() =>
