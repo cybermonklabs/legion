@@ -3,14 +3,12 @@ package session
 import (
 	"context"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,13 +38,13 @@ func TestASessionRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *t
 	defer cancel()
 	r.watcher.End(ctx)
 	kv := r.watcher.KV()
-	window := &windowWatch{KeyValue: kv.WatchHandle(), made: make(chan struct{}), start: make(chan struct{}), afterEnd: make(chan struct{})}
+	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
 	r.watcher = kvwatch.New("session registry", bus.NewKeyValue(kv.Legacy(), window, kv.Streams()), sessionCache{r})
 	t.Cleanup(r.StopWatch)
-	t.Cleanup(window.letThrough)
+	t.Cleanup(window.LetThrough)
 	r.watcher.Start()
 
-	waitClosed(t, window.made, "the first read's consumer to be made")
+	waitClosed(t, window.Made(), "the first read's consumer to be made")
 	if err := r.Put("ses_titled", SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ses_titled", Title: "My Session Title"}); err != nil {
 		t.Fatalf("register the session: %v", err)
 	}
@@ -60,13 +58,13 @@ func TestASessionRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *t
 		return state.LastSeq
 	}
 	registered := lastSeq()
-	close(window.start)
+	window.Release()
 
 	// The read either follows its bucket at its scan's end, or stores its barrier after the
 	// session's record and waits for its consumer to deliver both.
 	waitFor(t, 10*time.Second, func() bool { return r.watcher.Following() || lastSeq() > registered })
 	if !r.watcher.Following() {
-		window.letThrough()
+		window.LetThrough()
 		waitFor(t, 10*time.Second, r.watcher.Following)
 	}
 	if err := r.Servable(); err != nil {
@@ -101,13 +99,13 @@ func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheRea
 	testwait.Eventually(t, "the other listener's first read to complete", other.watcher.Following)
 	r.watcher.End(t.Context())
 	kv := r.watcher.KV()
-	window := &windowWatch{KeyValue: kv.WatchHandle(), made: make(chan struct{}), start: make(chan struct{}), afterEnd: make(chan struct{})}
+	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
 	r.watcher = kvwatch.New("session registry", bus.NewKeyValue(kv.Legacy(), window, kv.Streams()), sessionCache{r})
 	t.Cleanup(r.StopWatch)
-	t.Cleanup(window.letThrough)
+	t.Cleanup(window.LetThrough)
 	r.watcher.Start()
 
-	testwait.Receive(t, "the read's consumer to be made", window.made)
+	testwait.Receive(t, "the read's consumer to be made", window.Made())
 	if err := other.Put("ses_elsewhere", SessionEntry{SelfSubscribed: true, MachineID: "other-machine", Dir: "/test/ses_elsewhere", Title: "Registered Elsewhere"}); err != nil {
 		t.Fatalf("register the session through the other listener: %v", err)
 	}
@@ -125,7 +123,7 @@ func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheRea
 		return state.LastSeq
 	}
 	registered := lastSeq()
-	close(window.start)
+	window.Release()
 
 	// The read either follows its bucket at its scan's end, or stores its barrier after the
 	// session's record and waits for its consumer to deliver both.
@@ -133,7 +131,7 @@ func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheRea
 		return r.watcher.Following() || lastSeq() > registered
 	})
 	if !r.watcher.Following() {
-		window.letThrough()
+		window.LetThrough()
 		testwait.Eventually(t, "the read to complete past its barrier", r.watcher.Following)
 	}
 	if err := r.Servable(); err != nil {
@@ -143,46 +141,3 @@ func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheRea
 		t.Fatalf("listed once the first read completed = %v, want ses_elsewhere: GET /v1/sessions answers this list", got)
 	}
 }
-
-// windowWatch is a session bucket's jetstream handle whose watches are made, so each ordered
-// consumer exists on the server with what was pending then, and then held until start closes.
-// Each watch hands over its updates up to its scan's end, and holds every later one until
-// afterEnd closes (letThrough).
-type windowWatch struct {
-	jetstream.KeyValue
-	made, start, afterEnd chan struct{}
-	madeOnce, letOnce     sync.Once
-}
-
-func (k *windowWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	watcher, err := k.KeyValue.Watch(ctx, keys, opts...)
-	if err != nil {
-		return nil, err
-	}
-	k.madeOnce.Do(func() { close(k.made) })
-	<-k.start
-	updates := make(chan jetstream.KeyValueEntry)
-	go func() {
-		defer close(updates)
-		ended := false
-		for entry := range watcher.Updates() {
-			if ended {
-				select {
-				case <-k.afterEnd:
-				case <-ctx.Done():
-					return
-				}
-			}
-			select {
-			case updates <- entry:
-			case <-ctx.Done():
-				return
-			}
-			ended = ended || entry == nil
-		}
-	}()
-	return &forwardedKeyWatcher{KeyWatcher: watcher, updates: updates}, nil
-}
-
-// letThrough hands over every update held after a scan's end, and every later one.
-func (k *windowWatch) letThrough() { k.letOnce.Do(func() { close(k.afterEnd) }) }
