@@ -90,7 +90,7 @@ The answer names `first`, the first `waiting` key in the decision's line, or nul
 For each holder it answers `below_first`, whether `first` ranks above that holder, so the answer grows with the request.
 The handler reads all these issues' rank inputs in a repeatable-read, read-only snapshot and does not store an idempotency key.
 A project-scoped credential can request only its own project's decision.
-Hidden inputs can change the order, but their identifiers and sequences do not appear in the answer.
+The handler reads under its caller's row security, so an input of a project the caller does not see takes no part in the order and appears nowhere in the answer: a priority inherited only through such an issue is no priority for that caller, as its issue and priorities reads have it.
 
 `GET /api/v1/issues/{key}/legion` (`legion_issue.go`) answers one issue's Legion state from what the Legion intake recorded, and the revision of the issue's runs from the workflow store: `{issue, project, configured, state, read, runs_revision}`.
 `GET /api/v2/issues/{key}` answers the same body as its `legion` member with `include=legion` (`getIssueV2`, `v2_issues.go`, through `readLegionIssue`), the `/api/v2` successor the deprecated route names, and refuses an issue that does not exist with its own `404 ISSUE_NOT_FOUND` before that body is read.
