@@ -1,18 +1,25 @@
 package dispatch
 
-//ci:reads packages/contracts/fixtures/approval-readers/* approvalReaderAnswers reads the answers Dispatch's routes gave, and TestBaselineApprovalReadReplaysTheCapturedAnswers holds daemon-approval-reads.json to this client's request and decode (testgolden.Check)
+//ci:reads packages/contracts/fixtures/approval-readers/v1-artifact.json approvalReaderAnswers reads the answers Dispatch's route gave for TestBaselineApprovalReadReplaysTheCapturedAnswers
+//ci:reads packages/contracts/fixtures/approval-readers/v1-reviews.json approvalReaderAnswers reads the review lists Dispatch's route gave for TestBaselineReviewsAcceptCarryProvenance
+//ci:reads packages/contracts/fixtures/approval-readers/daemon-approval-reads.json TestBaselineApprovalReadReplaysTheCapturedAnswers holds it to this client's request and decode (testgolden.Check)
+//ci:reads packages/contracts/testdata/approval-readers.json TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory reads the inventory's anchors, daemon trees and other approvals (approvalInventoryFile)
+//ci:reads packages/daemon/internal/**/*.go !**/*_test.go !**/testdata/** TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans each Go file of the inventory's daemon trees but the tests and the test data
+//ci:reads packages/daemon/cmd/**/*.go !**/*_test.go !**/testdata/** TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans each Go file of the inventory's daemon trees but the tests and the test data
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -145,15 +152,15 @@ type approvalRead struct {
 
 // The baseline daemon's approval read (D1 of the approval reader inventory) is the read the
 // deployed daemon makes: HTTPClient.Approval sends GET /api/v1/artifacts/{id} with no query, no
-// body and no header beyond Accept, Accept-Encoding, Authorization and User-Agent, so no new
+// body and exactly the headers Accept, Accept-Encoding, Authorization and User-Agent, so no new
 // parameter or capability header asks Dispatch for another shape. It replays every answer
 // Dispatch's route gave in the capture (v1-artifact.json): a person's own approval, an approval
 // Dispatch carried to a later version, a plan review's, a stale approval, a request for changes,
 // an open request and a draft. None of them carries current_sha256 or digest_owed, so each
 // approval stands by today's rule, approved at its latest version, and the carried one stands as
 // a person's own does, told apart only by its reason. Each answer with carried_from_version (a
-// version on the carried approval, null on every other) and with members no release names yet,
-// on the approval and on the document, decodes to the same Approval: json.Unmarshal ignores what
+// version on the carried approval, null on every other) and with members no release names, on
+// the approval and on the document, decodes to the same Approval: json.Unmarshal ignores what
 // the client does not declare. daemon-approval-reads.json holds each request and decode, which
 // -update writes and which a later Dispatch must still give this client.
 func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
@@ -209,10 +216,8 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 			if request.Method != http.MethodGet || request.Path != "/api/v1/artifacts/"+document.ID || request.Query != "" || request.BodyBytes != 0 {
 				t.Fatalf("the read sent %+v, want GET /api/v1/artifacts/%s with no query and no body", request, document.ID)
 			}
-			for name := range request.Headers {
-				if !slices.Contains(allowed, name) {
-					t.Fatalf("the read sent the header %s (%+v), want none beyond %v", name, request.Headers, allowed)
-				}
+			if headers := slices.Sorted(maps.Keys(request.Headers)); !slices.Equal(headers, allowed) {
+				t.Fatalf("the read sent the headers %v (%+v), want exactly %v", headers, request.Headers, allowed)
 			}
 
 			w := wants[scenario]
@@ -284,7 +289,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 // actor, reason and time, and leave the rest undecoded. So each review list Dispatch's route gave
 // in the capture (v1-reviews.json) decodes to the same reviews, and finds the same earlier
 // approval, with carried_from_version on each review (the approved version on the carried one,
-// null on a person's own and a plan review's) and a member no release names yet. The carried
+// null on a person's own and a plan review's) and a member no release names. The carried
 // review keeps its actor, alice, and its reason, which is how the baseline tells it from her own
 // act.
 func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
@@ -327,7 +332,7 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 			id := listed[0].ArtifactID
 			provenance := withEveryReview(t, answers[scenario], func(review map[string]any) {
 				review["carried_from_version"] = nil
-				if reason, _ := review["reason"].(string); strings.HasPrefix(reason, "Carried forward from the approval of version 1:") {
+				if reason, _ := review["reason"].(string); reason == carriedReason {
 					review["carried_from_version"] = 1
 				}
 				review["a_member_no_release_names"] = []any{"one", 2}
@@ -353,5 +358,100 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// approvalInventoryFile is packages/contracts/testdata/approval-readers.json from this package: the
+// approval reader inventory, whose entries packages/contracts/src/approval-readers.test.ts
+// describes.
+var approvalInventoryFile = filepath.Join("..", "..", "..", "contracts", "testdata", "approval-readers.json")
+
+// approvalInventory is what the daemon's scan reads of the inventory, each path relative to
+// packages/: each entry's anchors, `[file, text]`, the daemon's trees the scan reads, and the
+// files that decode a JSON member named approval of a shape that is no document's approval, each
+// with what it is.
+type approvalInventory struct {
+	Readers []struct {
+		Anchors [][]string `json:"anchors"`
+	} `json:"readers"`
+	DaemonSources  []string          `json:"daemon_sources"`
+	OtherApprovals map[string]string `json:"other_approvals"`
+}
+
+// The approval reader inventory's completeness scan of the daemon: every Go file under the
+// inventory's daemon trees (daemon_sources), but a test file and anything under a __tests__, test
+// or testdata directory, that decodes a JSON member named approval is an entry's anchor or one of
+// the inventory's other approvals (an ask's approval request, a check's approval). So a daemon
+// file that starts decoding a document's approval fails here until an entry of the inventory
+// names it. wire.go, D1's and D2's decoder, is among the files it finds, so a scan that
+// recognizes no decoder fails too.
+func TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(approvalInventoryFile)
+	if err != nil {
+		t.Fatalf("read the inventory: %v", err)
+	}
+	var inventory approvalInventory
+	if err := json.Unmarshal(data, &inventory); err != nil {
+		t.Fatalf("decode the inventory: %v", err)
+	}
+	if len(inventory.DaemonSources) == 0 {
+		t.Fatalf("the inventory names no daemon tree to scan")
+	}
+	known := map[string]bool{}
+	for _, reader := range inventory.Readers {
+		for _, anchor := range reader.Anchors {
+			if len(anchor) > 0 {
+				known[anchor[0]] = true
+			}
+		}
+	}
+	for file := range inventory.OtherApprovals {
+		known[file] = true
+	}
+	packages := filepath.Join("..", "..", "..")
+	decodesApproval := regexp.MustCompile(`json:"approval[",]`)
+	var found, unknown []string
+	for _, root := range inventory.DaemonSources {
+		err := filepath.WalkDir(filepath.Join(packages, filepath.FromSlash(root)), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if name := entry.Name(); name == "__tests__" || name == "test" || name == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			text, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if !decodesApproval.Match(text) {
+				return nil
+			}
+			relative, err := filepath.Rel(packages, path)
+			if err != nil {
+				return err
+			}
+			file := filepath.ToSlash(relative)
+			found = append(found, file)
+			if !known[file] {
+				unknown = append(unknown, file)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("scan %s: %v", root, err)
+		}
+	}
+	if len(unknown) > 0 {
+		t.Errorf("these daemon files decode a JSON member named approval, and no entry of the inventory anchors them nor names them among its other approvals: %v", unknown)
+	}
+	if !slices.Contains(found, "daemon/internal/dispatch/wire.go") {
+		t.Errorf("the scan found %v, and not daemon/internal/dispatch/wire.go, D1's and D2's decoder", found)
 	}
 }

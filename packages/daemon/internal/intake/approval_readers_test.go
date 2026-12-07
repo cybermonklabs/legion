@@ -28,7 +28,7 @@ import (
 // document's artifact.created, which is no fact. Each decodes whole, from the event log and from
 // an Envoy envelope, and decodes to the same fact with carried_from_version on its payload (the
 // approved version on the carried approval, null on every other event) and a member no release
-// names yet. The carried approval is told from a person's own act by its reason's prefix
+// names. The carried approval is told from a person's own act by its reason's prefix
 // (CarriedApprovalReasonPrefix), never by the new member: it stays the person's review in name,
 // queues no handover (PersonApproval false), and the person's own approval does.
 func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {

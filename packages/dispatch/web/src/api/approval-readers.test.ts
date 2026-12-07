@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ADDED, deployedApprovalReaders } from "@legion/envoy-client/test/approval-readers";
 
 import artifactReads from "../../../../contracts/fixtures/approval-readers/v1-artifact-trees.json";
 import reviewLists from "../../../../contracts/fixtures/approval-readers/v1-reviews-trees.json";
@@ -6,15 +7,6 @@ import writeAnswers from "../../../../contracts/fixtures/approval-readers/write-
 import { createApiClient, type FetchImplementation } from "./client";
 
 type Json = Record<string, unknown>;
-
-/** Members a later Dispatch may add to an approval or a review: the source version of a carried
- *  approval, the verdict on the latest version, and one no release names yet. */
-const ADDED = {
-  carried_from_version: 1,
-  current_sha256: "a".repeat(64),
-  digest_owed: false,
-  a_member_no_release_names: { nested: [1, "two", null] },
-};
 
 /** A Dispatch that answers every request with `body` and `status`, recording what it was sent. */
 function answering(body: unknown, status = 200) {
@@ -82,4 +74,11 @@ test("baseline web client reads own and carried approvals", async () => {
       { path: `/api/v1/artifacts/${id}/reviews`, trees: "1", method: "POST" },
     ]);
   }
+});
+
+// The approval reader inventory's completeness scan of this package's deployed sources
+// (`deployedApprovalReaders`): each file of dispatch/web/src that names a contract parser of the
+// three shapes is an entry's anchor.
+test("every deployed web file that parses the approval shapes is an inventory entry's", () => {
+  expect(deployedApprovalReaders("dispatch").unregistered).toEqual([]);
 });

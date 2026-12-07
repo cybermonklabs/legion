@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
+import { captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
@@ -3509,12 +3510,7 @@ describe("a body an event carried only in part", () => {
 // card as it was, and the carried approval's source version shows beside the reason that tells it
 // from the person's own approval.
 describe("the review events Dispatch's event log answered", () => {
-  const events = JSON.parse(
-    readFileSync(
-      new URL("../../../contracts/fixtures/approval-readers/events.json", import.meta.url),
-      "utf8"
-    )
-  ) as Record<string, Record<string, unknown>>;
+  const events = captured("events.json") as Record<string, Record<string, unknown>>;
   const carriedReason =
     "Carried forward from the approval of version 1: this version's text is that version's, unchanged.";
 

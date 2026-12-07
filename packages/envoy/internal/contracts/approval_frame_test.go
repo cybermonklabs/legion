@@ -56,7 +56,7 @@ func withPayloadMember(t *testing.T, event json.RawMessage, member string, value
 // and artifact.created events the capture took from Dispatch's event log, crosses it as it
 // stands, and so does each with a member a later Dispatch adds to its payload: carried_from_version
 // as a version or null, the approval's current_sha256 and digest_owed, and a member no release
-// names yet. An event whose payload is no object is refused, so the validator refuses something
+// names. An event whose payload is no object is refused, so the validator refuses something
 // and the rows above are not true of every input.
 func TestApprovalEventsCrossTheBaselineFrameValidator(t *testing.T) {
 	t.Parallel()

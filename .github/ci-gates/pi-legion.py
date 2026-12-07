@@ -45,6 +45,11 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     ("packages/envoy-client/test/pattern-analysis.ts", "`packages/pi-legion/src/capability-report-patterns.test.ts#analyzerRows` imports "
                                                         "it from @legion/envoy-client/test/pattern-analysis, and its rows hold each "
                                                         "pattern cleanDetail runs to recheck's verdict"),
+    ("packages/envoy-client/test/approval-readers.ts", "`packages/pi-legion/src/approval-readers.test.ts#deployedApprovalReaders` imports "
+                                                       "it from @legion/envoy-client/test/approval-readers"),
+    ("packages/contracts/testdata/approval-readers.json", "`packages/envoy-client/test/approval-readers.ts#deployedApprovalReaders` reads the approval reader inventory for "
+                                                          "`packages/pi-legion/src/approval-readers.test.ts#every deployed pi-legion file that parses the approval shapes is an inventory entry's`, "
+                                                          "which scans pi-legion/extensions and pi-legion/src"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "packages/pi-legion's extensions, src and scripts/skill-scenarios tests import @legion/test-fixtures; `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#fileLimit` imports its row-clock, and the temporary-directories fixture runs its remove-trees.ts as a process of its own"),

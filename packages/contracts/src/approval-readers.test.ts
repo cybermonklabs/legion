@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
@@ -8,26 +8,34 @@ import * as contract from "./dispatch-api";
 /**
  * The approval reader inventory: every reader and writer, deployed or exported, of a document's
  * review, its approval and the `artifact.approved` and `artifact.changes_requested` payload, with
- * the way each one parses what Dispatch sends it, as one executable table.
+ * the way each one parses what Dispatch sends it. Its entries are in
+ * `packages/contracts/testdata/approval-readers.json`, which the scans of the deployed sources read
+ * too.
  *
  * The ids are the inventory's: G for Dispatch's own Go shapes, writers and wrappers, D for the
  * Legion daemon's reads, C for this package's contracts and the published OpenAPI documents, T for
- * the deployed TypeScript readers. Each entry names the source it describes, how it parses
- * (`mode`), the tests in this tree that replay what Dispatch's own routes answered through it
+ * the deployed TypeScript readers. Each entry names what it reads (`reads`), the source it
+ * describes (`anchors`), how it parses (`mode`), the tests in this tree that hold the entry
  * (`held`), and the tests the change that alters its shape adds (`later`, named so that change
- * knows what it owes).
+ * knows what it owes). The tests read an entry's `id` and its `anchors`, and `REPLAYS` below holds
+ * each contract parser's replays under the id of its entry. `reads`, `mode`, `held` and `later`
+ * are the inventory's record: no test reads them.
  *
  * Two kinds of test keep it whole. A source read guards completeness: a new exported parser that
- * reaches these shapes, a new route or wrapper of either OpenAPI document that answers them, and a
- * deployed file that starts parsing them with a contract schema each fail here until the table
- * names them. Real parser replay proves each parse mode: the captured answers under
- * `fixtures/approval-readers` are what this build's routes answered
- * (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in `packages/envoy/internal/dispatch/api`),
- * and each entry's replay reads the captured value it names through its contract parser, as
- * captured and with a member no release names yet.
+ * reaches these shapes, and a new route or wrapper of either OpenAPI document that answers them,
+ * each fail here until the inventory names them. A deployed file that starts parsing the shapes
+ * with a contract schema fails the scan its own package's tests run until an entry anchors it
+ * (`deployedApprovalReaders` in `packages/envoy-client/test/approval-readers.ts`, over the trees
+ * of `deployed_sources`), and so does a daemon file that starts decoding a JSON member named
+ * approval (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
+ * `packages/daemon/internal/dispatch`, over the trees of `daemon_sources`). Real parser replay
+ * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
+ * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
+ * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
+ * through its contract parser, as captured and with a member no release names.
  */
 
-/** The packages directory, which every path of the table is relative to. */
+/** The packages directory, which every path of the inventory is relative to. */
 const PACKAGES = path.join(import.meta.dir, "..", "..");
 
 type Json = Record<string, unknown>;
@@ -51,6 +59,11 @@ function payloadOf(scenario: string): Json {
   return answer("events.json", scenario).payload as Json;
 }
 
+/** The text of `file`, relative to `packages/`. */
+function source(file: string): string {
+  return readFileSync(path.join(PACKAGES, file), "utf8");
+}
+
 /** How a reader takes a member it does not declare. */
 type Mode =
   | "go typed"
@@ -65,6 +78,29 @@ type Mode =
   | "json schema open"
   | "json schema closed";
 
+/** One entry of the inventory, as `testdata/approval-readers.json` holds it. */
+interface Reader {
+  readonly id: string;
+  readonly reads: string;
+  /** `[file, text]`: the source the entry describes, by its file, relative to `packages/`, and
+   *  the text it cites there. */
+  readonly anchors: readonly (readonly [string, string])[];
+  readonly mode: Mode;
+  /** `[file, name]`: the tests in this tree that hold the entry, each by its file and its name. */
+  readonly held: readonly (readonly [string, string])[];
+  /** Tests the change that alters the entry's shape adds. */
+  readonly later: readonly string[];
+}
+
+/** The inventory's entries and each exported contract schema that reaches the three shapes: the
+ *  approval, the artifact that nests it, the version, or a field of the review payload or of the
+ *  version. */
+const INVENTORY = JSON.parse(source("contracts/testdata/approval-readers.json")) as {
+  readonly readers: readonly Reader[];
+  readonly shape_parsers: readonly string[];
+};
+const READERS = INVENTORY.readers;
+
 /** A contract parser of an entry, replayed by name over a captured value: `at` is the path to the
  *  object a member no release names is added to, and `mode` what the parser does with it. */
 interface Replay {
@@ -74,34 +110,88 @@ interface Replay {
   readonly mode: "strict" | "strip" | "passthrough";
 }
 
-interface Reader {
-  readonly id: string;
-  readonly reads: string;
-  /** `[file, text]`: the source the entry describes, by its file, relative to `packages/`, and
-   *  the text it cites there. */
-  readonly anchors: readonly (readonly [string, string])[];
-  readonly mode: Mode;
-  /** Tests in this tree that hold the entry: each `[file, name]` names a test the file defines. */
-  readonly held: readonly (readonly [string, string])[];
-  /** Tests the change that alters the entry's shape adds. */
-  readonly later: readonly string[];
-  readonly replays?: readonly Replay[];
-}
+/** Each contract parser's replays, under the id of the entry whose parser it is. */
+const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
+  C1: [
+    {
+      schema: "ArtifactApprovalSchema",
+      value: () => answer("v1-artifact.json", "own").approval,
+      at: [],
+      mode: "strict",
+    },
+  ],
+  C2: [
+    {
+      schema: "ArtifactSchema",
+      value: () => answer("v1-artifact.json", "own"),
+      at: ["approval"],
+      mode: "strict",
+    },
+    {
+      schema: "WrittenArtifactCreatedEventPayloadSchema",
+      value: () => payloadOf("draft_created"),
+      at: ["artifact"],
+      mode: "strict",
+    },
+    {
+      schema: "ArtifactCreatedEventPayloadSchema",
+      value: () => payloadOf("draft_created"),
+      at: ["artifact"],
+      mode: "strip",
+    },
+  ],
+  C3: [
+    {
+      schema: "VersionSchema",
+      value: () => payloadOf("carried_version").version,
+      at: [],
+      mode: "strict",
+    },
+    {
+      schema: "WrittenArtifactVersionEventPayloadSchema",
+      value: () => payloadOf("carried_version"),
+      at: ["version"],
+      mode: "strict",
+    },
+    {
+      schema: "ArtifactVersionEventPayloadSchema",
+      value: () => payloadOf("carried_version"),
+      at: ["version"],
+      mode: "strip",
+    },
+  ],
+  C4: [
+    {
+      schema: "WrittenArtifactReviewEventPayloadSchema",
+      value: () => payloadOf("carried_approved"),
+      at: [],
+      mode: "strict",
+    },
+  ],
+  C5: [
+    {
+      schema: "ArtifactReviewEventPayloadSchema",
+      value: () => payloadOf("carried_approved"),
+      at: [],
+      mode: "strip",
+    },
+  ],
+  C6: [
+    {
+      schema: "DispatchEventSchema",
+      value: () => answer("events.json", "carried_approved"),
+      at: ["payload"],
+      mode: "passthrough",
+    },
+    {
+      schema: "DispatchEventSchema",
+      value: () => answer("events.json", "carried_approved"),
+      at: [],
+      mode: "strip",
+    },
+  ],
+};
 
-const API = "envoy/internal/dispatch/api";
-const DOCS = "envoy/internal/dispatch/docs";
-const MODEL = "envoy/internal/dispatch/model/model.go";
-const DAEMON = "daemon/internal";
-const DOCUMENTS = "contracts/src/dispatch-api-documents.ts";
-const WEB = "dispatch/web/src";
-const CLIENT = "envoy-client/src";
-const THIS_FILE = "contracts/src/approval-readers.test.ts";
-const CLIENT_READS = "envoy-client/src/__tests__/approval-readers.test.ts";
-const WRITE_ROWS = "envoy-client/src/__tests__/dispatch-write-rows.test.ts";
-const ADVICE_TESTS = `${API}/standing_review_advice_test.go`;
-const HASH_TESTS = `${DOCS}/approval_review_content_test.go`;
-const DAEMON_READS = `${DAEMON}/dispatch/approval_readers_test.go`;
-const INTAKE_READS = `${DAEMON}/intake/approval_readers_test.go`;
 /**
  * The five routes that answer the review a person or a plan review gives (G15), each with the API
  * version whose document declares it. Each is a Go route of `envoy/internal/dispatch/api` that
@@ -113,7 +203,8 @@ const INTAKE_READS = `${DAEMON}/intake/approval_readers_test.go`;
  * each route's answer into both documents; `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites`
  * and envoy-go-build's `go run ./cmd/dispatch openapi --check` fail while a committed document is
  * not what the route table writes; and G15's own test fails while a committed document lacks one
- * of these routes or answers its 201 with anything but the review this build writes.
+ * of these routes or answers its 201 with anything but the review this build writes. G15's
+ * anchors in `testdata/approval-readers.json` cite the same five routes in the same documents.
  */
 const REVIEW_ROUTES = [
   ["v1", "/api/v1/artifacts/{id}/reviews"],
@@ -127,628 +218,6 @@ const DOCUMENT_FILES = {
   v1: "contracts/schemas/dispatch-openapi.json",
   v2: "contracts/schemas/dispatch-openapi-v2.json",
 } as const;
-/** The Go test that holds both committed documents to what the route table writes. */
-const OPENAPI_DRIFT: readonly [string, string] = [
-  `${API}/openapi_test.go`,
-  "TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites",
-];
-const WIRE_PROJECTIONS: readonly [string, string] = [
-  "envoy/internal/dispatch/model/approval_wire_test.go",
-  "TestApprovalWireProjections",
-];
-const DOCUMENT_VERDICTS: readonly [string, string] = [
-  CLIENT_READS,
-  "the baseline v1 document admits added approval members and the closed v2 document refuses them",
-];
-const DOCUMENT_CLOSURES: readonly [string, string] = [
-  THIS_FILE,
-  "the published documents close what each one closes",
-];
-
-const READERS: readonly Reader[] = [
-  {
-    id: "G1",
-    reads: "model.ArtifactReview, the review every route and list answers",
-    anchors: [[MODEL, "type ArtifactReview struct {"]],
-    mode: "go typed",
-    held: [WIRE_PROJECTIONS],
-    later: ["model#TestApprovalWireProjections with carried_from_version"],
-  },
-  {
-    id: "G2",
-    reads: "docs.ScanReview and ReviewColumns, every newest, approved and person-review read",
-    anchors: [
-      [`${DOCS}/approval_review.go`, "func ScanReview("],
-      [`${DOCS}/approval_review.go`, "const ReviewColumns ="],
-    ],
-    mode: "go typed",
-    held: [],
-    later: ["docs#TestReviewCarryScannersAgree"],
-  },
-  {
-    id: "G3",
-    reads: "the review list and the approval built from the latest review",
-    anchors: [
-      [`${API}/reviews.go`, "func (s *server) loadReviews("],
-      [`${API}/reviews.go`, "func applyApprovals("],
-    ],
-    mode: "go typed",
-    held: [],
-    later: ["api#TestApprovalReadsUseTheCommonVerdict"],
-  },
-  {
-    id: "G4",
-    reads: "the review and approval wrappers that add the reason's tree for Dispatch-Trees: 1",
-    anchors: [
-      [`${API}/display_trees.go`, "type artifactReviewRead struct {"],
-      [`${API}/display_trees.go`, "type artifactApprovalRead struct {"],
-      [`${API}/display_trees.go`, "type artifactRead struct {"],
-    ],
-    mode: "go typed",
-    held: [],
-    later: ["api#TestApprovalDetailsAcrossResponseWrappers"],
-  },
-  {
-    id: "G5",
-    reads: "the /api/v2 artifact row and its approval wrapper",
-    anchors: [
-      [`${API}/v2_documents.go`, "type artifactV2 struct {"],
-      [`${API}/openapi_tables.go`, '"ArtifactApprovalWithTrees"'],
-    ],
-    mode: "go typed",
-    held: [],
-    later: ["api#TestApprovalDetailsAcrossV1AndV2"],
-  },
-  {
-    id: "G6",
-    reads: "the ledger's pending review and the readers of it before the batch runs",
-    anchors: [
-      [`${DOCS}/ledger.go`, "func (l *Ledger) PendingReview("],
-      [`${API}/standing_review_advice.go`, "ledger.PendingReview(artifactID)"],
-    ],
-    mode: "go typed",
-    held: [],
-    later: ["docs#TestPendingCarryHasTheSameProvenanceAsItsStoredReview"],
-  },
-  {
-    id: "G7",
-    reads: "the carry's writer and the reader of the version a carried reason names",
-    anchors: [
-      [`${DOCS}/approval_carry.go`, "func writeCarriedReview("],
-      [`${DOCS}/approval_carry.go`, "func CarriedFromVersion(reason string) (int, bool) {"],
-    ],
-    mode: "go typed",
-    held: [],
-    later: ["docs#TestEveryCarryWritesItsSourceInItsTransaction"],
-  },
-  {
-    id: "G8",
-    reads: "an ask's standing-review advice, whose carried_from_version is omitted for an own act",
-    anchors: [
-      [`${API}/standing_review_advice.go`, "type standingReview struct {"],
-      [`${API}/standing_review_advice.go`, 'json:"carried_from_version,omitempty"'],
-    ],
-    mode: "go typed",
-    held: [
-      [ADVICE_TESTS, "TestAskAdviceNamesThePersonsReviewOfTheCurrentVersion"],
-      [ADVICE_TESTS, "TestAskAdviceNamesACarriedReviewAndTheVersionItsReasonGives"],
-      [ADVICE_TESTS, "TestAskAdviceNamesTheApprovalAnAnchorsSnapshotCarries"],
-    ],
-    later: ["api#TestStandingReviewAdviceKeepsItsOmission"],
-  },
-  {
-    id: "G9",
-    reads: "a document's approval read at a past cut",
-    anchors: [[`${API}/document_as_of.go`, "func approvalAtTheCut("]],
-    mode: "go typed",
-    held: [],
-    later: ["api#TestApprovalVerdictAtSavedPosition"],
-  },
-  {
-    id: "G10",
-    reads: "model.ArtifactApproval, the approval of every document read",
-    anchors: [[MODEL, "type ArtifactApproval struct {"]],
-    mode: "go typed",
-    held: [WIRE_PROJECTIONS],
-    later: ["model#TestApprovalWireProjections with the approval's added members"],
-  },
-  {
-    id: "G11",
-    reads: "model.ArtifactReviewEventPayload, one type for artifact.approved and changes_requested",
-    anchors: [[MODEL, "type ArtifactReviewEventPayload struct {"]],
-    mode: "go typed",
-    held: [WIRE_PROJECTIONS],
-    later: ["docs#TestReviewEventsKeepTheirPinsAndProvenance"],
-  },
-  {
-    id: "G12",
-    reads: "the one writer of a review's row and its event, with the immutable content hash",
-    anchors: [[`${DOCS}/approval_review.go`, "func queueReview("]],
-    mode: "go typed",
-    held: [
-      [HASH_TESTS, "TestTheReviewHashIsTheVersionsUTF8Bytes"],
-      [HASH_TESTS, "TestAReviewInsertCannotChooseItsHashOrItsSource"],
-      [HASH_TESTS, "TestAReviewsHashNeverChanges"],
-      [HASH_TESTS, "TestFillReviewContentHashesFillsOldRowsOnceAsBackfill"],
-      [HASH_TESTS, "TestAReviewOfAVersionWithNoTextIsRecordedWithANullHash"],
-    ],
-    later: ["docs#TestReviewEventsKeepTheirPinsAndProvenance"],
-  },
-  {
-    id: "G13",
-    reads: "the outbox, which reads any payload into a map and publishes the whole event",
-    anchors: [
-      [
-        "envoy/internal/dispatch/outbox/batch_read.go",
-        "json.Unmarshal(payload, &item.event.Payload)",
-      ],
-      ["envoy/internal/dispatch/outbox/publisher.go", "func publishBatch("],
-    ],
-    mode: "go json tolerant",
-    held: [],
-    later: ["outbox#TestReviewAndDigestEventsSurviveTheRealOutbox"],
-  },
-  {
-    id: "G14",
-    reads: "the edge listener's Dispatch frame check, whose event payload takes any member",
-    anchors: [
-      ["envoy/internal/contracts/dispatch_frame_generated.go", "const dispatchFrameSchemaJSON"],
-      ["envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"],
-      ["contracts/scripts/gen-go-dispatch-frame.ts", "DispatchEventSchema"],
-    ],
-    mode: "go frame schema",
-    held: [
-      [
-        "envoy/internal/contracts/approval_frame_test.go",
-        "TestApprovalEventsCrossTheBaselineFrameValidator",
-      ],
-    ],
-    later: [],
-  },
-  {
-    id: "G15",
-    reads: "the review routes of both versions and the plan-review routes, which answer a review",
-    anchors: REVIEW_ROUTES.map(
-      ([version, route]) => [DOCUMENT_FILES[version], `"${route}"`] as const
-    ),
-    mode: "go typed",
-    held: [
-      [THIS_FILE, "each review route answers the review in both generated documents"],
-      [
-        THIS_FILE,
-        "a document whose review route answers another shape or none fails the route check",
-      ],
-      OPENAPI_DRIFT,
-    ],
-    later: ["api#TestApprovalDetailsAcrossV1AndV2"],
-  },
-  {
-    id: "D1",
-    reads: "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
-    anchors: [
-      [`${DAEMON}/dispatch/client.go`, "func (c *HTTPClient) Approval("],
-      [`${DAEMON}/dispatch/wire.go`, "type approvalResponse struct {"],
-    ],
-    mode: "go json tolerant",
-    held: [
-      [`${DAEMON}/dispatch/hash_gate_test.go`, "TestHashGateApprovalReadsTheVerdict"],
-      [DAEMON_READS, "TestBaselineApprovalReadReplaysTheCapturedAnswers"],
-      [THIS_FILE, "the baseline daemon's captured approval read is the unparameterized one"],
-    ],
-    later: [],
-  },
-  {
-    id: "D2",
-    reads: "HTTPClient.Reviews and ApprovedVersionBefore over GET /api/v1/artifacts/{id}/reviews",
-    anchors: [
-      [`${DAEMON}/dispatch/wire.go`, "type reviewResponse struct {"],
-      [`${DAEMON}/dispatch/client.go`, "func (c *HTTPClient) Reviews("],
-      [`${DAEMON}/dispatch/client.go`, "func (c *HTTPClient) ApprovedVersionBefore("],
-    ],
-    mode: "go json tolerant",
-    held: [[DAEMON_READS, "TestBaselineReviewsAcceptCarryProvenance"]],
-    later: [],
-  },
-  {
-    id: "D3",
-    reads: "the daemon's artifact.approved and changes_requested decoder and its carry prefix",
-    anchors: [
-      [`${DAEMON}/intake/decode.go`, 'case "artifact.approved", "artifact.changes_requested":'],
-      [`${DAEMON}/intake/facts.go`, "const CarriedApprovalReasonPrefix ="],
-    ],
-    mode: "go json tolerant",
-    held: [[INTAKE_READS, "TestBaselineReviewEventsAcceptCarryProvenance"]],
-    later: [],
-  },
-  {
-    id: "D4",
-    reads: "the daemon's artifact.version decoder",
-    anchors: [[`${DAEMON}/intake/decode.go`, 'case "artifact.version":']],
-    mode: "go json tolerant",
-    held: [
-      [`${DAEMON}/intake/hash_gate_test.go`, "TestHashGateDecodesDigestEvents"],
-      [INTAKE_READS, "TestBaselineReviewEventsAcceptCarryProvenance"],
-    ],
-    later: [],
-  },
-  {
-    id: "D5",
-    reads: "the daemon's artifact.digest decoder",
-    anchors: [[`${DAEMON}/intake/decode.go`, 'case "artifact.digest":']],
-    mode: "go json tolerant",
-    held: [[`${DAEMON}/intake/hash_gate_test.go`, "TestHashGateDecodesDigestEvents"]],
-    later: ["workflow#TestRealDispatchDigestDrivesTheBaselineGate"],
-  },
-  {
-    id: "D6",
-    reads: "the verdict's consumers after decoding: Stands, the gate's fact and its rule",
-    anchors: [
-      [`${DAEMON}/dispatch/types.go`, "func (a Approval) Stands() bool {"],
-      [`${DAEMON}/workflow/gate.go`, "func gateFactOf("],
-      [`${DAEMON}/classify/hash_gate.go`, "func ApplyGateFact("],
-    ],
-    mode: "go typed",
-    held: [[`${DAEMON}/workflow/hash_gate_test.go`, "TestHashGateFollowsDispatchApprovalVerdict"]],
-    later: [],
-  },
-  {
-    id: "C1",
-    reads: "ArtifactApprovalSchema, exported and invoked by no deployed reader",
-    anchors: [[DOCUMENTS, "export const ArtifactApprovalSchema = z"]],
-    mode: "zod strict",
-    held: [[THIS_FILE, "baseline strict approval schema rejects undeclared members"]],
-    later: [],
-    replays: [
-      {
-        schema: "ArtifactApprovalSchema",
-        value: () => answer("v1-artifact.json", "own").approval,
-        at: [],
-        mode: "strict",
-      },
-    ],
-  },
-  {
-    id: "C2",
-    reads: "ArtifactSchema, nested in the created, renamed and removed payloads",
-    anchors: [
-      [DOCUMENTS, "export const ArtifactSchema = z.strictObject("],
-      [DOCUMENTS, "export const WrittenArtifactCreatedEventPayloadSchema = z"],
-      [DOCUMENTS, "export const ArtifactRenamedEventPayloadSchema = z"],
-      [DOCUMENTS, "export const ArtifactRemovedEventPayloadSchema = z"],
-      [DOCUMENTS, "export const ArtifactCreatedEventPayloadSchema = z.object({"],
-    ],
-    mode: "zod strict",
-    held: [[THIS_FILE, "nested artifact surfaces use the selected approval projection"]],
-    later: [],
-    replays: [
-      {
-        schema: "ArtifactSchema",
-        value: () => answer("v1-artifact.json", "own"),
-        at: ["approval"],
-        mode: "strict",
-      },
-      {
-        schema: "WrittenArtifactCreatedEventPayloadSchema",
-        value: () => payloadOf("draft_created"),
-        at: ["artifact"],
-        mode: "strict",
-      },
-      {
-        schema: "ArtifactCreatedEventPayloadSchema",
-        value: () => payloadOf("draft_created"),
-        at: ["artifact"],
-        mode: "strip",
-      },
-    ],
-  },
-  {
-    id: "C3",
-    reads: "VersionSchema and the version event's written and bus readings",
-    anchors: [
-      [DOCUMENTS, "export const VersionSchema = z.strictObject("],
-      [DOCUMENTS, "export const WrittenArtifactVersionEventPayloadSchema = z"],
-      [DOCUMENTS, "export const ArtifactVersionEventPayloadSchema = z.object({"],
-    ],
-    mode: "zod strict",
-    held: [[THIS_FILE, "version digest is separate from byte sha256"]],
-    later: [],
-    replays: [
-      {
-        schema: "VersionSchema",
-        value: () => payloadOf("carried_version").version,
-        at: [],
-        mode: "strict",
-      },
-      {
-        schema: "WrittenArtifactVersionEventPayloadSchema",
-        value: () => payloadOf("carried_version"),
-        at: ["version"],
-        mode: "strict",
-      },
-      {
-        schema: "ArtifactVersionEventPayloadSchema",
-        value: () => payloadOf("carried_version"),
-        at: ["version"],
-        mode: "strip",
-      },
-    ],
-  },
-  {
-    id: "C4",
-    reads: "WrittenArtifactReviewEventPayloadSchema, the producer's own review payload",
-    anchors: [[DOCUMENTS, "export const WrittenArtifactReviewEventPayloadSchema = z"]],
-    mode: "zod strict",
-    held: [[THIS_FILE, "written review payloads match the producer"]],
-    later: [],
-    replays: [
-      {
-        schema: "WrittenArtifactReviewEventPayloadSchema",
-        value: () => payloadOf("carried_approved"),
-        at: [],
-        mode: "strict",
-      },
-    ],
-  },
-  {
-    id: "C5",
-    reads: "ArtifactReviewEventPayloadSchema, the bus's reading of a review payload",
-    anchors: [[DOCUMENTS, "export const ArtifactReviewEventPayloadSchema = z.object({"]],
-    mode: "zod strip",
-    held: [[THIS_FILE, "tolerant review parsing keeps declared provenance and accepts old frames"]],
-    later: [],
-    replays: [
-      {
-        schema: "ArtifactReviewEventPayloadSchema",
-        value: () => payloadOf("carried_approved"),
-        at: [],
-        mode: "strip",
-      },
-    ],
-  },
-  {
-    id: "C6",
-    reads: "DispatchEventSchema and readDispatchPayload, the general event and frame readers",
-    anchors: [
-      ["contracts/src/dispatch-api-events.ts", "export const DispatchEventSchema = z.object({"],
-      ["contracts/src/dispatch-api-targeted.ts", "export function readDispatchPayload("],
-    ],
-    mode: "zod passthrough",
-    held: [[THIS_FILE, "baseline general event reader accepts added review members"]],
-    later: [],
-    replays: [
-      {
-        schema: "DispatchEventSchema",
-        value: () => answer("events.json", "carried_approved"),
-        at: ["payload"],
-        mode: "passthrough",
-      },
-      {
-        schema: "DispatchEventSchema",
-        value: () => answer("events.json", "carried_approved"),
-        at: [],
-        mode: "strip",
-      },
-    ],
-  },
-  {
-    id: "C7",
-    reads: "the generated ArtifactReview and ArtifactApproval types of both documents",
-    anchors: [
-      ["contracts/src/dispatch-api.ts", 'export type * from "./dispatch-api.generated";'],
-      ["contracts/src/dispatch-api-v2.ts", 'export type * from "./dispatch-api-v2.generated";'],
-    ],
-    mode: "types only",
-    held: [[THIS_FILE, "generated review and approval types keep old members"]],
-    later: [],
-  },
-  {
-    id: "C8",
-    reads: "the /api/v1 document's review, approval, wrapper and version schemas",
-    anchors: [[DOCUMENT_FILES.v1, '"ArtifactApprovalWithTrees"']],
-    mode: "json schema open",
-    held: [DOCUMENT_VERDICTS, DOCUMENT_CLOSURES],
-    later: ["api#TestApprovalDetailsAcrossV1AndV2"],
-  },
-  {
-    id: "C9",
-    reads: "the /api/v2 document's review, approval, wrapper and version schemas",
-    anchors: [
-      [DOCUMENT_FILES.v2, '"ArtifactApprovalWithTrees"'],
-      [`${API}/openapi.go`, "additionalProperties"],
-    ],
-    mode: "json schema closed",
-    held: [DOCUMENT_VERDICTS, DOCUMENT_CLOSURES],
-    later: ["api#TestApprovalDetailsAcrossV1AndV2"],
-  },
-  {
-    id: "C10",
-    reads: "the standing-review advice schema's optional carried_from_version",
-    anchors: [
-      [DOCUMENT_FILES.v1, '"StandingReview"'],
-      [DOCUMENT_FILES.v2, '"StandingReview"'],
-    ],
-    mode: "json schema open",
-    held: [DOCUMENT_CLOSURES],
-    later: ["api#TestStandingReviewAdviceKeepsItsOmission"],
-  },
-  {
-    id: "T1",
-    reads: "the web app's artifact and review reads and its review write",
-    anchors: [
-      [`${WEB}/api/client.ts`, "getArtifact(id: string) {"],
-      [`${WEB}/api/client.ts`, "listArtifactReviews(id: string) {"],
-      [`${WEB}/api/client.ts`, "createArtifactReview(id: string, input: CreateArtifactReviewInput"],
-      [`${WEB}/api/types.ts`, "ArtifactApproval,"],
-    ],
-    mode: "ts json",
-    held: [
-      [
-        `${WEB}/api/approval-readers.test.ts`,
-        "baseline web client reads own and carried approvals",
-      ],
-    ],
-    later: [],
-  },
-  {
-    id: "T2",
-    reads: "the web app's approval chip and review popover, and the reads a review refetches",
-    anchors: [
-      [`${WEB}/features/doc/ApprovalChip.tsx`, "ArtifactApproval"],
-      [`${WEB}/features/doc/review-reads.ts`, "export function reviewReadKeys("],
-    ],
-    mode: "ts json",
-    held: [],
-    later: [
-      "ApprovalChip.test.tsx#carried review is not shown as a new person act",
-      "ApprovalChip.test.tsx#approved at an older equal-digest version",
-    ],
-  },
-  {
-    id: "T3",
-    reads: "the web app's other readers of a document's approval",
-    anchors: [
-      [`${WEB}/features/dashboard/useWaitingItems.ts`, "approval"],
-      [`${WEB}/features/issue/ApprovalSteps.tsx`, "approval"],
-      [`${WEB}/features/issue/IssueHeader.tsx`, "approval"],
-      [`${WEB}/features/issue-page/IssuePropertiesRow.tsx`, "approval"],
-      [`${WEB}/features/doc/form-refusals.ts`, "ArtifactApproval"],
-      [`${WEB}/features/inbox/ApprovalRequestReview.tsx`, "approval"],
-      [`${WEB}/components/Pill.tsx`, "ArtifactApproval"],
-    ],
-    mode: "ts json",
-    held: [],
-    later: [
-      "web approval-readers.test.ts#every web approval consumer reads the selected projection",
-    ],
-  },
-  {
-    id: "T4",
-    reads: "the web app's event text and refresh of a review event",
-    anchors: [
-      [`${WEB}/features/activity/activity-model.ts`, 'case "artifact.approved":'],
-      [`${WEB}/features/issue/event-description.ts`, 'case "artifact.approved":'],
-      [`${WEB}/api/event-refresh.ts`, '"artifact.approved"'],
-    ],
-    mode: "ts json",
-    held: [],
-    later: ["event-refresh.test.ts#digest refreshes approval without a synthetic review"],
-  },
-  {
-    id: "T5",
-    reads: "envoy-client's artifact and event reads, shared by the CLI and the plugins",
-    anchors: [
-      [
-        `${CLIENT}/dispatch-http.ts`,
-        "async getArtifact(id: string, read: AsOfRead = {}): Promise<Artifact> {",
-      ],
-      [`${CLIENT}/dispatch-http.ts`, "async getIssueEvents("],
-    ],
-    mode: "ts json",
-    held: [[CLIENT_READS, "baseline HTTP reads tolerate approval additions"]],
-    later: [],
-  },
-  {
-    id: "T6",
-    reads: "envoy-client's review, plan-review and approval-request writes and their rows",
-    anchors: [
-      [`${CLIENT}/dispatch-write-rows.ts`, "reviewArtifact: z.looseObject({"],
-      [`${CLIENT}/dispatch-write-rows.ts`, "planApprove: z.looseObject({"],
-      [`${CLIENT}/dispatch-write-rows.ts`, "requestApproval: z.looseObject({"],
-    ],
-    mode: "zod loose",
-    held: [[WRITE_ROWS, "review and approval answers retain unknown additive members"]],
-    later: [],
-  },
-  {
-    id: "T7",
-    reads: "the CLI's review output and its approval and event rendering",
-    anchors: [
-      [`${CLIENT}/dispatch-commands/reviews.ts`, "approval"],
-      [`${CLIENT}/dispatch-commands/document-targets.ts`, "approval"],
-      [`${CLIENT}/dispatch-commands/render-issue.ts`, "approval"],
-      [`${CLIENT}/dispatch-commands/documents.ts`, "approval"],
-      [`${CLIENT}/dispatch-commands/advice.ts`, "carried_from_version"],
-    ],
-    mode: "ts json",
-    held: [],
-    later: ["CLI approval-readers.test.ts#review provenance and digest are printed separately"],
-  },
-  {
-    id: "T8",
-    reads: "the shared inbound renderer, which reads a frame through readDispatchPayload",
-    anchors: [
-      [`${CLIENT}/delivery.ts`, "const reading = readDispatchPayload(value);"],
-      [
-        `${CLIENT}/delivery.ts`,
-        "ArtifactVersionEventPayloadSchema as ArtifactVersionPayloadSchema",
-      ],
-    ],
-    mode: "zod passthrough",
-    held: [
-      [
-        `${CLIENT}/__tests__/delivery.test.ts`,
-        "baseline own and carried review frames stay readable",
-      ],
-    ],
-    later: [],
-  },
-  {
-    id: "T9",
-    reads: "pi-envoy, which renders through T8 and runs the envoy-client CLI",
-    anchors: [
-      ["pi-envoy/extensions/envoy.ts", "renderInbound(relayed.data, session, relayed.subject"],
-    ],
-    mode: "zod passthrough",
-    held: [],
-    later: ["pi-envoy baseline plugin bundle replay of the captured review frames"],
-  },
-  {
-    id: "T10",
-    reads: "claude-envoy and the Codex plugin built from it, through T8 and T5",
-    anchors: [
-      ["claude-envoy/src/envoy-channel-server.ts", "renderInbound,"],
-      [
-        "claude-envoy/src/codex/codex-server.ts",
-        'import { DispatchClient } from "@legion/envoy-client/dispatch-http"',
-      ],
-    ],
-    mode: "zod passthrough",
-    held: [],
-    later: ["Claude and Codex baseline bundle replay of review events and CLI output"],
-  },
-  {
-    id: "T11",
-    reads: "pi-legion's tools, which read Dispatch through envoy-client's DispatchClient",
-    anchors: [
-      [
-        "pi-legion/src/tools.ts",
-        'import type { DispatchClient } from "@legion/envoy-client/dispatch-http";',
-      ],
-    ],
-    mode: "ts json",
-    held: [
-      [CLIENT_READS, "baseline HTTP reads tolerate approval additions"],
-      [WRITE_ROWS, "review and approval answers retain unknown additive members"],
-    ],
-    later: [],
-  },
-  {
-    id: "T12",
-    reads: "the other transports, which carry the frame and never parse a review payload",
-    anchors: [
-      [`${CLIENT}/consumer-delivery.ts`, "export function createConsumerDelivery("],
-      ["envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"],
-    ],
-    mode: "zod passthrough",
-    held: [],
-    later: ["baseline transport chain test with the real outbox"],
-  },
-];
-
-/** The text of `file`, relative to `packages/`. */
-function source(file: string): string {
-  return readFileSync(path.join(PACKAGES, file), "utf8");
-}
 
 /** The member no release names that the parse-mode replays add. */
 const UNNAMED = "a_member_no_release_names";
@@ -824,35 +293,21 @@ describe("the approval reader inventory", () => {
   });
 
   test("each contract parser's parse mode is what the inventory says, by replay", () => {
-    const replays = READERS.flatMap((reader) =>
-      (reader.replays ?? []).map((replay) => {
+    const replays = Object.entries(REPLAYS).flatMap(([id, held]) => {
+      if (!READERS.some((reader) => reader.id === id)) throw new Error(`no entry ${id}`);
+      return held.map((replay) => {
         const schema = (contract as Record<string, unknown>)[replay.schema];
         if (!isSchema(schema)) throw new Error(`the contract exports no schema ${replay.schema}`);
-        const what = `${reader.id} ${replay.schema} at ${replay.at.join(".") || "the top"}`;
+        const what = `${id} ${replay.schema} at ${replay.at.join(".") || "the top"}`;
         const mode = measuredMode(schema, replay.value(), replay.at);
         return { measured: `${what}: ${mode}`, declared: `${what}: ${replay.mode}` };
-      })
-    );
+      });
+    });
     expect(replays.map(({ measured }) => measured)).toEqual(
       replays.map(({ declared }) => declared)
     );
   });
 });
-
-/** Each exported contract schema that reaches the three shapes: the approval, the artifact that
- *  nests it, the version, or a field of the review payload or of the version. */
-const SHAPE_PARSERS = [
-  "ArtifactApprovalSchema",
-  "ArtifactRemovedEventPayloadSchema",
-  "ArtifactRenamedEventPayloadSchema",
-  "ArtifactReviewEventPayloadSchema",
-  "ArtifactSchema",
-  "ArtifactVersionEventPayloadSchema",
-  "VersionSchema",
-  "WrittenArtifactCreatedEventPayloadSchema",
-  "WrittenArtifactReviewEventPayloadSchema",
-  "WrittenArtifactVersionEventPayloadSchema",
-];
 
 /** Whether `schema` is one of `targets` or holds one at any depth of its definition. */
 function reaches(schema: unknown, targets: ReadonlySet<unknown>, seen: Set<unknown>): boolean {
@@ -930,45 +385,6 @@ function answering(document: OpenApiDocument, targets: readonly string[]) {
   };
 }
 
-/** The deployed TypeScript sources a contract parser of the three shapes may be named in. */
-const DEPLOYED_SOURCES = [
-  "envoy-client/src",
-  "dispatch/web/src",
-  "pi-envoy/extensions",
-  "pi-envoy/src",
-  "pi-legion/extensions",
-  "pi-legion/src",
-  "pi-shared/src",
-  "claude-envoy/src",
-];
-
-/** Each file under `root`, relative to `packages/`, whose name `named` takes and whose text
- *  `holds` takes, tests and test data left out. */
-function filesUnder(
-  root: string,
-  named: (file: string) => boolean,
-  holds: (text: string) => boolean
-): string[] {
-  return (readdirSync(path.join(PACKAGES, root), { recursive: true }) as string[])
-    .map((file) => `${root}/${file.split(path.sep).join("/")}`)
-    .filter(
-      (file) =>
-        named(file) &&
-        !/\.test\.tsx?$|_test\.go$/.test(file) &&
-        !file.includes("/__tests__/") &&
-        !file.includes("/test/") &&
-        !file.includes("/testdata/") &&
-        holds(source(file))
-    );
-}
-
-/** The daemon's Go files that decode a JSON member named `approval` of a shape that is not a
- *  document's approval, each with what it is. */
-const OTHER_APPROVALS: Record<string, string> = {
-  "daemon/internal/intake/decode.go": "an ask's approval request (askPayload), beside D3's decoder",
-  "daemon/internal/record/close_wait.go": "a check's approval (CheckApproval), no document's",
-};
-
 describe("the inventory is complete", () => {
   test("every exported contract parser of the three shapes is an entry's", () => {
     const targets = new Set<unknown>([
@@ -982,9 +398,9 @@ describe("the inventory is complete", () => {
       .filter(([, value]) => isSchema(value) && reaches(value, targets, new Set()))
       .map(([name]) => name)
       .sort();
-    expect(exported).toEqual(SHAPE_PARSERS);
+    expect<readonly string[]>(exported).toEqual(INVENTORY.shape_parsers);
     const anchored = READERS.flatMap((reader) => reader.anchors.map(([, text]) => text));
-    const unanchored = SHAPE_PARSERS.filter(
+    const unanchored = INVENTORY.shape_parsers.filter(
       (name) => !anchored.some((text) => text.includes(`export const ${name} =`))
     );
     expect(unanchored).toEqual([]);
@@ -1073,31 +489,6 @@ describe("the inventory is complete", () => {
         "POST /api/v2/projects/{key}/artifacts 201",
       ],
     });
-  });
-
-  test("every deployed file that parses the shapes or decodes an approval is an entry's", () => {
-    const anchored = new Set(READERS.flatMap((reader) => reader.anchors.map(([file]) => file)));
-    const parserName = new RegExp(`\\b(${SHAPE_PARSERS.join("|")})\\b`);
-    const tsReaders = DEPLOYED_SOURCES.flatMap((root) =>
-      filesUnder(
-        root,
-        (file) => /\.tsx?$/.test(file),
-        (text) => parserName.test(text)
-      )
-    );
-    expect(tsReaders.filter((file) => !anchored.has(file))).toEqual([]);
-    expect(tsReaders).toContain("envoy-client/src/delivery.ts");
-
-    const goReaders = ["daemon/internal", "daemon/cmd"].flatMap((root) =>
-      filesUnder(
-        root,
-        (file) => file.endsWith(".go"),
-        (text) => /json:"approval[",]/.test(text)
-      )
-    );
-    const unknown = goReaders.filter((file) => !anchored.has(file) && !(file in OTHER_APPROVALS));
-    expect(unknown).toEqual([]);
-    expect(goReaders).toContain("daemon/internal/dispatch/wire.go");
   });
 });
 
@@ -1203,7 +594,7 @@ describe("the review routes' answers, as the route table generates them (G15)", 
   });
 });
 
-/** The members a later Dispatch adds to an approval: none of them is declared at this baseline. */
+/** The members a later Dispatch adds to an approval, which no schema here declares. */
 const ADDED_APPROVAL_MEMBERS = ["carried_from_version", "current_sha256", "digest_owed"] as const;
 
 /** The captured review events, a person's own approval, a carried one, a plan review's and a
@@ -1381,7 +772,7 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
   // C7: the generated types are types only, erased before a test runs: what holds them is the type
   // check, which compiles REVIEW_MEMBERS and each member list below against the generated type,
   // and the documents they are generated from, which must list each member and no other. So none
-  // of the members a later Dispatch adds is declared at this baseline.
+  // of the members a later Dispatch adds is declared.
   test("generated review and approval types keep old members", () => {
     const reviewRead = [
       ...REVIEW_MEMBERS,
@@ -1454,41 +845,6 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
       };
       expect(standing.properties?.carried_from_version?.type).toBe("integer");
       expect(standing.required ?? []).not.toContain("carried_from_version");
-    }
-  });
-});
-
-describe("the baseline daemon's captured approval read (D1)", () => {
-  // `daemon-approval-reads.json` is what the baseline daemon's own client sent for each captured
-  // default read and what it decoded (`TestBaselineApprovalReadReplaysTheCapturedAnswers` in
-  // `packages/daemon/internal/dispatch` writes it): one GET of the document with no query, no body
-  // and no header beyond these four, so no new parameter or capability header selects another
-  // shape, and no hash-gate verdict, so each approval stands by its version alone.
-  test("the baseline daemon's captured approval read is the unparameterized one", () => {
-    const reads = captured("daemon-approval-reads.json");
-    const answers = captured("v1-artifact.json");
-    expect(Object.keys(reads).sort()).toEqual(Object.keys(answers).sort());
-    for (const [scenario, read] of Object.entries(reads)) {
-      const request = read.request as Json;
-      const headers = request.headers as Json;
-      const approval = read.approval as Json;
-      const served = answers[scenario] as Json;
-      expect(request, scenario).toEqual({
-        method: "GET",
-        path: `/api/v1/artifacts/${String(served.id)}`,
-        query: "",
-        headers,
-        body_bytes: 0,
-      });
-      expect(Object.keys(headers).sort(), scenario).toEqual([
-        "Accept",
-        "Accept-Encoding",
-        "Authorization",
-        "User-Agent",
-      ]);
-      expect([approval.CurrentSHA256, approval.DigestOwed], scenario).toEqual([null, null]);
-      expect(read.stands, scenario).toBe(read.approved_latest !== 0);
-      expect(approval.State, scenario).toBe((served.approval as Json).state);
     }
   });
 });

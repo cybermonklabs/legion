@@ -1,17 +1,9 @@
 # The contracts filter's gate: what job contracts reads.
 # The approval reader inventory, packages/contracts/src/approval-readers.test.ts, reads outside
-# this package two envelopes an older Dispatch wrote, and every file its completeness guard scans:
-# the TypeScript sources of the deployed clients and the daemon's Go sources, the tests and test
-# data of each left out.
-INVENTORY_SCAN = ("`packages/contracts/src/approval-readers.test.ts#filesUnder` reads it for "
-                  "`packages/contracts/src/approval-readers.test.ts#every deployed file that parses the shapes or decodes an approval is an entry's`")
-# Every TypeScript source but the tests under the trees the guard scans for a contract parser's
-# name (DEPLOYED_SOURCES in the inventory), as filesUnder leaves tests out: a *.test.ts or
-# *.test.tsx file and anything under a __tests__, test or testdata directory.
-INVENTORY_TS_ROOTS = ("packages/envoy-client/src", "packages/dispatch/web/src", "packages/pi-envoy/extensions",
-                      "packages/pi-envoy/src", "packages/pi-legion/extensions", "packages/pi-legion/src",
-                      "packages/pi-shared/src", "packages/claude-envoy/src")
-INVENTORY_LEFT_OUT = ("__tests__", "test", "testdata")
+# this package the two envelopes an older Dispatch wrote. Its scans of the deployed sources run in
+# each source's own job, not here: `packages/envoy-client/test/approval-readers.ts#deployedApprovalReaders`
+# in the Bun jobs and `packages/daemon/internal/dispatch/approval_readers_test.go#TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory`
+# in daemon-go.
 GATE = gate("contracts", "contracts", reads=reads(
     ("packages/contracts/**", f"{at('contracts', 'Typecheck contracts')}, test (src/, scripts/gen-go.test.ts) and build in packages/contracts"),
     ("skills/dispatch-writing-specs/SKILL.md", "`packages/contracts/src/dispatch-tools.test.ts#points dispatch_issue's spec and dispatch_doc_edit at the skill that writes specs` checks existsSync(skills/dispatch-writing-specs/SKILL.md)"),
@@ -35,16 +27,5 @@ GATE = gate("contracts", "contracts", reads=reads(
        "reads the review payload of this envelope, which an older Dispatch wrote, through "
        "`packages/contracts/src/approval-readers.test.ts#source`")
       for name in ("artifact-approved.json", "artifact-changes-requested.json")],
-    *[(path, f"{INVENTORY_SCAN}, which holds every TypeScript source under "
-             "`packages/contracts/src/approval-readers.test.ts#DEPLOYED_SOURCES` that names a contract parser of the "
-             "three shapes to an entry; the T entries' anchors here are among them")
-      for root in INVENTORY_TS_ROOTS for suffix in (".ts", ".tsx")
-      for path in files_but_tests(root, suffix=suffix, tree=True, skip=INVENTORY_LEFT_OUT)
-      if not path.endswith(f".test{suffix}")],
-    *[(path, f"{INVENTORY_SCAN}, which holds every Go file of the daemon that decodes a JSON member named approval "
-             "to an entry or to `packages/contracts/src/approval-readers.test.ts#OTHER_APPROVALS`; the D entries' "
-             "anchors here are among them")
-      for root in (f"{DAEMON}/internal", f"{DAEMON}/cmd")
-      for path in files_but_tests(root, tree=True, skip=INVENTORY_LEFT_OUT)],
     (TEST_FIXTURES_SRC, "packages/contracts/src/*.test.ts import @legion/test-fixtures"),
 ) + install_jj("contracts") + bun_job("contracts") + bun_test_run("contracts", "Test contracts"))

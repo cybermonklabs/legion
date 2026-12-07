@@ -4,35 +4,16 @@
 // what Dispatch's own routes answered (`packages/contracts/fixtures/approval-readers`, which
 // `TestTheApprovalReaderFixturesAreThisBuildsAnswers` in `packages/envoy/internal/dispatch/api`
 // captures). No answer here is written by hand: each is a captured one, or a captured one with
-// members a later Dispatch may add laid over it.
+// members a later Dispatch may add laid over it. The inventory's scan of this package's deployed
+// sources runs here too.
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { Ajv2020 } from "ajv/dist/2020";
+import { ADDED, captured, deployedApprovalReaders } from "../../test/approval-readers";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { answerErrors } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DispatchClient } from "../dispatch-http";
 
 type Json = Record<string, unknown>;
-
-/** One captured fixture's answers, by scenario. */
-function captured(name: string): Record<string, unknown> {
-  return JSON.parse(
-    readFileSync(
-      new URL(`../../../contracts/fixtures/approval-readers/${name}`, import.meta.url),
-      "utf8"
-    )
-  ) as Record<string, unknown>;
-}
-
-/** Members a later Dispatch may add to an approval or a review: the source version of a carried
- *  approval, the verdict on the latest version, and one no release names yet. */
-const ADDED = {
-  carried_from_version: 1,
-  current_sha256: "a".repeat(64),
-  digest_owed: false,
-  a_member_no_release_names: { nested: [1, "two", null] },
-};
 
 /** `body`, a document's read, with ADDED on its approval and a member no release names on the
  *  document. */
@@ -92,27 +73,17 @@ describe("the approval reader inventory's client reads (T5)", () => {
   });
 });
 
-// The v2 document's schemas close every object (`additionalProperties: false`); the v1 document's
-// do not. Read by a JSON Schema validator the way `test/route-answers.ts` reads the v1 document.
-const v2Document = JSON.parse(
-  readFileSync(
-    new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
-    "utf8"
-  )
-) as Json;
-const v2 = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
-v2.addSchema({ $id: "dispatch-v2", ...v2Document });
-
-/** Each way `body` is not an answer the v2 document declares for `route` with `status`. */
-function v2AnswerErrors(route: string, status: number, body: unknown): string[] {
-  const [method, path] = route.split(" ") as [string, string];
-  const pointer = path.replaceAll("~", "~0").replaceAll("/", "~1");
-  const answer = `${pointer}/${method.toLowerCase()}/responses/${status}`;
-  const validate = v2.getSchema(`dispatch-v2#/paths/${answer}/content/application~1json/schema`);
-  if (validate === undefined) throw new Error(`the v2 document declares no ${route} ${status}`);
-  if (validate(body)) return [];
-  return (validate.errors ?? []).map((error) => `${error.instancePath || "/"} ${error.message}`);
-}
+// The inventory's completeness scan of this package's deployed sources (`deployedApprovalReaders`):
+// each file of envoy-client/src that names a contract parser of the three shapes is an entry's
+// anchor. delivery.ts, T8's renderer, is among the files the scan finds, so a scan that recognizes
+// no parser fails here too.
+describe("the approval reader inventory's scan of envoy-client", () => {
+  test("every deployed envoy-client file that parses the approval shapes is an entry's", () => {
+    const { readers, unregistered } = deployedApprovalReaders("envoy-client");
+    expect(unregistered).toEqual([]);
+    expect(readers).toContain("envoy-client/src/delivery.ts");
+  });
+});
 
 const V1_ARTIFACT = "GET /api/v1/artifacts/{id}";
 const V1_REVIEWS = "GET /api/v1/artifacts/{id}/reviews";
@@ -123,7 +94,8 @@ const V2_REVIEWS = "GET /api/v2/artifacts/{id}/reviews";
 const CLOSED = "must NOT have additional properties";
 
 describe("the published OpenAPI documents' verdicts on approval answers (C8, C9)", () => {
-  // Each captured answer this test reads is one its version's document declares: the v1 document
+  // Each captured answer this test reads is one its version's document declares, which
+  // `answerErrors` reads it against (the v2 document for a route under /api/v2/): the v1 document
   // holds `v1-artifact.json`, `v1-artifact-trees.json`, `v1-reviews.json`, `events.json` and the
   // three /api/v1 review routes' answers of `write-answers.json`, and the v2 document holds
   // `v2-artifact.json`, `v2-reviews.json` and the two /api/v2 review routes' answers. A member a
@@ -162,8 +134,8 @@ describe("the published OpenAPI documents' verdicts on approval answers (C8, C9)
 
     for (const [scenario, read] of Object.entries(captured("v2-artifact.json"))) {
       const body = read as Json;
-      expect(v2AnswerErrors(V2_ARTIFACT, 200, body), scenario).toEqual([]);
-      const refused = v2AnswerErrors(V2_ARTIFACT, 200, {
+      expect(answerErrors(V2_ARTIFACT, 200, body), scenario).toEqual([]);
+      const refused = answerErrors(V2_ARTIFACT, 200, {
         ...body,
         approval: { ...(body.approval as Json), carried_from_version: 1 },
       });
@@ -171,8 +143,8 @@ describe("the published OpenAPI documents' verdicts on approval answers (C8, C9)
     }
     for (const [scenario, read] of Object.entries(captured("v2-reviews.json"))) {
       const page = read as Json & { items: Json[] };
-      expect(v2AnswerErrors(V2_REVIEWS, 200, page), scenario).toEqual([]);
-      const refused = v2AnswerErrors(V2_REVIEWS, 200, {
+      expect(answerErrors(V2_REVIEWS, 200, page), scenario).toEqual([]);
+      const refused = answerErrors(V2_REVIEWS, 200, {
         ...page,
         items: page.items.map((review) => ({ ...review, carried_from_version: null })),
       });
@@ -183,9 +155,9 @@ describe("the published OpenAPI documents' verdicts on approval answers (C8, C9)
       ["v2_plan_reviews", "POST /api/v2/artifacts/{id}/plan-reviews"],
     ] as const) {
       const review = answers[scenario] as Json;
-      expect(v2AnswerErrors(route, 201, review), scenario).toEqual([]);
+      expect(answerErrors(route, 201, review), scenario).toEqual([]);
       const added = { ...review, carried_from_version: null };
-      expect(v2AnswerErrors(route, 201, added), scenario).toEqual([`/ ${CLOSED}`]);
+      expect(answerErrors(route, 201, added), scenario).toEqual([`/ ${CLOSED}`]);
     }
   });
 });

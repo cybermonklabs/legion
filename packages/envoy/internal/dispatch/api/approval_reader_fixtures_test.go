@@ -1,6 +1,6 @@
 package api
 
-//ci:reads packages/contracts/fixtures/approval-readers/* TestTheApprovalReaderFixturesAreThisBuildsAnswers compares each fixture with this build's answers, and -update writes them
+//ci:reads packages/contracts/fixtures/approval-readers/*.json !packages/contracts/fixtures/approval-readers/daemon-approval-reads.json TestTheApprovalReaderFixturesAreThisBuildsAnswers compares each of the eight route files with this build's answers, and -update writes them; packages/daemon writes daemon-approval-reads.json
 
 import (
 	"bytes"
@@ -23,9 +23,9 @@ import (
 // approvalReaderFixtures holds, from this package's directory, the answers of this build's real
 // routes about a document's review, its approval and the artifact.approved payload, which the
 // replay tests of the approval reader inventory (packages/contracts/src/approval-readers.test.ts)
-// read; packages/contracts/README.md, "Approval reader fixtures", names each replay and the files
-// it reads. TestTheApprovalReaderFixturesAreThisBuildsAnswers writes them under -update
-// (updateFixtures) and otherwise requires each to be this build's answer.
+// read; the README.md of that directory names each replay and the files it reads.
+// TestTheApprovalReaderFixturesAreThisBuildsAnswers writes them under -update (updateFixtures)
+// and otherwise requires each to be this build's answer.
 var approvalReaderFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "approval-readers")
 
 // The values two runs of the same writes answer apart, which the fixtures hold normalized:
@@ -287,24 +287,6 @@ func approvalStateAndKind(t *testing.T, handler http.Handler, artifactID string)
 // -update, and otherwise holds each fixture to this build's answer, so a change of any of the
 // three shapes fails it until the fixtures are captured again and each replay that reads them is
 // run on the new answers.
-//
-// One issue holds a document in each approval state a reader is given: the spec, which alice
-// approves (a person's own review, through POST /api/v1/artifacts/{id}/reviews); notes, which
-// alice approves through the version-guarded route, which the agent then edits (stale) and edits
-// back to the approved text, so Dispatch carries her approval to version 3 with the restore's
-// reason (a carried review, the old reason prefix and all); a plan, which a plan review approves at
-// version 1 through /api/v1 and, once a second version is uploaded, at version 2 through /api/v2;
-// a document alice asks changes of through /api/v2; one whose approval the agent requests
-// (awaiting); and one nobody reviewed (draft). Each document is read through GET
-// /api/v1/artifacts/{id} as every client but the dashboard asks (no header, no query: the read
-// the daemon's HTTPClient.Approval makes), as the dashboard asks (Dispatch-Trees: 1), and through
-// GET /api/v2/artifacts/{id}; each reviewed document's reviews through GET
-// /api/v1/artifacts/{id}/reviews, with and without the trees, and through /api/v2's page; every
-// review route's 201 and both answers of the approval request route (the 201 that opens a request,
-// and the 200 on a document whose approval stands, which carries that approval); and, out of the
-// issue's event log as the daemon's catch-up reads it, the artifact.approved of the spec, of the
-// carried notes and of the plan's version 1, the artifact.changes_requested, the carried version's
-// artifact.version and the draft's artifact.created.
 func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -416,7 +398,7 @@ func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 		}
 		if !bytes.Equal(held, documents[fixture.name]) {
 			t.Errorf("%s is not what this build answers. Capture it again with -update, then run each replay that "+
-				"packages/contracts/README.md names under \"Approval reader fixtures\".\nfixture:\n%s\nanswer:\n%s", path, held, documents[fixture.name])
+				"packages/contracts/fixtures/approval-readers/README.md names.\nfixture:\n%s\nanswer:\n%s", path, held, documents[fixture.name])
 		}
 	}
 }

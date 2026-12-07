@@ -14,7 +14,6 @@
 // the other tests' stubs serve for a keyed write come from `routeAnswer`, which holds each to its
 // route's schema.
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import {
   type Actor,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -22,6 +21,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
 } from "@legion/contracts";
 import { z } from "zod";
+import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -602,16 +602,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   // version they read, a plan review's approval, an approval request that opened, and one on a
   // document whose approval stands, which carries that approval and its reviewer.
   test("review and approval answers retain unknown additive members", async () => {
-    const answers = JSON.parse(
-      readFileSync(
-        new URL("../../../contracts/fixtures/approval-readers/write-answers.json", import.meta.url),
-        "utf8"
-      )
-    ) as Record<string, Record<string, unknown>>;
-    const added = {
-      carried_from_version: 1,
-      a_member_no_release_names: { nested: [1, "two", null] },
-    };
+    const answers = captured("write-answers.json") as Record<string, Record<string, unknown>>;
     for (const { method, answer, status } of [
       { method: "reviewArtifact", answer: "v1_version_reviews", status: 201 },
       { method: "planApprove", answer: "v1_plan_reviews", status: 201 },
@@ -626,17 +617,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       const approval = body.approval as Record<string, unknown> | undefined;
       const withAdded = {
         ...body,
-        ...added,
-        ...(approval === undefined
-          ? {}
-          : {
-              approval: {
-                ...approval,
-                ...added,
-                current_sha256: "a".repeat(64),
-                digest_owed: false,
-              },
-            }),
+        ...ADDED,
+        ...(approval === undefined ? {} : { approval: { ...approval, ...ADDED } }),
       };
       for (const answered of [body, withAdded]) {
         const text = JSON.stringify(answered);
