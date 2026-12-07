@@ -164,9 +164,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/people/{login}/nodes": {target: "/api/v1/people/$person/nodes",
 		statement: statementOf(`\bjoin\s+comments\s+c\s+on\s+r\.from_kind\b`)},
 	"GET /api/v1/whoami": {target: "/api/v1/whoami", fromMemory: "it answers the credential the request resolved", credential: &credentialAnswer{
-		reason:  "whoami answers the credential's own scopes: a read-only one's hold read and never approve, its writer's do not hold read",
-		members: []string{"scopes"},
-		holds:   holdsReadAndNotApprove,
+		reason:  "whoami answers the credential's own scopes and token id: a read-only one's scopes hold read and never approve, its writer's do not hold read, and each answer names the id of the personal token it presented, null for a broker token",
+		members: []string{"scopes", "token_id"},
+		holds:   holdsItsOwnScopesAndTokenID,
 	}},
 	"GET /api/v1/dashboard/builds":        {target: "/api/v1/dashboard/builds", statement: statementOf(`\bfrom\s+dashboard_builds\b`)},
 	"GET /api/v1/priorities":              {target: "/api/v1/priorities", statement: statementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+state\b`)},
@@ -340,12 +340,24 @@ var getWriteDrives = map[string]rowDrive{
 	},
 }
 
-// holdsReadAndNotApprove holds a read-only credential's whoami to its own scopes: read among
-// them, approve never.
-func holdsReadAndNotApprove(answer map[string]any) string {
-	scopes, _ := answer["scopes"].([]any)
-	if !slices.Contains(scopes, any(model.ScopeRead)) || slices.Contains(scopes, any(model.ScopeApprove)) {
-		return fmt.Sprintf("its scopes are %v, want read among them and never approve", scopes)
+// holdsItsOwnScopesAndTokenID holds a whoami answer to the credential that asked: a read-only
+// credential's scopes hold read and never approve, and every answer's token_id is the id of the
+// personal token asked presented, or null where it presented none.
+func holdsItsOwnScopesAndTokenID(answer map[string]any, asked driveSend, readOnly bool) string {
+	if readOnly {
+		scopes, _ := answer["scopes"].([]any)
+		if !slices.Contains(scopes, any(model.ScopeRead)) || slices.Contains(scopes, any(model.ScopeApprove)) {
+			return fmt.Sprintf("its scopes are %v, want read among them and never approve", scopes)
+		}
+	}
+	tokenID, named := answer["token_id"]
+	switch {
+	case !named:
+		return "it names no token_id"
+	case asked.tokenID == "" && tokenID != nil:
+		return fmt.Sprintf("its token_id is %v, want null for a credential that presents no personal token", tokenID)
+	case asked.tokenID != "" && tokenID != asked.tokenID:
+		return fmt.Sprintf("its token_id is %v, want %s, the id of the personal token it presented", tokenID, asked.tokenID)
 	}
 	return ""
 }
@@ -504,10 +516,12 @@ func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) 
 	return rows, drives
 }
 
-// driveSend is one request of a drive: who sends it and the request.
+// driveSend is one request of a drive: who sends it, the request, and for a personal token the
+// id of the token it presents ("" for a broker token, which presents no personal token).
 type driveSend struct {
 	who      string
 	personal bool
+	tokenID  string
 	request  func(t *testing.T, target string) *http.Request
 }
 
@@ -529,9 +543,10 @@ func (w *driveWorld) brokerSend(who, token string) driveSend {
 	}}
 }
 
-// personalSend is the send of a personal token: presented as a bearer, as its agent presents it.
-func personalSend(who, token string) driveSend {
-	return driveSend{who: who, personal: true, request: func(t *testing.T, target string) *http.Request {
+// personalSend is the send of a personal token, whose id is tokenID: presented as a bearer, as its
+// agent presents it.
+func personalSend(who, token, tokenID string) driveSend {
+	return driveSend{who: who, personal: true, tokenID: tokenID, request: func(t *testing.T, target string) *http.Request {
 		return drivenRequest(brokerRequest(t, http.MethodGet, target, nil, "Bearer "+token, ""))
 	}}
 }
@@ -541,7 +556,7 @@ func personalSend(who, token string) driveSend {
 func (w *driveWorld) pairs() [][2]driveSend {
 	return [][2]driveSend{
 		{w.brokerSend("the machine login's narrowed token", w.readOnly), w.brokerSend("its writer", w.writer)},
-		{personalSend("P's personal token holding read and person", w.personalReadOnly), personalSend("P's personal token holding person", w.personalWriter)},
+		{personalSend("P's personal token holding read and person", w.personalReadOnly, w.personalReadOnlyID), personalSend("P's personal token holding person", w.personalWriter, w.personalWriterID)},
 	}
 }
 
@@ -769,7 +784,7 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		if refusal := gateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
 			t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
 		}
-		if difference := answerDifference(answer, answered, drive.volatile, drive.credential); difference != "" {
+		if difference := answerDifference(answer, answered, drive.volatile, drive.credential, readOnly, writer); difference != "" {
 			t.Errorf("%s: %s", what, difference)
 		}
 	}

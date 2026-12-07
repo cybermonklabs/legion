@@ -1133,6 +1133,10 @@ elif [ -n "$control" ]; then
   row C4 "$want4" "the message sent to $peer-foreign, a session of another project (answered ${control_status:-unread}), reached the Codex session's model" FAIL
 elif [ -n "$(unknown_of "$inbound_answer")" ] || [ -z "$inbound_status" ] || [ "${inbound_status#5}" != "$inbound_status" ]; then
   row C4 "$want4" "the probe's send to $session got no answer it could read: ${inbound_answer:0:200}" UNKNOWN
+elif [ "${inbound_status#2}" = "$inbound_status" ] && [ -n "$receiver_problem" ]; then
+  # The send goes as the receiver, so a receiver that never registered its session at the edge
+  # is refused as no session of this token: the prerequisite failed, not the edge.
+  row C4 "$want4" "not run: the probe sends as its receiver, and $receiver_problem (the send to $session answered $inbound_status)" UNKNOWN
 elif [ "${inbound_status#2}" = "$inbound_status" ]; then
   row C4 "$want4" "the edge refused the probe's send to $session, a session of its own project ($inbound_status)" FAIL
 elif [ -z "$inbound" ]; then

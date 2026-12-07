@@ -360,7 +360,8 @@ describe.skipIf(skipWithout("bash", "bun"))(
         );
 
         // With no agent token, each row at the edge reads UNKNOWN naming the input, as with no
-        // edge address, and the rows at Dispatch run as before.
+        // edge address, the T5 window opens for none of its rows, and the rows at Dispatch run as
+        // before.
         const tokenlessRows = rowsOf(tokenless.stdout);
         expect({ verdicts: verdictsOf(tokenless.stdout), stdout: tokenless.stdout }).toMatchObject({
           verdicts: {
@@ -371,9 +372,11 @@ describe.skipIf(skipWithout("bash", "bun"))(
             P7: "PASS",
             P10: "UNKNOWN",
             "T5-agent": "UNKNOWN",
+            "T5-cookie": "UNKNOWN",
+            "T5-passkey": "UNKNOWN",
           },
         });
-        for (const name of ["P4", "P5", "P6", "P10", "T5-agent"]) {
+        for (const name of ["P4", "P5", "P6", "P10", "T5-agent", "T5-cookie", "T5-passkey"]) {
           expect(tokenlessRows.get(name)?.got, name).toContain("OUTSIDE_AGENT_TOKEN_FILE");
         }
       },

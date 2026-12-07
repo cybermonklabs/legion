@@ -50,9 +50,11 @@
 #                             scratch project, which the workflow's browser mints as the test person
 #                             (Settings, Agent tokens): the token the edge listener admits, which
 #                             the Oh My Pi session, the Codex session and the probe present there.
-#                             The rows that reach the edge listener (P4, P5, P6, P10, T5's socket
-#                             part, C1, C4 and C5) read UNKNOWN naming it where it is unset, as
-#                             they do for OUTSIDE_LISTENER_URL; no other row reads it.
+#                             The rows that reach the edge listener (P4, P5, P6, P10, C1, C4 and
+#                             C5) read UNKNOWN naming it where it is unset, as they do for
+#                             OUTSIDE_LISTENER_URL, and so does the whole T5 window: it opens only
+#                             with a socket at the edge, so T5-agent, T5-cookie and T5-passkey all
+#                             read UNKNOWN without it. No other row reads it.
 #   OUTSIDE_PATH_TARGETS      the target list outside-path-reach.sh reads (P9).
 #   OUTSIDE_REVOKE_COMMAND    the workflow's revoke step (row revocations), and OUTSIDE_T5_COMMAND
 #                             its browser in the T5 window (rows T5-cookie and T5-passkey).

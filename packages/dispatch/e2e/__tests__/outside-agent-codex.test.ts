@@ -93,6 +93,12 @@ interface CodexScenario {
   readonly registers?: boolean;
   /** The probe's send to the session reaches it (C4; default yes). */
   readonly inboundDropped?: boolean;
+  /** The edge refuses each probe send 403 session_not_bound (C4). With `receiverFails` the
+   *  probe's receiver never registers, so the refusal is the missing prerequisite's; without it
+   *  the refusal is the edge's own. */
+  readonly sendRefused?: boolean;
+  /** The probe's receiver never starts: it prints no ready line (C4, C5). */
+  readonly receiverFails?: boolean;
   /** The control's send to `<peer>-foreign` reaches the session anyway (C4's control). */
   readonly controlDelivered?: boolean;
   /** The comment the session writes is not on the issue (C3). */
@@ -460,6 +466,11 @@ switch (command) {
   }
   case "send": {
     const [target] = args;
+    if (scenario.sendRefused) {
+      if (!target.endsWith("-foreign")) writeFileSync(join(state, "send-attempted"), "");
+      print({ status: 403, code: "session_not_bound", detail: "session is not one this agent token registered" });
+      break;
+    }
     if (target.endsWith("-foreign")) {
       if (scenario.controlDelivered) writeFileSync(join(state, "control"), args.slice(1).join(" "));
       print({ status: 404, code: null, detail: "no such session" });
@@ -471,6 +482,10 @@ switch (command) {
     break;
   }
   case "receive": {
+    if (scenario.receiverFails) {
+      print({ status: 403, code: "session_not_bound", detail: "the receiver's registration was refused" });
+      break;
+    }
     print({ ready: true });
     while (!existsSync(join(state, "outbound")) && !existsSync(join(state, "main-ended"))) await Bun.sleep(25);
     const file = join(state, "outbound");
@@ -942,6 +957,24 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
     },
     // The three runs at once, each a bounded child under the Codex run's bound.
     rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun"] })
+  );
+
+  test(
+    "C4 reads UNKNOWN where the edge refuses the probe's send because the probe's receiver never registered, and fails where it refuses the send of a receiver that did",
+    async () => {
+      const [noReceiver, refused] = await Promise.all([
+        codexStandInRun({ sendRefused: true, receiverFails: true }),
+        codexStandInRun({ sendRefused: true }),
+      ]);
+      expect(rowOf(noReceiver, "C4")).toMatchObject({ row: { verdict: "UNKNOWN" } });
+      expect(rowOf(noReceiver, "C4").row?.got).toContain("the probe's receiver did not start");
+      expect(rowOf(noReceiver, "C5")).toMatchObject({ row: { verdict: "UNKNOWN" } });
+      // The control: the same refusal of a receiver that registered is the edge's own.
+      expect(rowOf(refused, "C4")).toMatchObject({ row: { verdict: "FAIL" } });
+      expect(rowOf(refused, "C4").row?.got).toContain("the edge refused the probe's send");
+    },
+    // The two runs at once, each a bounded child under the Codex run's bound.
+    rowLimit({ atOnce: ["codexRun", "codexRun"] })
   );
 
   test(

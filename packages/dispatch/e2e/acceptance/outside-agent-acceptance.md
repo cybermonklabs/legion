@@ -246,7 +246,7 @@ The workflow runs `outside-agent-public.sh` after its own sign-in, with:
 | Variable | What it holds |
 | --- | --- |
 | `OUTSIDE_DISPATCH_URL`, `OUTSIDE_BROKER_URL`, `OUTSIDE_LISTENER_URL` | The three edge origins. |
-| `OUTSIDE_AGENT_TOKEN_FILE` | A file holding the test person's Dispatch agent token, which lists the scratch project (Settings, Agent tokens): the one credential the edge listener admits (dispatch://INFRA-8301). The leg writes it into the Oh My Pi and Codex sessions' `envoy.json` as the docs page's block does, and the probe presents it at the edge. The deployment's workflow must pass this input (dispatch://INFRA-8302). Without it, P4, P5, P6, P10, T5 and C1 read UNKNOWN naming it, as they do without `OUTSIDE_LISTENER_URL`, and C4 and C5 after C1. |
+| `OUTSIDE_AGENT_TOKEN_FILE` | A file holding the test person's Dispatch agent token, which lists the scratch project (Settings, Agent tokens): the one credential the edge listener admits. The leg writes it into the Oh My Pi and Codex sessions' `envoy.json` as the docs page's block does, and the probe presents it at the edge. The deployment's workflow must pass this input. Without it, P4, P5, P6, P10, T5 and C1 read UNKNOWN naming it, as they do without `OUTSIDE_LISTENER_URL`, and C4 and C5 after C1. |
 | `OUTSIDE_PROJECT`, `OUTSIDE_PERSON`, `OUTSIDE_PEER_SESSION` | The scratch project, the test person, our peer session. |
 | `OUTSIDE_APPROVE_COMMAND` | A command line that approves one device-login code as the signed-in test person. Run with the code as its last word, it prints `APPROVED <code>` and exits 0, or exits 1 (refused) or 2 (could not tell). |
 | `OUTSIDE_PI_ENVOY_VERSION` | The `@sjawhar/pi-envoy` release that row P1 installs. |
@@ -542,8 +542,9 @@ and P10 pass on the edge's own refusals and fail on an accepted interest, send o
 refusal code, and T5's agent part passes on refused trades and a 4403 close, before the refusal or
 after it, fails on a trade answered after the refusal, and reads UNKNOWN for a later trade with no
 readable answer, a removal before any socket opened, and a 1006 or 4401 close. With no
-`OUTSIDE_AGENT_TOKEN_FILE`, P4, P5, P6, P10 and T5's agent part read UNKNOWN naming it, and P3 and
-P7 still pass.
+`OUTSIDE_AGENT_TOKEN_FILE`, P4, P5, P6, P10 and the whole T5 window (T5-agent, T5-cookie and
+T5-passkey, since the window opens only with a socket at the edge) read UNKNOWN naming it, and P3
+and P7 still pass.
 
 The stand-in Dispatch's port is its own: under a squat that takes over any port a listener of the
 test process closes, a prepared run's origin still serves that run's stand-in, and the squat
