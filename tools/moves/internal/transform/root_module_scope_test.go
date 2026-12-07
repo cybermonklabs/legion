@@ -38,8 +38,8 @@ unrelated:
 	m := manifest.Manifest{
 		ID:           "20261207190000-root-redact",
 		Kind:         manifest.FileRename,
-		Sources:      []string{"internal/redact"},
-		Destinations: []string{"redact"},
+		Sources:      []string{"internal/redact/redact.go"},
+		Destinations: []string{"redact/redact.go"},
 		NonGoTargets: []string{target},
 		Symbols:      map[string]string{"internal/redact": "redact"},
 		SymbolsScope: manifest.ScopeModule,
