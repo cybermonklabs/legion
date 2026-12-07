@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-func operatorStop(token claim.Token) RequestStop {
+func operatorStopOf(token claim.Token) RequestStop {
 	return RequestStop{Claim: token, By: SuspendedByOperator, WaitForReport: true}
 }
 
@@ -108,7 +108,7 @@ func TestTakeWhoseTurnEndedHoldsTheOperatorsStopForItsReport(t *testing.T) {
 	h, number := overATakesEndedTurn(t, queuedClaim())
 	kept := h.locator()
 
-	h.wantStopHeld(h.handle(operatorStop(h.token)), number, kept, "the report wait's bound")
+	h.wantStopHeld(h.handle(operatorStopOf(h.token)), number, kept, "the report wait's bound")
 	h.advance(turnStartBound - time.Second)
 	h.wantStopStillHeld(number, kept, "a second bound less a second after the turn's end")
 
@@ -145,7 +145,7 @@ func TestTakeWhoseReportMissesItsBoundIsTakenBackBeforeAHeldStopRuns(t *testing.
 			tc.restore(h)
 			kept := h.locator()
 
-			h.wantStopHeld(h.handle(operatorStop(h.token)), number, kept, "the report wait's bound")
+			h.wantStopHeld(h.handle(operatorStopOf(h.token)), number, kept, "the report wait's bound")
 			h.wantArmedFromNow(TimerReport, turnStartBound, "at the held stop")
 			h.advance(turnStartBound - time.Second)
 			h.wantStopStillHeld(number, kept, "a second bound less a second after the turn's end, or the stop,")
@@ -190,7 +190,7 @@ func TestTakeWhoseTurnEndedIsStoppedAtOnceByEveryOtherStop(t *testing.T) {
 				control.answerAsk(false)
 			}
 			controlKept := control.locator()
-			control.wantStopHeld(control.handle(operatorStop(control.token)), controlNumber, controlKept, "the report wait's bound")
+			control.wantStopHeld(control.handle(operatorStopOf(control.token)), controlNumber, controlKept, "the report wait's bound")
 
 			h, number := overATakesEndedTurn(t, tc.claim)
 			if tc.restart {
@@ -229,7 +229,7 @@ func TestTakeWhoseTurnEndedRunsTheHeldStopBeforeTheSuspensionHeldWithIt(t *testi
 	if err := h.handle(operatorTakeSuspension(h)); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("the operator's suspension of a claim whose report is to come answered %v, want it held for the report", err)
 	}
-	h.wantStopHeld(h.handle(operatorStop(h.token)), number, kept, "the report wait's bound")
+	h.wantStopHeld(h.handle(operatorStopOf(h.token)), number, kept, "the report wait's bound")
 
 	h.mustReport(nil)
 

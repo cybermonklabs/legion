@@ -239,7 +239,7 @@ func TestTakeUnderAHeldStopOverAViewNotWholeIsStoppedUnchargedAtTheReconnectDead
 			}
 			kept := h.locator()
 
-			h.wantStopHeld(h.handle(operatorStop(h.token)), number, kept, "the reconnect deadline")
+			h.wantStopHeld(h.handle(operatorStopOf(h.token)), number, kept, "the reconnect deadline")
 			h.advance(due.Sub(h.clock.Now()) - time.Second)
 			h.wantStopStillHeld(number, kept, "a second before the reconnect deadline")
 

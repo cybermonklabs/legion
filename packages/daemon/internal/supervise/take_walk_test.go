@@ -526,7 +526,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			return
 		case walkHeldStop:
 			kept := h.locator()
-			if err := h.handle(operatorStop(h.token)); !errors.Is(err, ErrSuspendHeld) {
+			if err := h.handle(operatorStopOf(h.token)); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("stop answered %v, want it held for the report", err)
 			}
 			holdsTakeSuspension(h)

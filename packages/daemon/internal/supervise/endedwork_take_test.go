@@ -608,7 +608,7 @@ func TestHeldStopTakesBackTheTaskAtReconnectDeadlineAfterCompactionLostItsProces
 	if !armed {
 		t.Fatal("want a reconnect deadline over the closed connection")
 	}
-	if err := h.handle(operatorStop(h.token)); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(operatorStopOf(h.token)); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("stop answered %v, want it held for the take's report", err)
 	}
 	unavailable := brokenConnection()
@@ -989,7 +989,7 @@ func TestWaitForReportStopRunsAfterDeath(t *testing.T) {
 				h.refuseDeathRelaunch(gone)
 			}
 			h.wantUnarmed("after the death,", TimerReport)
-			h.must(operatorStop(h.token))
+			h.must(operatorStopOf(h.token))
 			h.wantState(StateRetired)
 			if released := h.wantCalls("Release", 1)[0].Released; released.Locator == nil || *released.Locator != kept {
 				t.Fatalf("stop released %+v; want the dead process %+v", released.Locator, kept)

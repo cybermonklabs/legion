@@ -10,7 +10,7 @@ func controllerSuspension(h *takeHarness) RequestSuspend {
 	return RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "the controller suspended it"}
 }
 
-func controllerStop(h *takeHarness) RequestStop {
+func controllerStopOf(h *takeHarness) RequestStop {
 	return RequestStop{Claim: h.token, By: SuspendedByController, WaitForReport: true}
 }
 
@@ -26,7 +26,7 @@ func TestTakeWhoseTurnEndedHoldsTheControllersStopForItsReport(t *testing.T) {
 	h, number := overATakesEndedTurn(t, queuedClaim())
 	kept := h.locator()
 
-	h.wantStopHeld(h.handle(controllerStop(h)), number, kept, "the report wait's bound")
+	h.wantStopHeld(h.handle(controllerStopOf(h)), number, kept, "the report wait's bound")
 	wantAttr(t, h.heldStopRecords()[0], "by", string(SuspendedByController))
 
 	h.mustReport(nil)
@@ -49,7 +49,7 @@ func TestTakeWhoseTurnEndedDropsTheControllersHeldStopForTheOperatorsSuspension(
 	h, number := overATakesEndedTurn(t, queuedClaim())
 	kept := h.locator()
 	stops := len(h.calls("Suspend"))
-	h.wantStopHeld(h.handle(controllerStop(h)), number, kept, "the report wait's bound")
+	h.wantStopHeld(h.handle(controllerStopOf(h)), number, kept, "the report wait's bound")
 
 	if err := h.handle(operatorTakeSuspension(h)); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("the operator's suspension over the controller's held stop answered %v, want it held for the report", err)

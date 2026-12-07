@@ -170,7 +170,7 @@ func TestCompactionEndAnswersSuspendedForAHeldStop(t *testing.T) {
 			kept := h.locator()
 			release, compacted := h.compactHeld()
 			t.Cleanup(release)
-			if err := h.handle(operatorStop(h.token)); !errors.Is(err, ErrSuspendHeld) {
+			if err := h.handle(operatorStopOf(h.token)); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("stop answered %v, want it held for the report", err)
 			}
 			if tc.suspend {
@@ -244,7 +244,7 @@ func TestHeldStopRunsAtTurnEndBeforeSuspension(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, number := overATakesEndedTurn(t, queuedClaim())
 			kept := h.locator()
-			h.wantStopHeld(h.handle(operatorStop(h.token)), number, kept, "the report wait's bound")
+			h.wantStopHeld(h.handle(operatorStopOf(h.token)), number, kept, "the report wait's bound")
 			holdsTakeSuspension(h)
 			h.must(StreamTurnStart{Claim: h.token})
 			h.mustReport(nil)
