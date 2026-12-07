@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -288,6 +289,14 @@ func removeConnectionHeaders(header http.Header) {
 	for _, name := range connectionHeaders {
 		header.Del(name)
 	}
+}
+
+// gitHubHost reports whether host, a CONNECT host ASCII lower-cased, is one of GitHub's API hosts:
+// the one the App's JSON Web Token and the conditional store read as GitHub's (gitHubAPIHost) and
+// gitHubUploadsHost, whose calls GitHub counts on an installation's core counter, so the meter
+// counts them (gitHubUpstream).
+func (s *Server) gitHubHost(host string) bool {
+	return host == s.gitHubAPIHost || host == gitHubUploadsHost
 }
 
 // serveBound answers one request on a connection the proxy decrypted: the whole of what the
@@ -659,6 +668,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := answerOf(w).ID()
+	// A call to one of GitHub's API hosts goes out on the meter's transport (gitHubUpstream, below),
+	// which counts it under the consumer its context carries: the airlock, the name it is carried
+	// under and its grant's runner (requests.AirlockConnection.Runner).
+	gitHub := s.gitHubHost(info.host)
+	callCtx := r.Context()
+	if gitHub {
+		callCtx = githubrate.WithCaller(callCtx, "airlock:"+chosen.name+":"+info.grant.Runner)
+	}
 	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
 	// this connection is held to it when it starts. A call can run for as long as its service
 	// answers - a gRPC call whose answers stream, a server-sent event stream, a long poll, an
@@ -666,7 +683,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// watch interval (watchCarried) and ends it once the grant stops carrying it. carried is
 	// the call's own context: the watcher cancels it with why, which ends the call at the
 	// service, and ServeHTTP's return cancels it too, which stops the watcher.
-	carried, cut := context.WithCancelCause(r.Context())
+	carried, cut := context.WithCancelCause(callCtx)
 	defer cut(nil)
 	// What ReverseProxy is handed: this request with the swap's headers and that context, and the
 	// trace that marks the moment it may leave for the service (leaving), which is what the
@@ -701,11 +718,16 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// checks and dials the target's addresses (dialChecked); or, for a private destination's
 	// bound host, that destination URL's scheme and host on that destination's own transport,
 	// which checks and dials its addresses (dialUpstream). Every other host keeps the proxy's own
-	// transport, so each destination takes the requests of its one host and no other.
+	// transport, so each destination takes the requests of its one host and no other. A request
+	// to one of GitHub's API hosts goes out on either under the meter's count (gitHubUpstream, a
+	// destination's carrier).
 	var transport http.RoundTripper = s.upstream
+	if gitHub {
+		transport = s.gitHubUpstream
+	}
 	scheme, upstreamHost := "https", info.target
 	if d := s.destinationOf(info.host); d != nil {
-		transport, scheme, upstreamHost = d.transport, d.upstream.URL.Scheme, d.upstream.URL.Host
+		transport, scheme, upstreamHost = d.carrier, d.upstream.URL.Scheme, d.upstream.URL.Host
 		// A call the destination did not answer is answered without the transport's error,
 		// which names the destination's in-cluster address (destinationUnreachable).
 		upstreamFailed = s.destinationUnreachable(info.host, r.URL.Path)

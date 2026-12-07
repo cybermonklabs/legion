@@ -300,6 +300,12 @@ type brokerStop struct {
 	// of ordering_test.go about another step, for which drainBeside answers nil at once. In
 	// production: the metrics server's Shutdown.
 	ShutdownMetrics func(ctx context.Context) error
+	// BeginLastReading starts the stop line of the process's GitHub meter and answers the finish
+	// that writes it: stop calls it as the airlock's Shutdown starts, so its reads of GitHub run
+	// inside the shutdown's own allowance, and calls finish once every port has drained, so the
+	// line holds every call GitHub answered during the drain. Nil takes no reading, as in a row of
+	// ordering_test.go about another step. In production: githubmeter.Meter.BeginLast.
+	BeginLastReading func() (finish func())
 	// EndServing ends the work that outlived the drain. In production: booted.EndServing.
 	EndServing func()
 	// CloseStore releases the database pools. In production: store.Store.Close.
@@ -309,7 +315,8 @@ type brokerStop struct {
 }
 
 // stop takes the broker from the signal it has already read to a process with nothing of its own
-// left running: the drain, the shutdown, and then - in that order, which is a dependency - the
+// left running: the drain, the shutdown with the GitHub meter's stop reads beside it, the meter's
+// stop line once every port has drained, and then - in that order, which is a dependency - the
 // end of the work that outlived the drain and the close of the store behind it.
 //
 // ctx is what the shutdown's own budget hangs off, and it is context.Background() in production:
@@ -340,6 +347,14 @@ func stop(ctx context.Context, s brokerStop) {
 		}
 	}
 	s.Log.Info("broker shutting down")
+	// The meter's stop line begins here, as the airlock's Shutdown is about to: its reads of GitHub
+	// run beside the ports' drains below, out of the shutdown's own allowance rather than after it,
+	// so the stop takes no time past the budget main logs (broker stop budget). Its lines are
+	// written once every port has drained.
+	finishLastReading := func() {}
+	if s.BeginLastReading != nil {
+		finishLastReading = s.BeginLastReading()
+	}
 	shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeout)
 	defer cancel()
 	// Every port drains out of the one budget, and beside the others rather than one after
@@ -373,6 +388,11 @@ func stop(ctx context.Context, s brokerStop) {
 	if err := <-metricsDrained; err != nil {
 		s.Log.Warn("broker: metrics shutdown", "error", err)
 	}
+	// Every port has drained, so no call the airlock carries is still waiting on GitHub's answer:
+	// the meter's stop line, written now, holds every call GitHub answered during the drain, and
+	// it is written before the serving context ends and the store closes, as the last thing the
+	// process says of its GitHub calls.
+	finishLastReading()
 	// Shutdown has returned, either having answered the last request or having spent the 60
 	// seconds above, so the work kept alive through the drain has nothing left to serve: this is
 	// where the reread listener and the five-minute policy reload stop.

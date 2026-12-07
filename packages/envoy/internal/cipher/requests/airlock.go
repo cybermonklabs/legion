@@ -554,6 +554,40 @@ type AirlockConnection struct {
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
 	// enrollment row already.
 	Operator string
+	// Runner is what runs the commands of the grant's session, which the proxy names each GitHub
+	// call it carries for the grant by (githubrate.WithCaller's airlock:<name>:<runner>): the name
+	// of a pod's Kubernetes ServiceAccount, the <name> of its subject
+	// system:serviceaccount:<namespace>:<name>, a person's pod login among them (airlockRunner);
+	// RunnerMachine for a session, a person's machine or a machine's own; and RunnerMinted for a
+	// minted grant (mintedConnection), which belongs to no enrollment. It costs nothing either:
+	// the read below joins the enrollment row already.
+	Runner string
+}
+
+// The runners of an airlock connection that are no pod's ServiceAccount name
+// (AirlockConnection.Runner).
+const (
+	RunnerMachine = "machine"
+	RunnerMinted  = "minted"
+)
+
+// airlockRunner is the runner of a connection of a grant of enr (AirlockConnection.Runner): the
+// name of a pod's ServiceAccount, read from the subject the pod's own token proved, and
+// RunnerMachine for a session, the one other kind of enrollment since migration 0026 dropped vm.
+// A pod enrollment always records its ServiceAccount subject; one that recorded none answers "".
+func airlockRunner(enr enrollmentRow) string {
+	if enr.Kind != "pod" {
+		return RunnerMachine
+	}
+	if enr.Subject == nil {
+		return ""
+	}
+	rest, account := strings.CutPrefix(*enr.Subject, "system:serviceaccount:")
+	_, name, named := strings.Cut(rest, ":")
+	if !account || !named {
+		return ""
+	}
+	return name
 }
 
 // AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
@@ -639,7 +673,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 	if restricted {
 		return AirlockConnection{}, m.endGrant(ctx, conn.GrantID, restrictedMember())
 	}
-	conn.Issue = record.IssueKeyInReason(reason)
+	conn.Issue, conn.Runner = record.IssueKeyInReason(reason), airlockRunner(enr)
 	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
 	if err != nil {
 		return AirlockConnection{}, err
@@ -787,8 +821,9 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		return nil, err
 	}
 	var answered []AirlockConnection
+	runner := airlockRunner(enr)
 	for _, g := range grants {
-		g.conn.Issue = record.IssueKeyInReason(g.reason)
+		g.conn.Issue, g.conn.Runner = record.IssueKeyInReason(g.reason), runner
 		g.conn.Names, err = m.proxyNamesOf(ctx, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
 		if errors.Is(err, ErrGrantNotLive) {
 			continue

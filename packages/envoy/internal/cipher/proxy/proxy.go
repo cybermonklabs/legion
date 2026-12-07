@@ -44,6 +44,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubmeter"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
@@ -72,6 +73,11 @@ const (
 	upstreamIdleTimeout = 90 * time.Second
 	upstreamIdleConns   = 32
 )
+
+// gitHubUploadsHost is GitHub's host for release assets, which the github kind binds beside its
+// API host, and whose calls GitHub counts on the installation's core counter as it counts the API
+// host's: both are GitHub's API hosts (gitHubHost).
+const gitHubUploadsHost = "uploads.github.com"
 
 // watchInterval is how often a call the proxy is carrying reads its grant again (watchCarried):
 // a WebSocket the proxy joined, a gRPC call whose answers stream, a server-sent event stream, a
@@ -238,6 +244,12 @@ type Options struct {
 	// and the App's JSON Web Token. An empty value uses api.github.com. A local stack can
 	// name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
 	GitHubAPIHost string
+	// GitHubMeter is the process's meter of its GitHub calls (githubmeter), whose
+	// AirlockTransport is the transport every request to GitHub's API hosts (GitHubAPIHost and
+	// uploads.github.com) goes out on, below every other transport of serveBound's chain, each
+	// under its consumer, airlock:<the name it is carried under>:<its grant's runner>. Nil counts
+	// nothing.
+	GitHubMeter *githubmeter.Meter
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
 	// in this process alone, and the key every token this pod mints for a minted capability's
@@ -304,6 +316,10 @@ type Server struct {
 	// forwards, a socket of its own for each (New).
 	upstream *http.Transport
 	forward  *http.Transport
+	// gitHubUpstream carries every request to GitHub's API hosts (gitHubHost): upstream under
+	// Options.GitHubMeter's AirlockTransport, which counts each call by its consumer, and upstream
+	// itself where the proxy was given no meter (New).
+	gitHubUpstream http.RoundTripper
 	// githubCache is shared by every connection and stream, after the credential swap.
 	githubCache githubConditionalCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
@@ -451,6 +467,11 @@ func New(o Options) *Server {
 		MaxIdleConnsPerHost: upstreamIdleConns,
 		IdleConnTimeout:     upstreamIdleTimeout,
 	}
+	// The transport to GitHub's API hosts, the meter's (githubmeter.Meter.AirlockTransport, the
+	// one place it is built) over upstream, so its counter sits below every other transport of
+	// serveBound's chain: it reads GitHub's own 304, which it counts no call for, and never an
+	// answer githubConditionalTransport serves from its store. A nil meter answers upstream.
+	s.gitHubUpstream = o.GitHubMeter.AirlockTransport(s.upstream)
 	// The transport an absolute-URL request is forwarded on, built here rather than cloned from
 	// upstream so that nothing of upstream's can make it speak HTTP/2: dialled by dialForwarded,
 	// which writes the line of each socket it opens, with upstream's TLS configuration, keeping
@@ -470,8 +491,9 @@ func New(o Options) *Server {
 		TLSNextProto:      map[string]func(string, *tls.Conn) http.RoundTripper{},
 		Protocols:         &forwardProtocols,
 	}
-	// Each private destination's own transport, for a proxy given any (setPrivateUpstreams).
-	s.setPrivateUpstreams(o.PrivateUpstreams)
+	// Each private destination's own transport, for a proxy given any, a GitHub API host's under
+	// the meter's count as gitHubUpstream is (setPrivateUpstreams).
+	s.setPrivateUpstreams(o.PrivateUpstreams, o.GitHubMeter)
 	// net/http writes a line of its own through ErrorLog: for example for a connection that fails
 	// before a handler sees it, for a handler's panic it recovers, or for an accept that failed;
 	// routing it through the broker's logger keeps it out of a bare stderr write.

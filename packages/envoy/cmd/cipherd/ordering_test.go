@@ -3,12 +3,12 @@
 // The broker's boot and its stop are two orders, and each step of each one is where it is
 // because the step before it has to have happened first. boot.go holds both as functions whose
 // collaborators are fields (brokerBoot, brokerStop), so every row here drives the real sequence
-// against collaborators of its own and reads back the order the sequence ran them in. The five
+// against collaborators of its own and reads back the order the sequence ran them in. The six
 // stop rows need nothing real at all. The seven boot rows bind 127.0.0.1:0 for each port they
 // take, since the binds are among the steps they order, and the one that refuses a boot given no
 // metrics port takes none. The first boot row needs a real Postgres besides, because the race it
 // pins is one Postgres itself decides. Each row's comment names the one edit to boot.go that turns
-// that row red, which is how each of the twelve is measured.
+// that row red, which is how each of the thirteen is measured.
 //
 // No row waits on the clock to decide an order: the sequences call each collaborator on one
 // goroutine, so a step recorded as it runs is the order itself, and the one row that does read a
@@ -47,9 +47,14 @@ const (
 	theMetricsBind             = "the metrics port's bind"
 	theShutdownBegan           = "the shutdown began"
 	theShutdownReturned        = "the shutdown returned"
+	theAirlockShutdownBegan    = "the airlock proxy's shutdown began"
 	theAirlockShutdownReturned = "the airlock proxy's shutdown returned"
 	theMetricsShutdownBegan    = "the metrics port's shutdown began"
 	theMetricsShutdownReturned = "the metrics port's shutdown returned"
+	theDetachedReturned        = "the wait for detached work returned"
+	theShuttingDownLine        = `the "broker shutting down" line`
+	theLastReadingBegan        = "the GitHub meter's stop reads began"
+	theLastReadingFinished     = "the GitHub meter's stop line was written"
 	theServingEnded            = "the serving context ended"
 	theStoreClosed             = "the store closed"
 )
@@ -91,6 +96,26 @@ func (s *steps) String() string { return strings.Join(s.order(), " -> ") }
 // orderingLog is the logger these rows give boot and stop. Both sequences log what they do; what
 // they log is pinned elsewhere, and a row here reads the order rather than the lines.
 func orderingLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+// stepLine is the logger a row gives stop when a line it logs is one of the steps the row orders:
+// each line whose message is message is recorded as step, beside the collaborators stop calls,
+// and every other line goes nowhere.
+type stepLine struct {
+	ran           *steps
+	message, step string
+}
+
+func (h stepLine) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h stepLine) Handle(_ context.Context, record slog.Record) error {
+	if record.Message == h.message {
+		h.ran.record(h.step)
+	}
+	return nil
+}
+
+func (h stepLine) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h stepLine) WithGroup(string) slog.Handler      { return h }
 
 // bootListenWait is what the boot rows other than the catch-up row hand boot for the bound on its
 // wait for the first LISTEN. Those rows let the bound decide nothing, because each has the LISTEN
@@ -384,6 +409,96 @@ func TestStopEndsServingOnlyAfterShutdownReturns(t *testing.T) {
 	if !ran.is(theShutdownBegan, theShutdownReturned, theServingEnded) {
 		t.Fatalf("the stop ran %s; want %s. Ending the serving context before the shutdown returns stops the reread listener and the policy reload under requests the broker is still answering, so the last callers of a draining pod are served tags a retag has already changed",
 			&ran, strings.Join([]string{theShutdownBegan, theShutdownReturned, theServingEnded}, " -> "))
+	}
+}
+
+// TestStopTakesTheLastReadingAfterTheAirlockDrainsAndBeforeServingEnds pins the GitHub meter's
+// stop line between the two. Its reads of GitHub begin once the broker logs that it is shutting
+// down and before the airlock's Shutdown starts, so they run inside the shutdown's own allowance
+// and the stop takes no time past the budget main logs; and its line is written once the airlock
+// and every other port have drained, so a call GitHub answered during the drain is on it, and
+// before the serving context ends and the store closes. Each fake asks whether the steps it
+// depends on have run, since the ports drain on goroutines of their own and the recorded order
+// alone cannot show what ran beside what.
+//
+// The named reverts: call BeginLastReading after the shutdown returns, and its fake finds the API's
+// and the airlock's shutdowns begun; call its finish right after BeginLastReading, before the
+// airlock has drained, and the finish finds no port drained; call it after EndServing, and the
+// fakes of EndServing and CloseStore find no stop line written.
+func TestStopTakesTheLastReadingAfterTheAirlockDrainsAndBeforeServingEnds(t *testing.T) {
+	t.Parallel()
+	var ran steps
+	drained := []string{theShutdownReturned, theDetachedReturned, theAirlockShutdownReturned, theEdgeShutdownReturned, theMetricsShutdownReturned}
+	stop(t.Context(), brokerStop{
+		Drain:    stopDrain,
+		DrainNow: make(chan struct{}),
+		Draining: func(bool) {},
+		BeginLastReading: func() func() {
+			ran.record(theLastReadingBegan)
+			if !ran.has(theShuttingDownLine) {
+				t.Errorf("the stop began the GitHub meter's stop reads before it logged %q; want them begun as the shutdown is", "broker shutting down")
+			}
+			for _, begun := range []string{theAirlockShutdownBegan, theShutdownBegan} {
+				if ran.has(begun) {
+					t.Errorf("the stop began the GitHub meter's stop reads after %s; want them begun before, so they run out of the shutdown's own allowance", begun)
+				}
+			}
+			return func() {
+				ran.record(theLastReadingFinished)
+				for _, step := range drained {
+					if !ran.has(step) {
+						t.Errorf("the stop wrote the GitHub meter's stop line before %s: a call GitHub answers during the drain is on no line", step)
+					}
+				}
+			}
+		},
+		Shutdown: func(context.Context) error {
+			ran.record(theShutdownBegan)
+			ran.record(theShutdownReturned)
+			return nil
+		},
+		WaitDetached: func(context.Context) error {
+			ran.record(theDetachedReturned)
+			return nil
+		},
+		ShutdownAirlock: func(context.Context) error {
+			ran.record(theAirlockShutdownBegan)
+			if !ran.has(theLastReadingBegan) {
+				t.Error("the airlock's shutdown began before the GitHub meter's stop reads: the reads then run after the drain, past the shutdown's allowance")
+			}
+			ran.record(theAirlockShutdownReturned)
+			return nil
+		},
+		ShutdownEdge: func(context.Context) error {
+			ran.record(theEdgeShutdownReturned)
+			return nil
+		},
+		ShutdownMetrics: func(context.Context) error {
+			ran.record(theMetricsShutdownReturned)
+			return nil
+		},
+		EndServing: func() {
+			ran.record(theServingEnded)
+			if !ran.has(theLastReadingFinished) {
+				t.Error("the stop ended the serving context before it wrote the GitHub meter's stop line")
+			}
+		},
+		CloseStore: func() {
+			ran.record(theStoreClosed)
+			if !ran.has(theLastReadingFinished) {
+				t.Error("the stop closed the store before it wrote the GitHub meter's stop line")
+			}
+		},
+		Log: slog.New(stepLine{ran: &ran, message: "broker shutting down", step: theShuttingDownLine}),
+	})
+	order := ran.order()
+	for _, step := range []string{theLastReadingBegan, theLastReadingFinished} {
+		if count := len(slices.DeleteFunc(slices.Clone(order), func(seen string) bool { return seen != step })); count != 1 {
+			t.Errorf("the stop ran %s; want %s exactly once, not %d times", &ran, step, count)
+		}
+	}
+	if want := []string{theLastReadingFinished, theServingEnded, theStoreClosed}; !slices.Equal(order[max(len(order)-3, 0):], want) {
+		t.Fatalf("the stop ran %s; want it to end %s", &ran, strings.Join(want, " -> "))
 	}
 }
 

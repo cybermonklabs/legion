@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/githubmeter"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -558,7 +559,16 @@ func main() {
 	// The broker's one read of Dispatch, where BROKER_JUDGE_DISPATCH_URL names one: the request
 	// machine and the model judge share it, its token cache and its client.
 	dispatch := judgeDispatch(cfg)
-	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
+	// The process's meter of its own GitHub calls (githubmeter), built once the secret store and
+	// the policy are: the minters register each installation token they mint or read and count
+	// each token request on it, the airlock's calls to GitHub's API hosts go out on its transport,
+	// and it logs one github_rate_reading line for each installation the process mints or serves
+	// tokens of (Run, below, and the stop line, BeginLast). Its passes read GitHub where the
+	// minters do, the local stack's stand-in where BROKER_AIRLOCK_TEST_GITHUB_API_BASE names one,
+	// and the policy's github-app and github-installations secrets as each pass finds them
+	// (meterSources).
+	meter := githubmeter.New(githubmeter.Options{Base: cfg.AirlockTestGitHubAPIBase, Sources: meterSources(current, secretStore, slog.Default())})
+	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader, meter)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
@@ -827,6 +837,9 @@ func main() {
 			// broker_answers_total, which counts the proxy's answers under caller class
 			// airlock beside the API port's.
 			Answers: answers,
+			// The process's GitHub meter, whose transport each call to GitHub's API hosts goes
+			// out on, counted under its consumer, beside the minters' own counts.
+			GitHubMeter: meter,
 			// The broker cluster's own ranges (BROKER_AIRLOCK_CLUSTER_RANGES), which the proxy
 			// refuses to dial beside every private address. config.Load has already refused a
 			// start in a cluster whose ranges miss its Service range.
@@ -890,6 +903,10 @@ func main() {
 	// as an outage.
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
+	// The meter's periodic readings, on ctx and not on serving: the first SIGTERM cancels ctx, so
+	// they stop as the drain begins, a pass then running writes no further line, and the stop
+	// line (stop's BeginLastReading) is each installation's last.
+	go meter.Run(ctx)
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: serve", "error", err)
@@ -973,7 +990,7 @@ func main() {
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: started.EndServing, CloseStore: st.Close,
+		BeginLastReading: meter.BeginLast, EndServing: started.EndServing, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }
@@ -1580,9 +1597,12 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // Dispatch (judgeDispatch), nil where BROKER_JUDGE_DISPATCH_URL is unset; where it is set it also
 // names a Legion pod's issue's assignee, whose Inbox lists that pod's request for a shared secret.
 // groupReader is the broker's one reader of group members (newGroupReader), which the machine's
-// decisions, revokes and lists and its chain check ask who is a member of a group.
-func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
-	githubApp := secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry}
+// decisions, revokes and lists and its chain check ask who is a member of a group. meter is the
+// process's GitHub meter (githubmeter), nil for none: the github-app minter, and through it the
+// github-installations minter (typeMinters), register each token they mint or read on it and
+// count each token request, and the github-app minter's give-back goes out on its transport.
+func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, dispatch *judge.Dispatch, groupReader record.Directory, meter *githubmeter.Meter) *requests.Machine {
+	githubApp := secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry, Meter: meter}
 	// The grant re-checks compare a frozen source under the two prefixes in the store's own source
 	// form (secretstore.Config.SourcePrefixes), the second one a store move leaves or reaches
 	// (BROKER_SECRETS_SECOND_PREFIX), and nothing else of the broker reads the second.
@@ -1652,6 +1672,53 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		m.Assignees = dispatch
 	}
 	return m
+}
+
+// meterSources is what each pass of the GitHub meter reads (githubmeter.Options.Sources): every
+// github-app and github-installations secret the live policy serves, profiles of one stored secret
+// read once, each with its value read from the secret store at that pass and decoded as its
+// minter decodes it (secrets.ParseValue), so a pass reads the Apps and the stored tokens a release
+// would. A value the store does not answer, or that no longer decodes, costs that secret alone: the
+// pass goes on without it, so every other installation keeps its quota read, and log gets one
+// warning naming the secret and why, never the value. The installations only that secret named
+// then get the line of an installation no source lists, where the process minted or served them.
+func meterSources(current *policy.Current, store secretstore.Reader, log *slog.Logger) func(context.Context) (githubmeter.Sources, error) {
+	return func(ctx context.Context) (githubmeter.Sources, error) {
+		var sources githubmeter.Sources
+		set := current.Get()
+		read := map[string]bool{}
+		for _, name := range slices.Sorted(maps.Keys(set.Secrets)) {
+			secretType, storeSource, minted, err := policy.ParseTypeSource(set.Secrets[name].Source)
+			if err != nil || !minted || read[storeSource] || (secretType != policy.TypeGitHubApp && secretType != policy.TypeGitHubInstallations) {
+				continue
+			}
+			read[storeSource] = true
+			value, err := store.Read(ctx, storeSource, secretstore.ReadOptions{})
+			var parsed secrets.Value
+			if err == nil {
+				parsed, err = secrets.ParseValue(secretType, value)
+			}
+			if err != nil {
+				log.Warn("githubmeter: the meter's pass reads its other sources without this one, whose value it could not read", "secret", name, "type", secretType, "error", err)
+				continue
+			}
+			if secretType == policy.TypeGitHubApp {
+				sources.Apps = append(sources.Apps, githubmeter.App{ID: parsed.GitHubApp.AppID, Key: parsed.GitHubApp.Key})
+				continue
+			}
+			stored := parsed.GitHubInstallations.Installations
+			secret := githubmeter.InstallationsSecret{Installations: make([]githubmeter.StoredInstallation, 0, len(stored))}
+			for _, account := range slices.Sorted(maps.Keys(stored)) {
+				installation := stored[account]
+				secret.Installations = append(secret.Installations, githubmeter.StoredInstallation{
+					Account: installation.Account, InstallationID: installation.InstallationID,
+					Token: installation.Token, Permissions: installation.Permissions,
+				})
+			}
+			sources.Installations = append(sources.Installations, secret)
+		}
+		return sources, nil
+	}
 }
 
 // projectAccessHTTPClient is the HTTP client the broker reads Dispatch's project access with: Go's
@@ -1877,12 +1944,13 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // anthropic-federation minters are pointers: a method value would otherwise copy the credentials
 // each caches away from the minter every later mint reads. The other two are copied, and each
 // Retry they hold is a pointer, so minters given one Retry still draw from its one budget. The
-// github-installations minter takes no setting and calls no endpoint: it reads the tokens the
-// secret stores, so it is built here.
+// github-installations minter calls no endpoint: it reads the tokens the secret stores, so it is
+// built here, on the GitHub meter githubApp holds (secrets.GitHubApp.Meter), which it registers
+// each stored token it serves on.
 func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) map[string]requests.Minter {
 	return map[string]requests.Minter{
 		policy.TypeGitHubApp:            githubApp.Mint,
-		policy.TypeGitHubInstallations:  secrets.GitHubInstallations{}.Mint,
+		policy.TypeGitHubInstallations:  secrets.GitHubInstallations{Meter: githubApp.Meter}.Mint,
 		policy.TypeGoogleLogin:          googleLogin.Mint,
 		policy.TypeAzureLogin:           azureLogin.Mint,
 		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
