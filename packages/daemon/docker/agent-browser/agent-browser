@@ -10,28 +10,14 @@
 # Defaults live here rather than in image ENV: Oh My Pi's Python tool starts with an allowlisted
 # environment that drops these names (the az wrapper and docs/kubernetes.md explain the pattern).
 # AGENT_BROWSER_USE_SYSTEM_CA defaults to 1 when unset or empty.
-# AGENT_BROWSER_EXECUTABLE_PATH defaults to /usr/local/bin/chromium only when it is UNSET and the
-# command selects the Chrome engine, so Chrome launches use the image's pinned first-use installer
-# rather than agent-browser's own browser cache. Upstream checks that cache before PATH
-# (cli/src/native/cdp/chrome.rs, find_chrome). The engine is the word after the last `--engine`
-# before any `--`, else AGENT_BROWSER_ENGINE when it is set, else chrome: the order
-# cli/src/flags.rs reads them in, which takes `--engine` only as a separate word, and agent-browser
-# launches Chrome only for exactly `chrome`. Any other engine gets no default, since its lightpanda,
-# obscura and firefox launchers take the same variable as their executable. The scan skips no other
-# flag's value, so a `--engine` given as another flag's value also withholds the default, and
-# agent-browser finds its browser itself.
-# The wrapper reads no agent-browser config file, so a config `engine` alone keeps the default.
-# Such a command also passes --engine or sets AGENT_BROWSER_ENGINE, or sets
-# AGENT_BROWSER_EXECUTABLE_PATH to empty, which this wrapper unsets before exec, restoring upstream
-# config (executablePath among it) and browser discovery.
-# The wrapper decides per command: a later command of a session on another engine that names no
-# engine gets the default, and `agent-browser mcp` runs its tools with the environment the server
-# started with, so a server for another engine starts with AGENT_BROWSER_ENGINE or the empty value.
-# A nonempty caller value or --executable-path chooses another executable. The environment default
-# outranks config executablePath.
-# `agent-browser install` remains upstream's standalone install command: it ignores the
-# executable override and downloads the current Stable browser into ~/.agent-browser/browsers.
-# That command is not required by the image and its unused download does not replace our default.
+# The wrapper sets no browser executable. agent-browser finds Chrome itself (find_chrome,
+# cli/src/native/cdp/chrome.rs): first a browser that `agent-browser install` downloaded into
+# ~/.agent-browser/browsers, then google-chrome, google-chrome-stable, chromium-browser and chromium
+# on PATH. The image holds none of those but /usr/local/bin/chromium, the pinned first-use launcher,
+# so a Chrome launch runs the pinned build. Every other engine, `--executable-path`,
+# AGENT_BROWSER_EXECUTABLE_PATH and the config's `engine` and `executablePath` act as upstream
+# reads them. `agent-browser install` is upstream's own command: it downloads current Stable into
+# ~/.agent-browser/browsers, which find_chrome then prefers until that directory is removed.
 #
 # AGENT_BROWSER_USE_SYSTEM_CA is the variable --use-system-ca reads, and it changes one thing: the
 # trust store of the HTTPS requests of `read`, `install`, `upgrade` and `doctor`'s network checks,
@@ -52,31 +38,6 @@
 # compiled-in roots. The variable outranks the `useSystemCa` of ~/.agent-browser/config.json, so
 # through this wrapper that setting has no effect: a caller makes the choice with the variable or
 # the flag.
-# Exits 0 when the command line ("$@") and the environment select the Chrome engine. The
-# parenthesized body runs in a subshell, so its variables never reach agent-browser's environment.
-selects_chrome() (
-	engine=${AGENT_BROWSER_ENGINE-chrome}
-	take=
-	for arg do
-		if [ -n "$take" ]; then
-			engine=$arg
-			take=
-		elif [ "$arg" = -- ]; then
-			break
-		elif [ "$arg" = --engine ]; then
-			take=1
-		fi
-	done
-	[ "$engine" = chrome ]
-)
-if [ "${AGENT_BROWSER_EXECUTABLE_PATH+x}" != x ]; then
-	if selects_chrome "$@"; then
-		AGENT_BROWSER_EXECUTABLE_PATH=/usr/local/bin/chromium
-		export AGENT_BROWSER_EXECUTABLE_PATH
-	fi
-elif [ -z "$AGENT_BROWSER_EXECUTABLE_PATH" ]; then
-	unset AGENT_BROWSER_EXECUTABLE_PATH
-fi
 : "${AGENT_BROWSER_USE_SYSTEM_CA:=1}"
 export AGENT_BROWSER_USE_SYSTEM_CA
 exec /opt/agent-browser/bin/agent-browser-linux-x64 "$@"

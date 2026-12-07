@@ -7,13 +7,9 @@ body: |-
   with the skill files of the npm package `agent-browser` at the same version, checked against
   the registry's sha512 (`ARG AGENT_BROWSER_PACKAGE_SHA512`), so `agent-browser skills get core`
   reads the pinned release's guide with nothing downloaded. Its wrapper,
-  `packages/daemon/docker/agent-browser/agent-browser`, defaults an unset
-  `AGENT_BROWSER_EXECUTABLE_PATH` to `/usr/local/bin/chromium`, the image's pinned browser launcher,
-  only for a command whose `--engine`, else `AGENT_BROWSER_ENGINE`, is unset or `chrome`; another
-  engine gets no default. It reads no config file, so a config `engine` alone keeps the default.
-  An explicit caller value or `--executable-path` wins; an explicitly empty environment value
-  restores upstream config/discovery. The default outranks config `executablePath`.
-  The wrapper also sets
+  `packages/daemon/docker/agent-browser/agent-browser`, sets no browser executable: agent-browser's
+  own discovery finds `chromium` on PATH, the image's pinned first-use launcher, and every engine
+  and config setting acts as upstream reads it. The wrapper sets
   `AGENT_BROWSER_USE_SYSTEM_CA=1` when the variable is unset or empty, so the requests of `read`,
   `install`, `upgrade` and `doctor`'s network checks trust Debian's root bundle as the image's
   other clients do; `AGENT_BROWSER_USE_SYSTEM_CA=0` or `--use-system-ca false` keeps the release's

@@ -279,10 +279,10 @@ It carries:
   the release's own linux-x64 binary at `/opt/agent-browser/bin/agent-browser-linux-x64`, checked against the `digest` GitHub gives that asset, and beside it the `skill-data/` and `skills/` of the npm package `agent-browser` at the same version, checked against the sha512 `dist.integrity` the registry gives it.
   The binary serves those files with its `skills` command, so `agent-browser skills get core`, the first step of `ce-dogfood`'s driver, reads the pinned release's guide and downloads nothing.
   `/usr/local/bin/agent-browser` is a link to a wrapper, `packages/daemon/docker/agent-browser/agent-browser`, which runs that binary with `AGENT_BROWSER_USE_SYSTEM_CA=1` only when that variable is unset or empty, for the reason `az`'s wrapper gives ([Per-deployment toolchains layer on top](#per-deployment-toolchains-layer-on-top)); the paragraph on Debian's root bundle after this list says what the variable reaches and how a caller keeps the release's own roots.
-  When `AGENT_BROWSER_EXECUTABLE_PATH` is unset and the command selects the Chrome engine, the wrapper defaults it to `/usr/local/bin/chromium`, so agent-browser uses the pinned launcher even if its own browser cache exists.
-  An explicitly empty `AGENT_BROWSER_EXECUTABLE_PATH` opts out: the wrapper unsets it before exec, restoring upstream config, `executablePath` among it, and browser discovery.
+  The wrapper sets no browser executable: agent-browser's own discovery (`find_chrome` in `cli/src/native/cdp/chrome.rs`) takes a browser that `agent-browser install` downloaded into `~/.agent-browser/browsers`, else the first of `google-chrome`, `google-chrome-stable`, `chromium-browser` and `chromium` on `PATH`.
+  The image holds none of those but `/usr/local/bin/chromium`, the pinned first-use launcher below, so a Chrome launch runs the pinned build, and every other engine, `--executable-path`, `AGENT_BROWSER_EXECUTABLE_PATH` and the config's `engine` and `executablePath` act as upstream reads them.
   The wrapper sets no browser launch argument or sandbox default.
-  The wrapper's comment says how it reads the engine, which caller choices keep a browser of their own, and what `agent-browser install` downloads.
+  `agent-browser install` is upstream's own command: it downloads current Stable into `~/.agent-browser/browsers`, which agent-browser then prefers until that directory is removed.
   agent-browser keeps its sessions' state under `$HOME/.agent-browser`;
 
 - what the capability check (`packages/daemon/internal/capabilities`, which `legion probe-image` runs
@@ -336,7 +336,7 @@ It carries:
     `chromium --version` reads the pin and prints `Chrome for Testing <version>` with an explanation that this is the launcher's pin.
     It downloads nothing, creates no browser cache and loads no Chrome shared libraries.
     The image build and browser capability check use that version path; a real browser launch, not that check, proves the downloaded browser can load.
-    Oh My Pi finds `chromium` on `PATH`, and agent-browser takes it from the `AGENT_BROWSER_EXECUTABLE_PATH` its wrapper sets by default, so their normal browser launch uses this pinned installer rather than downloading a browser of their own.
+    Oh My Pi and agent-browser both find `chromium` on `PATH`, so their normal browser launch uses this pinned installer rather than downloading a browser of their own.
     The image sets no `PUPPETEER_EXECUTABLE_PATH`; an operator who supplies another executable has chosen another browser, whose own `--version` the capability check runs.
 
   `jq` and `ssh-keygen` are real binaries so a worker's subprocesses
