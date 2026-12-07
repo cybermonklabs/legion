@@ -69,10 +69,9 @@ func ownReviewClone(ctx context.Context, dir, issue string) error {
 // copy of role-init's made while root is covered (coverReviewDirs), with only the directories a
 // provision of own works in bound back (workspace.ReviewProvisionDirs): own where it stands, and
 // own's temporary siblings. The selection reads what stands beside own at each start and nothing
-// of the command, so no directory or argument of the command changes it, whether absolute,
-// relative or inside a --flag=<path>. The command sees no other review role's clone or temporary
-// sibling, and not the real parent: the parent is a directory of the cover's own, where a command
-// that makes a clone in a sibling (git clone, jj git init) starts.
+// of the command, so no directory or argument of the command changes it. The command sees no other
+// review role's clone or temporary sibling, and not the real parent: the parent is a directory of
+// the cover's own, where a command that makes a clone in a sibling (git clone, jj git init) starts.
 //
 // role-init keeps its real view for ProvisionReviewClone's own mkdir, removals and rename, so its
 // view is covered only while the command is cloned. Each cover has one owner, which takes it off
@@ -184,9 +183,12 @@ func coverReviewDirs(root string, dirs []string) (err error) {
 }
 
 // openDirBeneath is an O_PATH descriptor of the directory rel names under root, opened one
-// component at a time from root itself, each without following a link (openEntryAt) and refused
-// unless fstat of that descriptor reads a directory: a link at root or anywhere below it is
-// refused, never followed. On a refusal it leaves no descriptor open.
+// component at a time and refused unless fstat of each descriptor reads a directory. The first
+// step opens root by its absolute path from unix.AT_FDCWD (openEntryAt): it does not follow root's
+// last component where that is a link, and it resolves root's leading components as any path is
+// resolved, links included. Each component of rel is then opened from the descriptor of the one
+// above it, without following a link (openEntryAt). So a link at root's last component or anywhere
+// below root is refused, never followed. On a refusal it leaves no descriptor open.
 func openDirBeneath(root, rel string) (int, error) {
 	dir, path := unix.AT_FDCWD, ""
 	for _, name := range append([]string{root}, strings.Split(rel, string(filepath.Separator))...) {

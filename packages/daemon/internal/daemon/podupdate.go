@@ -4483,9 +4483,12 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // pod is pod and was built without the slot the start's claim runs in or the role of its step
 // (runtime.IssuePodRoles.PodLacks), whose text names what the pod lacks (runtime.PodLack.Names),
 // so two starts of one role on different slots are two reasons rather than one the text dedupe
-// folds; and one where the start names a task's branch and the runtime still says the issue's
-// live pod is pod and lacks task-branch adoption (runtime.IssuePodTaskBranches). A runtime with no
-// pods, no pod, and a pod that holds the start's slot, its role and its branch answer none. It is
+// folds; one where the start's role works in its own clone and the runtime still says the issue's
+// live pod is pod and lacks that clone's capability, with the runtime's one reason for it
+// (runtime.IssuePodReviewClones); and one where the start names a task's branch and the runtime
+// still says the issue's live pod is pod and lacks task-branch adoption
+// (runtime.IssuePodTaskBranches). A runtime with no pods, no pod, and a pod that holds the start's
+// slot, its role, its clone and its branch answer none. It is
 // the one statement of why a start waits on its pod: the round opens over its reasons
 // (waitingStartDrift), and the wait a decline is read against is dated from each start it gives a
 // reason (waitBegan), so no round opens over a start whose wait goes undated.
@@ -4501,9 +4504,8 @@ func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStar
 		}
 	}
 	if podReviews, ok := rt.(runtime.IssuePodReviewClones); ok {
-		if live, lacks := podReviews.PodLacksReviewClone(issue, start.Role); lacks && live == pod {
-			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles,
-				Text: fmt.Sprintf("review role %s waits for isolated-clone support in pod %s", start.Role, pod)})
+		if live, reason, lacks := podReviews.PodLacksReviewClone(issue, start.Role); lacks && live == pod {
+			reasons = append(reasons, reason)
 		}
 	}
 	podBranches, ok := rt.(runtime.IssuePodTaskBranches)

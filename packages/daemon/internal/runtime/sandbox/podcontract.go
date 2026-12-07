@@ -28,7 +28,8 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
 // the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
 // BelowTaskBranch); zero holds no pod below it. ReviewRoles is the capability for deployment review
-// roles' isolated clones; it gates only those roles, not the project's general floor.
+// roles' isolated clones (ReviewRolesGap); it gates only those roles, not the project's general
+// floor.
 type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, ReviewRoles int }
 
 // PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
@@ -47,34 +48,18 @@ func templateContract(annotations map[string]string) PodContract {
 	return PodContract{Recorded: raw, Present: present}
 }
 
-// reviewCloneDrift adds to drifted a reason for each of roles that needs the ReviewRoles capability
-// (needsReviewRolesCapability) of a pod whose template records pod (reviewRolesGap). The built-in
-// reviewer uses the floor alone.
+// reviewCloneDrift adds to drifted the reason of each of roles that this runtime gives its own
+// clone (reviewClone) and that waits in a pod whose template records pod (Contracts.ReviewRolesGap).
 func (r *Runtime) reviewCloneDrift(drifted runtime.DriftReasons, pod PodContract, roles []claim.Role) runtime.DriftReasons {
 	for _, role := range roles {
-		if r.needsReviewRolesCapability(role) && r.contracts.BelowReviewRoles(pod) {
-			drifted = drifted.Union(r.reviewRolesGap(role))
+		if !r.reviewClone(role) {
+			continue
+		}
+		if reason, gap := r.contracts.ReviewRolesGap(pod, role); gap {
+			drifted = drifted.Union(reason)
 		}
 	}
 	return drifted
-}
-
-// needsReviewRolesCapability is whether a launch of role needs the ReviewRoles capability of the
-// pod it runs in: a deployment role of type review that this runtime gives its own clone
-// (reviewClone), and never the built-in reviewer, whose own clone every pod at or above the floor
-// makes (Contracts.Below). A launch of such a role (reviewerAwaitsFloor), the drift read
-// (reviewCloneDrift) and the targeted read (PodLacksReviewClone) each ask it.
-func (r *Runtime) needsReviewRolesCapability(role claim.Role) bool {
-	return role != claim.RoleReviewer && r.reviewClone(role)
-}
-
-// reviewRolesGap is the one reason for role, which needs the ReviewRoles capability
-// (needsReviewRolesCapability), in a pod made below it (Contracts.BelowReviewRoles): the reason a
-// launch of role into that pod waits by (reviewerAwaitsFloor) and the reason the drift read gives
-// (reviewCloneDrift).
-func (r *Runtime) reviewRolesGap(role claim.Role) runtime.DriftReason {
-	return runtime.DriftReason{Kind: runtime.DriftRoles,
-		Text: fmt.Sprintf("review role %s needs clone capability %d", role, r.contracts.ReviewRoles)}
 }
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether
@@ -113,14 +98,39 @@ func (c Contracts) BelowTaskBranch(pod PodContract) bool {
 	return c.belowCapability(pod, c.TaskBranch)
 }
 
-// BelowReviewRoles is whether pod, whose template records its maker's contract, was made below c's
-// ReviewRoles, so its role-init and launcher cannot be shown to give a deployment review role its
-// own clone: the rule a launch of such a role waits by (reviewerAwaitsFloor,
-// Runtime.PodLacksReviewClone) and the drift read gives that role's reason by (reviewCloneDrift).
-// It reads the record as every capability is read (belowCapability). A zero ReviewRoles holds no
-// pod below it.
-func (c Contracts) BelowReviewRoles(pod PodContract) bool {
-	return c.belowCapability(pod, c.ReviewRoles)
+// ReviewRolesGap is the one rule for a review role's own clone in a pod made below c's ReviewRoles:
+// the reason a start of role waits by in pod, whose template records its maker's contract, and
+// whether it waits. The built-in reviewer never waits here: the floor alone governs it (Below),
+// since every pod at or above the floor makes its clone. Any other role waits where pod was made
+// below ReviewRoles, read as every capability is read (belowCapability), so its role-init and
+// launcher cannot be shown to give that role its own clone. The reason names the role, the
+// capability and the contract the pod records: no record, a record that cannot be read, or the
+// number. A launch (reviewerAwaitsFloor), the drift read (reviewCloneDrift), the targeted read
+// (Runtime.PodLacksReviewClone) and the daemon's waits (internal/daemon's reviewerPods) each read
+// it. Each of them first checks that role works in its own clone. A zero ReviewRoles holds no pod
+// below it.
+func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.DriftReason, bool) {
+	minimum := c.ReviewRoles
+	if role == claim.RoleReviewer || minimum <= 0 {
+		return runtime.DriftReason{}, false
+	}
+	if !pod.Present {
+		if c.FirstFloor >= minimum {
+			return runtime.DriftReason{}, false
+		}
+		return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs clone capability %d, and its pod was made at contract (no record, read as the first floor %d)",
+			role, minimum, c.FirstFloor)}, true
+	}
+	made, err := strconv.Atoi(pod.Recorded)
+	if err != nil {
+		return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs clone capability %d, and its pod was made at contract %q (cannot be read)",
+			role, minimum, pod.Recorded)}, true
+	}
+	if made >= minimum {
+		return runtime.DriftReason{}, false
+	}
+	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs clone capability %d, and its pod was made at contract %d",
+		role, minimum, made)}, true
 }
 
 // belowCapability is whether pod was made below minimum, the first contract whose pods carry a
@@ -154,21 +164,26 @@ func (r *Runtime) PodLacksTaskBranch(issue string) (string, bool) {
 	return pod.Pod, true
 }
 
-// PodLacksReviewClone satisfies runtime.IssuePodReviewClones: the uid of the issue's live pod
-// (IssuePodContract) whose record of its maker is below the ReviewRoles capability that a launch of
-// role needs (needsReviewRolesCapability, Contracts.BelowReviewRoles), and true; "" and false for a
-// role that needs no such capability, the built-in reviewer among them, and where the issue has no
-// Sandbox, no live pod, or a pod recorded at or above that capability. It reads the informers'
-// stores and the runtime's clock alone, as PodLacksTaskBranch does.
-func (r *Runtime) PodLacksReviewClone(issue string, role claim.Role) (string, bool) {
-	if !r.needsReviewRolesCapability(role) {
-		return "", false
+// PodLacksReviewClone satisfies runtime.IssuePodReviewClones: for role, which this runtime gives
+// its own clone (reviewClone), the uid of the issue's live pod (IssuePodContract) in which role
+// waits for that clone, the one reason it waits by, and true (Contracts.ReviewRolesGap). It answers
+// "", no reason and false for a role with no clone of its own, for a role the rule holds no wait
+// for, the built-in reviewer among them, and where the issue has no Sandbox, no live pod, or a pod
+// recorded at or above the ReviewRoles capability. It reads the informers' stores and the
+// runtime's clock alone, as PodLacksTaskBranch does.
+func (r *Runtime) PodLacksReviewClone(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
+	if !r.reviewClone(role) {
+		return "", runtime.DriftReason{}, false
 	}
 	pod, live := r.IssuePodContract(issue)
-	if !live || !r.contracts.BelowReviewRoles(pod) {
-		return "", false
+	if !live {
+		return "", runtime.DriftReason{}, false
 	}
-	return pod.Pod, true
+	reason, lacks := r.contracts.ReviewRolesGap(pod, role)
+	if !lacks {
+		return "", runtime.DriftReason{}, false
+	}
+	return pod.Pod, reason, true
 }
 
 // IssuePodContract is the contract the live pod of issue's Sandbox records its maker at

@@ -185,12 +185,12 @@ const reviewUploadPack = "git -c uploadpack.allowFilter=true upload-pack"
 // (`remote.github.gh-resolved base`, the line `gh repo set-default` writes).
 const ReviewGitHubRemote = "github"
 
-// reviewStagingSuffix, then os.MkdirTemp's digits (mkdirTempDigits), ends the name of the
-// temporary sibling a review clone is made in (makeReviewClone). The review clones of an issue's
-// tasks stand side by side, `<key>` and `<key>.<part>`, and each clone makeReviewClone makes first
-// removes every sibling named its clone's name, this suffix and anything after it; a slug holds no
-// underscore (claim.IsTaskSlug), so no task's clone is such a sibling. A provisioning command in a
-// pod sees only the siblings its clone's name, this suffix and digits name (ReviewProvisionDirs).
+// reviewStagingSuffix, then os.MkdirTemp's digits, ends the name of the temporary sibling a review
+// clone is made in (makeReviewClone), and reviewStagingSibling is the one rule that reads such a
+// name. The review clones of an issue's tasks stand side by side, `<key>` and `<key>.<part>`, and a
+// review role other than the built-in reviewer adds `_<role>` to its clone's name (ReviewLocation),
+// so `<key>.review_critic` is the critic's clone of the task whose slug is review. A role's name
+// begins with a letter (claim.IsRole), so no such clone is a temporary sibling.
 const reviewStagingSuffix = ".review_"
 
 // oldReviewStagingPrefix, then os.MkdirTemp's digits, ends the name os.MkdirTemp gave a review
@@ -209,28 +209,38 @@ func mkdirTempDigits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
+// reviewStagingSibling is whether name, an entry beside the review clone whose name is base, is a
+// temporary sibling of that clone: base, reviewStagingSuffix and os.MkdirTemp's digits
+// (mkdirTempDigits). A provision removes each such sibling an earlier attempt left
+// (makeReviewClone), and a provisioning command in a pod sees only these siblings and the clone
+// (ReviewProvisionDirs).
+func reviewStagingSibling(base, name string) bool {
+	rest, ok := strings.CutPrefix(name, base)
+	if !ok {
+		return false
+	}
+	digits, ok := strings.CutPrefix(rest, reviewStagingSuffix)
+	return ok && mkdirTempDigits(digits)
+}
+
 // ReviewProvisionDirs is each directory beside the review clone dir that a provision of it
 // (ProvisionReviewClone) runs a command in, as they stand now: dir itself where it is, and each
-// temporary sibling makeReviewClone makes a new clone in, named dir's name, reviewStagingSuffix and
-// os.MkdirTemp's digits. It names no other entry of dir's parent: not the parent itself, no other
-// review role's clone, and none of that clone's temporary siblings, whose names begin with that
-// clone's own name. A pod's role-init shows each provisioning command these directories alone
-// (internal/launcher's reviewSetupStarter). A parent that is not there holds none.
+// temporary sibling makeReviewClone makes a new clone in (reviewStagingSibling). It names no other
+// entry of dir's parent: not the parent itself, no other review role's clone, and none of that
+// clone's temporary siblings, whose names begin with that clone's own name. A pod's role-init
+// shows each provisioning command these directories alone (internal/launcher's
+// reviewSetupStarter). A parent it cannot list, one that is not there among them, is refused,
+// naming dir: each command of a provision runs in a clone that stands, or after makeReviewClone
+// has made the parent.
 func ReviewProvisionDirs(dir string) ([]string, error) {
 	parent, base := filepath.Dir(dir), filepath.Base(dir)
 	entries, err := os.ReadDir(parent)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("list the siblings of review clone %s: %w", dir, err)
 	}
-	prefix := base + reviewStagingSuffix
 	var dirs []string
 	for _, entry := range entries {
-		name := entry.Name()
-		digits, staging := strings.CutPrefix(name, prefix)
-		if name == base || staging && mkdirTempDigits(digits) {
+		if name := entry.Name(); name == base || reviewStagingSibling(base, name) {
 			dirs = append(dirs, filepath.Join(parent, name))
 		}
 	}
@@ -366,9 +376,15 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 		return fmt.Errorf("make the review clone's parent: %w", err)
 	}
 	base := filepath.Base(request.Dir)
-	abandoned, err := filepath.Glob(filepath.Join(parent, base+reviewStagingSuffix+"*"))
+	entries, err := os.ReadDir(parent)
 	if err != nil {
-		return err
+		return fmt.Errorf("list the siblings of review clone %s: %w", request.Dir, err)
+	}
+	var abandoned []string
+	for _, entry := range entries {
+		if name := entry.Name(); reviewStagingSibling(base, name) {
+			abandoned = append(abandoned, filepath.Join(parent, name))
+		}
 	}
 	old, err := filepath.Glob(filepath.Join(parent, base+oldReviewStagingPrefix+"*"))
 	if err != nil {
