@@ -2681,10 +2681,10 @@ function readerLoss(order: readonly OwnSendStep[], at: number): boolean {
  *  Where X is the only row, the list holds no row once X has left, and the step that takes X's
  *  column or view away too leaves no row and no column or view stop: from then on the focus is on
  *  the list's own stop where that loss was the reader's (`readerLoss`), else on the body, and that
- *  step moves no focus and scrolls nothing. Beside Y in the column, the step that takes X's column
- *  away from the focus in it hands the focus to Y's column where that loss was the reader's, else
- *  leaves it on the body, from then until a pick of Y, and that step moves no focus and scrolls
- *  nothing. The reader's own press between the rows comes before
+ *  step moves no focus and scrolls nothing. Beside Y, the step that takes X's column or reading
+ *  view away from the focus in it hands the focus to Y's column or view where that loss was the
+ *  reader's, else leaves it on the body, from then until a pick of Y, and that step moves no focus
+ *  and scrolls nothing. The reader's own press between the rows comes before
  *  both: from that press until a step of theirs moves the focus again, a pick or a way back to
  *  X's row, the focus is where the press put it (`pressOverList`, `OwnSendAfter.atPress`), and
  *  nothing moves it or scrolls. Where the rules allow either (`"either"`), the page takes one of
@@ -2726,7 +2726,7 @@ async function ownSendThrough(
     let lostAt: number | undefined;
     /** Where the reader's last press between the rows put the focus (`pressOverList`). */
     let pressSpot: Element | null = null;
-    /** Beside Y in the column, the step that took X's column away from the focus in it, once one
+    /** Beside Y, the step that took X's column or reading view away from the focus in it, once one
      *  has, until a pick of Y moves the focus to Y's row. */
     let paneLostAt: number | undefined;
     for (const [at, step] of order.entries()) {
@@ -2741,7 +2741,7 @@ async function ownSendThrough(
         scrolled: moves.scrolled.length,
         scrollY: window.scrollY,
       };
-      /** Whether the focus is in X's column as the step starts. */
+      /** Whether the focus is in X's column or reading view as the step starts. */
       const inPane = screen.queryByTestId("inbox-pane")?.contains(document.activeElement) === true;
       if (step === "pick Y") {
         await user.click(shortRow("ask-b"));
@@ -2828,7 +2828,6 @@ async function ownSendThrough(
       }
       if (step === "pick Y") paneLostAt = undefined;
       else if (
-        layout === "column" &&
         size === "two rows" &&
         paneLostAt === undefined &&
         inPane &&

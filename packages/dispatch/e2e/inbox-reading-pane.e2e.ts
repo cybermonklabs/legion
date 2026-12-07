@@ -319,6 +319,50 @@ test("a question the server withdraws under the focus in its answer box with no 
   }
 });
 
+// The same withdrawal below 1280 px, where the reading view stands in the list's place: the view
+// gives way to the list, which says the item left, and the focus stays on the page's body with
+// nothing scrolled (`components/focus-place.ts`'s doc has the rule). `@webkit` for the focus
+// fixup that takes the answer box away with no `focusout`, which the `webkit` project lists.
+// SLOW(>=2s): seed the Inbox, open a question in the reading view, then receive its withdrawal.
+test("below 1280 px a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.goto(inboxAt(seed.anchoredAskId));
+    const view = readingView(page);
+    await expect(view).toHaveAttribute("data-inbox-reading-row", seed.anchoredAskId);
+    const card = inboxPane(page).getByTestId(`ask-${seed.anchoredAskId}`);
+    await expect(card).toContainText(ANCHORED_QUESTION);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const answer = card.locator("[data-ask-answer]");
+    await answer.focus();
+    await expect(answer).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await resolveAsk(
+      seed.anchoredAskId,
+      { kind: "retracted", reason: "Answered on another issue." },
+      session
+    );
+    await expect(view).toHaveCount(0);
+    await expect(inboxList(page)).toBeVisible();
+    await expect(page.getByText("This item left your Inbox.")).toBeVisible();
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "the list came back after the open question left on its own"
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a withdrawn question the reader was answering keeps its text in the column, closed", async ({
   browser,
 }) => {

@@ -773,9 +773,11 @@ references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, Unf
 Unsubscribe on an Inbox card's recipients, and a group card's Rename in the Session groups
 dialog - which a native `disabled` takes the focus from, its row that offline, Take out
 of epic hands the focus to the marked row's checkbox in the render the bar goes, whose bar
-and rows the action takes away and whose frames each engine paces its own way, and its row
+and rows the action takes away and whose frames each engine paces its own way, its row
 that an epic group's Merge hands the focus to the Epic actions of the heading line now at
-their place, whose heading line the merge takes away with the focused Epic actions.
+their place, whose heading line the merge takes away with the focused Epic actions, and
+`inbox-reading-pane`'s row that a question the server withdraws below 1280 px under the focus
+in its reading view leaves the focus on the body, whose answer box the view's going takes away.
 Measured in WebKit as well as Firefox:
 neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
 focus, whose row the virtual list takes away out of sight: `table-controls`'s

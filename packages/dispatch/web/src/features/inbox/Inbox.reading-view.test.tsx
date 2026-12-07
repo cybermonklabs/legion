@@ -1007,8 +1007,8 @@ test.each(["no act", "a wheel", "a key"] as const)(
 // The open row taken away by another device's Dismiss, with the bar up over it and another marked
 // row: no press of the reader's here names it, so the bar's hand-off never names it leaving and
 // owes nothing. The view gives way to the list at the row's place, saying the row left, as for any
-// row that leaves on its own, and the hand-off lands nothing: the focus stays on the list's row the
-// page put it on, and no mark takes it.
+// row that leaves on its own, and nothing takes the focus: it stays on the body, no row or mark
+// takes it (`components/focus-place.ts`'s doc has the rule).
 test("at 390 px the open row another device dismissed is named leaving by nothing: the view gives way to the list at its place, and the bar's hand-off lands nothing", async () => {
   const user = userEvent.setup();
   const width = movableReadingPaneWidth(390);
@@ -1025,16 +1025,13 @@ test("at 390 px the open row another device dismissed is named leaving by nothin
     });
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(screen.getByText("This item left your Inbox.").getAttribute("role")).toBe("status");
-    await waitFor(() => expect(shortRow("reply:c3")).toHaveFocus());
-    // Still there once every frame and task the going asked for has run, with the bar still up
+    // On the body once every frame and task the going asked for has run, with the bar still up
     // over the other marked row.
     await afterFrameAndTasks();
-    expect(shortRow("reply:c3")).toHaveFocus();
+    expect(placeOf(document.activeElement)).toBe("the body");
     expect(rowIds()).toEqual(["reply:c1", "reply:c3"]);
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(focus.landed.slice(from).filter((place) => place.includes(": Question body"))).toEqual(
-      []
-    );
+    expect(focus.landed.slice(from)).toEqual([]);
   } finally {
     focus.stop();
     unmount();
@@ -1824,7 +1821,10 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
   }
 });
 
-test("below 1280 px an open row that leaves on its own brings the list back at its place and says so", async () => {
+// The server takes the open question away with nothing of the reader's on it: the list comes back
+// at its place and says the row left, and the page moves no focus and scrolls nothing
+// (`components/focus-place.ts`'s doc has the rule).
+test("below 1280 px an open row that leaves on its own brings the list back at its place and says so, with the focus on the body and nothing scrolled", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -1834,6 +1834,8 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   const { queryClient, unmount } = renderInbox(["/agents", "/"]);
 
   try {
@@ -1841,6 +1843,8 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
     await user.click(shortRow("ask-a"));
     await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-a"));
+    // Read only the scrolls from the server's move on.
+    scrolls.length = 0;
 
     // The server takes the open question away; the reader did nothing to it.
     served = [rows[1] as InboxRow];
@@ -1850,11 +1854,14 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
     expect(screen.getByText("This item left your Inbox.").getAttribute("role")).toBe("status");
-    expect(shortRow("ask-b")).toHaveFocus();
+    await afterFrameAndTasks();
+    expect(placeOf(document.activeElement)).toBe("the body");
+    expect(scrolls).toEqual([]);
     await user.click(screen.getByRole("button", { name: "History back" }));
     expect(address()).toBe("/agents");
   } finally {
     unmount();
+    stopWatching();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();

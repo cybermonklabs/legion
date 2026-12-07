@@ -809,3 +809,40 @@ test("on a phone a marked question another session withdraws takes the selection
     await alice.close();
   }
 });
+
+// The page's own call puts the focus on the open question's More, and another session withdraws
+// that question: the list comes back saying the item left, with the focus on the body and the list
+// and the window where they stood before the question was opened (`components/focus-place.ts`'s
+// doc has the rule).
+// SLOW(>=2s): two questions and a thread seeded, one opened, then its withdrawal.
+test("on a phone an open question another session withdraws brings the list back with the focus on the body and nothing scrolled @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice);
+    // Read with the list drawn, so the boxes held are the list's and the window, which the view's
+    // going brings back.
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    await selectRow(page, seed.shortId);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const more = moreControl(page);
+    await more.focus();
+    await expect(more).toBeFocused();
+
+    await resolveAsk(
+      seed.shortId,
+      { kind: "retracted", reason: "Answered on another issue." },
+      session
+    );
+    await expect(readingView(page)).toHaveCount(0);
+    await expect(page.getByText("This item left your Inbox.")).toBeVisible();
+    await expect(inboxRow(page, seed.shortId)).toHaveCount(0);
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    await expectStillOnBody(page, offsets, before, "the open question's view went with it");
+  } finally {
+    await alice.close();
+  }
+});
