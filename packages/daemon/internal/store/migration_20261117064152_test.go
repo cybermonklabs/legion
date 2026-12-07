@@ -144,13 +144,17 @@ func (s rollBackStore) recordID(place string) string {
 // (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
-// unique index of the newer key answers it. The eleven migrations above it,
-// 20261205212853_claim_launch_failure_times, 20261205174728_release_cyber_policy_holds,
-// 20261205154717_claim_starting_since, 20261204085751_cap_prompt,
-// 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run, 20261204000300_delivery_branch,
-// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held and
-// 20261203110224_claim_session_agent, are recorded here too, and wayBack leaves their ways back
-// out. The claim launch failure times' takes the key readmission off the queued supervise rows and
+// unique index of the newer key answers it. The twelve migrations above it,
+// 20261207040651_step_commits, 20261205212853_claim_launch_failure_times,
+// 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
+// 20261204085751_cap_prompt, 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run,
+// 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
+// 20261204000100_task_held and 20261203110224_claim_session_agent, are recorded here too, and
+// wayBack leaves their ways back out. The step commits' takes the keys startCommit and endCommit
+// off the queued step records and the kept starts and drops step_starts.start_commit and
+// step_starts.end_commit and its version row; no test here seeds a step record or a kept start
+// that names a commit, or reads either column, so left out it changes nothing they read. The
+// claim launch failure times' takes the key readmission off the queued supervise rows and
 // drops two columns of claims, three of issues (issues.readmitted_generation, issues.readmitted_seq
 // and issues.children_wait_readmission) and two of plan_tasks, none of which a test here reads, and
 // its version row. The release holds' and the stacked merge snapshots' delete only their version
