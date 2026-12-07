@@ -201,9 +201,36 @@ function runSharedUndo(view: EditorView, action: UndoAction): boolean {
   const manager: Y.UndoManager | undefined =
     yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
   if (!manager) return false;
-  manager[action]();
+  if (action === "redo") manager.redo();
+  else undoWithSavedCaret(view, manager);
   // A shared editor never falls back to ProseMirror history, even with an empty stack.
   return true;
+}
+
+/** `manager`'s Undo, with the caret put back where the undone step saved it.
+ *  y-prosemirror puts the caret where a step saved it before its edit, read from
+ *  `beforeTransactionSelection`, which its `stack-item-popped` listener sets. Yjs emits that
+ *  event only after the undo has redrawn the editor, which then keeps the caret from before the
+ *  undo: on another item, or another offset, once the undo removes the item that held it. So set
+ *  it as the undo's observers start, from the step Yjs applied: it skips a step a peer's edits
+ *  left with nothing to undo. Not a node selection: it can name a node a peer has deleted, which
+ *  the restore then fails to select, so the undo keeps the caret it maps. A redo step saves no
+ *  caret from before its edit, so a redo keeps the caret it maps too. An outliner move's step is
+ *  replayed by `EditorUndoManager` through ProseMirror, whose Yjs writes have the sync plugin,
+ *  not `manager`, as their origin, so it carries its own selection and takes nothing here. */
+function undoWithSavedCaret(view: EditorView, manager: Y.UndoManager): void {
+  const binding = ySyncPluginKey.getState(view.state)?.binding;
+  const handOver = (transaction: Y.Transaction) => {
+    if (!binding) return;
+    const saved = transaction.origin === manager ? manager.currStackItem?.meta.get(binding) : null;
+    if (saved?.type === "text" || saved?.type === "all") binding.beforeTransactionSelection = saved;
+  };
+  manager.doc.on("beforeObserverCalls", handOver);
+  try {
+    manager.undo();
+  } finally {
+    manager.doc.off("beforeObserverCalls", handOver);
+  }
 }
 
 function runLocalUndo(view: EditorView, action: UndoAction): boolean {
@@ -483,8 +510,10 @@ export function releaseSharedUndo(view: EditorView): void {
   liveUndoManagers.get(view)?.release();
 }
 
-/** Close the Yjs typing group without dispatching an editor transaction. */
-function closeSharedUndoStep(view: EditorView): void {
+/** Close the Yjs typing group without dispatching an editor transaction. A document's shared
+ *  manager ignores `stopCapturing` outside an undo (`EditorUndoManager`), so a caller that must
+ *  end its step, as a list key does (`./list-tab.ts`), calls this. */
+export function closeSharedUndoStep(view: EditorView): void {
   const manager: Y.UndoManager | undefined =
     yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
   if (manager instanceof EditorUndoManager) manager.closeStep();
