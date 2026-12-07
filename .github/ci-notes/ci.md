@@ -325,7 +325,7 @@ Such a run runs the formal models alone, at the depth deep.
 `bazel-shards plan` reads the input off the event's payload (`--event-path`) and plans no target
 (`tools/bazelci/cmd/bazel-shards/policy.go#readDispatchPolicy`), so the plan's jobs,
 whose `if:` holds `!inputs.formal-models-deep`, skip.
-The jobs that run on every run still run: changes, priority-conflicts, pr-title and ci-ok.
+Every other job whose `if:` admits a `workflow_dispatch` still runs.
 The job `formal-models-deep`, whose `if:` holds `inputs.formal-models-deep`, runs on such a
 dispatch alone, and every other run skips it: it calls .github/workflows/ci-job-formal-models.yaml
 with the named models (ci-job-formal-models-deep.md#what-formal-models-runs).

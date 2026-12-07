@@ -369,16 +369,8 @@ ci.yaml's shard job restores the airlock's prefix on each arm64 entry, the forma
 architecture, before Bazel runs, and saves nothing. actions/cache hashes the `path` input's text
 into an entry's version, so the step names the same text, `${XDG_CACHE_HOME:-$HOME/.cache}/go-build/fuzz`,
 which setup-bazel's GOCACHE (`/tmp/legion-bazel/gocache`) leaves as it is.
-`//tests/models:airlock_ci_test` holds the restored corpus through @airlock_fuzz_corpus
-(bazel/go/fuzz_corpus.bzl), which copies each input of
-`.../fuzz/github.com/sjawhar/envoy/internal/cipher/proxyrules/FuzzAirlock` in, so the corpus is an
-input of the target and a cached result is keyed on the corpus it ran with. A restore that finds no
-entry leaves no directory, and the repository then holds an empty corpus, zero inputs, whose count
-is in the key as a restored corpus's inputs are: the leg fuzzes from the seeds alone, as the job's
-leg did on a restore miss, and says `Go fuzz corpus: … (0 entries, 0 bytes)`. The rule watches the
-directory, so the first run that restores a corpus fetches the repository again, gets another key,
-and runs the leg again. The rule returns no repository metadata that marks it reproducible, so the
-repository contents cache keeps no copy of it, and each job fetches it from its own restore.
+How `//tests/models:airlock_ci_test` reads that corpus, and how its key follows it, is in the airlock unit's section
+(.github/ci-notes/ci-job-formal-models.md#the-two-fuzz-corpus-families).
 
 ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
 depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,

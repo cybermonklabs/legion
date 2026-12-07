@@ -4,6 +4,7 @@ Derivations of the targets of the pattern sets of `.github/ci/configurations.jso
 A value's own arithmetic stays beside the value.
 
 [Source context for “What formal-models runs” copied from ci.md](ci.md#what-formal-models-runs)
+[Source context for “The two fuzz corpus families” copied from ci-caches.md](ci-caches.md#the-two-fuzz-corpus-families)
 
 ## The formal models and the code they cover
 
@@ -14,15 +15,7 @@ enable, and the worker image's set on any pull request's run, an approval's incl
 (ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); the remote cache decides which run
 again. They are the pattern sets `formal-models/<unit>` of the
 configuration `arm64-formal-models` (.github/ci/configurations.json), each a step of the
-formal-models job that ran on main:
-- `formal-models/formal-models`: `//tests/models:validate_test`, `models validate`, and
-  `//tests/models:fixture_sim_test`, the fixture's simulation as a pod runs it
-  (`models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`), with
-  `//.github/ci/jobs:formal-models_steps`, the step files of the deep job;
-
-- `formal-models/fixture`: `//tests/models:fixture_ci_test`, the fixture's leg at the depth ci;
-
-- `formal-models/airlock`: `//tests/models:airlock_ci_test`, the airlock's leg at the depth ci.
+formal-models job that ran on main.
 Each runs the models command from the checkout through tests/models/models.sh, and its data is
 what the command reads, which the comment above the targets in tests/models/BUILD.bazel lists:
 the manifest and each model's files, every model's manifest-validation inputs, the Go packages a
@@ -49,6 +42,10 @@ repository; Go from the Go SDK.
 
 ## formal-models/airlock
 
+### The formal models and the code they cover
+
+`formal-models/airlock`: `//tests/models:airlock_ci_test`, the airlock's leg at the depth ci.
+
 ### What formal-models runs
 
 The airlock's leg fuzzes from the corpus the shard job restores
@@ -70,3 +67,31 @@ The fuzz run is two minutes (the manifest's `depths.ci.fuzz`, which `//tests/mod
 runs), because this is a required check and a required check stays short. The ten-minute run the
 issue's verification asks for is the implementer's recorded result on the head that merges, not
 this target.
+
+### The two fuzz corpus families
+
+`//tests/models:airlock_ci_test` holds the restored corpus through @airlock_fuzz_corpus
+(bazel/go/fuzz_corpus.bzl), which copies each input of
+`.../fuzz/github.com/sjawhar/envoy/internal/cipher/proxyrules/FuzzAirlock` in, so the corpus is an
+input of the target and a cached result is keyed on the corpus it ran with. A restore that finds no
+entry leaves no directory, and the repository then holds an empty corpus, zero inputs, whose count
+is in the key as a restored corpus's inputs are: the leg fuzzes from the seeds alone, as the job's
+leg did on a restore miss, and says `Go fuzz corpus: … (0 entries, 0 bytes)`. The rule watches the
+directory, so the first run that restores a corpus fetches the repository again, gets another key,
+and runs the leg again. The rule returns no repository metadata that marks it reproducible, so the
+repository contents cache keeps no copy of it, and each job fetches it from its own restore.
+
+## formal-models/fixture
+
+### The formal models and the code they cover
+
+`formal-models/fixture`: `//tests/models:fixture_ci_test`, the fixture's leg at the depth ci.
+
+## formal-models/formal-models
+
+### The formal models and the code they cover
+
+`formal-models/formal-models`: `//tests/models:validate_test`, `models validate`, and
+`//tests/models:fixture_sim_test`, the fixture's simulation as a pod runs it
+(`models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`), with
+`//.github/ci/jobs:formal-models_steps`, the step files of the deep job.
