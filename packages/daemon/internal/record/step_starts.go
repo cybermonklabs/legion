@@ -717,13 +717,15 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue strin
 	return true, nil
 }
 
-// legacyRowEntry is the entry facts of the phases row of the step at place on issue, of the role
-// that works that step at generation (step_run_role, the rule each run's role is written by), as a
-// release before this one raised them there, and the zero RunEntry where that row holds no entry
-// or there is no such row. It reads the columns store migration 20261207052831's fill copies onto
-// each run it finds, the same ones, so a run the boot opens for a place with no run
-// (OpenUncountedStep) holds what that fill would have given it. No write of this release changes a
-// worker's entry columns (Postgres.PutPhase), so what it reads is what the release before wrote.
+// legacyRowEntry is the entry facts the release before this one raised for the step at place on
+// issue, on the phases row it read the step's worker's entry from: the row of that step, of the
+// role that works it at generation (step_run_role, the rule each run's role is written by), else
+// that role's row of no step, which stood for the step's row until the step's entry moved it there
+// (RoleRowAt's rule at that release, Store.MovePhaseToStep); the zero RunEntry where that row holds
+// no entry or there is no such row. It reads the columns store migration 20261207052831's fill
+// copies onto each run it finds, the same ones, so a run the boot opens for a place with no run
+// (OpenUncountedStep) holds what the release before's worker stood on. No write of this release
+// changes a worker's entry columns (Postgres.PutPhase), so what it reads is what that release wrote.
 func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, place StepPlace) (RunEntry, error) {
 	if generation > maxInt64 {
 		return RunEntry{}, fmt.Errorf("read the entry the release before raised on the row of %s %s/%s/%d: generation %d is above the store's range",
@@ -733,8 +735,9 @@ func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uin
 	var from string
 	err := tx.QueryRow(ctx, `select p.entry, p.entry_task, coalesce(p.entry_given_task, ''), coalesce(p.entry_from, ''), p.entry_moved_back
 		from phases p
-		where p.issue = $1 and p.step_task = $3 and p.step_place = $5 and p.entry > 0
-			and p.role = step_run_role($1, $2, $3, $4, $5)`,
+		where p.issue = $1 and p.role = step_run_role($1, $2, $3, $4, $5)
+			and (p.step_task = $3 and p.step_place = $5 or p.step_task = '' and p.step_place = 0)
+		order by p.step_task = '' limit 1`,
 		issue, int64(generation), place.Task, place.Kind, place.Place).Scan(&entry.Entry, &entry.Task, &entry.Given, &from, &entry.MovedBack)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RunEntry{}, nil
@@ -742,6 +745,9 @@ func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uin
 	if err != nil {
 		return RunEntry{}, fmt.Errorf("read the entry the release before raised on the row of %s %s/%s/%d: %w",
 			issue, place.Task, place.Kind, place.Place, err)
+	}
+	if entry.Entry <= 0 {
+		return RunEntry{}, nil
 	}
 	entry.From = phase.Phase(from)
 	return entry, nil
