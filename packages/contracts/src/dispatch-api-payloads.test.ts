@@ -9,6 +9,7 @@ import {
   AskFollowerEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  ProjectSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
@@ -58,6 +59,7 @@ const PAYLOAD_TYPES = [
   "DecisionKeptEventPayload",
   "DeployRecordedEventPayload",
   "DispatchServerStartedPayload",
+  "DocumentRetiredEventPayload",
   "HandoffRecordedPayload",
   "IssueClaimEventPayload",
   "IssueDeployedEventPayload",
@@ -131,7 +133,7 @@ const CONSTANT_LIST_TYPES = [
  * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
  * a thirteenth is added by passing that assertion rather than by being written here.
  */
-const SCHEMA_DERIVATIONS = 73;
+const SCHEMA_DERIVATIONS = 74;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a
@@ -367,6 +369,22 @@ describe("a client already deployed reads an answered event that names its parti
     expect(read.data).not.toHaveProperty("named_targets");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
   });
+});
+
+test("the project event schema reads both rank orders and accepts older events", () => {
+  const project = {
+    key: "ACME",
+    name: "Acme",
+    open_asks: 0,
+    gated_steps: [],
+    proven_sessions: false,
+    created_at: "2026-11-29T09:00:00Z",
+  };
+  expect(ProjectSchema.parse(project)).toEqual(project);
+  for (const rank_order of ["priority_first", "board_rank_alone"] as const) {
+    expect(ProjectSchema.parse({ ...project, rank_order })).toEqual({ ...project, rank_order });
+  }
+  expect(ProjectSchema.safeParse({ ...project, rank_order: "unknown" }).success).toBe(false);
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {
