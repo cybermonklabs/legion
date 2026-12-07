@@ -2836,11 +2836,10 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 
 // loadVersion reads one version of a document with its text and metadata in one statement
 // (versions.Version), the text which the content route answers, so its size is that text's length
-// rather than a second read of the column; the version is built from that metadata
-// (docs.VersionOf). The stored row is nil for a version that stores a file's bytes instead
-// (versions.Stored.File), one a document holds from before an upload made it a document
-// (storeArtifact). The row carries the schema version the version declares, which admits it
-// before a parse of its text (docs.VersionBlocks).
+// rather than a second read of the column. The stored row is nil for a version that stores a
+// file's bytes instead (versions.Stored.File), one a document holds from before an upload made it
+// a document (storeArtifact). The row carries the schema version the version declares, which
+// admits it before a parse of its text (docs.VersionBlocks).
 func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *versions.Stored, error) {
 	metadata, stored, err := versions.Version(ctx, q, artifactID, number)
 	if err != nil {

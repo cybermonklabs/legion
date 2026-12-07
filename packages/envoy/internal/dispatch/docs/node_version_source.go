@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -170,10 +171,11 @@ func freeBlockID(candidate string, held map[string]int) string {
 	return id
 }
 
-// VersionWithoutMarkdownError is a stored version that holds no markdown, so it has no source view:
-// a byte version (File), whose row holds a file's bytes or the hash of the object in the file store
-// that holds them, as a file a role-named upload later made a document keeps its earlier versions,
-// or a row that holds none of the three, whose type nothing records. Neither is an empty document.
+// VersionWithoutMarkdownError is a stored version that holds no text (versions.TextOf answers null
+// for it), so it has no source view: a file version (File), whose row holds a file's bytes or the
+// hash of the object in the file store that holds them, as a file a role-named upload later made a
+// document keeps its earlier versions, or a row that holds no text, no bytes and no hash, whose
+// type nothing records. Neither is an empty document.
 type VersionWithoutMarkdownError struct {
 	ArtifactID string
 	Number     int
@@ -189,19 +191,25 @@ func (e *VersionWithoutMarkdownError) Error() string {
 
 // legacyVersionStatement reads version $2 of document $1: its text (versions.TextOf, null for a
 // file version), whether the row records a byte version (its bytes, or the hash of the object
-// holding them), and the document's ref_key.
+// holding them), the schema version it declares (versions.SchemaVersionOf, 0 for none), and the
+// document's ref_key.
 var legacyVersionStatement = `
-		select ` + versions.TextOf("v") + `, v.content is not null or v.sha256 is not null, a.ref_key
+		select ` + versions.TextOf("v") + `, v.content is not null or v.sha256 is not null, coalesce(` + versions.SchemaVersionOf("v") + `, 0), a.ref_key
 		from artifact_versions v join artifacts a on a.id = v.artifact_id
 		where v.artifact_id = $1 and v.number = $2`
 
 // ReadLegacySourceView reads version number of document artifactID through q, a transaction or
 // the pool, and builds its source view (BuildLegacySourceView). artifactID is the document's UUID
 // in either case; a name that is no UUID is refused before any statement. The type of what the row
-// stores decides the answer, not the document's kind today: markdown, an empty one included, is
-// read; a row storing no markdown is a VersionWithoutMarkdownError, never an empty document; a
-// version the document does not have is pgx.ErrNoRows. It recovers no id from the version's
-// records, and it writes nothing: one statement, a read.
+// stores decides the answer, not the document's kind today: text, an empty one included, is read,
+// a delta row's through its chain (versions.TextOf); a file version, or a row with no text, is a
+// VersionWithoutMarkdownError, never an empty document; a version the document does not have is
+// pgx.ErrNoRows, and a delta chain PostgreSQL refuses as corrupt (SQLSTATE XX001) is
+// versions.ErrCorruptVersion. A version's text is admitted by the schema version the version
+// declares before it is parsed (pmdoc.AdmitDeclared): one that declares a schema version this
+// build does not read is refused as newer content (documentSchemaError), and one that declares
+// none is left to its parse. It recovers no id from the version's records, and it writes nothing:
+// one statement, a read.
 func ReadLegacySourceView(ctx context.Context, q Queryer, artifactID string, number int) (LegacySourceView, error) {
 	artifact, err := uuid.Parse(artifactID)
 	if err != nil {
@@ -209,15 +217,22 @@ func ReadLegacySourceView(ctx context.Context, q Queryer, artifactID string, num
 	}
 	var markdown *string
 	var file bool
+	var declared int
 	var refKey string
-	if err := q.QueryRow(ctx, legacyVersionStatement, artifact.String(), number).Scan(&markdown, &file, &refKey); err != nil {
+	if err := q.QueryRow(ctx, legacyVersionStatement, artifact.String(), number).Scan(&markdown, &file, &declared, &refKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return LegacySourceView{}, fmt.Errorf("document %s has no version %d: %w", artifact, number, err)
+		}
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "XX001" {
+			return LegacySourceView{}, fmt.Errorf("read version %d of document %s: %w: %w", number, artifact, versions.ErrCorruptVersion, err)
 		}
 		return LegacySourceView{}, fmt.Errorf("read version %d of document %s: %w", number, artifact, err)
 	}
 	if markdown == nil {
 		return LegacySourceView{}, &VersionWithoutMarkdownError{ArtifactID: artifact.String(), Number: number, File: file}
+	}
+	if err := pmdoc.AdmitDeclared(declared); err != nil {
+		return LegacySourceView{}, documentSchemaError(err)
 	}
 	return BuildLegacySourceView(LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown})
 }

@@ -1245,7 +1245,7 @@ func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 
 // VersionOf builds the version the accessor's Metadata describes, field for field, its authors
 // decoded from the JSON the row stores, and refuses authors that decode to no list of actors with
-// the decode's error, as a read of a version did when the accessor decoded them itself.
+// the decode's error.
 func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
 	t.Parallel()
 	summary, mime, sha, size := "checkpoint", "text/markdown", "ab12", 7

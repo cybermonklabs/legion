@@ -3047,7 +3047,6 @@ func (v latestVersionRow) stored() versions.Stored {
 // VersionOf is the version a read of it answers, built from the Metadata the accessor reads of its
 // row (versions.Version, versions.Newest), since the accessor imports no model: its authors are
 // decoded from the JSON the row stores, and authors that decode to no list of actors are an error.
-// latestVersion and api's read of one document version (loadVersion) build theirs here.
 func VersionOf(metadata versions.Metadata) (model.Version, error) {
 	version := model.Version{
 		Number:    metadata.Number,
@@ -3066,10 +3065,10 @@ func VersionOf(metadata versions.Metadata) (model.Version, error) {
 
 // latestVersion is artifactID's latest version as tx sees it: the last one this transaction has
 // queued and not yet written, when it has one (writeVersionTx), else the stored one, read through
-// the accessor (versions.Newest) and built from what it reads (VersionOf). A queued version
-// carries the renderer version its row stores, nil where its write stored no render stamp
-// (queueVersionInsert), so it reads as that row will once written. A document's latest version
-// holds document text: one that stores a file is an error.
+// the accessor (versions.Newest). A queued version carries the renderer version its row stores,
+// nil where its write stored no render stamp (queueVersionInsert), so it reads as that row will
+// once written. A document's latest version holds document text: one that stores a file is an
+// error.
 func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVersionRow, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if pending, queued := ledger.latest[artifactID]; queued {
