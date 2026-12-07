@@ -892,9 +892,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
-			if row, held := published[key]; held && row.sameState(state) {
-				continue
-			}
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
