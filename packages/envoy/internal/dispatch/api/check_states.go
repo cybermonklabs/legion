@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -414,10 +415,20 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	reads := make([]subjectCI, len(subjects))
 	derived := map[string]map[string][]model.CheckResult{} // check block id, then commit
+	prHeads := map[string]string{}
+	for _, head := range heads {
+		if head.Open {
+			prHeads[fmt.Sprintf("%s#%d", placement.canonical(head.Repo), head.Number)] = head.HeadSHA
+		}
+	}
 	for index, subject := range subjects {
 		scoped := placement.checksAt(subject.repo, checks)
 		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
+		records := c.ciRecords
+		if !subject.current && records != nil {
+			records = prHeadRecords{records: records, heads: prHeads}
+		}
+		cis, expiry, err := checkStatesCIAt(ctx, records, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
@@ -455,6 +466,20 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		computed.heads = append(computed.heads, head)
 	}
 	return computed, nil
+}
+
+// prHeadRecords reads the record of each open pull request at the head it is at now, whatever
+// head it is asked for.
+type prHeadRecords struct {
+	records delivery.CIRecords
+	heads   map[string]string
+}
+
+func (r prHeadRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	if head, held := r.heads[fmt.Sprintf("%s/%s#%s", strings.ToLower(owner), strings.ToLower(repo), number)]; held {
+		sha = head
+	}
+	return r.records.Head(ctx, owner, repo, number, sha)
 }
 
 // stateAtSubject is check's state at subject, check's results placed for it: the results route's
