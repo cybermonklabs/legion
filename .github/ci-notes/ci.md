@@ -448,9 +448,10 @@ verdict stands at the end of every attempt. pr-title, another check that ruleset
 the `pr-title` job at the end of this file, in the same shape and for the same reason: it runs
 check-pr-text.sh on a pull request and on the merge queue's group, the two
 events this workflow runs that carry a pull request's text, and its own check run is the report,
-so it posts nothing. pr-title.yaml carries that same check when the pull request is edited, the
-event this workflow does not run on, as its own job's check run too; its header says why it runs
-on nothing else.
+so it posts nothing. An edit of the title or the body, the event this workflow does not run on,
+gets that same check as a job's own check run too: from private-names.yaml's edit job for a pull
+request into main, and from pr-title.yaml, whose header says why it runs on nothing else, for a
+stacked one.
 The docs site's build on a push to main, and its GitHub Pages deploy, are docs-pages.yaml's, a
 workflow of its own with no `on.push.paths` filter so the site builds on each push to main.
 
@@ -483,7 +484,7 @@ The browser jobs run on x86-64, since the browser targets run Playwright's brows
 
 No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests and leaves the worker image's targets out of every pull request's plan. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
-no run (pr-title.yaml checks those). `ready_for_review` is there because pr-title runs when a
+no run (private-names.yaml and pr-title.yaml check those). `ready_for_review` is there because pr-title runs when a
 draft is marked ready: a draft's run runs the work at its head, but its pr-title skips (the draft
 term of its `if:`), so with no push after the draft the head would get no pr-title until the next
 push (Decision 47, dispatch://INFRA-7843/comment/578a72bf-b3e8-40de-a723-ec9942427ee0). Marking the
@@ -2142,7 +2143,7 @@ lists: the one that branch names and each entry ahead of it, which the queue lan
 It writes each in the shape check-pr-text.sh wants;
 the check step's .github/scripts/pr-title-check.sh runs check-pr-text.sh over each, names each
 whose text fails, and fails when any fails, so a group behind an entry whose title is no
-conventional commit subject fails too. pr-title.yaml runs on an
+conventional commit subject fails too. pr-title.yaml and private-names.yaml's edit job run on an
 edit alone, whose payload carries the pull
 request, so a pull request that is opened, reopened or pushed to gets its
 pr-title from this job, and a fork's head gets one too: a job's check run costs no token
@@ -2199,7 +2200,8 @@ workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-p
 rules that the script spells, on every event, and refuses a term list it is handed (that script's
 header). The deployment's own list is checked on each pull request's head and text by
 .github/workflows/private-names.yaml, from main's copy of both scripts, under the check name
-`private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
+`private-names`, or `pr-title` at an edit of the title or the body
+(.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
 check-private-names.sh from its own directory.
 
@@ -2472,8 +2474,8 @@ text of the expression, `github.event_name == 'workflow_dispatch' && … || 'pr-
 conclusion skipped. A dispatch skipped it until #5231 (check run
 136745386648 of scratch dispatch run 44871030917, and the dispatch run of #5231's head 1bca361a),
 and a check run named by an expression's literal text reads as a defect on the head, so the job
-carries no `if:` and its steps check nothing on a dispatch. (pr-title.yaml, which runs on an
-edit of a pull request, still posts its own.) pr-title needs no job, so its name
+carries no `if:` and its steps check nothing on a dispatch. (A title or body edit, draft or
+not, still gets a pr-title from private-names.yaml or pr-title.yaml.) pr-title needs no job, so its name
 can read nothing but the event, and what keeps a skipped pr-title from posting a pass named
 pr-title is that its name is an expression at all. Rule 16 of check-workflow-files.sh refuses
 an `if:` on the job (`.github/scripts/ci_workflow_rules.py#check_ci_ok`).

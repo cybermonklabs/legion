@@ -152,8 +152,9 @@
 # .github/actions/private-names-packed-plugin does), and over its built dist/ and legion/ as the
 # lint configuration's //packages/claude-envoy:check_private_names_public; and over a pull
 # request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request
-# and on the merge queue's group, and pr-title.yaml when the pull request is edited); and in its
-# tests, which run with placeholder terms of their own and no secret.
+# and on the merge queue's group, pr-title.yaml at a title or body edit of a stacked pull request,
+# and private-names.yaml's edit job at one of a fork's pull request into main); and in its tests,
+# which run with placeholder terms of their own and no secret.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.

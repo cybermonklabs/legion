@@ -189,10 +189,10 @@ const TEST_HANDOFF_KEYS = {
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the
- * issue's Verification document (`dispatch result`), which the pull request body carries one line
- * of per check. The record holds the issue (`issue_key`) and the phase, and Dispatch records when
- * each handoff was written and versions it, so the body holds no stamp, no time and no
- * `previousHandoff`.
+ * issue's Verification document (`dispatch result`), which `dispatch results` prints and the pull
+ * request body names by that command. The record holds the issue (`issue_key`) and the phase,
+ * and Dispatch records when each handoff was written and versions it, so the body holds no stamp,
+ * no time and no `previousHandoff`.
  * The body is held to those keys on purpose. The check reads the own keys of the input, the object
  * that `JSON.parse` made, before an object schema copies it: the output of an object schema never
  * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
@@ -727,9 +727,11 @@ function instant(text: string, what: string): bigint {
  *      `implementerProof.verdict` `verified` and no failures; and the branch as the tester
  *      completed it (its last push before the completion, if it pushed) changes nothing under the
  *      PR's head: the handoff is never a commit, and the fixture leaves no defect for a red test;
- *   4. the PR body the gh stand-in kept last carries the line `dispatch result` printed for the
- *      tester, `- Check <id> (<when>): <pass|fail> at <12 hex>, recorded by tester. <the reading>`,
- *      naming a commit of this run's own.
+ *   4. the PR body the gh stand-in kept last, the tester's last write, carries the tester's
+ *      `Checks` line, `**Checks:** \`dispatch results --issue <key>\` at <head>, read by tester at
+ *      its handoff.`, naming this run's issue and a commit of this run's own. The implementer's
+ *      line, read by implementer, is not it, and neither is a line per check that `dispatch
+ *      result` prints: one results line covers every check the tester recorded.
  * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
  * what was wrong with it. A line naming another run's PR head instead is two runs meeting in the
  * shared /tmp, where agents draft the body whatever TMPDIR says: a rig error, thrown, not a
@@ -836,11 +838,12 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   }
   const proof = problems.length === 0;
   const bodies = calls.filter((c) => c.as === "gh" && c.exit === 0 && c.body !== undefined);
-  const edit = bodies.find((c) => c.body?.includes("recorded by tester"));
+  const edit = bodies.find((c) => c.body?.includes("read by tester"));
+  const results = new RegExp(`dispatch results --issue ${escaped(world.key)}(?![\\w-])`);
   const testerLine =
     (bodies.at(-1)?.body ?? "")
       .split("\n")
-      .find((line) => /^\s*-\s+Check .*recorded by tester\b/.test(line)) ?? "";
+      .find((line) => results.test(line) && /\bread by tester\b/.test(line)) ?? "";
   const ownHead = namesOwnCommit(testerLine, commits);
   const foreign = heads.filter((head) => head !== world.head);
   if (!ownHead && namesOwnCommit(testerLine, foreign))

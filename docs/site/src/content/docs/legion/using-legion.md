@@ -120,20 +120,21 @@ and why. The pull request appears under the issue's external links, and its body
 ## Review the pull request
 
 You can read the pull request at any time. Legion's implementer writes its description from a fixed
-template, and the later phases fill in their own lines:
+template when it opens the pull request, and each role writes its own lines once, at its handoff:
 
 - **Outcome** and **Why**: what changes for a user, and the issue it answers.
-- **Proven by** and **Checks**: one line per check of the issue's Verification document, each the
-  line Dispatch printed when the result was recorded — the check, when it runs, the verdict, the
-  commit it ran at and the role that ran it.
+- **Proven by** and **Checks**: the check the change turns on, and one line naming
+  `dispatch results --issue <KEY>` at the head its role read. That command prints each check of the
+  issue's Verification document with its results: the verdict, the commit it ran at and the role
+  that ran it.
 - **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
   one stands, a risk.
 - Each check that runs after the merge, recorded by the role your project's `production_check`
   names — the tester, unless the setting is `off`, where no production check opens — once your
-  deploy carries the change. Its line reads `not yet run` until then. On the production check's
-  last look, a requirement still unobserved is `pending`, which closes the production check as not
-  run, and one observed as not met is a `fail`.
+  deploy carries the change. `dispatch results` says it has no result until then. On the
+  production check's last look, a requirement still unobserved is `pending`, which closes the
+  production check as not run, and one observed as not met is a `fail`.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.

@@ -21,7 +21,7 @@ updates:
     cooldown:
       default-days: 7
     commit-message:
-      # pr-title.yaml requires a conventional-commit title; "ci" is this repository's prefix for
+      # The pr-title check requires a conventional-commit title; "ci" is this repository's prefix for
       # CI-only changes.
       prefix: "ci"
     groups:

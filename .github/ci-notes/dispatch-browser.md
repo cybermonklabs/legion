@@ -229,7 +229,7 @@ A retried row contributes each attempt it passed, which is one.
 
 ## The nightly full lane
 
-`dispatch-browser-nightly.yaml` calls `.github/workflows/dispatch-browser.yaml` with the full lane under the job id `dispatch-browser`, which keeps its artifact names those the readers of main's reports read.
+`dispatch-browser-nightly.yaml` calls `.github/workflows/dispatch-browser.yaml` on main alone, with the full lane under the job id `dispatch-browser`, which keeps its artifact names those the readers of main's reports read.
 It runs the full lane's targets as `ci.yaml`'s jobs run them, with the flags of their configurations in `.github/ci/configurations.json`, so a night and a merge group run one command for each target:
 
 - `shard`, six legs on ubuntu-24.04, each running its `e2e_<lane>_shard_<n>` target with the `x86-64-browser-full` configuration's flags (`.github/scripts/dispatch-browser-run-legs.sh`), and uploading the target's test logs as `<job>-kept-shard-<n>-<attempt>`.

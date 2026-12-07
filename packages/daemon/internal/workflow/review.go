@@ -519,7 +519,8 @@ func (v settledView) line() string {
 // workflow, whose three jobs skipped on all but a trusted approval of a large pull request, as
 // check names new to the head at its first review and as newer runs of the same names at each
 // later review, each reply to a review thread among them, and what each title or body edit left
-// while it ran a Large PR label workflow: pr-title (.github/workflows/pr-title.yaml) ran again on
+// while it ran a Large PR label workflow: pr-title (the edit job of
+// .github/workflows/private-names.yaml, or pr-title.yaml for a stacked pull request) ran again on
 // the edit, a newer run that stayed success, and the Large PR label job skipped on it, under its
 // name expression's text, a check name new to the head at the first edit of a labelled pull
 // request, whose push ran the job under the name label. A deployment's own workflows can leave
