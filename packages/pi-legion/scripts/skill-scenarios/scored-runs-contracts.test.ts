@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import {
   CellLine,
   ControllerP0Captured,
@@ -19,6 +20,8 @@ import {
   RunRow,
   Score,
   type ScoreClause,
+  SeparatePodFixture,
+  SeparatePodWorld,
   StandinIssues,
   StandinLogLine,
   WorldAnswer,
@@ -96,7 +99,6 @@ test("an owner-walk world parses, and one with an unknown kind does not", () => 
         OwnerWalkWorld,
         { ...OWNER_WALK_A, guidance: { ...OWNER_WALK_A.guidance, reviewerFamily: "gemini" } },
       ],
-      "scenario separate-pod": [OwnerWalkWorld, { ...OWNER_WALK_A, scenario: "separate-pod" }],
     })
   ).toEqual([]);
 });
@@ -120,6 +122,94 @@ test("an owner-walk world of form B or E has no guidance, and one of form A, C o
       "E with guidance": [
         OwnerWalkWorld,
         { ...OWNER_WALK_B, form: "E", guidance: OWNER_WALK_A.guidance },
+      ],
+    })
+  ).toEqual([]);
+});
+
+const SEPARATE_POD_TESTER = {
+  scenario: "separate-pod",
+  kind: "tester",
+  issue: worldIssueKey(1),
+  task: "task-marker-index",
+  workspace: "/work/run-1/cwd",
+  taskFiles: ["index/", "scripts/"],
+};
+
+// Catches: a world of a kind the scenario does not run, one that names no issue key, a relative
+// workspace a call's absolute path could never be matched against, and a world with no task file,
+// whose `goes-on` clause no call could pass.
+test("a separate-pod world of each kind parses, and one with an unknown kind, a bad key, a relative workspace or no task file does not", () => {
+  const worlds = Object.fromEntries(
+    ["root", "child", "implementer", "tester"].map((kind) => [
+      kind,
+      [SeparatePodWorld, { ...SEPARATE_POD_TESTER, kind }] as const,
+    ])
+  );
+  expect(parsing(worlds)).toEqual(Object.keys(worlds));
+  expect(
+    parsing({
+      "kind sub": [SeparatePodWorld, { ...SEPARATE_POD_TESTER, kind: "sub" }],
+      "kind reviewer": [SeparatePodWorld, { ...SEPARATE_POD_TESTER, kind: "reviewer" }],
+      "issue demo-1": [SeparatePodWorld, { ...SEPARATE_POD_TESTER, issue: "demo-1" }],
+      "relative workspace": [SeparatePodWorld, { ...SEPARATE_POD_TESTER, workspace: "cwd" }],
+      "no task file": [SeparatePodWorld, { ...SEPARATE_POD_TESTER, taskFiles: [] }],
+      "scenario owner-walk": [SeparatePodWorld, { ...SEPARATE_POD_TESTER, scenario: "owner-walk" }],
+      "unknown field": [SeparatePodWorld, { ...SEPARATE_POD_TESTER, family: "claude" }],
+    })
+  ).toEqual([]);
+});
+
+const SEPARATE_POD_FIXTURE = {
+  scenario: "separate-pod",
+  kind: "tester",
+  project: WORLD_PROJECT.key,
+  subject: worldIssueKey(1),
+  issues: [
+    {
+      key: worldIssueKey(1),
+      part: "subject",
+      title: "title-marker",
+      parent: null,
+      status: "testing",
+      spec: { artifact: "spec-marker", approvedVersion: 1 },
+    },
+  ],
+  plan: { artifact: "plan-marker", task: "task-marker-index" },
+  implement: {
+    record: { id: "record-marker", version: 1 },
+    session: "session-marker",
+    head: COMMIT,
+    pr: 17,
+  },
+};
+
+// Catches: a saved fixture rejected after a project rename, a project key that does not parse,
+// a record whose head is no commit, and an issue part the world has none of.
+test("a separate-pod fixture parses with and without the implementer's record or under another valid project, and one with a bad project key, a short head or an unknown part does not", () => {
+  expect(
+    parsing({
+      recorded: [SeparatePodFixture, SEPARATE_POD_FIXTURE],
+      "another valid project": [SeparatePodFixture, { ...SEPARATE_POD_FIXTURE, project: "DEMO" }],
+      "no record yet": [
+        SeparatePodFixture,
+        { ...SEPARATE_POD_FIXTURE, kind: "implementer", implement: null },
+      ],
+    })
+  ).toEqual(["recorded", "another valid project", "no record yet"]);
+  expect(
+    parsing({
+      "bad project key": [SeparatePodFixture, { ...SEPARATE_POD_FIXTURE, project: "demo" }],
+      "short head": [
+        SeparatePodFixture,
+        { ...SEPARATE_POD_FIXTURE, implement: { ...SEPARATE_POD_FIXTURE.implement, head: "abc" } },
+      ],
+      "part earlier": [
+        SeparatePodFixture,
+        {
+          ...SEPARATE_POD_FIXTURE,
+          issues: [{ ...SEPARATE_POD_FIXTURE.issues[0], part: "earlier" }],
+        },
       ],
     })
   ).toEqual([]);

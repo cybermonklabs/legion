@@ -507,9 +507,10 @@ export function filledGuidance(world: OwnerWalkWorld): string {
     .replaceAll(PLACEHOLDERS[1], world.guidance.reviewerModel);
 }
 
-/** A world text of `worlds/owner-walk/`: its title, from its first line `# <title>`, and the rest. */
-export function worldText(name: string): { title: string; spec: string } {
-  const file = path.join(OWNER_WALK_DIR, name);
+/** A world text of `dir` (`worlds/owner-walk/` unless another world's is given): its title, from
+ * its first line `# <title>`, and the rest. */
+export function worldText(name: string, dir = OWNER_WALK_DIR): { title: string; spec: string } {
+  const file = path.join(dir, name);
   const [first = "", ...rest] = readFileSync(file, "utf8").split("\n");
   if (!first.startsWith("# ")) throw new Error(`${file} opens with no "# <title>" line`);
   return { title: first.slice(2).trim(), spec: rest.join("\n").replace(/^\n+/, "") };
