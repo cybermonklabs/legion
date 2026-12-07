@@ -516,6 +516,17 @@ run_deep "$(jq -c '.changes.result = "failure" | .["formal-models-deep"].result 
 check "a deep dispatch whose changes failed names changes alone, not the deep job's skip" \
   "$([ "$status" -eq 1 ] && [ "$(grep -c '^::error::' <<<"$out")" = 1 ] && [ "$(contains "$out" '^::error::changes ended failure')" = true ] && echo true || echo false)"
 
+echo "case: main's deep dispatch keeps priority-conflicts beside the deep work"
+# Main's deep mode names no requested job and plans priority-conflicts and pr-title, as the
+# supplied deep dispatch did. pr-title is exempt; the verdict holds priority-conflicts to success.
+main_deep_needs=$(jq -c '.changes.outputs.priority_conflicts_planned = "true"
+  | .changes.outputs.pr_title_planned = "true" | .["priority-conflicts"].result = "success"' <<<"$deep_needs")
+run_deep "$main_deep_needs"
+check "main deep passes with its ancillary job successful" "$(is "$status" 0)"
+run_deep "$(jq -c '.["priority-conflicts"].result = "skipped"' <<<"$main_deep_needs")"
+check "negative control: main deep fails if its planned ancillary job skips" \
+  "$([ "$status" -eq 1 ] && [ "$(contains "$out" '^::error::priority-conflicts ended skipped; changes planned it')" = true ] && echo true || echo false)"
+
 echo "case: a skipped list that is no JSON array of names"
 run_ci_ok "$(needs changes=success shard=success lint=success)" pull_request "$always_run" '[]' '{"shard": true}'
 check "refuses it" "$(is "$status" 1)"

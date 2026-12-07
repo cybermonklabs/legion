@@ -265,6 +265,64 @@ func TestDispatchModeSelection(t *testing.T) {
 	})
 }
 
+// TestFormalModelsDispatchDepth uses the repository's supplied source sets: an ordinary request
+// plans their ci-depth targets only, while both deep routes query and plan none. Main's deep
+// dispatch names no requested job and retains its ancillary jobs; the off-main request names
+// formal-models and retains none. Each row also reads a copy routed to the wrong mode.
+func TestFormalModelsDispatchDepth(t *testing.T) {
+	file, configs := readRepositoryConfigurations(t)
+	if !slices.Contains(sourcesOf(file), "formal-models") {
+		t.Fatal("the supplied configuration has no formal-models source")
+	}
+	root, commits, _ := planCheckout(t, file, "base", "head")
+	for _, row := range []struct {
+		name, mode, job string
+		controlMode     string
+		controlJob      string
+	}{
+		{"ordinary formal-models request", "request", "formal-models", "request", "text-checks"},
+		{"off-main deep request", "deep", "formal-models", "request", "formal-models"},
+		{"main deep dispatch", "deep", "", "all", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			run := func(mode, job string) (planRun, int) {
+				q := newSetQuery(file)
+				r := runPlanCommand(t, planArgs{
+					root: root, configs: configs, base: commits[0], outputs: true,
+					flags: dispatch(mode, "--requested-job", job),
+				}, deps{query: q.query, inputs: noInputs})
+				return r, q.calls
+			}
+			problems := func(r planRun, queries int) []string {
+				if r.status != 0 {
+					return []string{r.String()}
+				}
+				found := outputProblems(r.outputs, r.plan, runKind{"workflow_dispatch", row.mode, row.job})
+				want := map[[2]string]bool{}
+				if row.mode == "request" {
+					want = newSetQuery(file).wantPairs(file, only("formal-models"))
+				} else if queries != 0 {
+					found = append(found, fmt.Sprintf("deep mode made %d queries", queries))
+				}
+				if diff := pairsDiffer(plannedPairs(r.plan), want); diff != "" {
+					found = append(found, diff)
+				}
+				return found
+			}
+			r, queries := run(row.mode, row.job)
+			if found := problems(r, queries); len(found) > 0 {
+				t.Fatalf("the supplied formal-models route failed: %v", found)
+			}
+			broken, queries := run(row.controlMode, row.controlJob)
+			if found := problems(broken, queries); len(found) == 0 {
+				t.Fatal("negative control: the wrong route passed")
+			} else {
+				t.Logf("negative control rejected: %v", found)
+			}
+		})
+	}
+}
+
 // runKind is what the projection reads beside the plan: the event, a dispatch's mode and a
 // replacement's unit.
 type runKind struct{ event, mode, unit string }
@@ -282,7 +340,8 @@ type matrixEntry struct {
 // browser-report (a reconcile run's too). priority-conflicts and pr-title are planned on every
 // event but a dispatch, and on a dispatch of all; a request plans neither, the release comparison
 // priority-conflicts alone, a replacement priority-conflicts only for that unit or a lost
-// changes, and deep and refused nothing.
+// changes. Main's deep dispatch names no job and retains priority-conflicts and pr-title; an
+// off-main deep request names formal-models and plans neither. Refused plans nothing.
 func wantPlanned(p *shardPlan, kind runKind) map[string]bool {
 	report := len(p.Browser) > 0
 	for _, e := range p.Shard {
@@ -309,6 +368,9 @@ func wantPlanned(p *shardPlan, kind runKind) map[string]bool {
 			default:
 				priority = false
 			}
+		case "deep":
+			report = false
+			priority, title = kind.unit == "", kind.unit == ""
 		default:
 			report, priority, title = false, false, false
 		}
@@ -472,7 +534,8 @@ func TestSchedulingOutputsMatchPlan(t *testing.T) {
 				}
 			}},
 		{name: "a dispatch of main", kind: runKind{"workflow_dispatch", "all", ""}, flags: dispatch("all")},
-		{name: "a deep run", kind: runKind{"workflow_dispatch", "deep", ""}, flags: dispatch("deep")},
+		{name: "a deep dispatch of main", kind: runKind{"workflow_dispatch", "deep", ""}, flags: dispatch("deep")},
+		{name: "an off-main deep request", kind: runKind{"workflow_dispatch", "deep", "formal-models"}, flags: dispatch("deep", "--requested-job", "formal-models")},
 		{name: "the daily schedule", kind: runKind{event: "schedule"}, flags: []string{"--event-name", "schedule"}},
 		{name: "a merge group whose plan holds work for all six jobs", kind: runKind{event: "merge_group"}, flags: []string{"--event-name", "merge_group"},
 			check: func(t *testing.T, p *shardPlan) {

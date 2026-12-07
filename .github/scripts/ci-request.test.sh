@@ -24,7 +24,7 @@
 #   Outputs:      $GITHUB_OUTPUT, every record in the delimiter form (`name<<delimiter`):
 #                   dispatch_mode   on every workflow_dispatch it decides: all, request, release,
 #                                   deep or refused;
-#                   requested_job   the source job in mode request, formal-models in mode deep;
+#                   requested_job   the source job in mode request or an off-main deep request;
 #                   refusal         the reason, in mode refused alone.
 #                 On any other event it writes nothing and reads nothing from GitHub.
 #   Precedence:   replacement intent (REPLACES_RUN or ATTEMPT not empty, or RECONCILE=true) is
@@ -108,12 +108,7 @@ exit "${CI_REQUEST_SELECTOR_STATUS:-0}"
 SH
 chmod +x "$work/scripts/ci-replacement.sh"
 
-# Copies of the configuration file, derived from the repository's at run time: one with a pattern
-# set of formal-models, the deep run's source job, which #7520's file does not hold yet (the reuse
-# pull request supplies it, plan `#model-binding`), and one without text-checks' pattern sets.
-with_deep=$work/configurations-with-formal-models.json
-jq '.configurations[0].pattern_sets += [{from: "formal-models/ci", patterns: ["//tools/formal-models/..."]}]' \
-  "$configurations" > "$with_deep"
+# A copy without text-checks' pattern sets, derived from the repository's configuration.
 without_text_checks=$work/configurations-without-text-checks.json
 jq '.configurations |= map(.pattern_sets |= map(select(.from | startswith("text-checks/") | not)))' \
   "$configurations" > "$without_text_checks"
@@ -515,7 +510,7 @@ at_page_two=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls
 # GitHub whole only through -f head=... (pulls-one-symbols.json, pull-one-symbols.json).
 symbols=(GITHUB_REF='refs/heads/fix+docs&x#y%z' CI_SCOPE_GH_EXPECT_HEAD='cybermonklabs:fix+docs&x#y%z'
   CI_SCOPE_GH_PULLS="$fixtures/pulls-one-symbols.json" CI_SCOPE_GH_PULL="$fixtures/pull-one-symbols.json")
-deep=(FORMAL_MODELS_DEEP=true CONFIGURATIONS="$with_deep")
+deep=(FORMAL_MODELS_DEEP=true)
 
 echo "case: the stand-in gh answers a list only to an explicit, paginated GET, as the controls of the read cases need"
 stand_in() { "$fixtures/gh" "$@" > /dev/null 2>&1 && echo 0 || echo $?; }
@@ -580,8 +575,8 @@ for job in pr-title private-names changelog-fragments shard browser browser-repo
 done
 row "job=text-checks on a copy of the configuration file without text-checks' pattern sets: refused, since sources are read from the file [control: a copy of the file with its pattern set]" \
   job-as-source refused_for text-checks -- JOB=text-checks CONFIGURATIONS="$without_text_checks"
-row "job=formal-models on a copy of the configuration file with a formal-models pattern set: accepted [control: the copy without it]" \
-  job-unknown accepted formal-models -- JOB=formal-models CONFIGURATIONS="$with_deep"
+row "job=formal-models from the repository's configuration: accepted [control: the copy without its pattern sets]" \
+  job-unknown accepted formal-models -- JOB=formal-models
 
 echo "case: every source job of .github/ci/configurations.json is accepted on a branch with no pull request"
 sources=$(jq -r '[.configurations[].pattern_sets[].from | split("/")[0]] | unique[]' "$configurations")
@@ -751,8 +746,8 @@ row "reconcile=false and no replaces-run or attempt: no hand-off, a request [con
   accepted text-checks -- JOB=text-checks RECONCILE=false
 
 echo "case: the deep run of the formal models"
-deep_main() { all_true "$(deep_mode)" "$(is "$calls" "")"; }
-row "formal-models-deep on exactly refs/heads/main: mode deep, formal-models, with no read [control: a copy that reads no deep input]" \
+deep_main() { all_true "$(mode_alone deep)" "$(is "$calls" "")"; }
+row "formal-models-deep on exactly refs/heads/main: mode deep, no requested job, with no read [control: a copy that reads no deep input]" \
   deep-off deep_main -- GITHUB_REF=refs/heads/main FORMAL_MODELS_DEEP=true
 row "formal-models-deep on main beside job=text-checks and the four values: mode deep, the request not read [control: a copy that reads no deep input]" \
   deep-off deep_main -- GITHUB_REF=refs/heads/main FORMAL_MODELS_DEEP=true JOB=text-checks "${four[@]}"
@@ -761,7 +756,7 @@ row "formal-models-deep and job=formal-models on a branch with no pull request: 
 row "formal-models-deep and job=formal-models on #7154's branch with the four values: mode deep [control: a copy that reads no deep input]" \
   deep-off deep_mode -- "${deep[@]}" JOB=formal-models "${on_pr[@]}" "${four[@]}"
 row "job=formal-models with no deep input: a request of formal-models [control: formal-models-deep on]" deep-on \
-  accepted formal-models -- JOB=formal-models CONFIGURATIONS="$with_deep"
+  accepted formal-models -- JOB=formal-models
 row "formal-models-deep off main with no job: refused [control: the ref read as main]" deep-as-main \
   refused_for formal-models -- "${deep[@]}"
 row "formal-models-deep off main beside job=text-checks: refused [control: the ref read as main]" deep-as-main \
@@ -774,6 +769,20 @@ row "formal-models-deep and job=formal-models on #7154's branch, none of the fou
   deep-as-main refused_for 7154 -- "${deep[@]}" JOB=formal-models "${on_pr[@]}"
 row "formal-models-deep and job=formal-models at #7207's head commit, none of the four: refused, naming #7207 [control: the ref read as main]" \
   deep-as-main refused_for 7207 -- "${deep[@]}" JOB=formal-models "${at_head[@]}"
+for value in PULL_REQUEST HEAD_SHA ISSUE CHECK; do
+  input=${value,,}
+  input=${input//_/-}
+  row "deep on #7154's branch, $input missing: refused, naming #7154 and $input [control: the four values right]" \
+    values-right refused_for 7154 "$input" -- "${deep[@]}" JOB=formal-models "${on_pr[@]}" "${four[@]}" "$value="
+done
+row "deep on Main with no job: refused, never main's deep dispatch [control: Main read as main]" \
+  main-by-name refused_for formal-models -- "${deep[@]}" GITHUB_REF=refs/heads/Main
+row "deep with a stale head-sha: refused [control: GITHUB_SHA and checkout at head-sha]" \
+  sha-agrees refused_for "$other" -- "${deep[@]}" JOB=formal-models HEAD_SHA=$other
+row "deep at #2653's fork head, found by the open-list fallback: refused [control: no open-list fallback]" \
+  no-open-list refused_for 2653 -- "${deep[@]}" JOB=formal-models "${at_fork[@]}"
+row "deep after the named pull request closed: refused [control: the pull request read open]" \
+  pull-read-answered refused_for 7154 -- "${deep[@]}" JOB=formal-models "${on_pr[@]}" "${four[@]}" CI_SCOPE_GH_PULL="$fixtures/pull-one-closed.json"
 
 echo "case: a fault of the script fails the step, and is no refusal"
 row "a configuration file that is no JSON: the step fails, with no refusal and no mode [control: a copy that reads a fault as a refusal]" \

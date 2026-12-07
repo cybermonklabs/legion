@@ -140,8 +140,8 @@ var releaseSources = []string{"dispatch-two-builds", "lint"}
 // runMode is what selects a run's work beside its event's payload: on a workflow_dispatch, the
 // normalized mode the changes job's admission (.github/scripts/ci-request.sh) or replacement
 // selector (.github/scripts/ci-replacement.sh) published, which is all, request, release,
-// replacement, deep or refused, and the job it names, which is a source job in a request and the
-// lost unit in a replacement.
+// replacement, deep or refused, and the job it names: the source job in a request or an off-main
+// deep request, no job on main's deep dispatch, and the lost unit in a replacement.
 type runMode struct {
 	dispatch bool
 	mode     string

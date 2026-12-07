@@ -11,8 +11,9 @@
 #      are the step's. This script writes nothing and reads nothing from GitHub then, and no other
 #      mode is tried, so a replacement that fails its own tests never falls through to a request.
 #   2. The deep run of the formal models (formal-models-deep true). On exactly refs/heads/main it
-#      is mode deep at once, with no read. Off main it must name job=formal-models, run on a
-#      branch and name no two-builds-previous, and every rule of a request (5) then applies.
+#      is mode deep at once, with no requested job or read: its ancillary jobs still run. Off main
+#      it must name job=formal-models, run on a branch and name no two-builds-previous, and every
+#      rule of a request (5) then applies.
 #   3. Exactly refs/heads/main: mode all, with no read. Main, MAIN, a tag main, main/x and any other
 #      ref are never main. The request's inputs, two-builds-previous among them, are not read; a
 #      notice names each one given.
@@ -58,7 +59,7 @@
 #
 # Outputs, to $GITHUB_OUTPUT, each in the delimiter form, written together once the mode is known:
 #   dispatch_mode   all, request, release, deep or refused;
-#   requested_job   the source job in mode request, formal-models in mode deep;
+#   requested_job   the source job in mode request or an off-main deep request; none on main;
 #   refusal         the reason, in mode refused alone.
 # An accepted request prints a notice naming its job and the four values, and a refusal one holding
 # its reason; every input a notice prints has %, CR and LF escaped, as GitHub reads a workflow
@@ -201,7 +202,6 @@ if [ "$GITHUB_REF" = refs/heads/main ]; then
   unread=$(given)
   if [ -n "$deep" ]; then
     put dispatch_mode deep
-    put requested_job "$deep_job"
     finish
     [ -z "$unread" ] ||
       echo "::notice title=ci request::a deep dispatch of refs/heads/main plans $deep_job alone, so these inputs are not read: $unread"

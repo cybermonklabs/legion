@@ -76,9 +76,10 @@
 //	             replaced plan must be of this run's head, base and registry mode and hold the
 //	             entry, or the replacement is refused (exit 1, no plan). --two-builds-previous is
 //	             refused.
-//	deep         no query and no entry: the empty plan of the head, base and registry mode,
-//	             whatever job the dispatch names.
-//	refused      the same.
+//	deep         no query and no entry: the empty plan of the head, base and registry mode.
+//	             Off main --requested-job names formal-models; main names none and retains
+//	             priority-conflicts and pr-title.
+//	refused      no query, entry or ancillary work.
 //
 // In a request and the release comparison, a configuration whose planned sets give no target to
 // run plans no entry and fails nothing: a full run's query of the whole configuration is the one
@@ -118,10 +119,11 @@
 // start of one job of ci.yaml, which shard, browser and lint are exactly where their matrix holds
 // an entry, browser_report where the plan holds a browser entry or a shard group of a
 // configuration report-skips counts and for a replacement of browser-report, and
-// priority_conflicts and pr_title on every event but a workflow_dispatch and on a dispatch of
-// all, priority_conflicts also for the release comparison and a replacement of
-// priority-conflicts or changes; and, as delimited text, dispatch_mode, requested_job and
-// refusal, which is empty but for a request's refusal. A run that fails writes none of them.
+// priority_conflicts and pr_title on every event but a workflow_dispatch, on a dispatch of all
+// and on main's deep dispatch (which names no job), priority_conflicts also for the release
+// comparison and a replacement of priority-conflicts or changes; and, as delimited text,
+// dispatch_mode, requested_job and refusal, which is empty but for a request's refusal.
+// A run that fails writes none of them.
 // They are not in the shard plan, whose shape is below.
 //
 // The base commit of a base-reading check is the commit --base names: the one

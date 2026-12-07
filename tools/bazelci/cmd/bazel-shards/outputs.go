@@ -28,9 +28,10 @@ type plannedJob struct {
 // shard, browser and lint are planned exactly where their matrix holds an entry; browser-report
 // where the plan holds a browser entry or a shard group of a configuration whose database skips
 // report-skips counts (skipSuites), and for a replacement of browser-report; priority-conflicts
-// and pr-title on every event but a workflow_dispatch and on a dispatch of all, the release
-// comparison planning priority-conflicts alone and a replacement priority-conflicts only for a
-// lost priority-conflicts or changes. A request plans neither, and deep and refused plan nothing.
+// and pr-title on every event but a workflow_dispatch, on a dispatch of all and on main's deep
+// dispatch (which names no job); the release comparison plans priority-conflicts alone and a
+// replacement priority-conflicts only for a lost priority-conflicts or changes. A request and an
+// off-main deep request plan neither, and refused plans nothing.
 func plannedJobs(p *shardPlan, run runMode) []plannedJob {
 	report := len(p.Browser) > 0 || slices.ContainsFunc(p.Shard, func(e entry) bool {
 		return slices.ContainsFunc(e.Groups, func(g group) bool {
@@ -47,6 +48,9 @@ func plannedJobs(p *shardPlan, run runMode) []plannedJob {
 			report = report || run.job == "browser-report"
 			priority = run.job == "priority-conflicts" || run.job == "changes"
 			title = false
+		case "deep":
+			report = false
+			priority, title = run.job == "", run.job == ""
 		case "request":
 			priority, title = false, false
 		default:

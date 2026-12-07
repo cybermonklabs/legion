@@ -348,16 +348,17 @@ harness_test(
 # Job test (unit test/test): the expressions of ci.yaml that a check reads in a requested test run
 # (`bun test ./.github/scripts/ci-run-expressions.test.ts` from the root; a bare
 # `.github/scripts/...` is a name filter, and Bun's search for one skips dot directories),
-# evaluated with GitHub's own expression library: the workflow's group and run-name, the deep
-# job's group and pr-title's if:, beside tests-closed.yaml's group and large-pr-lanes.yaml's call
-# of ci.yaml, and the jobs a pull request's draft and ready runs start (Decision 47). .github/scripts
-# is in no workspace, so the run installs from the root manifest alone, whose devDependencies hold
-# @actions/expressions and yaml.
+# evaluated with GitHub's own expression library: the workflow's group and run-name, pr-title's
+# if:, the deep job's call and its model legs' group in ci-job-formal-models.yaml, beside
+# tests-closed.yaml's group, large-pr-lanes.yaml's call and the draft/ready jobs (Decision 47).
+# .github/scripts is in no workspace, so the run installs from the root manifest alone, whose
+# devDependencies hold @actions/expressions and yaml.
 bun_test(
     name = "bun_test_ci_run_expressions",
     srcs = ["ci-run-expressions.test.ts"],
     bun_args = ["./.github/scripts/ci-run-expressions.test.ts"],
     data = [
+        "//:.github/workflows/ci-job-formal-models.yaml",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/large-pr-lanes.yaml",
         "//:.github/workflows/tests-closed.yaml",

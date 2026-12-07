@@ -604,39 +604,60 @@ A dispatch that names a previous build takes main's whole history and the releas
 
 ## A dispatch can run the formal models at deep depth
 
-Dispatch `ci.yaml` with `formal-models-deep=true`, on main or on any other branch. Set
-`formal-models-models` to space-separated model IDs, or leave it empty for every model; the input
-is read only with `formal-models-deep`.
-Such a run runs the formal models alone, at the depth deep.
-`bazel-shards plan` reads the input off the event's payload (`--event-path`) and plans no target
-(`tools/bazelci/cmd/bazel-shards/policy.go#readDispatchPolicy`), so the plan's jobs, shard,
-browser, lint and browser-report, whose `if:` holds `!inputs.formal-models-deep`, skip.
-The jobs that run on every run still run: changes, priority-conflicts, pr-title and ci-ok.
-The job `formal-models-deep`, whose `if:` holds `inputs.formal-models-deep`, runs on such a
-dispatch alone, and every other run skips it: it calls .github/workflows/ci-job-formal-models.yaml
-with the named models (#what-formal-models-runs).
-It runs no Bazel, so it reads and writes no Bazel cache entry. Its legs restore the fuzz corpus,
-and on main save it (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
-ci-ok judges it: ci-ok-classes.jq reads the input off each job's `if:`
-(#ci-oks-classes-are-read-off-each-jobs-if), and on such a dispatch ci-ok holds changes,
-priority-conflicts and formal-models-deep to success and the plan's jobs to a skip; on every other
-run it holds the plan's jobs to success and formal-models-deep to a skip.
-Such a run reports `ci-ok (dispatch)` on every branch, main included, and sets no other `ci-ok`
-check (#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
-`tools/bazelci/cmd/bazel-shards/policy_test.go#TestPlanRunPolicy` holds the plan of such a dispatch,
-and `.github/scripts/ci-ok.test.sh` its verdict.
+Off `main`, a deep run is a request of `formal-models`: dispatch `ci.yaml` on a branch with
+`job=formal-models` and `formal-models-deep=true`.
+On an open pull request's head branch or at its head commit, every request rule in
+`.github/scripts/ci-request.sh` applies, including the four values
+`pull-request`, `head-sha`, `issue` and `check`.
+The run name includes the job and those values.
+Set `formal-models-models` to space-separated model IDs, or leave it empty for every model.
+The deep job passes that string unchanged to the called workflow's `models` input.
+The request step refuses a deep dispatch off main with no `job`, another `job`,
+`two-builds-previous`, a tag, or an invalid request identity, with the reason.
+An ordinary `job=formal-models` request without the deep input selects only the source's
+ci-depth pattern sets in `arm64-formal-models`, not the deep job
+(#the-formal-models-and-the-code-they-cover).
 
-On the job `formal-models-deep`:
-A formal-models-deep dispatch's one job of its own: the formal models at the depth deep, one leg for each selected model, with no Bazel and no Bazel cache.
-Every other run skips it, and its plan has no target, so shard, browser, lint and browser-report skip on such a dispatch.
+On exactly `refs/heads/main`, the deep dispatch keeps its deep-only work and the supplied
+ancillary jobs: changes, priority-conflicts, pr-title and ci-ok.
+The request step writes mode `deep` without a requested job; an off-main deep request writes
+the same mode with requested job `formal-models` and skips priority-conflicts and pr-title.
+`bazel-shards plan` makes no query and plans no ci-depth target or full graph in either deep
+case, and its matrix jobs and browser-report skip.
+Its scheduling outputs retain priority-conflicts and pr-title only on main's deep dispatch.
+
+The job `formal-models-deep`, whose `if:` reads the raw deep input, calls
+.github/workflows/ci-job-formal-models.yaml with the named models (#what-formal-models-runs).
+The called workflow reads mode `deep` from the existing `ci-ok-changes` input before starting
+its selector, so a refused request starts neither the selector nor a model leg.
+Every non-deep run skips the deep job.
+The model legs run without Bazel or a Bazel cache entry and keep their 350-minute limit.
+They restore the fuzz corpus, and on main alone save it
+(.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
+ci-ok holds the deep work and any planned ancillary job to success, and the unplanned jobs to
+a skip (#ci-oks-classes-are-read-off-each-jobs-if).
+A refused dispatch fails with its reason; a failed changes job fails the verdict without
+blaming the skips it caused.
+The verdict's name and reconcile guard read the raw `formal-models-deep` input, not an
+admission output: even if changes fails before writing a mode, the run reports `ci-ok (dispatch)`
+on every branch, main included, and sets no other `ci-ok` check
+(#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+The request harness, `bazel-shards`' `TestFormalModelsDispatchDepth`, the workflow expression
+rows in `.github/scripts/ci-run-expressions.test.ts`, and `.github/scripts/ci-ok.test.sh`
+exercise these paths with failing negative controls; they run no live model.
 
 ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
 names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
 any other model runs at deep only on such a dispatch.
-Each deep router dispatch has its own workflow-level group. At deep depth each leg has a
-concurrency group keyed by ref and the matrix entry's `id` (the model, or `<model>/<leg>` for a
-leg of a depth's `legs`), with `cancel-in-progress: false`. A newer run can replace a pending run
-of the same ref and entry, but never a running one.
+Each deep router dispatch has its own workflow-level run-id group.
+Off main each leg's group uses the run id and `matrix.model.id` (the model, or `<model>/<leg>`
+for a depth with `legs`), so two requests on one ref cannot replace or queue behind each other,
+and distinct legs in one run cannot share a group.
+On exactly main each leg retains its ref-and-model group: a newer run can replace a pending
+leg of the same ref and model, never a running one.
+The group reads changes' case-sensitive `ref_is_main` output through `ci-ok-changes`,
+so `refs/heads/Main` is off main even though GitHub compares strings without regard to case.
+`cancel-in-progress` stays false for every deep leg and for the deep workflow run.
 
 ## The commit a change is measured against
 

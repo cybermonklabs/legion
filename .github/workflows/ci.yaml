@@ -840,6 +840,8 @@ jobs:
           if-no-files-found: ignore
       - *report
 
+  # Admission and each model leg's group live in the called workflow; a refused deep input starts
+  # neither its selector nor its model legs. The raw input still names ci-ok below after a fault.
   # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
   formal-models-deep:
     needs: changes

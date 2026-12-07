@@ -2,7 +2,8 @@ name: CI job formal-models
 
 # The formal models at the depth deep, which ci.yaml's formal-models-deep job calls on a dispatch
 # with formal-models-deep=true alone. Each model's leg at the depth ci is a Bazel target of
-# //tests/models, which every other run requests.
+# //tests/models, which every other run requests. The changes job's outputs, which ci-ok-changes
+# carries, decide where it runs and how its legs group (ci.md, link below).
 # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
 on:
   workflow_call:
@@ -10,7 +11,8 @@ on:
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end each job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends. Its outputs dispatch_mode
+          and ref_is_main also start the select job and key the legs' group.
         type: string
         required: true
       models:
@@ -22,7 +24,10 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
+  # Only a dispatch the request step admitted as mode deep (.github/scripts/ci-request.sh): one it
+  # refused runs no model, so neither this job nor the legs start.
   formal-models:
+    if: fromJSON(inputs.ci-ok-changes).outputs.dispatch_mode == 'deep'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     env:
@@ -88,9 +93,12 @@ jobs:
     timeout-minutes: 350
     env:
       JOB_TIMEOUT_MINUTES: 350
+    # One group a leg. On exactly refs/heads/main (changes' case-sensitive ref_is_main), the ref and
+    # the leg: a newer run's leg replaces a pending one, never a running one. Off main, the run and
+    # the leg: no other run's leg waits on this one or replaces it.
     # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
     concurrency:
-      group: ${{ format('formal-models-deep-{0}:{1}', github.ref, matrix.model.id) }}
+      group: ${{ fromJSON(inputs.ci-ok-changes).outputs.ref_is_main == 'true' && format('formal-models-deep-{0}:{1}', github.ref, matrix.model.id) || format('formal-models-deep-{0}:{1}', github.run_id, matrix.model.id) }}
       cancel-in-progress: false
     services:
       postgres:

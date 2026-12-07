@@ -2,9 +2,10 @@
 //
 // The expressions of .github/workflows/ci.yaml that a check reads in a requested test run (plan
 // Decision 43; checks c-one-job, c-replacement-accept, c-same-head and c-workflow-rules),
-// evaluated as GitHub evaluates them: the workflow's concurrency group and run-name, the deep
-// job's own concurrency group and pr-title's if:, beside the group of tests-closed.yaml, which
-// joins one of ci.yaml's, and the call of ci.yaml in large-pr-lanes.yaml; and, for a pull
+// evaluated as GitHub evaluates them: the workflow's concurrency group and run-name, pr-title's
+// if:, and the deep job's call of ci-job-formal-models.yaml, whose jobs' if:s and whose model
+// legs' concurrency group it reads under the caller's run, beside the group of tests-closed.yaml,
+// which joins one of ci.yaml's, and the call of ci.yaml in large-pr-lanes.yaml; and, for a pull
 // request's draft and ready runs (Decision 47), the trigger's types, the changes job's step if:s
 // and outputs, and every job's if:. Each file is read with yaml 2.9.0, and each expression is
 // lexed, parsed and evaluated by GitHub's own library, @actions/expressions 0.3.61 (the version
@@ -20,7 +21,7 @@
 // compare them that way. A job's if: with no status function is evaluated as `success() && (...)`,
 // where success() is true when every job it needs succeeded, as GitHub does.
 //
-// Each row is a function of the three files and returns what it found wrong, nothing when the
+// Each row is a function of the four files and returns what it found wrong, nothing when the
 // files hold. Its negative control runs the same row over a copy of the files in which the one
 // expression the control names is changed, and requires the row to refuse that copy.
 import { describe, expect, test } from "bun:test";
@@ -37,6 +38,7 @@ interface Files {
   ci: Obj;
   closed: Obj;
   lanes: Obj;
+  models: Obj;
 }
 
 function isObj(value: unknown): value is Obj {
@@ -56,6 +58,7 @@ const REAL: Files = {
   ci: load("ci.yaml"),
   closed: load("tests-closed.yaml"),
   lanes: load("large-pr-lanes.yaml"),
+  models: load("ci-job-formal-models.yaml"),
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -410,28 +413,74 @@ function workflowGroup(workflow: Obj, contexts: Obj, file: string): string {
 }
 
 const DEEP_JOB = "formal-models-deep";
+// The workflow the deep job calls, INFRA-7803's: its jobs run the models, one leg a model.
+const DEEP_WORKFLOW = "./.github/workflows/ci-job-formal-models.yaml";
 
-function deepGroup(files: Files, run: Run, model: string, refIsMain: string): string {
-  const job = obj(obj(files.ci.jobs)[DEEP_JOB]);
+/** ci.yaml's deep job, which calls DEEP_WORKFLOW, or a problem. */
+function deepJob(files: Files): Obj {
   if (!Object.hasOwn(obj(files.ci.jobs), DEEP_JOB)) {
     throw new Error(
       `ci.yaml has no job ${DEEP_JOB}, the deep job of INFRA-7803's formal-models contract`
     );
   }
+  const job = obj(obj(files.ci.jobs)[DEEP_JOB]);
+  if (job.uses !== DEEP_WORKFLOW)
+    throw new Error(`job ${DEEP_JOB} calls ${String(job.uses)}, not ${DEEP_WORKFLOW}`);
+  return job;
+}
+
+/** The contexts of DEEP_WORKFLOW's run that the deep job's call makes in `run`, whose changes job
+ * ended as `changes` says: the caller's github context, which GitHub gives a called workflow, and
+ * the inputs the call's with: gives, evaluated in the calling job. */
+function deepCall(files: Files, run: Run, changes: Need): Obj {
+  const caller = { ...run.contexts, needs: { changes }, strategy: {}, matrix: {} };
+  const given: Given = {};
+  for (const [name, value] of Object.entries(obj(deepJob(files).with))) {
+    given[name] = field(value, caller, CALL_WITH);
+  }
+  const declared = obj(obj(obj(files.models.on).workflow_call).inputs);
+  const undeclared = Object.keys(given).filter((name) => !Object.hasOwn(declared, name));
+  if (undeclared.length > 0) {
+    throw new Error(
+      `job ${DEEP_JOB} gives ci-job-formal-models.yaml the inputs ${undeclared.join(", ")}, which it does not declare, so GitHub refuses the call`
+    );
+  }
+  return {
+    github: run.contexts.github,
+    inputs: inputsOf(files.models, "workflow_call", given).inputs,
+    vars: {},
+  };
+}
+
+/** DEEP_WORKFLOW's job that runs one leg for each model: the job whose matrix expands `model`. */
+function legJob(models: Obj): [string, Obj] {
+  const found = Object.entries(obj(models.jobs)).find(([, job]) =>
+    Object.hasOwn(obj(obj(obj(job).strategy).matrix), "model")
+  );
+  if (!found)
+    throw new Error(
+      "ci-job-formal-models.yaml has no job whose matrix expands model, a leg a model"
+    );
+  return [found[0], obj(found[1])];
+}
+
+/** The group of the deep job's leg of `model` in `run`, whose changes job published `refIsMain` as
+ * ref_is_main: the legs job's own group, under the call's contexts. */
+function deepGroup(files: Files, run: Run, model: string, refIsMain: string): string {
+  const contexts = deepCall(files, run, { result: "success", outputs: { ref_is_main: refIsMain } });
+  const [name, job] = legJob(files.models);
   const group = groupOf(job.concurrency);
-  if (group === undefined || group === null)
-    throw new Error(`job ${DEEP_JOB} has no concurrency group of its own`);
+  if (group === undefined || group === null) {
+    throw new Error(
+      `job ${name} of ci-job-formal-models.yaml, the deep job's model legs, has no concurrency group of its own`
+    );
+  }
   const needs = Object.fromEntries(
-    needsOf(job).map((name) => [
-      name,
-      name === "changes"
-        ? { result: "success", outputs: { ref_is_main: refIsMain } }
-        : { result: "success", outputs: {} },
-    ])
+    needsOf(job).map((need) => [need, { result: "success", outputs: {} }])
   );
   return field(
     group,
-    { ...run.contexts, needs, strategy: {}, matrix: { model: { id: model } } },
+    { ...contexts, needs, strategy: {}, matrix: { model: { id: model } } },
     JOB_GROUP
   );
 }
@@ -487,8 +536,8 @@ function withRunName(files: Files, condition: string, replacement: string): File
 
 function withDeepGroup(files: Files, replacement: string): Files {
   const copy = structuredClone(files);
-  const job = obj(copy.ci.jobs)[DEEP_JOB];
-  if (isObj(job)) job.concurrency = { ...obj(job.concurrency), group: `\${{ ${replacement} }}` };
+  const [, job] = legJob(copy.models);
+  job.concurrency = { ...obj(job.concurrency), group: `\${{ ${replacement} }}` };
   return copy;
 }
 
@@ -1316,6 +1365,367 @@ describe("Decision 47: a draft's run does the work, and marking it ready runs pr
       [
         "a copy whose same-head step runs wherever the payload carries a pull request",
         (files) => withChangesStepIf(files, "same-head", "github.event.pull_request"),
+      ],
+    ]
+  );
+});
+
+// ---------------------------------------------------------------------------------------------
+// Decision 28: a deep request reaches the supplied model workflow only after admission
+// (plan #model-binding; c-one-job). Admission's reasons are exercised by ci-request.test.sh;
+// the empty plan by bazel-shards' tests. These rows hold the workflow between them.
+
+describe("Decision 28: the deep request reaches only the supplied model work", () => {
+  const DEEP_REQUEST = { ...REQUEST, job: "formal-models", "formal-models-deep": true };
+  const NOTHING: Obj = {
+    shard: "[]",
+    browser: "[]",
+    lint: "[]",
+    shard_planned: "false",
+    browser_planned: "false",
+    lint_planned: "false",
+    browser_report_planned: "false",
+    priority_conflicts_planned: "false",
+    pr_title_planned: "false",
+  };
+  const MAIN_DEEP = { ...NOTHING, priority_conflicts_planned: "true", pr_title_planned: "true" };
+  const MODELS_REQUEST = {
+    ...NOTHING,
+    shard: JSON.stringify([{ entry: "request_formal-models_arm64-formal-models_1" }]),
+    shard_planned: "true",
+  };
+  const WORK_JOBS = [
+    "shard",
+    "browser",
+    "lint",
+    "browser-report",
+    "priority-conflicts",
+    "pr-title",
+  ];
+
+  /** What changes publishes from its ref, admission and plan steps, not a second set of job
+   * outputs: in particular a refused admission skips the plan step and publishes no gates. */
+  const changesOf = (files: Files, run: Run, main: boolean, mode: string, plan: Obj): Need => ({
+    result: "success",
+    outputs: changesRun(files, run.contexts, {
+      ref: { is_main: String(main) },
+      request: {
+        dispatch_mode: mode,
+        requested_job: mode === "request" || (mode === "deep" && !main) ? "formal-models" : "",
+        refusal: mode === "refused" ? "formal-models-deep needs job=formal-models off main" : "",
+      },
+      plan,
+    }).outputs,
+  });
+
+  /** The jobs of the model workflow that start, including their transitive needs: its selector
+   * stands in as succeeding and publishing one model, so the row holds a leg to starting too. */
+  const modelsStarted = (files: Files, run: Run, changes: Need): string[] => {
+    if (!starts(deepJob(files), run.contexts, { changes })) return [];
+    const contexts = deepCall(files, run, changes);
+    const jobs = obj(files.models.jobs);
+    const ended: Record<string, Need> = {};
+    const started: string[] = [];
+    let left = Object.keys(jobs);
+    while (left.length > 0) {
+      const ready = left.filter((name) =>
+        needsOf(obj(jobs[name])).every((need) => Object.hasOwn(ended, need))
+      );
+      if (ready.length === 0) throw new Error("the model workflow's jobs never reach their needs");
+      for (const name of ready) {
+        const job = obj(jobs[name]);
+        const runs = starts(job, contexts, ended);
+        if (runs) started.push(name);
+        ended[name] = {
+          result: runs ? "success" : "skipped",
+          outputs: runs ? { models: JSON.stringify([{ id: "fixture" }]) } : {},
+        };
+      }
+      left = left.filter((name) => !ready.includes(name));
+    }
+    return started;
+  };
+
+  row(
+    "an admitted branch deep request starts only the model work, main keeps its ancillary jobs, and refusals, non-deep runs and failed changes start no model work",
+    (files) => {
+      const states = [
+        {
+          label: "an admitted deep request off main",
+          run: dispatchRun(files, BRANCH, HEAD_A, "49000000601", DEEP_REQUEST),
+          main: false,
+          mode: "deep",
+          plan: NOTHING,
+          want: [],
+          deep: true,
+        },
+        {
+          label: "a deep dispatch of exactly main",
+          run: dispatchRun(files, "refs/heads/main", MAIN_SHA, "49000000602", {
+            "formal-models-deep": true,
+          }),
+          main: true,
+          mode: "deep",
+          plan: MAIN_DEEP,
+          want: ["priority-conflicts", "pr-title"],
+          deep: true,
+        },
+        ...[BRANCH, "refs/heads/Main", "refs/tags/main"].map((ref, at) => ({
+          label: `a deep dispatch of ${ref} admission refused`,
+          run: dispatchRun(files, ref, HEAD_A, `4900000061${at}`, {
+            "formal-models-deep": true,
+          }),
+          main: false,
+          mode: "refused",
+          plan: MAIN_DEEP, // must not leak gates from a plan step the refusal skips
+          want: [],
+          deep: false,
+        })),
+        {
+          label: "an ordinary request of formal-models at ci depth",
+          run: dispatchRun(files, BRANCH, HEAD_A, "49000000621", {
+            ...REQUEST,
+            job: "formal-models",
+          }),
+          main: false,
+          mode: "request",
+          plan: MODELS_REQUEST,
+          want: ["shard"],
+          deep: false,
+        },
+      ];
+      const problems = states.flatMap(({ run }) => run.refused);
+      const [leg] = legJob(files.models);
+      for (const state of states) {
+        const changes = changesOf(files, state.run, state.main, state.mode, state.plan);
+        const models = modelsStarted(files, state.run, changes);
+        if (state.deep ? !models.includes(leg) : models.length > 0) {
+          problems.push(`${state.label}: model jobs ${models.join(", ") || "none"} start`);
+        }
+        const work = startedJobs(files, state.run.contexts, changes.outputs).filter((job) =>
+          WORK_JOBS.includes(job)
+        );
+        if (JSON.stringify(work.sort()) !== JSON.stringify(state.want.sort())) {
+          problems.push(`${state.label}: work jobs ${work.join(", ") || "none"} start`);
+        }
+        if (state.deep) {
+          for (const outputs of [{}, changes.outputs]) {
+            if (modelsStarted(files, state.run, { result: "failure", outputs }).length > 0) {
+              problems.push(`${state.label}: model work starts after a failed changes`);
+            }
+          }
+        }
+      }
+      return problems;
+    },
+    [
+      [
+        "a copy whose model selector ignores admission",
+        (files) => {
+          const copy = structuredClone(files);
+          const [, legs] = legJob(copy.models);
+          const selector = needsOf(legs)[0];
+          obj(obj(copy.models.jobs)[selector]).if = "true";
+          return copy;
+        },
+      ],
+      [
+        "a copy whose deep job runs a non-deep request's models",
+        (files) => {
+          const copy = withJobIf(
+            files,
+            DEEP_JOB,
+            "${{ github.event_name == 'workflow_dispatch' }}"
+          );
+          const [, legs] = legJob(copy.models);
+          obj(obj(copy.models.jobs)[needsOf(legs)[0]]).if = "true";
+          return copy;
+        },
+      ],
+      [
+        "a copy whose deep job ignores changes' failure after admission",
+        (files) => withJobIf(files, DEEP_JOB, "${{ always() && inputs.formal-models-deep }}"),
+      ],
+    ]
+  );
+
+  row(
+    "the deep job passes the model subset string to the supplied workflow unchanged, on main and off it",
+    (files) => {
+      const problems: string[] = [];
+      for (const ref of [BRANCH, "refs/heads/main", "refs/heads/Main"]) {
+        for (const subset of ["", "airlock", "  fixture   airlock  "]) {
+          const run = dispatchRun(files, ref, HEAD_A, "49000000631", {
+            ...DEEP_REQUEST,
+            "formal-models-models": subset,
+          });
+          problems.push(...run.refused);
+          const contexts = deepCall(files, run, { result: "success", outputs: {} });
+          if (obj(contexts.inputs).models !== subset) {
+            problems.push(
+              `${ref}: the call gives models ${JSON.stringify(obj(contexts.inputs).models)}, not ${JSON.stringify(subset)}`
+            );
+          }
+        }
+      }
+      return problems;
+    },
+    [
+      [
+        "a copy whose call drops the model subset",
+        (files) => {
+          const copy = structuredClone(files);
+          obj(deepJob(copy).with).models = "";
+          return copy;
+        },
+      ],
+    ]
+  );
+
+  row(
+    "a deep dispatch's ci-ok name and reconcile guard use the raw input even when changes failed or published no mode",
+    (files) => {
+      const verdict = obj(obj(files.ci.jobs)["ci-ok"]);
+      const steps = Array.isArray(verdict.steps) ? verdict.steps.map(obj) : [];
+      const reconcile = steps.find((step) => step.run === ".github/scripts/ci-ok-reconcile.sh");
+      if (!reconcile) throw new Error("ci-ok has no reconcile step");
+      const problems: string[] = [];
+      for (const ref of ["refs/heads/main", BRANCH, "refs/heads/Main"]) {
+        const run = dispatchRun(files, ref, MAIN_SHA, "49000000641", {
+          ...DEEP_REQUEST,
+        });
+        problems.push(...run.refused);
+        for (const changes of [
+          { result: "failure", outputs: {} },
+          { result: "failure", outputs: { ref_is_main: "true" } },
+          { result: "failure", outputs: { ref_is_main: "true", dispatch_mode: "deep" } },
+          { result: "success", outputs: { ref_is_main: "true", dispatch_mode: "deep" } },
+        ] satisfies Need[]) {
+          const contexts = {
+            ...run.contexts,
+            needs: { changes },
+            steps: { verdict: { outcome: "failure" } },
+          };
+          const name = field(verdict.name, contexts, JOB_IF);
+          if (name !== "ci-ok (dispatch)")
+            problems.push(`${ref} with changes ${JSON.stringify(changes)} reports ${name}`);
+          if (
+            truthy(
+              evaluate(conditionExpression(reconcile.if), contexts, STEP_IF, [
+                { name: "always", minArgs: 0, maxArgs: 0, call: () => new data.BooleanData(true) },
+              ])
+            )
+          ) {
+            problems.push(`${ref} with changes ${JSON.stringify(changes)} reconciles ci-ok`);
+          }
+        }
+      }
+      return problems;
+    },
+    [
+      [
+        "a copy whose name reads the mode instead of the raw deep input",
+        (files) => {
+          const copy = structuredClone(files);
+          const verdict = obj(obj(copy.ci.jobs)["ci-ok"]);
+          verdict.name = String(verdict.name).replaceAll(
+            "inputs.formal-models-deep",
+            "needs.changes.outputs.dispatch_mode == 'deep'"
+          );
+          return copy;
+        },
+      ],
+      [
+        "a copy whose reconcile guard reads the mode instead of the raw deep input",
+        (files) => {
+          const copy = structuredClone(files);
+          const verdict = obj(obj(copy.ci.jobs)["ci-ok"]);
+          for (const step of Array.isArray(verdict.steps) ? verdict.steps.map(obj) : []) {
+            if (step.run === ".github/scripts/ci-ok-reconcile.sh") {
+              step.if = String(step.if).replaceAll(
+                "inputs.formal-models-deep",
+                "needs.changes.outputs.dispatch_mode == 'deep'"
+              );
+            }
+          }
+          return copy;
+        },
+      ],
+    ]
+  );
+
+  row(
+    "a deep run's workflow and model-leg groups never cancel in progress, on main and off it",
+    (files) => {
+      const problems: string[] = [];
+      const [, legs] = legJob(files.models);
+      for (const [ref, main] of [
+        [BRANCH, false],
+        ["refs/heads/Main", false],
+        ["refs/heads/main", true],
+      ] as const) {
+        const run = dispatchRun(files, ref, MAIN_SHA, "49000000651", DEEP_REQUEST);
+        problems.push(...run.refused);
+        const call = deepCall(files, run, {
+          result: "success",
+          outputs: { ref_is_main: String(main) },
+        });
+        for (const [label, value, contexts, names] of [
+          [
+            "workflow",
+            obj(files.ci.concurrency)["cancel-in-progress"],
+            run.contexts,
+            WORKFLOW_GROUP,
+          ],
+          [
+            "model leg",
+            obj(legs.concurrency)["cancel-in-progress"],
+            { ...call, needs: {}, strategy: {}, matrix: { model: { id: "fixture" } } },
+            JOB_GROUP,
+          ],
+        ] as const) {
+          if (field(value, contexts, names) !== "false")
+            problems.push(`${ref}: the ${label} group cancels in progress`);
+        }
+      }
+      return problems;
+    },
+    [
+      [
+        "a copy whose model legs cancel in progress",
+        (files) => {
+          const copy = structuredClone(files);
+          const [, legs] = legJob(copy.models);
+          obj(legs.concurrency)["cancel-in-progress"] = true;
+          return copy;
+        },
+      ],
+    ]
+  );
+});
+
+describe("Decision 28: a deep dispatch keeps its workflow-level run-id group", () => {
+  row(
+    "two deep dispatches on one ref keep distinct workflow groups on main and off it",
+    (files) => {
+      const problems: string[] = [];
+      for (const ref of [BRANCH, "refs/heads/main", "refs/heads/Main"]) {
+        const groups = ["49000000661", "49000000662"].map((id) => {
+          const run = dispatchRun(files, ref, MAIN_SHA, id, { "formal-models-deep": true });
+          problems.push(...run.refused);
+          const group = workflowGroup(files.ci, run.contexts, "ci.yaml");
+          if (!holds(group, id)) problems.push(`${ref}: ${group} holds no run id ${id}`);
+          return group;
+        });
+        if (same(groups[0], groups[1]))
+          problems.push(`${ref}: two deep dispatches share workflow group ${groups[0]}`);
+      }
+      return problems;
+    },
+    [
+      [
+        "a copy whose deep workflow group is its ref",
+        (files) => withWorkflowGroup(files, "ci", "inputs.formal-models-deep", "github.ref"),
       ],
     ]
   );
