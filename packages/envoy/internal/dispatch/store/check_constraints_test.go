@@ -93,8 +93,8 @@ var checkKinds = map[string]checkClass{
 	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_reason_check": words("model.RoleUndeliveredReasons", goWords(&model.RoleUndeliveredReasons), false),
 	"people.people_member_kind_check":                                          words("model.MemberKinds", goWords(&model.MemberKinds), false),
 	"project_access.project_access_principal_kind_check":                       words("access.PrincipalKinds", goWords(&access.PrincipalKinds), false),
+	"project_rank_orders.project_rank_orders_rank_order_check":                 words("deliveryrank.Settings", goWords(&deliveryrank.Settings), true),
 	"projects.projects_gated_steps_check":                                      reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "Project lists can retain 'decisions' until the decisions step rewrites them.", "decisions"), // kept for one release: check-narrowings
-	"projects.projects_rank_order_check":                                       words("deliveryrank.Settings", goWords(&deliveryrank.Settings), true),
 	"projects.projects_visibility_check":                                       words("model.ProjectVisibilities", goWords(&model.ProjectVisibilities), false),
 	"pull_request_closes.pull_request_closes_rule_check":                       words("prclose.Rules", goWords(&prclose.Rules), false),
 	"pull_request_heads.pull_request_heads_state_check":                        words("delivery.PullRequestHeadStates", delivery.PullRequestHeadStates, false),
