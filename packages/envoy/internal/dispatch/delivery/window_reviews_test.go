@@ -170,34 +170,43 @@ func recordWindowApproval(t *testing.T, r *WindowReconcile, author string, numbe
 // GitHub counts an approval only from an account that can write to the repository, and a public
 // repository takes an approving review from any account. Each read of reviews asks GitHub for the
 // writers' alone (windowReviewArgs), so mallory, who cannot write here, approves in vain on each
-// of them: the first page of #7's reviews the search answers, a further page of them, and the
-// direct read of #8, which only mallory's review event approved. Alice's approval of #7 counts.
+// of them: the first page of #7's reviews the list answers, a further page of them, the listed #8
+// with no writer's approval, and the direct read of #8, which only mallory's review event approved.
+// Alice's approval of #7 counts; the listed #8 with no writer's approval gets no facts row.
 // Negative control: a read without writersOnly:true is answered mallory's approval, which the
 // reconcile then writes as a writer's.
 func TestAnApprovalCountsOnlyFromAnAccountThatCanWrite(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		setup func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
+		name        string
+		setup       func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
+		wantNoFacts bool
 	}{
-		{"the search's first page of reviews", func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub) {
+		{"the list's first page of reviews", func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub) {
 			seven := windowTestPull(7, "main")
 			seven["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
 				"nodes": []any{windowReviewNode("alice", 7, 7), windowReviewNode("mallory", 7, 71)}}
 			fake.pulls = []map[string]any{seven}
-		}},
+		}, false},
 		{"a further page of reviews", func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub) {
 			seven := windowTestPull(7, "main")
 			seven["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
 			fake.pulls, fake.nextReviews = []map[string]any{seven}, map[int][]any{7: {windowReviewNode("mallory", 7, 71)}}
-		}},
+		}, false},
+		{"the list without a writer's approval", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
+			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+			eight := windowTestPull(8, "main")
+			eight["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
+				"nodes": []any{windowReviewNode("mallory", 8, 81)}}
+			fake.pulls = append(fake.pulls, eight)
+		}, true},
 		{"the direct read", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
 			recordWindowApproval(t, r, "mallory", 8, 81)
 			eight := windowTestPull(8, "main")
 			eight["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{windowReviewNode("mallory", 8, 81)}}
 			fake.direct[8] = eight
-		}},
+		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -215,6 +224,11 @@ func TestAnApprovalCountsOnlyFromAnAccountThatCanWrite(t *testing.T) {
 			var kept int
 			if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where reviewer = 'mallory'`).Scan(&kept); err != nil || kept != 0 {
 				t.Fatalf("%d rows keep mallory's approval (%v), want none", kept, err)
+			}
+			if row.wantNoFacts {
+				if got := factsRow(t, r, 8); got != "" {
+					t.Fatalf("#8's facts = %q, want no row: its only approving reviewer cannot write here", got)
+				}
 			}
 		})
 	}
@@ -305,10 +319,10 @@ func TestADismissalDuringTheWritersOnlyReadStands(t *testing.T) {
 // retains the first approved boundary, reconstructs dismissed origins and proves writer access.
 // An incomplete history leaves #7's reviews unread. Where every read of #7 would meet it again (an
 // omitted authority, no history, a history past windowReviewPages, or a page cursor of its
-// opinions that does not advance), the repository's read goes on: #8, later in the same search
-// page, is read and the complete read is recorded. A refused query of the dismissal events fails
-// the read. Negative control: a refusal that fails the whole read returns its error, reads no #8
-// and records no complete read.
+// opinions that does not advance), the repository's read goes on: #8, later on the same page of
+// the list, is read and the complete read is recorded. A refused query of the dismissal events
+// fails the pass. Negative control: a refusal that fails the pass returns its error and records no
+// complete read.
 func TestWindowApprovalHistory(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"full history", "comment replies do not exhaust approval history", "second page", "first approval dismissed", "dismissed request was not an approval", "later changes requested", "nonwriter first approval", "missing authority", "missing history", "history exceeds bound", "opinions cursor does not advance", "dismissal read refused", "older writer invalidates history", "first boundary survives missing old review"} {
@@ -401,7 +415,7 @@ func TestWindowApprovalHistory(t *testing.T) {
 					return
 				}
 				if got, want := windowReviewLines(t, r), []string{"#8 alice APPROVED"}; !slices.Equal(got, want) {
-					t.Fatalf("ReadWindow's reviews after %s on #7 = %q, want %q: #8 is later in the same search page", mode, got, want)
+					t.Fatalf("ReadWindow's reviews after %s on #7 = %q, want %q: #8 is later on the same page of the list", mode, got, want)
 				}
 				var recorded int
 				if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories where repo = 'acme/widgets'`).Scan(&recorded); err != nil || recorded != 1 {

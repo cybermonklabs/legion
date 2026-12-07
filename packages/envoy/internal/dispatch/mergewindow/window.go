@@ -310,18 +310,31 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 }
 
 // subject is whether pull request i gets a verdict: open, not a draft, with the approval evidence
-// its repository's mode reads (in review mode a standing approval at any commit, in check mode
-// checkEvidence) or a place in the queue, and landing on the default branch or a trunk not read.
+// its repository's mode reads (approvalEvidence) or a place in the queue, and landing on the
+// default branch or a trunk not read. In review mode a pull request whose reviews were not read
+// may hold an approval no read has returned yet, so it gets a verdict, Not judged while Ready
+// answers its reviews unread, rather than leave a head it shares to the verdicts of the others
+// alone; and its state is not read (unread), so a lower-ranked pull request whose change conflicts
+// with it gets no new success. That holds unless GitHub answers it CONFLICTING at its head and
+// base: outside the queue, Ready refuses it on that conflict before it reads its reviews
+// (approvalReadiness), so it holds nothing, and a lower-ranked pull request whose change conflicts
+// with it can get a success.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
-	approved := len(p.Approvals) > 0
-	if w.checkMode {
-		approved = checkEvidence(p)
-	}
-	if !p.Queued && (p.Draft || !approved) {
+	if !p.Queued && (p.Draft || !w.approvalEvidence(p)) {
 		return false
 	}
 	return w.mayLandOnDefault(i)
+}
+
+// approvalEvidence is whether p holds the approval evidence its repository's mode reads, or that
+// evidence was not read: in review mode a standing approval at any commit or its reviews not read,
+// in check mode checkEvidence.
+func (w *window) approvalEvidence(p PullRequest) bool {
+	if w.checkMode {
+		return checkEvidence(p)
+	}
+	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
 }
 
 // checkEvidence is the approval evidence of a pull request in check mode, as a standing approval
@@ -348,16 +361,12 @@ func (w *window) holder(i int) bool {
 
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
 // its readiness names one, or it is ready on a trunk not read. A pull request with no queue place
-// and no approval evidence of its repository's mode (in review mode a standing approval, in check
-// mode a run of the approval check), neither of them unread, cannot be ready, whatever else is
-// unread.
+// and no approval evidence of its repository's mode (approvalEvidence: in review mode a standing
+// approval, in check mode a run of the approval check), neither of them unread, cannot be ready,
+// whatever else is unread.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
-	approval := len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
-	if w.checkMode {
-		approval = checkEvidence(p)
-	}
-	maybe := p.Queued || approval || queuePlaceUnread(p)
+	maybe := p.Queued || w.approvalEvidence(p) || queuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" || w.readiness[i].Ready && !w.trunkKnown[i])
 }
 

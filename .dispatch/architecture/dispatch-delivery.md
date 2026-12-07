@@ -62,27 +62,47 @@ The first-approved boundary remains historical after dismissal.
 `ReviewDismissedEvent.previousReviewState` reconstructs that boundary on a cold read.
 History and dismissal reads stop at `windowReviewPages` pages, as opinion reads do, and leave incomplete evidence unread rather than truncating it.
 
+`ReadWindow` keeps a pull request's reviews unread while an event's approval awaits a recorded writers-only read.
+This prevents new successes for a shared head and lower-ranked conflicting pull requests.
+Confirmed queue stays and the existing stale-read rule keep their usual precedence.
+GitHub's `CONFLICTING` answer at the current head and base also takes precedence.
+Outside the queue, `Ready` refuses such a pull request before it reads its reviews, so it holds no other pull request, and a lower-ranked conflicting pull request can get a success.
+`ReadWindow` reads the head rows and the reviews in two queries.
+`LoadWindowSnapshot` and `ReadWindowTail` run both queries in one read-only REPEATABLE READ transaction, so both queries read one snapshot.
+The review query identifies unconfirmed approvals in the same snapshot as confirmed reviews.
+For a reader outside that transaction, a replacement between the queries remains a confirmed approval or makes the reviews unread for each returned head.
+A recorded writers-only read ends the state whether it returns or omits the approval, including a non-writer's approval.
+
 A queue move does not establish queue membership.
 A queue move, a submitted approval or request for changes, a dismissal, or a review read interrupted by a newer event wakes `WindowReconcile` on `dispatch_merge_window_refresh`.
 The refresh reads repositories with a queue move due, each open pull request with an approval no writers-only read has returned, and each open pull request with an approval whose approval history is out of date (`approval_history_at` differs from `updated_at`).
 The same loop attempts a complete read every five minutes to recover missed events.
+Each complete read lists GitHub's open pull requests, 100 a page, with their writers-only reviews instead of using the approval search index.
+From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
+`readPull` reads further review pages, subject to the existing ten-page bound.
+A pull request past that bound, or whose further review page answers null, fails or does not advance, or whose approval history is incomplete or cannot be read, is still recorded from the list read, with its head and facts, and its reviews marked unread; its review rows and approval history stay as they were.
+That write has a bound of its own, so a page that the pass's deadline or a cancellation cut short still records the pull request; after either, or after a rate limit, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
+A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails, unless a rate limit, the deadline or a cancellation stops the list at once.
+Of the reads that leave reviews unread, only a review or history query that fails fails the pass: a page past the bound, a null page, a cursor that does not advance and a history that every read of it meets in the same form leave that one pull request's reviews unread and fail nothing.
+It reads retained approvals, queued pull requests and unread reviews directly when the list did not record them.
+The pass logs the number of list pages as `open_pages`.
 A sibling's refresh does not satisfy a due complete read under the shared `merge-window-reconcile` lease.
 A failed queue read marks queue membership unread.
 A failed direct or paginated writers-only read marks the affected reviews unread until the next complete read reads those pull requests again, approved or not.
 A failed or absent read of the CI record marks the head's checks unread.
-The search and direct read also request GitHub's `mergeable` answer.
+The list and the direct read also request GitHub's `mergeable` answer.
 They write it with the other facts under the same event fence.
 `CONFLICTING` records the answered head and base in `pull_request_window_facts`.
 `MERGEABLE` clears that pair.
 `UNKNOWN` or no answer retains the last pair.
 `ReadWindow` reads that answer only at the head row's head and base.
-With an approval check configured (`WindowReconcile.WithApprovalCheck`, `Attributor.WithApprovalCheck`), the search and direct read also request GitHub's check run of it at the head: the configured App's check suites at the head branch's last commit, each with its own App and commit, and each suite's latest run of the check's name.
+With an approval check configured (`WindowReconcile.WithApprovalCheck`, `Attributor.WithApprovalCheck`), the list and direct read also request GitHub's check run of it at the head: the configured App's check suites at the head branch's last commit, each with its own App and commit, and each suite's latest run of the check's name.
 A run counts only where the answer itself names that App and the head; an answer GitHub refused a part of, or whose last commit is not the head, marks the check unread rather than answering no run.
 The read is stored in `pull_request_window_facts` (`approval_check_*`) under the same event fence, and `Attributor.LoadWindowSnapshot` reads it only at the head row's head and only in a repository whose rules require the check.
 There a pull request with a run of the check read at its head, or with the check unread, is read into the snapshot as an approved one is in review mode.
 In such a repository a checks settlement at the head of a pull request's facts that names a run of the check asks the refresh for one direct read (`approval_check_asked`) where the run's id is greater than any asked for before, and the read stored at that head holds neither a newer run nor this run, completed where the settlement says it completed.
-A complete read also reads directly each pull request whose head's checks name a run of the check that the stored read at that head does not hold, since the listener's CI record names no App.
-A failed search or rules read does not advance the repository's last complete read time.
+A complete read also reads directly each pull request whose head's checks name a run of the check that the stored read at that head does not hold, since the list records a pull request by its approving reviews alone and the listener's CI record names no App.
+A failed list or rules read does not advance the repository's last complete read time.
 A complete read revalidates an unchanged, complete short first page of the default branch's rules with a conditional read, and reuses the decoded rules only for the same repository, branch and App installation.
 Each complete read and each refresh counts every HTTP request it sends to GitHub, by endpoint, repository, installation and answer, through an observer on the read's context (`githubapp.WithRequestObserver`), and logs the counts as `requests`.
 Retries, attribution reads, installation lookups and token mints count too.

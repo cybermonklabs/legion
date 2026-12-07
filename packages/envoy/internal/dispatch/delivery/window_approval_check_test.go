@@ -232,9 +232,9 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 //   - A run of the same name by another App, which GitHub answers although the read's filter names
 //     the trusted App, counts for nothing: #7 has no run of the approval check.
 //   - A run whose commit is an older head counts for nothing either.
-//   - A pull request whose only approval is the check, #8, which no search of approved pull
-//     requests returns, is read because its head's checks name a run of the check, and the
-//     snapshot holds it, ready.
+//   - A pull request whose only approval is the check, #8, which the list of open pull requests
+//     does not record, since no review approves it, is read because its head's checks name a run
+//     of the check, and the snapshot holds it, ready.
 //   - The event: a settlement that names a run of the check the stored read does not hold
 //     completed asks one direct read, which makes #7 ready at that refresh; a second settlement of
 //     the same run asks none; a newer run id, another App's that the filtered read never returns,
