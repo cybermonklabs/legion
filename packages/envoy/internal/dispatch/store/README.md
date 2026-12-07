@@ -68,7 +68,7 @@ Under such a context `Pool` binds each statement before it sends it (`asof.Bind`
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the tables whose rows are only inserted, never updated into a past state (`asof`'s `createdByTheCut`), `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the tables whose rows are only inserted, never updated into a past state (`asof`'s `createdByTheCut`), `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
 Two of the tables `createdByTheCut` reads lose rows: the check-result retention deletes rows of `check_results`, and by cascade of `check_result_retractions`, so a read at a cut before such a delete leaves out the result and the retraction that the cut held.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
