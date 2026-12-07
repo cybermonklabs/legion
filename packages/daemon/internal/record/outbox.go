@@ -4562,6 +4562,20 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
 // replacement that still took a disk that may hold work.
 //
+// `workspace-no-reader` (WorkspaceNoReaderNotice) is an issue pod that no path can read: an idle
+// release, the close of a left pod or an update round over a drift that does not break the pod
+// read the issue's workspace before it deleted the pod's disk, and found no role shim that answers
+// the read and no launcher that makes it (runtime.ErrNoWorkspaceReader). The daemon keeps the pod
+// and reads it on no timer, and tells the issue's architect and the project's controller once for
+// the pod, in two rows written with the store's record of that read (store's
+// workspace_no_reader_observations): a Notice to the owning architect and a ControllerNotice of the
+// same kind and words, and no copy of either to anyone else. Its Reason names the issue, the pod,
+// the act, the read that failed and its evidence, and says how a person confirms that the
+// workspace may go, which lets the act go on (store.Store.ConfirmPodRelease). When each row ends,
+// the daemon writes how on that record: delivered, or why not (internal/daemon's
+// noReaderNoticeEnded). No earlier release decodes it, so the way back of migration
+// 20261207034849 deletes its unsent rows.
+//
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
 // that role handed it: the role's claim failed or was retired, or no session of it held the role
 // within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The issue's
@@ -4625,6 +4639,7 @@ var validNoticeKinds = []NoticeKind{
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", "close-wait-no-result",
 	"close-wait-standing", "checks-unapproved", "next-change-count",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
+	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	OwnerStepNotice, BaseMergedNotice,
 }
@@ -4633,6 +4648,14 @@ var validNoticeKinds = []NoticeKind{
 // recorded as the head of another issue's pull request in the same project and repository
 // (validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
+
+// WorkspaceNoReaderNotice is the notice of an issue pod that no path can read, which the daemon
+// keeps until a person confirms that its workspace may go (validNoticeKinds says when it is
+// written). It goes to the owning architect as a Notice and to the project's controller as a
+// ControllerNotice, one row each, and it is no notice of a pod's disk that a controller copy
+// follows (internal/daemon's diskNotice): the controller has its own row. No earlier release
+// decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
+const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
 // the issue's own architect, and to no architect above it (validNoticeKinds says when it is

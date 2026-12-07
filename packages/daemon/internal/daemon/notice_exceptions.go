@@ -186,7 +186,9 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // A role no session holds is held for its architect while that architect's claim can hold it
 // again, or while its claim has ended (no claim, failed or retired) and a start that brings it
 // work is queued, or, with no claim, it has just made one (architectComing), and finishes
-// undelivered once nobody will. Any other failure is the row's, retried on its backoff.
+// undelivered once nobody will. Any other failure is the row's, retried on its backoff. A notice of
+// a pod that no path can read writes how each ending that finishes its row ended on the store's
+// record of that read (noReaderNoticeEnded), and a copy queued again writes nothing until it ends.
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	tree treeSnapshot, architect claim.Token, published error,
 ) error {
@@ -213,7 +215,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 			return r.toldKept(ctx, tree.root.Key, key)
 		}
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, store.NoReaderDelivered)
 	case errors.As(published, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout:
 		// The notice went out under the key of the row it copies, or of this row (Notice.Published).
 		// The copy takes over this row's claims on the decisions it names (claims).
@@ -234,11 +236,13 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case errors.As(published, &refused):
 		r.log.Warn("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "holder", refused.Holder, "error", published)
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
+			"not delivered: its architect's session does not take the notice's delivery mode")
 	case errors.As(published, &denied):
 		r.log.Warn("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message)
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
+			"not delivered: the listener's NATS grant denied the forward to its architect")
 	case errors.Is(published, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the notice for %s waits for its architect %s, whose session the listener reports %s: %w",
 			row.Issue, architect, notify.StateUnresponsive, published)
@@ -270,9 +274,41 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", ended)
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
+			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
+}
+
+// noReaderNoticeEnded writes how the notice row row of a pod no path can read ended for recipient,
+// on the store's record of that read (store.EndNoReaderNoticeTx): outcome is store.NoReaderDelivered
+// where the listener took the publish, at this run's moment, or the reason the row ended
+// undelivered. A notice of any other kind writes nothing. The record names the row the store
+// queued with it, so a copy the re-hold queued (record.Notice.ResendOf) writes the record of the
+// row it copies. The outbox deletes a row it finishes, so this record is the one word of how the
+// notice ended that stays; a write that fails fails the run, and the row runs again. A row that
+// waits, or whose copy is queued in its place (reholdNotice), writes nothing. The controller's row
+// writes the controller's record (controllerNotice), never the architect's.
+func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
+	if notice.Kind != record.WorkspaceNoReaderNotice {
+		return nil
+	}
+	now := time.Now
+	if r.now != nil {
+		now = r.now
+	}
+	var recorded bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		recorded, err = store.EndNoReaderNoticeTx(ctx, tx, recipient, cmp.Or(notice.ResendOf, row.ID), outcome, now().UTC())
+		return err
+	}); err != nil {
+		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, row.ID, row.Issue, err)
+	}
+	if !recorded {
+		r.log.Warn("outbox notice of a pod that no path can read names no record of that read", "row", row.ID, "issue", row.Issue,
+			"recipient", recipient, "outcome", outcome)
+	}
+	return nil
 }
 
 // noticePublished is the one line a notice the listener took writes: its kind, its issue, its row
