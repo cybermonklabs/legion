@@ -596,8 +596,9 @@ class RegistryPage extends Subscribed {
 
 /** What the views last settled for one value. */
 interface StatesEntry {
-  /** The latest answer naming the value, kept through a later failure, so a session's title goes
-   *  on naming it; undefined before the first. */
+  /** The rows of the latest answer naming the value that held any - a success, or a failed answer
+   *  holding rows, as a refusal's holds the route's - kept through a later failure that holds
+   *  none, so a session's title goes on naming it; undefined before the first. */
   readonly answer: AgentsRead<AgentStateRow> | undefined;
   /** The latest answer naming the value succeeded. */
   readonly current: boolean;
@@ -714,12 +715,23 @@ class StatesLedger extends Subscribed {
     );
   }
 
-  failed(values: readonly string[], failure: Error): void {
-    this.#settle(values, (previous) =>
-      previous !== undefined && !previous.current && previous.failure === failure
+  /** A failed answer naming `values`, holding `answer` where its read holds rows: a refusal's
+   *  holds the route's, read in the view's place, which the values' titles name from now on, their
+   *  states `unknown`. A value keeps its entry while the failure, and the rows it holds, stay. */
+  failed(
+    values: readonly string[],
+    failure: Error,
+    answer: AgentsRead<AgentStateRow> | undefined
+  ): void {
+    this.#settle(values, (previous) => {
+      const rows = answer ?? previous?.answer;
+      return previous !== undefined &&
+        !previous.current &&
+        previous.failure === failure &&
+        previous.answer === rows
         ? previous
-        : { answer: previous?.answer, current: false, failure }
-    );
+        : { answer: rows, current: false, failure };
+    });
   }
 
   /** Drops the entry of each of `values`. */
@@ -778,10 +790,11 @@ function settleQuery(registry: ClientRegistry, query: Query, settled: "error" | 
   }
   const values = chunkValues(query.queryKey);
   if (values === undefined) return;
-  if (settled === "success" && query.state.data !== undefined) {
-    registry.ledger.answered(values, query.state.data as AgentsRead<AgentStateRow>);
+  const data = query.state.data as AgentsRead<AgentStateRow> | undefined;
+  if (settled === "success" && data !== undefined) {
+    registry.ledger.answered(values, data);
   } else if (settled === "error" && query.state.error !== null) {
-    registry.ledger.failed(values, query.state.error);
+    registry.ledger.failed(values, query.state.error, data);
   }
 }
 
@@ -1130,18 +1143,19 @@ export function useAgentRegistry(
   );
 }
 
-/** One of the registry's lists as a view takes it: the rows of the last successful answer through
- *  a failed one, so a view need not unmount what it shows. Those rows are that answer's word: a
- *  failed answer brings no list, so it neither ends a fact read from them nor starts one. A claim
- *  that an agent is gone (ended, offline, not matching, missing a capability, holding a lapsed
- *  claim) starts only from a `current` list - its latest answer succeeded, and its view withheld
- *  no session of its scope. `complete` is that last word alone, whether the answer of those rows
- *  withheld none, which stands through a failed answer as the rows do, and `absent` is the one
- *  rule that reads it (`absentFrom`): whether that answer says a session it does not list is not
- *  running. `refilling` is the failed answer's reason when the listener is refilling its list
- *  (`isAgentListRefilling`), which a view says in place of an unreachable listener. `isPending`
- *  holds only until a first answer settles, and a failure - `isError`, `error` and `refilling` -
- *  stands through every later answer until one succeeds. */
+/** One of the registry's lists as a view takes it: the rows of the last answer that brought rows
+ *  through a failed one that brings none, so a view need not unmount what it shows - a refusal's
+ *  failed answer brings the route's rows, read in the view's place, which are not current. Those
+ *  rows are that answer's word: a failed answer neither ends a fact read from them nor starts one.
+ *  A claim that an agent is gone (ended, offline, not matching, missing a capability, holding a
+ *  lapsed claim) starts only from a `current` list - its latest answer succeeded, and its view
+ *  withheld no session of its scope. `complete` is that last word alone, whether the answer of
+ *  those rows withheld none, which stands through a failed answer as the rows do, and `absent` is
+ *  the one rule that reads it (`absentFrom`): whether that answer says a session it does not list
+ *  is not running. `refilling` is the failed answer's reason when the listener is refilling its
+ *  list (`isAgentListRefilling`), which a view says in place of an unreachable listener.
+ *  `isPending` holds only until a first answer settles, and a failure - `isError`, `error` and
+ *  `refilling` - stands through every later answer until one succeeds. */
 export interface AgentList<Row> {
   absent(sessionId: string): boolean;
   readonly agents: readonly Row[];

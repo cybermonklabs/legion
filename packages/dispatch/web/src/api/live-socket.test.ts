@@ -446,9 +446,10 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
 });
 
 // While a release rolls out, the socket can reach a process of an older build that refuses a frame
-// this page sends. The page closes that socket and reconnects with the lost socket's backoff, as
-// each reconnect may reach another process, and the new socket subscribes again.
-test("an INVALID_FRAME for a subscription the page holds opens a new socket", async () => {
+// this page sends. For any subscription but a list view - here a delivery view - the page closes
+// that socket and reconnects with the lost socket's backoff, as each reconnect may reach another
+// process, and the new socket subscribes again.
+test("an INVALID_FRAME for a delivery view the page holds opens a new socket", async () => {
   jest.useFakeTimers();
   // Each reconnect waits a draw of its delay (`reconnectDelayMs`); pinned at 0.625, the first
   // waits 1,250 ms of the 2 s spread and the second 1,625 ms of its 1 to 2 s.
@@ -2539,9 +2540,9 @@ test("a frame of a list view the tab let go is dropped", async () => {
   }
 });
 
-// A process of an older build refuses a kind it does not serve with INVALID_FRAME. The page keeps
-// the socket's rule for it, a close and a reconnect through the backoff, and reads the route the
-// view replaces once in its place for each run of such refusals in a row.
+// A process of an older build refuses a list view it does not serve with INVALID_FRAME. The socket
+// stays open for the rest; the page reads the route the view replaces once in its place for each
+// run of such refusals in a row, and the next socket, however it comes, sends the view again.
 test("INVALID_FRAME reads the route once for a run of refusals in a row", async () => {
   jest.useFakeTimers();
   // Each reconnect waits its draw of its delay: 1,250 ms of the first's 2 s spread.
@@ -2558,10 +2559,15 @@ test("INVALID_FRAME reads the route once for a run of refusals in a row", async 
       socket,
       errorFrame(sub, "INVALID_FRAME", "view kind credential_requests is unknown")
     );
-    expect(socket.closedWith).toBe(4000);
+    expect(socket.closedWith).toBeUndefined();
     expect(routeReads()).toBe(1);
-    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual(route);
+    expect(
+      queryClient.getQueryState<CredentialRead>(list.readQuery.queryKey),
+      "the read after the refusal"
+    ).toMatchObject({ data: route, status: "error" });
 
+    // The socket is lost, and the next one reaches another process of the older build.
+    socket.drop(1006);
     jest.advanceTimersByTime(1_250);
     const second = sockets.latest();
     second.open();
@@ -2570,7 +2576,7 @@ test("INVALID_FRAME reads the route once for a run of refusals in a row", async 
       second,
       errorFrame(sub, "INVALID_FRAME", "view kind credential_requests is unknown")
     );
-    expect(second.closedWith).toBe(4000);
+    expect(second.closedWith).toBeUndefined();
     expect(routeReads(), "route reads in one run of refusals").toBe(1);
   } finally {
     random.mockRestore();
@@ -2578,44 +2584,165 @@ test("INVALID_FRAME reads the route once for a run of refusals in a row", async 
   }
 });
 
-// An older build serves no list view, so it refuses each one the page sent, in order; the page
-// closes the socket at the first refusal, and every later one comes on a socket it has let go.
-test("INVALID_FRAME of one list view reads the route of every list view on its socket, once for the run", async () => {
-  jest.useFakeTimers();
-  // Each reconnect waits its draw of its delay: 1,250 ms of the first's 2 s spread.
-  const random = spyOn(Math, "random").mockReturnValue(0.625);
-  const credentials = credentialTestList({ pending: credentialAfter.pending });
+/** A page an older build serves only in part: the credential requests' and the Inbox's views held
+ *  on the client's one socket beside a delivery view and the event feed. `refused` opens the
+ *  socket, where Dispatch answers the delivery view and starts the feed, and the process refuses
+ *  both list views (`INVALID_FRAME`), as one of an older build that serves no list view does. */
+function olderBuildPage() {
+  const route = { pending: credentialAfter.pending };
+  const credentials = credentialTestList(route);
   const inbox = inboxTestList([...inboxBody.asks]);
-  const stops = [holdList(credentials.list), holdList(inbox.list)];
-  const routeReads = () => [credentials.routeReads(), inbox.routeReads()];
+  const shared = liveSocketFor(queryClient);
+  const feed = eventFeed();
+  const delivery = new QueryObserver(queryClient, {
+    queryKey: key,
+    queryFn: ({ queryKey: k }) => shared.subscribe(k, view),
+    meta: { live: true },
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+    retry: false,
+  });
+  const stops = [
+    holdList(credentials.list),
+    holdList(inbox.list),
+    delivery.subscribe(() => {}),
+    shared.subscribeEvents(feed.handlers),
+  ];
+  /** The read each list view is projected into, as its query holds it now. */
+  const reads = () => ({
+    credentials: queryClient.getQueryState<CredentialRead>(credentials.list.readQuery.queryKey),
+    inbox: queryClient.getQueryState<InboxRow[]>(inbox.list.readQuery.queryKey),
+  });
+  /** The process refuses each list view `socket` carries now. */
+  const refuse = (socket: FakeLiveSocket) =>
+    deliver(
+      socket,
+      errorFrame(
+        socket.subscribed("credential_requests").sub,
+        "INVALID_FRAME",
+        "view kind credential_requests is unknown"
+      ),
+      errorFrame(socket.subscribed("inbox").sub, "INVALID_FRAME", "view kind inbox is unknown")
+    );
+  return {
+    route,
+    feed,
+    delivery,
+    shared,
+    stops,
+    reads,
+    refuse,
+    routeReads: () => [credentials.routeReads(), inbox.routeReads()],
+    /** How many subscribes of a list view `socket` carried. */
+    listSubscribes(socket: FakeLiveSocket): number {
+      const kinds = socket.subscribes().map((frame) => frame.view.kind);
+      return kinds.filter((kind) => kind === "credential_requests" || kind === "inbox").length;
+    },
+    async refused(): Promise<FakeLiveSocket> {
+      const socket = await openedLists();
+      await deliver(socket, snapshot(socket.subscribed("timeline").sub));
+      startFeed(socket, "10");
+      await refuse(socket);
+      return socket;
+    },
+  };
+}
+
+// An older build serves no list view, so it refuses each one the page sent. The socket stays open,
+// and the views Dispatch takes on it stay current: the delivery view and the event feed. Each
+// refused view reads its route once, and its rows are the read's failure, not current.
+test("INVALID_FRAME of two list views keeps the socket, whose event feed and delivery view stay current, and reads each view's route once", async () => {
+  jest.useFakeTimers();
+  const page = olderBuildPage();
   try {
-    const socket = await openedLists();
-    const credentialSub = socket.subscribed("credential_requests").sub;
-    const inboxSub = socket.subscribed("inbox").sub;
+    const socket = await page.refused();
+    expect(socket.closedWith, "the close code of the refusing socket").toBeUndefined();
+    expect(sockets.sockets).toHaveLength(1);
+    expect(page.shared.state().state).toBe("open");
+    expect(page.routeReads(), "route reads of the two views").toEqual([1, 1]);
+    const { credentials, inbox } = page.reads();
+    expect(credentials?.data, "the credential requests' rows").toEqual(page.route);
+    expect(credentials?.status).toBe("error");
+    expect(credentials?.error).toMatchObject({ status: 400, code: "INVALID_FRAME" });
+    expect(inbox?.data, "the Inbox's rows").toEqual(inboxBody.asks);
+    expect(inbox?.status).toBe("error");
+    expect(inbox?.error).toMatchObject({ status: 400, code: "INVALID_FRAME" });
+
+    // The event feed and the delivery view take their frames on the same socket.
+    const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
     await deliver(
       socket,
-      errorFrame(credentialSub, "INVALID_FRAME", "view kind credential_requests is unknown"),
-      errorFrame(inboxSub, "INVALID_FRAME", "view kind inbox is unknown")
+      { type: "event", sub: socket.subscribed("events").sub, id: "11", event },
+      merged(socket.subscribed("timeline").sub)
     );
-    expect(socket.closedWith).toBe(4000);
-    expect(routeReads(), "route reads of the credential requests and the Inbox").toEqual([1, 1]);
-    expect(queryClient.getQueryData<CredentialRead>(credentials.list.readQuery.queryKey)).toEqual({
-      pending: credentialAfter.pending,
-    });
-    expect(queryClient.getQueryData<InboxRow[]>(inbox.list.readQuery.queryKey)).toEqual(
-      inboxBody.asks
-    );
+    expect(page.feed.events).toEqual([{ id: "11", event }]);
+    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([pr]);
+    expect(page.delivery.getCurrentResult().status).toBe("success");
+    expect(page.shared.state().changedAt).toBe("2026-10-01T00:01:00Z");
+    expect(page.listSubscribes(socket), "list views sent on the refusing socket").toBe(2);
+    expect(page.routeReads()).toEqual([1, 1]);
+  } finally {
+    letListsGo(...page.stops);
+  }
+});
 
-    // The next socket reaches an older build again, whose first refusal is the Inbox's.
-    jest.advanceTimersByTime(1_250);
+// A refused list view rides that socket no more: no timer sends it, and neither does the tab's
+// resume when it shows after letting its views go. The next socket sends it; a refusal there is
+// the same run and reads nothing, and the snapshot of a socket that serves it restores it.
+test("a list view refused with INVALID_FRAME is not sent again on its socket, even when a hidden tab shows, and the next socket sends it", async () => {
+  jest.useFakeTimers();
+  const page = olderBuildPage();
+  try {
+    const socket = await page.refused();
+    const sent = socket.subscribes().length;
+
+    // The tab is hidden long enough to let its list views go, and shows again.
+    setHidden(true);
+    jest.advanceTimersByTime(15_000);
+    expect(socket.unsubscribes(), "list views the hidden tab let go").toHaveLength(2);
+    setHidden(false);
+    // A minute passes, the server's heartbeat keeping the socket open.
+    for (let at = 15_000; at <= 60_000; at += 15_000) {
+      jest.advanceTimersByTime(15_000);
+      socket.receive({ type: "heartbeat" });
+      await settle();
+    }
+    expect(socket.subscribes().slice(sent), "subscribes after the refusals").toEqual([]);
+    expect(sockets.sockets).toHaveLength(1);
+    expect(socket.closedWith).toBeUndefined();
+    expect(page.routeReads()).toEqual([1, 1]);
+
+    // The next socket sends both views, and reaches another process of the older build: the same
+    // run of refusals, which reads no route and closes nothing.
+    restart(socket);
     const second = sockets.latest();
     second.open();
-    await deliver(second, errorFrame(inboxSub, "INVALID_FRAME", "view kind inbox is unknown"));
-    expect(second.closedWith).toBe(4000);
-    expect(routeReads(), "route reads in one run of refusals").toEqual([1, 1]);
+    expect(page.listSubscribes(second)).toBe(2);
+    await page.refuse(second);
+    expect(second.closedWith).toBeUndefined();
+    expect(page.routeReads(), "route reads in one run of refusals").toEqual([1, 1]);
+    expect(page.reads().credentials?.status).toBe("error");
+    expect(page.reads().inbox?.status).toBe("error");
+
+    // The socket after it reaches a process that serves the views: their snapshots restore them.
+    restart(second);
+    const served = sockets.latest();
+    served.open();
+    expect(page.listSubscribes(second), "list views sent again on the refusing socket").toBe(2);
+    await deliver(
+      served,
+      { ...credentialSnapshotFrame, sub: served.subscribed("credential_requests").sub },
+      { ...inboxSnapshotFrame, sub: served.subscribed("inbox").sub }
+    );
+    const { credentials, inbox } = page.reads();
+    expect(credentials?.status).toBe("success");
+    expect(credentials?.data).toEqual({ pending: credentialBody.pending });
+    expect(inbox?.status).toBe("success");
+    expect(inbox?.data).toEqual(inboxBody.asks);
+    expect(page.routeReads()).toEqual([1, 1]);
   } finally {
-    random.mockRestore();
-    letListsGo(...stops);
+    letListsGo(...page.stops);
+    Reflect.deleteProperty(document, "visibilityState");
   }
 });
 
@@ -2634,8 +2761,9 @@ test("a list view Dispatch takes after its refusals ends their run", async () =>
     );
     expect(routeReads()).toBe(1);
 
-    // The next socket reaches a process that serves the view: its resume's answer lands, over the
-    // route's.
+    // The socket is lost, and the next one reaches a process that serves the view: its resume's
+    // answer lands, over the route's.
+    socket.drop(1006);
     jest.advanceTimersByTime(1_250);
     const served = sockets.latest();
     served.open();
@@ -2792,6 +2920,60 @@ test("a list subscribe refused with INTERNAL_ERROR reads its route once and wait
     expect(routeReads()).toBe(1);
   } finally {
     answered.unmount();
+    letListsGo(stop);
+  }
+});
+
+// A refusal on the next socket, before any frame of the view, is the same run of refusals, whatever
+// its code: it reads no route. A frame ends the run, and a refusal after it reads the route again.
+test("a list view refused with INTERNAL_ERROR again on the next socket reads no route until a frame ends the run", async () => {
+  jest.useFakeTimers();
+  const route = { pending: credentialAfter.pending };
+  const { list, routeReads } = credentialTestList(route);
+  const stop = holdList(list);
+  /** Dispatch refuses the view `socket` carries: it could not read the reader's viewer. */
+  const refuse = (socket: FakeLiveSocket) =>
+    deliver(
+      socket,
+      errorFrame(
+        socket.subscribed("credential_requests").sub,
+        "INTERNAL_ERROR",
+        "the viewer of the socket's credential could not be read"
+      )
+    );
+  const read = () => queryClient.getQueryState<CredentialRead>(list.readQuery.queryKey);
+  try {
+    const socket = await openedLists();
+    await refuse(socket);
+    expect(routeReads()).toBe(1);
+
+    restart(socket);
+    const second = sockets.latest();
+    second.open();
+    await refuse(second);
+    expect(routeReads(), "route reads in one run of refusals").toBe(1);
+    expect(read(), "the read after the second refusal").toMatchObject({
+      data: route,
+      error: { status: 500, code: "INTERNAL_ERROR" },
+      status: "error",
+    });
+
+    // The socket after it serves the view: its snapshot ends the run.
+    restart(second);
+    const served = sockets.latest();
+    served.open();
+    await deliver(served, {
+      ...credentialSnapshotFrame,
+      sub: served.subscribed("credential_requests").sub,
+    });
+    expect(read()).toMatchObject({ data: { pending: credentialBody.pending }, status: "success" });
+
+    restart(served);
+    const refusing = sockets.latest();
+    refusing.open();
+    await refuse(refusing);
+    expect(routeReads(), "route reads in two runs of refusals").toBe(2);
+  } finally {
     letListsGo(stop);
   }
 });

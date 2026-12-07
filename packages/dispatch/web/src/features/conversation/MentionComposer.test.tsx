@@ -1862,13 +1862,11 @@ test("Send pressed while the view of every session is held again waits for its n
   }
 });
 
-// A process of an older build refuses the view of every session (`INVALID_FRAME`), and its list
-// reads `GET /api/v1/agents` once in its place (`api/live-list-projection.ts`): that read's answer
-// ends a waiting press as the view's first frame would, and the press goes in the mode its rows
-// give.
+// A process of an older build refuses the view of every session (`INVALID_FRAME`); the page keeps
+// the socket open, and the list reads `GET /api/v1/agents` once in the view's place
+// (`api/live-list-projection.ts`): that read's answer ends a waiting press as the view's first
+// frame would, and the press goes in the mode its rows give, though those rows read as not current.
 test("Send pressed before a refused view of every session answers goes once the route read in its place answers, in the mode its rows give", async () => {
-  // The socket the refusal closes reconnects at the least of its draw: at once.
-  const random = spyOn(Math, "random").mockReturnValue(0);
   const user = userEvent.setup();
   const views = serveListViews();
   views.agents.hold();
@@ -1909,7 +1907,6 @@ test("Send pressed before a refused view of every session answers goes once the 
     expect(listAgents).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
-    random.mockRestore();
     listAgents.mockRestore();
     createComment.mockRestore();
   }

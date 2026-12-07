@@ -15,7 +15,9 @@
 // timer: a lost socket reconnects and resumes every subscription, a delivery or list view from the
 // last frame it applied with the revisions it holds and the event feed from the last event it
 // applied, and Dispatch answers what changed since. A tab hidden 15 s lets its list views go and
-// resumes them when it shows. Dispatch rotates every socket once it reaches its age,
+// resumes them when it shows. A process of an older build that refuses a list view
+// (`INVALID_FRAME`) keeps the socket and every other subscription on it, and the view, its route
+// read once, waits for the next socket. Dispatch rotates every socket once it reaches its age,
 // or, behind Identity-Aware Proxy, once the assertion its upgrade carried expires (close 4001); the
 // page reopens at once, with a fresh assertion, and shows nothing of it. The socket's address names
 // the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
@@ -101,7 +103,7 @@ const SERVICE_RESTART = 1012;
 /** Dispatch closes a socket with this code once its caller no longer resolves (signed out). */
 const CALLER_GONE = 1008;
 /** The code the page closes a socket with before it opens another: a silent one, or one whose
- *  process refused a frame of a subscription the page holds. */
+ *  process refused a frame of a subscription the page holds that is no list view. */
 const REPLACED = 4000;
 /** How long a tab stays hidden before it lets its list views go: the 15 s poll the views replace,
  *  after which a hidden tab sent no poll either. A tab hidden for a moment keeps its views and pays
@@ -253,14 +255,13 @@ export interface LiveListHandlers {
   /** Each snapshot and delta the subscription takes, once the body it leaves is written under the
    *  subscription's key. */
   onFrame(frame: DeliveryLiveSnapshot | DeliveryLiveDelta): void;
-  /** A process refused the subscription, and the kind reads the route the view replaces into the
-   *  read, once. With no `failure`, a process of an older build refused a list view on the
-   *  subscription's socket (`INVALID_FRAME`), this one or another, the first time since Dispatch
-   *  last took this one: once for each run of such refusals in a row, and the route's answer is
-   *  the read's. With `failure`, Dispatch serves the view but could not answer it: from now until
-   *  the view's next frame the read fails with `failure`, holding its rows and then the route's,
-   *  which no answer keeps current. Told before the view's own body fails (`failView`). */
-  onRefused(failure?: Error): void;
+  /** A process refused the subscription - one of an older build does not serve the view
+   *  (`INVALID_FRAME`), or Dispatch serves the view but could not answer it - told once for each
+   *  run of refusals in a row, whatever their codes. The kind reads the route the view replaces
+   *  into the read, once, and from now until the view's next frame the read fails with `failure`,
+   *  holding its rows and then the route's, which no answer keeps current. Told before the view's
+   *  own body fails (`failView`). */
+  onRefused(failure: Error): void;
   /** How many rows the read the body is projected into holds now. */
   projectedRows(): number;
 }
@@ -378,9 +379,13 @@ interface ListSubscription {
   /** Let go while the tab is hidden (`LIST_HIDDEN_MS`): Dispatch holds it no more, and it keeps
    *  its seq, revs and body for the subscribe that resumes it when the tab shows. */
   asleep: boolean;
-  /** Whether it is in a run of refusals: a process of an older build refused it, or another list
-   *  view on its socket (`INVALID_FRAME`), since Dispatch last took it. */
+  /** Whether it is in a run of refusals: a process refused it, on this socket or an earlier one,
+   *  whatever the code, since Dispatch last took it. */
   refused: boolean;
+  /** The socket a process of an older build last refused it on, until a frame of it comes: that
+   *  socket never carries it again - neither a resend nor the tab's resume sends it there - and the
+   *  next socket does. */
+  refusedOn: WebSocket | null;
   /** The place of a scoped `agents` view among the page's chunks, which a subscription of the
    *  chunk's next set takes over (`subscribeList`'s `slot`); undefined for every other view. */
   readonly slot: string | undefined;
@@ -523,9 +528,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   /** Sends `sub` when a socket is open; otherwise the next open sends it. A list view the hidden tab
-   *  let go waits for the tab to show. */
+   *  let go waits for the tab to show, and one refused on this socket for the next socket. */
   const sendSubscribe = (sub: Subscription) => {
-    if (socket === null || !isOpen || (sub.kind === "list" && sub.asleep)) return;
+    if (socket === null || !isOpen) return;
+    if (sub.kind === "list" && (sub.asleep || sub.refusedOn === socket)) return;
     socket.send(JSON.stringify(subscribeFrame(sub)));
     if (sub.kind !== "events") return;
     sub.cancelRetry?.();
@@ -626,6 +632,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         if (sub.asleep || !applyViewFrame(sub, frame)) return;
         sub.resumeBody = undefined;
         sub.refused = false;
+        sub.refusedOn = null;
         sub.handlers.onFrame(frame);
         reportListViews();
         return;
@@ -724,25 +731,23 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
           scopeRefused.set(hashKey([sub.view]), frame);
           remove(sub, false);
           failView(sub, frame);
-        } else if (frame.code === "INVALID_FRAME") {
-          // A process of an older build: the socket closes below, so the refusal of each other
-          // list view on it would be dropped. Each list view the socket carries stays, for the
-          // next socket to send, its first load still waiting, and its kind reads the route the
-          // view replaces now, once for the run. One the hidden tab let go rides no socket.
-          for (const list of subs.values()) {
-            if (list.kind !== "list" || list.asleep || list.refused) continue;
-            list.refused = true;
-            list.handlers.onRefused();
-          }
         } else {
-          // Dispatch serves the view but could not answer it, and holds nothing of it. Its kind
-          // reads the route once, and the rows stay failed, not current, until a frame serves the
-          // view again (`onRefused`, told first so that the body's failure is the refusal's and
-          // answers no hold of its own). No timer sends it: a new socket does, or the tab's resume
-          // once it shows after letting its views go, so a refused view repeats no request until a
-          // frame restores it. The socket and every other view on it stay.
-          sub.handlers.onRefused(refusal(frame));
-          failView(sub, frame);
+          // A process of an older build does not serve the view (`INVALID_FRAME`), or Dispatch
+          // serves it but could not answer it; either holds nothing of it, and the socket stays
+          // open for every other subscription on it. No timer sends it again. An older build's
+          // refusal keeps it off this socket (`refusedOn`), the tab's resume included, so the next
+          // socket sends it; one of another code is sent again by a new socket or the tab's resume
+          // once it shows after letting its views go. Its kind reads the route once for each run
+          // of refusals in a row, whatever their codes, and the rows stay failed, not current,
+          // until a frame serves the view again and ends the run (`onRefused`, told first so that
+          // the body's failure is the refusal's and answers no hold of its own). A later refusal
+          // in the run reads nothing.
+          if (frame.code === "INVALID_FRAME") sub.refusedOn = socket;
+          if (!sub.refused) {
+            sub.refused = true;
+            sub.handlers.onRefused(refusal(frame));
+            failView(sub, frame);
+          }
         }
         break;
       case "agent":
@@ -761,8 +766,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     // While a release rolls out, the process this socket reached can be of an older build that
     // cannot serve a frame this page sends (a frame type or a view kind it does not know). Each
     // reconnect may reach another process, so the page closes the socket and reconnects through
-    // the lost socket's backoff, and the reconnect subscribes again.
-    if (frame.code === "INVALID_FRAME") refused();
+    // the lost socket's backoff, and the reconnect subscribes again. A list view it refuses leaves
+    // the socket open (above): every page holds one, so closing for it would close each socket such
+    // a process takes, and the views it does serve would never answer.
+    if (frame.code === "INVALID_FRAME" && sub.kind !== "list") refused();
   };
 
   /** Closes the socket a process refused a frame on and reconnects as a lost socket does, with
@@ -1258,6 +1265,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         pending,
         queryKey,
         refused: false,
+        refusedOn: null,
         resumeBody: kept?.body,
         revs: kept?.revs ?? null,
         seq: kept?.seq ?? null,

@@ -728,6 +728,12 @@ async function refuseAgents({ agents, sockets }: ServedListViews): Promise<void>
   );
 }
 
+/** The page's socket is lost (1006), as a network drop loses it: the page reconnects through its
+ *  backoff, and the next socket sends every view the page holds again. */
+async function loseSocket({ sockets }: ServedListViews): Promise<void> {
+  await act(async () => sockets.latest().drop(1006));
+}
+
 test("an INVALID_FRAME refusal reads the scoped route once for a run of refusals, and again after an accepted frame", async () => {
   // Each reconnect waits the least of its draw: none for the first, 1 s for the next.
   const random = spyOn(Math, "random").mockReturnValue(0);
@@ -739,23 +745,70 @@ test("an INVALID_FRAME refusal reads the scoped route once for a run of refusals
     await view.show(<Reader ids={["s-1"]} />);
     await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(1));
     await refuseAgents(view.views);
-    await waitFor(() => expect(reading().states).toEqual(["running"]));
+    // The route's rows land in the chunk's read, which fails with the refusal: the name draws the
+    // route's title, and its state is unknown, since those rows are not current.
+    await waitFor(() =>
+      expect(reading()).toMatchObject({
+        states: ["unknown"],
+        titles: ["Title of s-1"],
+        error: true,
+      })
+    );
     expect(view.statesRoute.mock.calls).toEqual([[["s-1"], []]]);
 
-    // The next socket reaches another process of the older build: the same run.
+    // The socket is lost; the next one reaches another process of the older build: the same run.
+    await loseSocket(view.views);
     await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(2));
     await refuseAgents(view.views);
+    await loseSocket(view.views);
     await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(3));
     expect(view.statesRoute, "route reads in one run of refusals").toHaveBeenCalledTimes(1);
 
     // This process serves the view: its snapshot ends the run, and a refusal after it is the
     // first of another.
     await view.views.agents.release();
+    await waitFor(() => expect(reading().states).toEqual(["running"]));
     await refuseAgents(view.views);
     await waitFor(() =>
       expect(view.statesRoute, "route reads in two runs of refusals").toHaveBeenCalledTimes(2)
     );
     expect(view.fullRoute).not.toHaveBeenCalled();
+  } finally {
+    random.mockRestore();
+    view.end();
+  }
+});
+
+// A name the view answered keeps a title through a refusal of that view on a later socket: the
+// title of the route read in the view's place, which lists the session as renamed since, with its
+// state unknown, since those rows are not current.
+test("a name keeps a title through a refusal: the route's, its state unknown", async () => {
+  // The lost socket reconnects at the least of its draw: at once.
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  const view = page([session("s-1", { title: "Planner" })]);
+  view.statesRoute.mockResolvedValue([
+    { ...session("s-1", { title: "Planner, renamed" }), last_seen: null, state: "live" },
+  ]);
+  try {
+    await view.show(<Reader ids={["s-1"]} />);
+    await waitFor(() =>
+      expect(reading()).toMatchObject({ states: ["running"], titles: ["Planner"], error: false })
+    );
+
+    // The socket is lost, and the next one reaches a process of an older build, which refuses
+    // the view's resume.
+    view.views.agents.hold();
+    await loseSocket(view.views);
+    await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(2));
+    await refuseAgents(view.views);
+    await waitFor(() =>
+      expect(reading()).toMatchObject({
+        states: ["unknown"],
+        titles: ["Planner, renamed"],
+        error: true,
+      })
+    );
+    expect(view.statesRoute, "route reads after the refusal").toHaveBeenCalledTimes(1);
   } finally {
     random.mockRestore();
     view.end();
@@ -782,8 +835,10 @@ for (const seen of [false, true]) {
         seen ? ["s-2", "s-1"] : ["s-1", "s-2"]
       );
 
+      await loseSocket(view.views);
       await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(2));
       await refuseAgents(view.views);
+      await loseSocket(view.views);
       await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(3));
       expect(view.fullRoute, "route reads in one run of refusals").toHaveBeenCalledTimes(1);
       expect(view.statesRoute).not.toHaveBeenCalled();
