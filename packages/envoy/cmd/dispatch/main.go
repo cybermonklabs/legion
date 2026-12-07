@@ -352,6 +352,10 @@ type bootConfig struct {
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
 	OIDCAudience string
+	// ResultsOIDCAudience is DISPATCH_RESULTS_OIDC_AUDIENCE, the audience of the GitHub Actions
+	// OIDC token a CI job writes its results with (actionsTokenVerifier); empty means Dispatch's
+	// own URL is that audience (resultsAudience).
+	ResultsOIDCAudience string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
@@ -830,6 +834,13 @@ func main() {
 		logServiceTokens(boot)
 		go serviceTokens.Run(ctx)
 	}
+	// No audience, nil: the router takes no GitHub Actions token, and such a bearer is answered as
+	// any other JWT bearer.
+	actionsAudience := resultsAudience(boot, serverURL)
+	actionsTokens := actionsTokenVerifier(actionsAudience)
+	if actionsTokens != nil {
+		slog.Info("dispatch: taking CI jobs' own GitHub Actions tokens on the results route", "issuer", oidc.GitHubActionsIssuer, "audience", actionsAudience)
+	}
 
 	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
 	// the default place, finds no AWS region/credentials at boot - a CI job or a devbox with no
@@ -914,6 +925,8 @@ func main() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
+	// A concrete pointer, so nil, where no audience is set, is no verifier.
+	built.ActionsTokens = actionsTokens
 	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
 	// the probe answers from the moment the server does, and a process with no bus simply leaves
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
@@ -2428,6 +2441,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err != nil {
 		return bootConfig{}, err
 	}
+	boot.ResultsOIDCAudience = strings.TrimSpace(env.get("DISPATCH_RESULTS_OIDC_AUDIENCE"))
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
 	if agentSecretsURL != "" {
@@ -3330,6 +3344,31 @@ func serviceTokenVerifier(boot bootConfig) *oidc.LazyVerifier {
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
 	return oidc.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
+}
+
+// resultsAudience is the audience a CI job's own GitHub Actions OIDC token carries for the results
+// route to take it: boot's DISPATCH_RESULTS_OIDC_AUDIENCE where it is set, else serverURL,
+// Dispatch's own URL as DISPATCH_SERVER_URL or envoy.json's dispatch.serverUrl holds it, so a
+// deployment that names its URL needs no setting of its own for it. Empty, with neither, Dispatch
+// takes no such token. It is never DISPATCH_OIDC_AUDIENCE, the audience of the projected
+// service-account tokens, a credential of another kind.
+func resultsAudience(boot bootConfig, serverURL string) string {
+	if boot.ResultsOIDCAudience != "" {
+		return boot.ResultsOIDCAudience
+	}
+	return serverURL
+}
+
+// actionsTokenVerifier is the verifier of the OIDC tokens GitHub Actions' issuer
+// (oidc.GitHubActionsIssuer) mints for audience (resultsAudience), a CI job's own credential for
+// the results route, nil for no audience. It reads nothing at boot: GitHub's discovery document
+// and keys are read by the first such token, and until they are read, a token is answered 503
+// ACTIONS_ISSUER_UNAVAILABLE.
+func actionsTokenVerifier(audience string) *oidc.LazyVerifier {
+	if audience == "" {
+		return nil
+	}
+	return oidc.NewLazyVerifier(oidc.GitHubActionsIssuer, audience)
 }
 
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait

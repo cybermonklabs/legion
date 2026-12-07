@@ -1079,9 +1079,8 @@ ci_job_reads.py's reads for this gate: its rules read every
 workflow of it - ci_workflow_rules.check_one_merge_group_workflow refuses any but
 this one that runs on merge_group, check_cache_round_trip holds every workflow's
 restore of a family a fill workflow fills (ci-caches.yaml, ci-caches-changes.yaml) to
-the fill's key, ci_only_documents reads them all to find the files only this one
-calls, and ci_report_rule.check_report_steps holds a job of any of them that runs
-the results action to its list of go test lines - and a rule that reads a
+the fill's key, and ci_only_documents reads them all to find the files only this
+one calls - and a rule that reads a
 workflow has to run on the change that adds or edits one, which a list of the
 names already there cannot select.
 
@@ -1208,11 +1207,15 @@ build of ./internal/dispatch/api compiles that package too. Its testdata is not
 here, for the reason this filter's header gives: a dependency's testdata is read
 by that package's own tests, which run in a job of their own.
 
-## envoy_go_race_api: The dispatch command one test runs under Bun
+## envoy_go_race_api: The dispatch command two tests run under Bun
 
-TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under
-bun (runDispatchCLI, internal/dispatch/api/decision_entries_test.go): the frozen
-install the job's steps make, and the files that command loads: its entry,
+Two tests of internal/dispatch/api run this tree's dispatch command under bun:
+TestAReadingIsAChildNodeOfTheDecisionItReads (runDispatchCLI,
+internal/dispatch/api/decision_entries_test.go), and
+TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
+(internal/dispatch/api/dispatch_results_action_test.go), which runs the steps of
+.github/actions/dispatch-results, whose `ci-report` calls the command. They read the
+frozen install the job's steps make, and the files that command loads: its entry,
 packages/envoy-client/bin/dispatch.ts, and envoy-client's, broker-client's and
 contracts' sources, which they import. ci_ts_programs.py's BUNDLES row for this filter
 holds it to every file the command's bundle loads. contracts' sources are read whole
@@ -1915,8 +1918,37 @@ request's file list, which this public repository serves without `pull-requests:
 jobs whose scopes differ declare them in blocks of their own: pr-title (what check-pr-text.sh
 and find-pr-payload.sh read, and neither of the two above, since it posts nothing),
 priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
-ci-images (the ghcr.io push its copy makes) and worker-image (the image
-push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub Pages.
+ci-images (the ghcr.io push its copy makes), worker-image (the image
+push and its attestation's scopes) and the Go test jobs (`id-token: write` beside the three
+scopes, for the results step's token: the next section). docs-pages.yaml publishes the site to
+GitHub Pages.
+
+## Why each Go test job ends by reporting the results of its spec checks
+
+Each job that uploads go test events (.github/actions/go-test-events-upload) runs
+.github/actions/dispatch-results right after the upload and before its ci-ok report, which rule
+7 of check-ci-filters.sh holds last. The step writes to Dispatch the result of each check of
+.dispatch/spec whose test part names the job its check run maps to, from the job's go test -json
+files, with the job's own GitHub Actions token: a job reports what it ran itself, and Dispatch
+takes such a result only for the job and the commit the token names. Its `if:` is
+`!cancelled()`, so a job whose tests failed still writes its failures and its passes.
+model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-models.yaml) have no
+such step: they upload no go test events, and none of their go test steps passes -json.
+
+It is `continue-on-error: true`: a write Dispatch refuses, a tailnet that does not answer or a
+secret that is not set shows as a red step on the run, and never fails the job or blocks a
+merge, since the job's verdict is its tests'. The calling jobs of ci.yaml grant `id-token: write`
+for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
+inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permissions` and
+`dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 17
+blocks written out would take ci.yaml over check-workflow-files.sh's 64,000 bytes.
+
+A job no check names pays the token request, one read of its check run from GitHub's API, and a
+`go build` of spec-check, which took 24 s in a pod of two CPUs with an empty build cache and the
+module cache warm, and then stops with a notice: it installs no Bun, joins no tailnet and
+builds no ci-report. On a pull request's run it also pays, before spec-check's build, a fetch of
+the pull request's head, one commit deep, since the checkout holds only the merge commit. A run of
+another event, and a fork's pull request, stop before any of that.
 
 ## ci-ok's classes are read off each job's if
 
@@ -2776,6 +2808,11 @@ The second source of every tool install, proved by driving it: no label term, so
 proof comes back on every change that selects it. It selects the arm64 half of that
 proof too, which drives the same action over the same manifest through the same helper
 and so reads the same files.
+
+## Why dispatch-ui carries no label term
+
+The dashboard's and the proof editor's fast checks (dispatch-ui): no label term, only the
+every-job one, so they come back on every push.
 
 ## The paths filter's own verdict for every filter, before the label term
 
@@ -5277,40 +5314,3 @@ could replace those files (no such line in job 138205905583, run 45323050174). g
 fills in a job of its own, envoy-test, which restores first and then builds the listener and
 natsd as the envoy job does and the test binaries, so its entry still holds go-envoy's objects,
 built on its own entry, and the chmod step is gone. A run-time check would pass both jobs.
-
-## Why the CI results workflows are a pair, and why their jobs hold no private input
-
-.github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name one of its
-jobs, and each job uploads its report as one artifact of the run, named
-spec-report--<job id>--${{ github.run_attempt }} and kept 7 days. GitHub lists a run's artifacts
-for the run, not for an attempt, so naming the artifact for the attempt keeps a rerun that uploads
-nothing from leaving an earlier attempt's report to be read for it. Dispatch reads the run and the
-attempt's artifact by that name with its own GitHub App and writes each result itself: when the
-run completes, and, for a run the event missed, in its reconcile pass within those 7 days. It
-takes a run only of main's copy of the workflow: a push run of
-.github/workflows/ci-results-push.yaml whose referenced workflows name ci-results.yaml at
-refs/heads/main, or a scheduled run of ci-results.yaml on refs/heads/main. A branch's own copy is
-a file anyone who can push the branch can edit, so a run of it gives no result. That is why a push
-has a caller of its own: its one job calls
-cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so the steps that run the tests and
-upload the report are main's, run on the pushed commit. A local path would run the branch's own
-copy, and a call pinned to a commit SHA would name that SHA and not main. A pusher can still edit
-the caller on the branch, so Dispatch reads the caller at the run's commit and takes the run only
-where its one job has the permission contents: read, the call and at most `with: {depth: ci |
-deep}`, with no secrets:, name:, if: or other key. Rule 27 (p) of
-.github/scripts/check-ci-filters.sh holds main's own caller to that shape with no with:, so main's
-caller runs at the depth ci, and a branch's caller can ask for the depth deep. ci-results.yaml
-has no push trigger of its own, since a push run of it would run the branch's copy, and its
-schedule runs main's newest commit once a day.
-
-No job of the pair holds a private input.
-The first form of the workflow wrote each result from the job, through the secrets broker: it read the private values that path needs (the tailnet identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked each part of each value in the log before any step read one, joined the tailnet, and traded the job's GitHub ID token at the broker for a grant to write results.
-Its reasons held for that form: a push run runs the pushed branch's workflow files and code, and the log of a run of this public repository is public, so every value had to be masked, and rule 27 held each place a value could reach.
-With Dispatch reading the run, the private input stays on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those reasons no longer apply.
-The mask and the steps that joined the tailnet and wrote the results are gone.
-Rule 27 (q) refuses in either file a read of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the results action.
-
-What stays the same: a branch's test code still runs in the job that writes the report, and can
-still print a false verdict, as it could when the job wrote its results through the broker. The
-commit, the job and the check of each result are read from GitHub's record of the run and from
-the files at its commit, never from the job.

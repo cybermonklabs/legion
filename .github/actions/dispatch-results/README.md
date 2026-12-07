@@ -1,0 +1,101 @@
+# Dispatch results
+
+This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
+It is the one action that does so, and each Go test job of this repository runs it near its end.
+It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
+
+This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
+A blank line separates list items.
+Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
+`bun scripts/semantic-line-breaks.ts .github/actions/dispatch-results/README.md` checks the layout, and `--write` fixes it.
+
+## What it does
+
+The action asks GitHub for the job's token, reads the job's check run, its workflow file and the spec files at the check run's `head_sha`, and lists the checks of the job with `packages/envoy/cmd/spec-check`.
+Then it installs Bun and the workspace, joins the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
+It prints one JSON line for each check, and an error annotation for each write that Dispatch refused or that failed.
+
+It writes nothing, and succeeds, in these cases:
+
+- **The event is not `pull_request`, `merge_group` or `schedule`.**
+  Dispatch takes results of these runs alone.
+  The action prints a notice and stops before it reads `config`.
+
+- **The runner gives the job no token.**
+  A fork's pull request gets no token and no secret.
+  The action prints a notice and stops before it reads `config`.
+
+- **The report matches no file.**
+  A job that wrote no go test report has no result to write.
+  The action prints a warning that names the patterns, and stops before it asks for the token.
+
+- **No check names the job.**
+  The action prints a notice and stops before it installs Bun or joins the tailnet.
+
+A missing or empty field of `config` fails the step with an error that names the field, and writes nothing.
+
+## Inputs
+
+- `config`: the job's settings, one JSON object, from the repository secret `DISPATCH_RESULTS`.
+  Its shape is:
+
+  ```json
+  {
+    "project": "<the key of the Dispatch project>",
+    "url": "<Dispatch's URL on the tailnet>",
+    "audience": "<the audience of the job's token that Dispatch takes>",
+    "tailnet": {
+      "pull_request": {"client_id": "<id>", "audience": "<audience>"},
+      "merge_group": {"client_id": "<id>", "audience": "<audience>"},
+      "schedule": {"client_id": "<id>", "audience": "<audience>"}
+    }
+  }
+  ```
+
+  Each value is private, and the repository is public.
+  So the action masks every string value of the object before it prints anything, part by part, since the runner masks only the secret as a whole.
+  Then it checks each field that the run's event needs, by name, and an error names the field and never its value.
+  `audience` is the one Dispatch's results route takes: its `DISPATCH_RESULTS_OIDC_AUDIENCE`, else Dispatch's own URL.
+
+- `report`: the job's `go test -json` files, one or more paths or glob patterns, one a line.
+  The action expands each pattern with bash's `nullglob`, in sorted order, and passes each regular file that a pattern matches to `ci-report` as its own `--report`.
+  A Go test job passes `${{ runner.temp }}/go-test-events/*.jsonl`; the subdirectories `cpu/` and `pg/` there hold no test events, and the pattern does not reach them.
+
+- `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
+  Success gives pass, failure gives fail, and any other outcome gives `could_not_run`.
+
+The action takes `report` or `outcomes`, exactly one.
+
+## How a job calls it
+
+The step runs right after the job's `Upload the go test events` step, and before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step:
+
+```yaml
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: ${{ runner.temp }}/go-test-events/*.jsonl
+```
+
+- `if: ${{ !cancelled() }}`, in the expression braces, since YAML reads a bare leading `!` as a tag.
+  Under a step's default `if: success()`, a test that failed would skip the step, and none of the job's results would be written, its passes among them.
+
+- `continue-on-error: true`, so a failed write never fails the job or blocks a merge, and the failed step still shows on the run.
+
+- The called workflow declares `on.workflow_call.secrets.dispatch_results`, with `required: false`.
+  The calling job of `.github/workflows/ci.yaml` passes `secrets: { dispatch_results: ${{ secrets.DISPATCH_RESULTS }} }`, never `secrets: inherit`, and grants `id-token: write` beside `checks: write`, which covers the read of the check run.
+
+- The job checks out this repository and installs the Go that `packages/envoy/go.mod` names before the step, since the action builds `spec-check` and `ci-report`.
+  The action installs Bun itself, and only when a check names the job.
+
+## Run go test without -v
+
+A check of `.dispatch/spec` names only a job whose go test lines pass no `-v` and no `-test.v`, but the `-test.v=test2json` that `-json` passes itself.
+`go test -json` runs the test binary with `-test.v=test2json`, which marks each line of go test's own, so the reader tells a line a test prints from go test's end of a test.
+Under `-v`, the test binary runs with `-test.v=true`, and Go's own converter turns a line a test prints, such as `--- PASS: <name>`, into a `pass` event of that test.
+So no reporter can tell that pass from a real one.
+The doc of `packages/envoy/internal/dispatch/specgraph/gotest.go#ReadGoTestJSON` says the same, as the reader's stated limit.
+Some Go test jobs run a step with `-v` today, no check names such a job, and no rule refuses one, so whoever adds a check reads the job's go test lines first.

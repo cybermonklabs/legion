@@ -52,6 +52,12 @@ on:
         type: string
         required: false
         default: ''
+    secrets:
+      dispatch_results:
+        description: >-
+          ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results (its README.md),
+          which reports this job's results of the spec checks to Dispatch.
+        required: false
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -169,8 +175,9 @@ jobs:
       # These six packages need no database, so they run here on every push. This is their one
       # run: envoy-go's unit legs leave them out, .github/go-legs.yaml naming them under
       # `elsewhere`, which ci_job_reads.py holds to this step's package list, built from
-      # NOTE_AND_SPEC_PACKAGES in .github/scripts/ci_job_reads.py. cmd/ci-report's tests also run
-      # the steps of .github/actions/dispatch-results, with fakes of go, bun and agent-secrets.
+      # NOTE_AND_SPEC_PACKAGES in .github/scripts/ci_job_reads.py. The steps of
+      # .github/actions/dispatch-results run in internal/dispatch/api's
+      # TestTheResultsActionWritesTheChecksOfItsCheckRunsJob, in envoy-go-race-api, not here.
       - name: Test the architecture-note and spec-file rules and their commands
         run: ../../.github/scripts/harness-pool.sh start architecture-notes-and-specs gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/architecture-notes-and-specs.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/dispatch/architecture/notes/ ./internal/runnerlog/ ./internal/dispatch/specgraph/ ./cmd/architecture-check/ ./cmd/spec-check/ ./cmd/ci-report/
         working-directory: packages/envoy
@@ -397,6 +404,14 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: ${{ runner.temp }}/go-test-events/*.jsonl
       # When each pooled command wrote each line of its log: the pool stamps every line of every
       # command's log with the time it was written, and this keeps that record for 90 days, the
       # repository's default (.github/actions/harness-times-upload, docs/testing.md). GitHub stamps

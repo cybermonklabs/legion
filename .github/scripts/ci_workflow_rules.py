@@ -3,11 +3,9 @@
 for the entries ci.yaml restores, which packages the daemon fill job's race build must compile
 and what ci-caches.yaml's browser-binaries fill must run, which workspaces
 ci_job_reads.py's WORKSPACES must name,
-that no other workflow of this repository runs on a merge group, and what
-.github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
-which calls it, and the program checks of .dispatch/spec must hold. None of them
+and that no other workflow of this repository runs on a merge group. None of them
 reads a filter, a gate or the closure of a go command, so none belongs in the filter-coverage
-engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25 and 27, and
+engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16 and 25, and
 ci_filter_coverage.main()
 is what runs them, over the documents it already loaded where the rule reads only those - the
 rerun-guard rule over ci.yaml alone, since the `if:` it reads is the caller job's; the cache
@@ -20,9 +18,7 @@ root manifest and the WORKSPACES table main() hands it, the race-fill rules over
 and the RACE_FILLS and RACE_FILL_SCRIPTS entries main() hands them the same way, and the
 binaries-fill rule over ci-caches.yaml, the workflow each BINARIES_FILLS entry names and that
 table, since what this module imports is the engine's names, never the data's, and the
-merge-group rule over the workflow directory, which it reads itself, as the ci-results rule reads
-ci-results.yaml and ci-results-push.yaml there and the spec files of .dispatch/spec itself. Rule 26,
-the report rule, is ci_report_rule.py's.
+merge-group rule over the workflow directory, which it reads itself.
 
 It sits beside that engine (and workflow_paths.py, the path model) in the repository it checks,
 and imports the engine's names for ci.yaml, ci-caches.yaml and the fill workflows rule 11 reads,
@@ -30,12 +26,10 @@ the repository root, the checks
 main's ruleset requires, the reader of a job's `uses:` and the three
 helpers that read an `if:`, the comparison an Exact entry makes of a pinned step's text, the
 reader of the lines of a script that hold a go command, a step's label and the
-readers of what surrounds a step (its directory, its env, the steps before it), the path
-model's reader of a workflow's `on:` and its loader that refuses a repeated key, and the report
-rule's name of the results action, its list of go test lines and its reading of one job's lines.
-main()
-imports this module rather than the other way round, so the imports of the engine and of the
-report rule here are of modules Python has finished loading by then.
+readers of what surrounds a step (its directory, its env, the steps before it), and the path
+model's reader of a workflow's `on:`. main()
+imports this module rather than the other way round, so the one import of the engine here is of
+a module Python has finished loading by then.
 """
 
 import json
@@ -43,13 +37,10 @@ import re
 from collections import defaultdict
 from functools import cache
 
-import yaml
-
 
 from ci_filter_coverage import (
     CACHE_WORKFLOW,
     CACHE_WORKFLOWS,
-    EXPRESSION,
     REPO,
     WORKFLOW,
     RepositoryInputError,
@@ -69,8 +60,7 @@ from ci_filter_coverage import (
     step_workdir,
     where_if,
 )
-from ci_report_rule import REPORT_FORMS_SHOWN, RESULTS_ACTION, report_lines, runs_results_action
-from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events
+from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
@@ -107,12 +97,11 @@ WORKFLOW_SUFFIXES = (".yaml", ".yml")
 @cache
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The six rules that walk the directory - the push-condition rule (through
+    in path order. The four rules that walk the directory - the push-condition rule (through
     ci_only_documents), the cache rule, the filter-input rule (check_filter_inputs of
-    ci_filter_coverage, rule 21), the merge-group rule, the report rule (check_report_steps of
-    ci_report_rule, rule 26) and the results-workflow rule (check_ci_results_workflow, rule 27) -
-    read this one answer, the filter-input rule and the report rule as main() hands it to them:
-    parsing each file for each of them is a second read of every workflow in the repository."""
+    ci_filter_coverage, rule 21) and the merge-group rule - read this one answer, the filter-input
+    rule as main() hands it over: parsing each file for each of them is a second read of every
+    workflow in the repository."""
     try:
         paths = sorted(p for p in (REPO / WORKFLOW_DIR).iterdir() if p.suffix in WORKFLOW_SUFFIXES)
     except Exception as exc:
@@ -991,517 +980,3 @@ def check_one_merge_group_workflow(problems: list) -> None:
                                     f"the queue refused to enqueue with `Required status check \"ci-ok\" is expected` while a "
                                     f"green ci-ok sat in another workflow's check suite. Run this work on pull_request, or "
                                     f"move it into {WORKFLOW}"))
-
-
-# ------------------------------------------------- the workflows that report CI results
-# Rule 27. .github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name
-# one of its jobs, and each such job uploads its report as one run artifact named for the job;
-# Dispatch reads the run and the artifact with its own GitHub App and writes each result itself. It
-# is a reusable workflow: .github/workflows/ci-results-push.yaml, which runs on a push of a branch,
-# calls main's copy of it at the depth ci, and its own schedule runs it on main at the depth deep.
-# Dispatch takes a run only of main's copy and reads the caller at the run's commit, and a push run
-# runs the pushed branch's code, whose log is public in this public repository. So the rule holds,
-# letter by letter (RESULTS_WHY says why each), the triggers of the two files, the call, the steps
-# of each job that reports and the report's artifact, holds each program check of the spec files to
-# a job of ci-results.yaml that reports, and refuses in either file every stored secret, ID token
-# and join of the tailnet. A job reports when a step of it uses actions/upload-artifact
-# (UPLOAD_ACTION); the letters j and l hold each such job, p the caller's one job and the pair, a,
-# d, k and q both files, and the others the whole of ci-results.yaml, its spec files for m.
-CI_RESULTS = f"{WORKFLOW_DIR}/ci-results.yaml"
-CI_RESULTS_PUSH = f"{WORKFLOW_DIR}/ci-results-push.yaml"
-# The spec files: each regular file directly in this directory whose name ends in the suffix, as
-# specgraph's IsFile takes them for spec-check and for Dispatch's results route.
-SPEC_DIR = ".dispatch/spec"
-SPEC_SUFFIX = ".yaml"
-RESULTS_TRIGGERS = (WORKFLOW_CALL, "schedule")
-PUSH_TRIGGERS = ("push",)
-RESULTS_BRANCHES_IGNORE = ["main", "gh-readonly-queue/**", "dependabot/**"]
-RESULTS_CRON = "23 3 * * *"
-# The call's one input, the depth, with its two keys (a description beside them is free), and the
-# depth of a run as the workflow reads it: a call that passes no depth gets the default, ci, and a
-# scheduled run has no inputs, so it reads deep.
-DEPTH_INPUT = "depth"
-DEPTH_KEYS = {"type": "string", "default": "ci"}
-DEPTH = f"(inputs.{DEPTH_INPUT} || 'deep')"
-# The runner of each job.
-RESULTS_RUNNER = "ubuntu-24.04"
-GO_CHECKS = "go-checks"
-GO_CHECKS_IF = f"{DEPTH} == 'ci'"
-UPLOAD_ACTION = "actions/upload-artifact"
-UPLOAD_USES = re.compile(r"actions/upload-artifact@[0-9a-f]{40}")
-REPORT_ATTEMPT = "${{ github.run_attempt }}"
-REPORT_PATH = "${{ runner.temp }}/spec-report/report.jsonl"
-REPORT_RETENTION = 7
-RESULTS_ORDER = ("checks", "tests", "upload")
-RESULTS_IFS = {
-    "tests": "${{ steps.checks.outputs.count != '0' }}",
-    "upload": "${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}",
-}
-
-
-def upload_inputs(job_id: str) -> dict:
-    """The one `with:` of step upload of job job_id, rule (j)'s: the artifact named for the job
-    and its run attempt, which is the name Dispatch reads the attempt's report by."""
-    return {
-        "name": f"spec-report--{job_id}--{REPORT_ATTEMPT}",
-        "path": REPORT_PATH,
-        "retention-days": REPORT_RETENTION,
-    }
-
-
-# Rule (p): the keys of the caller's one job, each with the one value it holds, and a job's uses:
-# that names ci-results.yaml, by its local path or as this repository's file at any ref (GitHub
-# reads the owner and the repository in any case), which no workflow but the caller holds.
-RESULTS_CALL = {
-    "permissions": {"contents": "read"},
-    "uses": f"cybermonklabs/legion/{CI_RESULTS}@main",
-}
-RESULTS_CALL_USES = re.compile(r"(?:\./|(?i:cybermonklabs/legion/))" + re.escape(CI_RESULTS) + r"(?:@.*)?", re.S)
-# Rule (q): the action that joins the tailnet, which no step of either file uses, as none uses
-# ci_report_rule.RESULTS_ACTION, which wrote results to Dispatch through the secrets broker.
-TAILNET_ACTION = "tailscale/github-action"
-# Why each letter holds what it holds, as each refusal of it says.
-RESULTS_WHY = {
-    "a": (f"{CI_RESULTS} runs on a call and on the daily schedule on main, and {CI_RESULTS_PUSH}, which calls it, "
-          f"on a push of a branch alone: Dispatch takes a run of the two files on those events alone, "
-          f"pull_request_target and workflow_run run this repository's workflow, with a token that can write to it, "
-          f"for a change a fork made, a push run of {CI_RESULTS} itself runs a branch's own copy, which gives no "
-          f"result (rule (p)), and every other trigger is one these rules have not read"),
-    "c": ("a run's saved cache entry is restored by later runs, every branch's for an entry a scheduled run saves on "
-          "main, so a save carries what a step of the job wrote, a branch's test code on a push run, into an entry "
-          "other runs take as their own, and this repository's entries are saved by its fill workflows (rule 11)"),
-    "d": ("GitHub prints a configuration variable's value in the log unmasked, and a variable is an input no file of "
-          "this public repository shows: no job of these files holds a private input, and a public one is written "
-          "in the file"),
-    "i": (f"a push run runs the pushed branch's code, and a GitHub-hosted runner ends with its job, so nothing that "
-          f"code wrote outlives it into a later run, main's scheduled run among them, and a label that names another "
-          f"image, ubuntu-latest among them, can move to one the jobs' steps were never run on, so every job runs "
-          f"on {RESULTS_RUNNER}"),
-    "j": (f"GitHub lists a run's artifacts for the run, not for an attempt, so a rerun that uploads nothing would "
-          f"leave an earlier attempt's report to be read for it; Dispatch reads each job's report for the attempt "
-          f"from the artifact spec-report--<job id>--{REPORT_ATTEMPT} and takes a check's result only from the "
-          f"report of the job the check names, so step upload is {UPLOAD_ACTION} pinned by a full commit SHA and "
-          f"uploads the one report, {REPORT_PATH}, under that exact name, with `retention-days: {REPORT_RETENTION}`, "
-          f"the days Dispatch has to read it; steps tests and upload follow step checks with no step between them "
-          f"that could change the report, and with no check to run each is skipped, so a push no check names uploads "
-          f"nothing; and each go test of the job is a line of ci_report_rule.py's REPORT_FORMS, and one is, since "
-          f"go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a -v "
-          f"replaces it, so a test could print a line that reads as its own pass"),
-    "k": (f"a call that passes no depth runs at the input's default, ci, and a scheduled run, which has no inputs, at "
-          f"the depth deep, so another input, key or default changes what a run runs, and a secrets key declares a "
-          f"stored secret for the jobs (rule (q)); the schedule is the one daily run on main; and Dispatch takes a "
-          f"push run of {CI_RESULTS_PUSH} of any branch, and main's results are the schedule's, so branches-ignore "
-          f"with main is what keeps a push run of main out, with the merge queue's and Dependabot's branches, and a "
-          f"branches, tags, paths or paths-ignore key changes which pushes run"),
-    "l": ("a job with no `name:` makes a check run named by its id, `<caller job> / <id>` on a push run, and Dispatch "
-          "reads the job of each result from that name, so a `name:` gives the check run a name that is no job of "
-          "the file"),
-    "m": (f"Dispatch takes a check's result only from the report of the job the check names, the artifact "
-          f"spec-report--<job id>--{REPORT_ATTEMPT}, so a check whose job is no job of {CI_RESULTS} that uploads "
-          f"its report never gets a result"),
-    "n": (f"{GO_CHECKS} runs at the depth ci alone, a push's, so the daily schedule on main, which runs at the depth "
-          f"deep, starts no run of it"),
-    "p": (f"Dispatch takes a result only from a run of main's copy of the workflow, one whose referenced workflows "
-          f"name {CI_RESULTS} at refs/heads/main, since a branch's own copy is a file anyone who can push the "
-          f"branch can edit, so {CI_RESULTS_PUSH}'s one job calls main's copy, {RESULTS_CALL['uses']}, and neither "
-          f"file is there without the other; Dispatch reads the caller at the run's commit and takes a push run "
-          f"only where its one job has `permissions: {{contents: read}}`, since the called jobs can hold no "
-          f"permission the caller's job does not grant and they need none but the read of the repository, and the "
-          f"call, with at most `with: {{depth: ci | deep}}` and no secrets:, in any form, since no called job reads "
-          f"a stored secret and inherit hands them every one, no name:, so its check runs are named by the job "
-          f"ids, no if:, so every push it runs on reaches the call, and no other key; rule (p) holds main's own "
-          f"caller to that shape with no with:, so main's call runs at the depth ci; and no other workflow calls "
-          f"{CI_RESULTS}, since a call runs the called jobs on the caller's trigger, with the caller's "
-          f"permissions and whatever secrets it passes, so another caller could start them on a trigger these "
-          f"rules have not read"),
-    "q": (f"Dispatch reads the run and its artifact with its own GitHub App and writes each result itself, so no job "
-          f"needs a private input, and a push run runs the pushed branch's code, which can print what its job holds "
-          f"to the public log of this public repository or hand on a token the job can read: so no expression of "
-          f"either file reads the secrets context, in any spelling, no job or workflow of either file grants "
-          f"`id-token: write`, whose token a service that trusts GitHub's tokens takes as this repository's "
-          f"workflow, and no step joins the tailnet ({TAILNET_ACTION}) or writes results to Dispatch through the "
-          f"secrets broker ({RESULTS_ACTION})"),
-}
-# The contexts rules (d) and (q) look for in a GitHub expression (EXPRESSION): vars and secrets, in
-# any case. A name inside a quote, or after a dot (steps.secrets), is no context.
-VARS_CONTEXT = re.compile(r"(?<![\w.'\"-])vars(?![\w-])", re.I)
-SECRETS_CONTEXT = re.compile(r"(?<![\w.'\"-])secrets(?![\w-])", re.I)
-
-
-def results_label(step: dict) -> str:
-    return str(step.get("id") or step_label(step))
-
-
-def results_steps(job: dict) -> list:
-    return [step for step in job.get("steps") or [] if isinstance(step, dict)]
-
-
-def results_step(document: dict, job_id, index: int) -> dict:
-    job = (document.get("jobs") or {}).get(job_id)
-    step = ((job.get("steps") or []) if isinstance(job, dict) else [])[index]
-    return step if isinstance(step, dict) else {}
-
-
-def action_of(step: dict) -> str:
-    """The action a step's uses: names, without its ref and in lower case, since GitHub reads a
-    remote action's owner and repository in any case; empty for a step with no uses:."""
-    return str(step.get("uses", "")).strip().split("@")[0].rstrip("/").lower()
-
-
-def uploads_report(steps) -> bool:
-    return any(action_of(step) == UPLOAD_ACTION for step in steps)
-
-
-def strings_of(node, path: tuple = ()):
-    if isinstance(node, dict):
-        for key, value in node.items():
-            yield from strings_of(value, path + (key,))
-    elif isinstance(node, list):
-        for index, value in enumerate(node):
-            yield from strings_of(value, path + (index,))
-    elif isinstance(node, str):
-        yield path, node
-
-
-def results_place(file: str, document: dict, path: tuple) -> str:
-    """Where a string of one of rule 27's two files (file, parsed as document) stands, for a
-    message, given the keys and indexes that lead to it (path): its job and step, when it is in
-    one, and the keys that lead to it there."""
-    def keys(parts: tuple) -> str:
-        text = ""
-        for part in parts:
-            text += f"[{part}]" if isinstance(part, int) else ("." if text else "") + ("on" if part is True else str(part))
-        return text
-    if len(path) > 2 and path[0] == "jobs":
-        rest = path[2:]
-        if len(rest) > 2 and rest[0] == "steps" and isinstance(rest[1], int):
-            step = results_step(document, path[1], rest[1])
-            return f"{file} job {path[1]} step {results_label(step)}'s {keys(rest[2:])}"
-        return f"{file} job {path[1]}'s {keys(rest)}"
-    return f"{file}'s {keys(path)}"
-
-
-def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
-    """How a step saves a cache, or None where it saves none: actions/cache, whose post step
-    saves; actions/cache/save; actions/setup-go with any cache input but false, whose post step
-    saves the Go caches; and a local action whose steps save one, at any depth. A local action
-    this rule cannot read may save one, so it is named as one."""
-    action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
-    given = step.get("with") if isinstance(step.get("with"), dict) else {}
-    if action in ("actions/cache", "actions/cache/save"):
-        return action if action.endswith("/save") else f"{action}, whose post step saves"
-    if action == "actions/setup-go":
-        return None if spelt(given.get("cache", True)) == "false" else "actions/setup-go, whose cache input is not false"
-    if not str(step.get("uses", "")).startswith("./") or action in seen:
-        return None
-    document = next((load_repository_yaml(REPO / action / name) for name in ("action.yml", "action.yaml")
-                     if (REPO / action / name).is_file()), None)
-    if document is None:
-        return f"./{action}, which this rule cannot read, so it may save one"
-    runs = document.get("runs") if isinstance(document, dict) else None
-    for inner in results_steps(runs if isinstance(runs, dict) else {}):
-        found = cache_save(inner, seen | {action})
-        if found:
-            return f"./{action}, whose step {step_label(inner)} saves one: {found}"
-    return None
-
-
-def program_checks(refuse) -> list:
-    """Each program check of the spec files, as (its file, its id, the job its test names): a
-    YAML document of a spec file with `type: check`, `procedure: program` and a test mapping that
-    names a job. A spec file this rule cannot parse as YAML is refused, naming it; the spec-check
-    job holds the tree's other rules. No spec directory holds no check."""
-    directory = REPO / SPEC_DIR
-    if not directory.is_dir():
-        return []
-    try:
-        paths = sorted(p for p in directory.iterdir()
-                       if p.name.endswith(SPEC_SUFFIX) and not p.is_symlink() and p.is_file())
-    except Exception as exc:
-        raise RepositoryInputError(SPEC_DIR, exc) from exc
-    found = []
-    for path in paths:
-        name = f"{SPEC_DIR}/{path.name}"
-        try:
-            documents = list(yaml.load_all(read_repository_text(path), Loader=UniqueKeyLoader))
-        except yaml.YAMLError as exc:
-            refuse("m", f"{name}:", f"cannot be read as YAML ({squash(str(exc))}), so whether its program checks "
-                                    f"name a job of {CI_RESULTS} is unknown", name)
-            continue
-        for document in documents:
-            test = document.get("test") if isinstance(document, dict) else None
-            if isinstance(test, dict) and "job" in test and document.get("type") == "check" \
-                    and document.get("procedure") == "program":
-                found.append((name, str(document.get("id", "")), str(test["job"])))
-    return found
-
-
-def results_shown(value) -> str:
-    """A parsed value of one of rule 27's two files in a message: a mapping or a list as JSON,
-    anything else as the workflow spells it."""
-    return json.dumps(value, default=str) if isinstance(value, (dict, list)) else spelt(value)
-
-
-def held_keys(value) -> str:
-    """What a key of one of rule 27's two files holds, for a message: a mapping's keys, else the
-    value itself, as JSON."""
-    return json.dumps(list(value) if isinstance(value, dict) else value, default=str)
-
-
-def same(value, wanted) -> bool:
-    """Whether a parsed value of one of rule 27's two files is exactly `wanted`, its types
-    included: a mapping with the same keys, each holding the same value; a list with the same
-    values in the same order; and anything else of wanted's own type and equal to it, so a
-    boolean is compared as a boolean, and a 1 is no true and no "1"."""
-    if isinstance(wanted, dict):
-        return (isinstance(value, dict) and set(value) == set(wanted)
-                and all(same(value[key], wanted[key]) for key in wanted))
-    if isinstance(wanted, list):
-        return isinstance(value, list) and len(value) == len(wanted) and all(map(same, value, wanted))
-    return type(value) is type(wanted) and value == wanted
-
-
-def check_private_inputs(file: str, document: dict, refuse) -> None:
-    """Rules (d) and (q) over one of rule 27's two files (file, parsed as document): no expression
-    of it, an `if:` read whole, reads the vars context or the secrets context; no `permissions:` of
-    the file or of a job grants `id-token: write`, by that key or as write-all; and no step uses
-    TAILNET_ACTION or RESULTS_ACTION."""
-    for path, text in strings_of(document):
-        # An if: is an expression whole where it holds no ${{ }}.
-        expressions = EXPRESSION.findall(text) or ([text] if path[-1:] == ("if",) else [])
-        for expression in dict.fromkeys(squash(e) for e in expressions):
-            if VARS_CONTEXT.search(expression):
-                refuse("d", results_place(file, document, path), f"reads the vars context in `{expression}`", file)
-            if SECRETS_CONTEXT.search(expression):
-                refuse("q", results_place(file, document, path), f"reads the secrets context in `{expression}`",
-                       file)
-
-    jobs = document.get("jobs") if isinstance(document.get("jobs"), dict) else {}
-    owners = [(f"{file}'s permissions", document)]
-    owners += [(f"{file} job {job_id}'s permissions", job) for job_id, job in jobs.items() if isinstance(job, dict)]
-    for where, owner in owners:
-        if "permissions" not in owner:
-            continue
-        permissions = owner["permissions"]
-        if isinstance(permissions, dict) and spelt(permissions.get("id-token")) == "write":
-            refuse("q", where, "grant `id-token: write`", file)
-        elif spelt(permissions) == "write-all":
-            refuse("q", where, "are `write-all`, which grants `id-token: write`", file)
-
-    for job_id, job in jobs.items():
-        for step in results_steps(job if isinstance(job, dict) else {}):
-            action, where = action_of(step), f"{file} job {job_id} step {results_label(step)}"
-            if action == TAILNET_ACTION or action.startswith(f"{TAILNET_ACTION}/"):
-                refuse("q", where, f"uses `{spelt(step['uses'])}`, which joins the tailnet", file)
-            elif runs_results_action([step]):
-                refuse("q", where, f"uses `{spelt(step['uses'])}`, the results action, which writes results to "
-                                   f"Dispatch through the secrets broker", file)
-
-
-def check_results_caller(caller: dict, refuse) -> None:
-    file = CI_RESULTS_PUSH
-    triggers = events(caller)
-    for trigger in triggers:
-        if trigger not in PUSH_TRIGGERS:
-            refuse("a", file, f"runs on {trigger}", file)
-    push = triggers.get("push")
-    if "push" not in triggers:
-        refuse("k", f"{file}'s on", "has no push", file)
-    elif not isinstance(push, dict) or list(push) != ["branches-ignore"]:
-        refuse("k", f"{file}'s on.push", f"holds {held_keys(push)}, where it holds the one key branches-ignore", file)
-    elif not same(push["branches-ignore"], RESULTS_BRANCHES_IGNORE):
-        refuse("k", f"{file}'s on.push.branches-ignore", f"is {json.dumps(push['branches-ignore'], default=str)}, where "
-                                                         f"it is exactly {json.dumps(RESULTS_BRANCHES_IGNORE)}", file)
-
-    jobs = caller.get("jobs") if isinstance(caller.get("jobs"), dict) else {}
-    if len(jobs) != 1:
-        named = f" ({', '.join(map(str, jobs))})" if jobs else ""
-        refuse("p", file, f"holds {len(jobs)} jobs{named}, where it holds exactly one, the call", file)
-    keys = list(RESULTS_CALL)
-    for job_id, job in jobs.items():
-        where = f"{file} job {job_id}"
-        job = job if isinstance(job, dict) else {}
-        for key in job:
-            if key not in RESULTS_CALL:
-                refuse("p", where, f"has the key {key}, where its keys are exactly {', '.join(keys[:-1])} and "
-                                   f"{keys[-1]}", file)
-        for key, wanted in RESULTS_CALL.items():
-            if key not in job:
-                refuse("p", where, f"has no {key}, where it has exactly `{key}: {results_shown(wanted)}`", file)
-            elif not same(job[key], wanted):
-                refuse("p", where, f"has `{key}: {results_shown(job[key])}`, where it has exactly "
-                                   f"`{key}: {results_shown(wanted)}`", file)
-
-    check_private_inputs(file, caller, refuse)
-
-
-def check_results_workflow(document: dict, refuse) -> None:
-    jobs = {job_id: job if isinstance(job, dict) else {} for job_id, job in (document.get("jobs") or {}).items()}
-    reporting = [job_id for job_id, job in jobs.items() if uploads_report(results_steps(job))]
-
-    triggers = events(document)
-    for trigger in triggers:
-        if trigger not in RESULTS_TRIGGERS:
-            refuse("a", CI_RESULTS, f"runs on {trigger}")
-    call, schedule = triggers.get(WORKFLOW_CALL), triggers.get("schedule")
-    on_call = f"{CI_RESULTS}'s on.{WORKFLOW_CALL}"
-    if WORKFLOW_CALL not in triggers:
-        refuse("k", f"{CI_RESULTS}'s on", f"has no {WORKFLOW_CALL}")
-    elif not isinstance(call, dict) or list(call) != ["inputs"]:
-        refuse("k", on_call, f"holds {held_keys(call)}, where it holds exactly the one key inputs")
-    else:
-        inputs = call["inputs"]
-        if not isinstance(inputs, dict) or list(inputs) != [DEPTH_INPUT]:
-            refuse("k", f"{on_call}.inputs", f"holds {held_keys(inputs)}, where it holds the one input {DEPTH_INPUT}")
-        elif not (isinstance(inputs[DEPTH_INPUT], dict)
-                  and same({key: value for key, value in inputs[DEPTH_INPUT].items() if key != "description"},
-                           DEPTH_KEYS)):
-            refuse("k", f"{on_call}.inputs.{DEPTH_INPUT}", f"is {json.dumps(inputs[DEPTH_INPUT], default=str)}, "
-                                                           f"where it is exactly {json.dumps(DEPTH_KEYS)}, with a "
-                                                           f"description or none")
-    wanted_schedule = [{"cron": RESULTS_CRON}]
-    if "schedule" not in triggers:
-        refuse("k", f"{CI_RESULTS}'s on", "has no schedule")
-    elif not same(schedule, wanted_schedule):
-        refuse("k", f"{CI_RESULTS}'s on.schedule", f"is {json.dumps(schedule, default=str)}, where it is exactly "
-                                                   f"{json.dumps(wanted_schedule)}")
-
-    check_private_inputs(CI_RESULTS, document, refuse)
-
-    for job_id, job in jobs.items():
-        if job.get("runs-on") != RESULTS_RUNNER:
-            refuse("i", f"{CI_RESULTS} job {job_id}", f"runs on {json.dumps(job.get('runs-on'), default=str)}, where job "
-                                                      f"{job_id} runs on {RESULTS_RUNNER}")
-        for step in results_steps(job):
-            save = cache_save(step)
-            if save is not None:
-                refuse("c", f"{CI_RESULTS} job {job_id} step {results_label(step)}", f"saves a cache ({save})")
-
-    if GO_CHECKS in jobs:
-        given = jobs[GO_CHECKS].get("if")
-        if given is None or spelt(given) != GO_CHECKS_IF:
-            refuse("n", f"{CI_RESULTS} job {GO_CHECKS}", (f"has `if: {spelt(given)}`" if given is not None
-                                                          else "has no if:") + f", where it has `if: {GO_CHECKS_IF}`")
-
-    for job_id in reporting:
-        job, steps = jobs[job_id], results_steps(jobs[job_id])
-        where = f"{CI_RESULTS} job {job_id}"
-        if "name" in job:
-            refuse("l", where, f"has `name: {spelt(job['name'])}`")
-        by_id = {}
-        for step in steps:
-            by_id.setdefault(str(step.get("id", "")), step)
-
-        ids = [str(step.get("id", "")) for step in steps]
-        missing = [step_id for step_id in RESULTS_ORDER if step_id not in ids]
-        for step_id in missing:
-            refuse("j", where, f"has no step {step_id}")
-        if not missing:
-            at = [ids.index(step_id) for step_id in RESULTS_ORDER]
-            if at != list(range(at[0], at[0] + len(RESULTS_ORDER))):
-                ran = ", ".join(results_label(step) for step in steps[min(at):max(at) + 1])
-                refuse("j", where, f"runs {ran}, where steps {', '.join(RESULTS_ORDER)} run in that order with no "
-                                   f"other step between them")
-        for step_id, wanted in RESULTS_IFS.items():
-            if step_id not in by_id:
-                continue
-            if "if" not in by_id[step_id]:
-                refuse("j", f"{where} step {step_id}", f"has no if:, where it has `if: {wanted}`")
-            elif if_spelt(by_id[step_id]) != wanted:
-                refuse("j", f"{where} step {step_id}", f"has `if: {if_spelt(by_id[step_id])}`, where it has "
-                                                       f"`if: {wanted}`")
-        if "upload" in by_id:
-            upload, wanted = by_id["upload"], upload_inputs(job_id)
-            uses = spelt(upload.get("uses", ""))
-            if not UPLOAD_USES.fullmatch(uses):
-                refuse("j", f"{where} step upload", f"has `uses: {uses}`, where it uses {UPLOAD_ACTION} pinned by a "
-                                                    f"full commit SHA")
-            if "with" not in upload:
-                refuse("j", f"{where} step upload", f"has no with:, where it has exactly "
-                                                    f"`with: {results_shown(wanted)}`")
-            elif not same(upload["with"], wanted):
-                refuse("j", f"{where} step upload", f"has `with: {results_shown(upload['with'])}`, where it has "
-                                                    f"exactly `with: {results_shown(wanted)}`")
-        # Rule 26's reading of a job's go test lines, held to the same list.
-        listed, others = report_lines(steps)
-        for step, text in others:
-            refuse("j", f"{where} step {results_label(step)}", f"runs `{text}`, which is not a line of "
-                                                               f"ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
-        if not listed:
-            refuse("j", where, f"runs no line of ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
-
-    for name, check_id, job in program_checks(refuse):
-        if job not in reporting:
-            refuse("m", f"{name}:", f"check {check_id} names job {job}, which no job of {CI_RESULTS} that uploads "
-                                    f"its report ({UPLOAD_ACTION}) is (its jobs: {', '.join(reporting) or 'none'})",
-                   name)
-
-
-def check_ci_results_workflow(problems: list) -> None:
-    """Rule 27: .github/workflows/ci-results.yaml, the reusable workflow whose jobs upload their
-    reports, and .github/workflows/ci-results-push.yaml, which calls it on a push, hold the shape
-    Dispatch takes a run of, and no stored secret, ID token or join of the tailnet, and each
-    program check of the spec files names a job of ci-results.yaml that reports, each letter as
-    RESULTS_WHY says why:
-
-    (a) ci-results.yaml runs on workflow_call and on the schedule, and ci-results-push.yaml on a
-        push, and neither on any other trigger;
-    (c) no step of any job saves a cache (cache_save);
-    (d) no expression of either file, an `if:` read whole, reads the vars context;
-    (i) each job of ci-results.yaml runs on ubuntu-24.04 (RESULTS_RUNNER);
-    (j) in each job that reports, steps checks, tests and upload run in that order with no other
-        step between them, tests and upload each with its one `if:` of RESULTS_IFS; step upload
-        uses UPLOAD_ACTION pinned by a full commit SHA (UPLOAD_USES), and its `with:` is exactly
-        upload_inputs of the job, compared with its types (same); and each line of the job's run:
-        steps that holds a go test is a line of ci_report_rule.REPORT_FORMS, and one is, as
-        ci_report_rule.report_lines, rule 26's reading, reads them;
-    (k) the triggers of ci-results.yaml are exactly the call, whose one key is inputs, the one
-        input depth with DEPTH_KEYS and a description or none, and the one schedule
-        RESULTS_CRON; those of ci-results-push.yaml are exactly the push with branches-ignore
-        RESULTS_BRANCHES_IGNORE; each of these shapes is compared with its types (same);
-    (l) no job that reports carries a `name:`;
-    (m) each program check of the spec files names, as its job, a job of ci-results.yaml that
-        reports;
-    (n) job go-checks carries `if: (inputs.depth || 'deep') == 'ci'` (GO_CHECKS_IF), so it runs
-        at the depth ci alone;
-    (p) ci-results-push.yaml holds exactly one job, whose keys are exactly those of RESULTS_CALL,
-        each with its one value there, compared with its types (same): `permissions: {contents:
-        read}` and the call of main's copy of ci-results.yaml, so a secrets: in any form, a with:,
-        a name: and an if: are refused; neither file is there without the other; and no job of
-        another workflow file of the directory, ci-results.yaml itself among them, calls
-        ci-results.yaml (RESULTS_CALL_USES: its local path, or this repository's file at any ref),
-        whatever it passes;
-    (q) in either file, no expression, an `if:` read whole, reads the secrets context, in any
-        spelling (SECRETS_CONTEXT); no `permissions:` of the file or of a job grants `id-token:
-        write`, by that key or as write-all; and no step uses TAILNET_ACTION, which joins the
-        tailnet, or ci_report_rule.RESULTS_ACTION, which writes results through the secrets
-        broker (check_private_inputs reads both files for (d) and (q)).
-
-    It reads the files through directory_workflows, and passes, reading nothing more, when the
-    directory holds neither; with one alone it is refused under (p), naming the one missing, and
-    the letters read the one there. Each refusal names its letter, the file and the job or step."""
-    workflows = directory_workflows()
-    document, caller = workflows.get(CI_RESULTS), workflows.get(CI_RESULTS_PUSH)
-    if document is None and caller is None:
-        return
-
-    def refuse(letter: str, where: str, what: str, file: str = CI_RESULTS) -> None:
-        problems.append(error(file, f"{where} {what}: rule 27 ({letter}) of check-ci-filters.sh refuses it, since "
-                                    f"{RESULTS_WHY[letter]}"))
-
-    if caller is None:
-        refuse("p", CI_RESULTS_PUSH, f"is missing, while {CI_RESULTS} is there")
-    else:
-        check_results_caller(caller, refuse)
-    if document is None:
-        refuse("p", CI_RESULTS, f"is missing, while {CI_RESULTS_PUSH} is there", CI_RESULTS_PUSH)
-    else:
-        check_results_workflow(document, refuse)
-
-    for name, workflow in workflows.items():
-        jobs = workflow.get("jobs") if name != CI_RESULTS_PUSH and isinstance(workflow, dict) else None
-        for job_id, job in (jobs if isinstance(jobs, dict) else {}).items():
-            uses = str(job.get("uses", "")).strip() if isinstance(job, dict) else ""
-            if RESULTS_CALL_USES.fullmatch(uses):
-                refuse("p", f"{name} job {job_id}", f"calls `{uses}`, where no workflow but {CI_RESULTS_PUSH} calls "
-                                                    f"{CI_RESULTS}", name)
