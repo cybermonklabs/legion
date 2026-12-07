@@ -349,7 +349,7 @@ operator "From an Oh My Pi session send 'Reply with $nonce_first' to $first_targ
 first_verdict="$(reply_verdict "$first_log" "$nonce_first" "$nonce_second")"
 second_verdict="$(reply_verdict "$second_log" "$nonce_second" "$nonce_first")"
 case "$first_verdict $second_verdict" in
-  "UNKNOWN UNKNOWN") unknown "L2 could not read a reply of either thread" ;;
+  "UNKNOWN UNKNOWN") unknown "L2 could not read a reply of either thread, $first_id or $second_id" ;;
   "UNKNOWN "*) unknown "L2 could not read a reply of the first thread $first_id" ;;
   *" UNKNOWN") unknown "L2 could not read a reply of the second thread $second_id" ;;
   "PASS PASS") ;;

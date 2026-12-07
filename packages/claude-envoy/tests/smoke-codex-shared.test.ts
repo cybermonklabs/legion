@@ -144,7 +144,10 @@ const PAGINATED_REPLY_KINDS: readonly string[] = [
   "response_item:message:assistant",
 ]
 
-/** Every other kind Codex writes to a rollout that the captures or the made-up rows below hold. */
+/**
+ * Every other kind Codex writes to a rollout that the captures or the made-up rows below hold, and
+ * `response_item:message:system`, which neither a capture nor a made-up row holds.
+ */
 const NOT_REPLY_KINDS: readonly string[] = [
   // What the user wrote, and the context Codex adds to the user's turn.
   "response_item:message:user",
@@ -422,9 +425,9 @@ describe.skipIf(withoutShell)("heard on shapes no capture holds", () => {
   }
 })
 
-// `## State table: the verdict of a reply row` of the plan, each row on the TUI capture of each
-// version. A thread's rollout always holds a reply once its first prompt is answered, so a row
-// reads UNKNOWN only where no reply can be read.
+// Rows 1 to 8 below are cases of a reply row and the verdict `reply_verdict` gives each, run once
+// for the TUI capture of each version. A thread's rollout always holds a reply once its first
+// prompt is answered, so a row reads UNKNOWN only where no reply can be read.
 describe.skipIf(withoutShell)("reply_verdict", () => {
   const root = temporaryDirectory("smoke-codex-shared-verdict")
 

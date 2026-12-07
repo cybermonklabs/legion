@@ -494,8 +494,8 @@ A PID means cleanup stopped a verified updater.
 An invalid record fails cleanup instead of producing a state line.
 
 The plugin logs its parent executable when it starts.
-At case end, the runner executes each recorded path with `--version`.
-It prints `CODEX_SHARED_SERVED_BY <reported version>` with the plugin and parent PIDs.
+The runner executes a recorded path with `--version` once, when a row or the case end first needs its version.
+At case end, the runner prints `CODEX_SHARED_SERVED_BY <reported version>` with the plugin and parent PIDs.
 Readable versions have the form `codex-cli <version>`.
 An unreadable version is `unreadable`.
 Each verdict line ends with `(served by <versions>)`, or `(served by unknown)` when the run printed none.
