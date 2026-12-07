@@ -220,7 +220,9 @@ jobs:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun run test:stall
         working-directory: packages/claude-envoy
-      # A CI job's result over the whole path a job writes it through: the real
+      # A CI job's result over the whole of the secrets broker's path, which
+      # .github/actions/dispatch-results no longer takes (it writes with the job's own GitHub
+      # Actions token): the real
       # `agent-secrets result-grant` trades the job's OIDC token from a stand-in of GitHub at
       # the real secrets broker for the proxy placeholder of a result grant, the real CLI, run
       # as its child, writes with that placeholder alone through the broker's airlock proxy,

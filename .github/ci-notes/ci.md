@@ -1190,11 +1190,15 @@ build of ./internal/dispatch/api compiles that package too. Its testdata is not
 here, for the reason this filter's header gives: a dependency's testdata is read
 by that package's own tests, which run in a job of their own.
 
-## envoy_go_race_api: The dispatch command one test runs under Bun
+## envoy_go_race_api: The dispatch command two tests run under Bun
 
-TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under
-bun (runDispatchCLI, internal/dispatch/api/decision_entries_test.go): the frozen
-install the job's steps make, and the files that command loads: its entry,
+Two tests of internal/dispatch/api run this tree's dispatch command under bun:
+TestAReadingIsAChildNodeOfTheDecisionItReads (runDispatchCLI,
+internal/dispatch/api/decision_entries_test.go), and
+TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
+(internal/dispatch/api/dispatch_results_action_test.go), which runs the steps of
+.github/actions/dispatch-results, whose `ci-report` calls the command. They read the
+frozen install the job's steps make, and the files that command loads: its entry,
 packages/envoy-client/bin/dispatch.ts, and envoy-client's, broker-client's and
 contracts' sources, which they import. ci_ts_programs.py's BUNDLES row for this filter
 holds it to every file the command's bundle loads. contracts' sources are read whole

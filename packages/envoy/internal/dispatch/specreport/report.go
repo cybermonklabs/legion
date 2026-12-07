@@ -1,16 +1,13 @@
 // Package specreport reads a CI job's report for go and models checks of the spec files: which
-// checks of a tree the job runs, the outcome of each one's test in the report (PlanReports, or
-// PlanCheckRunReports for a job named by its check run), and which of those outcomes get a result
-// (Recorded). The reporter, cmd/ci-report, plans by it, and so does any other reader of a job's
-// report, by the one rule. It reads nothing of GitHub, of Postgres or of the API, so the
-// reporter's build stays as small as the spec rules it reads and the one reading of a check run's
-// name (package checkrunjob).
+// checks of a tree the job runs, the outcome of each one's test in the report (PlanReports), and
+// which of those outcomes get a result (Recorded). The reporter, cmd/ci-report, plans by it, and
+// so does any other reader of a job's report, by the one rule. It reads nothing of GitHub, of
+// Postgres or of the API, so the reporter's build stays as small as the spec rules it reads.
 package specreport
 
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
@@ -85,16 +82,4 @@ func PlanReports(tree specgraph.Tree, job string, ran []specgraph.TestOutcome) [
 		planned = append(planned, p)
 	}
 	return planned
-}
-
-// PlanCheckRunReports is PlanReports for the job of the check run named checkRun, which
-// checkrunjob.JobOf maps with jobs, the jobs of the workflow file the check run's job ran (R5):
-// that job, and the plan of each check whose test part names it. A name that maps to no job plans
-// no check, and the error is JobOf's, which says why.
-func PlanCheckRunReports(tree specgraph.Tree, checkRun string, jobs checkrunjob.Jobs, ran []specgraph.TestOutcome) (string, []Planned, error) {
-	job, err := checkrunjob.JobOf(checkRun, jobs)
-	if err != nil {
-		return "", nil, err
-	}
-	return job, PlanReports(tree, job, ran), nil
 }

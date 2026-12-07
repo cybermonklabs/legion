@@ -13,6 +13,16 @@ body: |-
   `COMMIT_NOT_THE_CHECK_RUNS` and `CHECK_RUN_NO_JOB`, beside the route's own. The secrets
   broker's results token writes as before, and such a token is refused every other route with
   `RESULTS_ONLY_TOKEN`, as a results token is.
+
+  `ci-report` takes `--commit <sha>`, the commit the results are for and whose spec files it plans
+  from, read through git, in place of the checkout's `HEAD`, and `--outcomes-file <file>` in place
+  of `--report`: one line `<check id>=<step outcome>` for each check, where `success` gives `pass`,
+  `failure` gives `fail` and any other outcome `could_not_run`, a check of the job the file does
+  not list gets no result, and a listed id that is no check of the job gets a line that says why.
+  The composite action `.github/actions/dispatch-results` now reports a job's results with the
+  job's own GitHub Actions token, at its check run's `head_sha`, and joins the tailnet only for a
+  job some check names; it no longer runs `agent-secrets result-grant`, and its `job` input is
+  gone: the job is the one its check run's name maps to.
 time: 2026-12-07T08:00:29Z
 custom:
     Issue: INFRA-6586

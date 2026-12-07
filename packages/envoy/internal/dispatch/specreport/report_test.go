@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
@@ -53,46 +52,6 @@ func TestOnlyTheChecksOfTheJobArePlanned(t *testing.T) {
 	}
 	if want := []string{"a-read-of-one-claim-ends-in-time pass"}; !slices.Equal(got, want) {
 		t.Errorf("web-checks plans %q, want %q", got, want)
-	}
-}
-
-// legsWorkflow is a workflow file whose matrix job is named by an expression, go-checks (leg
-// ${{ matrix.leg }}), beside a job web-checks with no matrix.
-const legsWorkflow = `
-jobs:
-  go-checks-legs:
-    name: go-checks (leg ${{ matrix.leg }})
-    strategy:
-      matrix:
-        leg: [1, 2]
-  web-checks:
-    runs-on: ubuntu-24.04
-`
-
-// TestPlanCheckRunReportsPlansTheChecksOfTheCheckRunsJob plans testdata/spec for a check run by
-// its name and the jobs of legsWorkflow (R5, checkrunjob.JobOf): a leg of the matrix job plans
-// what go-checks plans, the check run of web-checks what web-checks plans, the leg of a called
-// workflow is the job of its calling job, which no check names, and a name of no job of the file
-// plans nothing, with the words that say why.
-func TestPlanCheckRunReportsPlansTheChecksOfTheCheckRunsJob(t *testing.T) {
-	t.Parallel()
-	tree, ran, jobs := specTree(t), readReport(t, "report.jsonl"), checkrunjob.ReadJobs([]byte(legsWorkflow))
-	for _, row := range []struct{ checkRun, job string }{
-		{"go-checks (leg 2)", job},
-		{"web-checks", "web-checks"},
-		{"ci / go-checks (leg 2)", "ci / go-checks"},
-	} {
-		gotJob, planned, err := PlanCheckRunReports(tree, row.checkRun, jobs, ran)
-		if want := PlanReports(tree, row.job, ran); err != nil || gotJob != row.job || !slices.Equal(planned, want) {
-			t.Errorf("PlanCheckRunReports(%q) = %q, %+v, %v; want %q and its plan %+v", row.checkRun, gotJob, planned, err, row.job, want)
-		}
-	}
-	if planned := PlanReports(tree, job, ran); len(planned) == 0 {
-		t.Fatalf("go-checks plans no check of testdata/spec, so the leg's row proves nothing")
-	}
-	gotJob, planned, err := PlanCheckRunReports(tree, "web-checks (leg 2)", jobs, ran)
-	if gotJob != "" || planned != nil || err == nil || !strings.Contains(err.Error(), `"web-checks (leg 2)"`) {
-		t.Errorf("PlanCheckRunReports(web-checks (leg 2)) = %q, %+v, %v; want no job, no plan and words that name the name", gotJob, planned, err)
 	}
 }
 
