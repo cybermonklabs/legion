@@ -1,12 +1,10 @@
-// The deep simulation (tests/models/manifest.json, depth deep): the three texts, every interleaving of its
+// The deeper run's simulation (R4 of the issue's spec): the three texts, every interleaving of its
 // plans, every bound 1 on each example plan of examples.qnt, each corpus plan and each plan of the
 // sim12 family (plans/sim12.qnt: twelve tasks of steps and 24 steps, under sub-owners in up to three
 // levels), and the setups of examples.qnt (FIXTURES and WITNESSES) with their own bounds, each fixture
-// with every move of Legion to quiescence (REDUCE_OUTSIDE `all`: REDUCE_ALL). A fault's patch changes
-// drop.qnt.
+// with every move of Legion to quiescence (REDUCE_OUTSIDE `all`: REDUCE_ALL). It drops no fault (DROP
+// and FOCUS "").
 module sim_deep {
-  import drop.DROP from "./drop"
-  import drop.FOCUS from "./drop"
   import plan_form.REDUCE_ALL from "./plan_form"
   import examples.examplePlans from "./examples"
   import examples.FIXTURES from "./examples"
@@ -14,14 +12,14 @@ module sim_deep {
   import corpus.CORPUS from "./corpus/all"
   import plans_sim12 as sim12 from "./plans/sim12"
   import workflow(PLANS = examplePlans.concat(CORPUS).concat(sim12::PLANS),
-    TEXTS = Set("approved", "variant", "variant2"), SETUPS = FIXTURES.concat(WITNESSES), DROP = DROP, FOCUS = FOCUS,
+    TEXTS = Set("approved", "variant", "variant2"), SETUPS = FIXTURES.concat(WITNESSES), DROP = "", FOCUS = "",
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
 
   action init = wf::init
   action step = wf::step
 
-  // Every property is a plain definition: the runner names the ones it checks (`--invariant=<name>`).
+  // Every property is a plain definition: a check names the ones it checks (`--invariant=<name>`).
   val attestedDone = wf::attestedDone
   val attestedMerge = wf::attestedMerge
   val noOwnPass = wf::noOwnPass

@@ -1,16 +1,16 @@
-// Each planted fault of the manifest (tests/models/manifest.json, entry plan-workflow, `faults`) by fixed
+// Each planted fault that breaks a property, but `v-late-defect` (its test is in faults_test.qnt), by fixed
 // actions under the deeper run's reading of the reduction (deep.qnt: REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED,
 // the scope `chains+uncoded`), starting from the fault's fixture of examples.qnt FIXTURES with its own bounds
-// and its own `reduce`.
+// and its own `reduce`. gen/faults.test.ts holds each test to the fault catalog of gen/faults.ts.
 //
 // `deep_fault` binds `workflow.qnt` with deep.qnt's constants (`REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED`,
-// `WITNESS_FLAGS = true`, etc.), `DROP = FAULT` and `FOCUS = FIXTURE` (the constants a fault's patch sets in
-// drop.qnt for deep.qnt's TLC run), and `SETUPS = ONE` holding that one fixture alone so `wf::initSetup(ONE[0])`
-// runs the exact initial state and admission check (`wf::admits`) of deep.qnt's TLC run of that fault without
-// re-checking the other 34 fixtures on every sample. `repeat-attestation` and `take-offer` have no fixture
-// (`FIXTURE = ""`) and start from `early`, one of deep.qnt's own setups. Every act goes through `act`, which
-// refuses any move that `enabledWork` does not offer under `chains+uncoded`, so a test fails whenever a fault's
-// fixture hides its break under the deeper run's reading.
+// `WITNESS_FLAGS = true`, etc.), `DROP = FAULT`, `FOCUS = FIXTURE`, and `SETUPS = ONE` holding that one fixture
+// alone so `wf::initSetup(ONE[0])` runs the initial state and admission check (`wf::admits`) that deep.qnt runs
+// from that fixture, with the fault dropped, without re-checking the other 34 fixtures on every sample.
+// `repeat-attestation` and `take-offer` have no fixture (`FIXTURE = ""`) and start from `early`, one of
+// deep.qnt's own setups. Every act goes through `act`, which refuses any move that `enabledWork` does not
+// offer under `chains+uncoded`, so a test fails whenever a fault's fixture hides its break under the deeper
+// run's reading.
 module deep_fault {
   const FAULT: str
   const FIXTURE: str
@@ -84,7 +84,7 @@ module deep_fault {
   action ciPassed(t) = if (wf::state.ci.get(t) == "pass") all { wf::state' = wf::state, wf::viol' = wf::viol }
     else ciReport(t, "pass")
 
-  // Forward the manifest's properties and the witness that action-subReport checks.
+  // Forward the properties that the faults break and the witness that action-subReport checks.
   val attestedDone = wf::attestedDone
   val noOwnPass = wf::noOwnPass
   val oneStepPerAgent = wf::oneStepPerAgent

@@ -30,6 +30,7 @@ import {
   writeShard,
 } from "./families";
 import {
+  at,
   CORPUS_DIR,
   get,
   type Plan,
@@ -399,16 +400,19 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
   const hash = createHash("sha256");
   for (const file of files) hash.update(await readFile(join(out, file)));
   expect(hash.digest("hex")).toBe(
-    "fc8496dd3d2e27ce7feeee3092ef50f23005a4805928d845f3d52370ec628732"
+    "365bb487e9422036dea416c9f1c2c557fab16de8d75b8cab4805b0f983653586"
   );
-  // Each main module declares each non-temporal `hold` of the manifest's entry, which the deeper
-  // run's runner checks before it passes them to TLC.
-  const manifest = JSON.parse(await readFile(join(PLANS_DIR, "..", "..", "manifest.json"), "utf8"));
-  const entry = manifest.models.find((m: { id: string }) => m.id === "plan-workflow");
-  const holds = entry.properties
-    .filter((p: { kind: string; go_test?: string }) => p.kind === "hold" && p.go_test === undefined)
-    .map((p: { name: string }) => p.name);
-  expect(SHARD_HOLDS).toEqual(holds);
+  // Each main module declares each `hold` property of README.md's table of properties (its Kind
+  // column), which the deeper run's TLC checks on a shard.
+  const readme = await readFile(join(PLANS_DIR, "..", "README.md"), "utf8");
+  const start = readme.indexOf("\n## Properties\n");
+  const end = readme.indexOf("\n## ", start + 1);
+  expect(start).toBeGreaterThan(-1);
+  const holds = [
+    ...readme.slice(start, end).matchAll(/^\| [^|]+ \| `(\w+)` \| .* \| hold \|$/gm),
+  ].map((m) => at(m, 1));
+  expect(holds.length).toBeGreaterThan(0);
+  expect([...SHARD_HOLDS].sort()).toEqual(holds.sort());
 
   expect(() => parseArgs(["shards", "ci_shape", "16", "3"])).toThrow('unknown family "ci_shape"');
   for (const count of ["0", "-1", "1.5", "x"]) {

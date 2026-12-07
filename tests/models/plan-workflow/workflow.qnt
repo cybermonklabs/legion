@@ -8,11 +8,11 @@ module workflow {
   const TEXTS: Set[str]
   const SETUPS: List[Setup]
   // The planted fault of every run: one rule of RULES, one refusal of `refusalFaults`, the sub-owner's
-  // report ("action-subReport") or the reduction R1 ("reduction-r1"); or "", where each run drops the
-  // fault of its setup (`drop` of a setup of SETUPS, faults_ci.qnt; "" for none). `dropOf`.
+  // report ("action-subReport") or the reduction R1 ("reduction-r1"); "" for none. `facts` records it
+  // in the run's Info, where `rule` and `actionOn` read it.
   const DROP: str
-  // "" runs every setup; the name of one setup of SETUPS runs that setup alone. A fault's patch
-  // (faults/, drop.qnt) names the fixture of its fault test, so that its runs start there.
+  // "" runs every setup; the name of one setup of SETUPS runs that setup alone. A fault's test in
+  // faults_deep_test.qnt names the fixture it starts from.
   const FOCUS: str
   // The reduction of the setups of PLANS: Legion handles each event to quiescence. While one of
   // Legion's moves outside REDUCE_OUTSIDE is enabled, no other move fires: of an agent, the
@@ -81,9 +81,6 @@ module workflow {
     "v2-retro-once",     // Finding 2: variant2's candidate rule (INFRA-6542 R5)
     "v2-ci-stop"         // Finding 6: variant2's candidate rule (INFRA-6542 R5)
   )
-  // The fault of a run of setup r: DROP when it is set, else the setup's own. `facts` records it in the
-  // run's Info, where `rule` and `actionOn` read it.
-  pure def dropOf(r: Setup): str = if (DROP != "") DROP else r.drop
   // A guard of rule `name` of RULES: `condition`, or true in a run that drops the rule.
   pure def rule(w: WorkflowState, name: str, condition: bool): bool = condition or name == w.info.drop
   // Whether the action fault `dropName` leaves its action on in run w.
@@ -171,7 +168,7 @@ module workflow {
     val tg = ss.mapBy(s => targets(p, s))
     val att = ts.mapBy(j => ss.filter(s => tg.get(s).contains(j)))
     {
-      name: p.name, text: r.text, bounds: r.bounds, reduce: r.reduce, twins: r.twins, drop: dropOf(r),
+      name: p.name, text: r.text, bounds: r.bounds, reduce: r.reduce, twins: r.twins, drop: DROP,
       tasks: ts, steps: ss,
       taskOf: ss.mapBy(s => p.steps.get(s).task), roleOf: ss.mapBy(s => p.steps.get(s).role),
       assignedOf: ss.mapBy(s => p.steps.get(s).agent), posOf: ss.mapBy(s => p.steps.get(s).pos),
@@ -203,21 +200,20 @@ module workflow {
     }
   }
 
-  // R1, R14: no execution starts from a refused plan. A run of setup r lets in the one refusal that its
-  // fault drops (`dropOf`).
+  // R1, R14: no execution starts from a refused plan. A run lets in the one refusal that its fault
+  // (DROP) drops.
   pure val refusalFaults = Map("refuse-cycle" -> "cycle", "refuse-needs-part" -> "needs-part",
     "refuse-steps-and-owner" -> "steps-and-owner", "refuse-unattested" -> "unattested",
     "refuse-attester-keyed" -> "attester-keyed", "refuse-merge-wait" -> "merge-wait",
     "refuse-joined-key" -> "joined-key", "refuse-wait-cycle" -> "wait-cycle")
   pure def admits(r: Setup): bool = {
-    val drop = dropOf(r)
-    val allowed = if (refusalFaults.keys().contains(drop)) Set(refusalFaults.get(drop)) else Set()
+    val allowed = if (refusalFaults.keys().contains(DROP)) Set(refusalFaults.get(DROP)) else Set()
     refusals(r.plan, r.text).subseteq(allowed)
   }
   // Whether text `text` admits plan p as a plan of PLANS, whose setups drop DROP (workflow_test.qnt).
   pure def accepts(p: Plan, text: str): bool = admits(planSetup(p, text))
   pure def planSetup(p: Plan, text: str): Setup = {
-    name: "", plan: p, text: text, reduce: REDUCE, twins: Set(), drop: "",
+    name: "", plan: p, text: text, reduce: REDUCE, twins: Set(),
     bounds: {
       k: K, ciFails: CI_FAILS, ciTasks: taskIds(p), cleanups: CLEANUPS, mergeRefusals: MERGE_REFUSALS,
       stops: STOPS, versions: VERSIONS, defects: DEFECTS

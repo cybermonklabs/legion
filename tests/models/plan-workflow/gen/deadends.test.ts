@@ -1,10 +1,28 @@
 import { expect, test } from "bun:test";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CONFIGS, deadendsModule, deadendsModuleName, MODES, parseArgs } from "./deadends";
+import {
+  CONFIGS,
+  deadendsModule,
+  deadendsModuleName,
+  MODES,
+  parseArgs,
+  Runner,
+  TEXTS,
+  tlcVerdict,
+} from "./deadends";
 import { MODEL_DIR } from "./faults";
 import { CORPUS_DIR } from "./plans";
-import { TEXTS } from "./report";
+import { scratchDirectories } from "./testing";
+
+const scratch = scratchDirectories("plan-deadends-");
+
+/**
+ * Recorded runs: tlc-counterexample.txt and tlc-timeout.txt are the output of two `quint verify
+ * --backend=tlc` runs of deep.qnt in a build Job at e4cfeb32: one that broke onlyAllowedStarts,
+ * and one that a timeout of 235 s ended.
+ */
+const recorded = (file: string) => readFile(join(import.meta.dir, "testdata", file), "utf8");
 
 test("the module with the move to a marked state, R1 and R2 on, INFRA-1232 normal", () => {
   const name = deadendsModuleName("INFRA-1232-normal", "approved", "R1 and R2 on", true);
@@ -100,5 +118,81 @@ test("deadends.ts refuses to run without MODELS_JAVA=1, and then without each to
   expect(noTools.stderr.trim().split("\n")).toHaveLength(1);
   for (const name of ["QUINT_HOME", "APALACHE_VERSION", "JAVA_HOME"]) {
     expect(noTools.stderr).toContain(name);
+  }
+});
+
+test("TLC's verdict and count of states, from a recorded run that broke an invariant", async () => {
+  expect(tlcVerdict(await recorded("tlc-counterexample.txt"), 1)).toEqual({
+    verdict: "counterexample",
+    states: "619",
+  });
+});
+
+test("a TLC run that its timeout ended does not fit the budget, with its last count of states", async () => {
+  const out = await recorded("tlc-timeout.txt");
+  expect(tlcVerdict(out, "timeout")).toEqual({
+    verdict: "does not fit the budget",
+    states: "253,007",
+  });
+  expect(tlcVerdict(out, 1)).toEqual({ verdict: "no result (exit 1)", states: "253,007" });
+});
+
+test("TLC holds when it says that it completed and found a state", () => {
+  const completed = "Model checking completed. No error has been found.\n";
+  const count = "2814 states generated, 619 distinct states found, 0 states left on queue.\n";
+  expect(tlcVerdict(completed + count, 0)).toEqual({ verdict: "holds", states: "619" });
+  expect(tlcVerdict(completed, 0)).toEqual({ verdict: "no result (exit 0)", states: "" });
+  expect(tlcVerdict(`${completed}0 distinct states found\n`, 0).verdict).toBe("no result (exit 0)");
+});
+
+/** Whether the process `pid` runs: it is there and is no zombie. */
+async function running(pid: number): Promise<boolean> {
+  try {
+    return !/^\d+ \(.*\) Z /s.test(await readFile(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+test("a Quint call runs in a group of its own, which its timeout kills", async () => {
+  const dir = await scratch();
+  const quint = join(dir, "quint");
+  const pid = join(dir, "pid");
+  // A stand-in for Quint: `verify` starts a process that outlives the budget, as TLC does.
+  await writeFile(
+    quint,
+    [
+      "#!/bin/sh",
+      "echo 'Progress(1): 9 states generated, 3,648 distinct states found, 1 states left on queue.'",
+      `sleep 600 & echo $! > '${pid}'; wait`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  const tools = {
+    QUINT: quint,
+    QUINT_VERSION: "0",
+    QUINT_HOME: dir,
+    APALACHE_VERSION: "0",
+    JAVA_HOME: dir,
+  };
+  // The budget is real time: what is checked is that the real timeout kills a real process group.
+  const runner = await Runner.create(tools, 1);
+  try {
+    const run = await runner.tlc("none", []);
+    expect([run.verdict, run.states]).toEqual(["does not fit the budget", "3,648"]);
+    // SIGKILL reaches each process of the group at once, but nothing signals the end of the one
+    // that Quint's stand-in started: so this waits for it, at most a second.
+    const sleeper = Number(await readFile(pid, "utf8"));
+    for (let i = 0; i < 50 && (await running(sleeper)); i++) await Bun.sleep(20);
+    expect(await running(sleeper)).toBe(false);
+  } finally {
+    await runner.close();
+  }
+  const missing = await Runner.create({ ...tools, QUINT: join(dir, "no") }, 1);
+  try {
+    await expect(missing.tlc("none", [])).rejects.toThrow(/^quint verify: /);
+  } finally {
+    await missing.close();
   }
 });

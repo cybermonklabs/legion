@@ -1,28 +1,25 @@
-// The deep exhaustive check (tests/models/manifest.json, depth deep, TLC): the three texts, the moves of
+// The deeper run's exhaustive check (R4 of the issue's spec; TLC): the three texts, the moves of
 // Legion to quiescence but those of REDUCE_CHAINS_UNCODED (REDUCE, with the scope `chains+uncoded`:
 // only the two chains that one transaction of today's daemon makes and the moves with no daemon code
 // yet; README.md, "Reductions"), the setups of examples.qnt (FIXTURES and WITNESSES)
 // with their own bounds, and the corpus plan INFRA-1232 normal with one failed report for each step,
-// one refused merge for each task and one defect that the retro or the merger may report. Each TLC
-// run at `deep` has the manifest's timeout; README.md, "Depths", gives the bounds measured against it
-// and why this one. TLC runs each module alone in its file: `quint verify` writes the types of every
-// module of its file in one string. A fault's patch changes drop.qnt.
+// one refused merge for each task and one defect that the retro or the merger may report. It drops no
+// fault (DROP and FOCUS ""). TLC runs each module alone in its file: `quint verify` writes the types of
+// every module of its file in one string.
 module deep {
-  import drop.DROP from "./drop"
-  import drop.FOCUS from "./drop"
   import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
   import examples.FIXTURES from "./examples"
   import examples.WITNESSES from "./examples"
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
   import workflow(PLANS = [INFRA_1232_normal::PLAN], TEXTS = Set("approved", "variant", "variant2"),
-    SETUPS = FIXTURES.concat(WITNESSES), DROP = DROP, FOCUS = FOCUS, REDUCE = true,
+    SETUPS = FIXTURES.concat(WITNESSES), DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0,
     VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
 
   action init = wf::init
   action step = wf::step
 
-  // Every property is a plain definition: the runner names the ones it checks (`--invariant=<name>`).
+  // Every property is a plain definition: a check names the ones it checks (`--invariant=<name>`).
   val attestedDone = wf::attestedDone
   val attestedMerge = wf::attestedMerge
   val noOwnPass = wf::noOwnPass

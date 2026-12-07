@@ -232,7 +232,7 @@ module workflow_test {
   // The two scopes of the reduction (README.md, "Reductions"), by the same moves on both instances: on
   // plan multitarget, step 0 is active and step 1 ready, and Legion's one move is acquire(1). Under
   // `chains+uncoded` (wc, the deeper run's) the agent of step 0 passes before it; under `all` (wr, the
-  // ci run's) Legion acquires first, and the agent's pass is refused.
+  // fast check's) Legion acquires first, and the agent's pass is refused.
   run reduceScopeTest = all { wc::initPlan(multitarget), wr::initPlan(multitarget) }
     .then(all { wc::startTask(0), wr::startTask(0) }).then(all { wc::startTask(1), wr::startTask(1) })
     .then(all { wc::acquire(0), wr::acquire(0) })

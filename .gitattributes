@@ -97,7 +97,6 @@ tests/models/reads.txt                             quality-class=generated
 tests/models/**/faults/*.patch                     quality-class=test-data
 tests/models/plan-workflow/corpus/*.qnt            quality-class=generated
 tests/models/plan-workflow/plans/*.qnt             quality-class=generated
-tests/models/plan-workflow/faults_ci.qnt           quality-class=generated
 .github/scripts/*.go                               quality-class=go-script
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script

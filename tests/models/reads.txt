@@ -1,11 +1,8 @@
-.bun-version
 .github/ci-tools.yaml
 go.work
 go.work.sum
 packages/daemon/go.mod
 packages/daemon/go.sum
-packages/daemon/internal/plan/**
-packages/daemon/internal/workflow/**
 packages/envoy/go.mod
 packages/envoy/go.sum
 packages/envoy/internal/cipher/proxyrules/**

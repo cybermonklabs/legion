@@ -12,8 +12,7 @@
  *     with i mod <count> == <shard>, in order, in plans_<shard>.qnt, and the main modules
  *     approved_<shard>.qnt and variant2_<shard>.qnt, which check them under one text each as the
  *     deeper run checks a plan family; refusing any shard of more than 2,000 plans. The deeper
- *     run's runner writes the shard it checks at run time: no shard is committed (README.md,
- *     "Files").
+ *     run writes the shard it checks at run time: no shard is committed (README.md, "Files").
  *
  * Named families: ci_small, ci_struct, ci_sample, ci_shape_1232, ci_shape_1232_sample, sim12.
  * Flags after a family's name override its spec. Flags with no family name before them change the
@@ -2798,18 +2797,16 @@ function renderFamilyModule(
 }
 
 // ---------------------------------------------------------------------------
-// Shards of a family, which the deeper run's runner writes at run time
+// Shards of a family, which the deeper run writes at run time
 // ---------------------------------------------------------------------------
 
 /** The texts of a shard's main modules, one module each: the deeper run checks a shard under these. */
 const SHARD_TEXTS = ["approved", "variant2"];
 
 /**
- * The properties that a shard's main module declares, each by its name: the non-temporal `hold`
- * properties of the manifest's entry plan-workflow (tests/models/manifest.json), which the deeper
- * run's runner passes to TLC after it checks that the module declares each one. The generator runs
- * in a tree that holds no manifest, so the list is here; `families.test.ts` checks it against the
- * manifest.
+ * The properties that a shard's main module declares, each by its name: the `hold` properties of
+ * README.md's table of properties, which the deeper run's TLC checks on a shard. The generator reads
+ * no README, so the list is here; `families.test.ts` checks it against the README's table.
  */
 export const SHARD_HOLDS = [
   "attestedDone",
@@ -2853,8 +2850,8 @@ function renderShardMain(
     `// Shard: ${shard} of ${count} of the family ${familyName} (plans_${shard}.qnt), under the text "${text}".`,
     "// The main module of one TLC run of the deeper run: each plan of the shard with one failed report",
     "// for each step and no other act of the environment or the owner, under the deeper run's reduction",
-    '// (REDUCE, the scope `chains+uncoded`; README.md, "Reductions"), for the `hold` properties of the',
-    "// manifest alone (WITNESS_FLAGS false). The deeper run's runner writes it at run time, by the",
+    '// (REDUCE, the scope `chains+uncoded`; README.md, "Reductions"), for the `hold` properties alone',
+    '// (README.md, "Properties"; WITNESS_FLAGS false). The deeper run writes it at run time, by the',
     "// command above: it is not committed (tests/models/plan-workflow/.gitignore).",
     `module ${text}_${shard} {`,
     '  import plan_form.REDUCE_CHAINS_UNCODED from "../plan_form"',
@@ -2866,7 +2863,7 @@ function renderShardMain(
     "  action init = wf::init",
     "  action step = wf::step",
     "",
-    "  // Each `hold` property of the manifest, by its name: the runner names the ones it checks (`--invariants`).",
+    "  // Each `hold` property, by its name: a check names the ones it checks (`--invariants`).",
     ...SHARD_HOLDS.map((name) => `  val ${name} = wf::${name}`),
     "}",
     "",

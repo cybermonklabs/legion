@@ -15,7 +15,6 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
   value of the type `Plan` of `../plan_form.qnt`, and the `quint test` `shapeTest`: the plan's shape
   by `shape(p)` of `../plan_form.qnt` is the number in the Model column below. The file names the
   role `Test` by `Tester`, because `quint test` runs each definition whose name ends in `Test`.
-  Each file is an input of the model at its depth (`tests/models/manifest.json`).
 - `all.qnt`: the module `corpus` with `pure val CORPUS`, every plan in file order.
 
 ## Where each plan came from
@@ -37,35 +36,35 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
 | [INFRA-57-normal.md](INFRA-57-normal.md) | dispatch://INFRA-57 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-57, normal` | normal |
 | [INFRA-988-speed.md](INFRA-988-speed.md) | dispatch://INFRA-988 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-988, speed` | speed |
 
-## Depth and last measured run
+## The modules that check each plan, and its last measured run
 
-Each plan's depth is its `depth` in the manifest entry (`tests/models/manifest.json`), whose schema holds no
-time, so the time of each plan's last measured run is here. The run is `gen/report.ts` at the head the row names, one
-Job for each plan, with one failed report for each step and every other bound 0: TLC's run of the hold invariants for each
-text, within 1,800 s, and where it does not end, Quint's simulator (500 samples of 200 steps, seed 0x6542) on each
-invariant. `report.md` (README.md, "Results") gives every row and trace. The build Job of each row at `be044c86` is
-`rp2-<plan>`, with the plan's name as in the first column; the two rows at `997cc243` ran in the Jobs
+The Modules column names the main modules whose plans hold each plan: INFRA-1232 normal is a plan of the fast check's
+module (`plan_workflow.qnt`) and of the deeper run's TLC stage (`deep.qnt`), and every plan is in the deeper run's
+simulator (`sim_deep.qnt`, through `all.qnt`); README.md, "Corpus plans that the deeper run's TLC stage does not hold",
+says why for each other plan. The time of each plan's last measured run is here. The run, at the head the row names, was
+one build Job for each plan, with one failed report for each step and every other bound 0: TLC's run of the hold
+invariants for each text, within 1,800 s, and where it did not end, Quint's simulator (500 samples of 200 steps, seed
+0x6542) on each invariant. dispatch://INFRA-6542/artifact/report-md gives every row and trace. The build Job of each row
+at `be044c86` is `rp2-<plan>`, with the plan's name as in the first column; the two rows at `997cc243` ran in the Jobs
 `infra6542-quint-mwqwf` and `infra6542-quint-gthcz`, one Job for each of the two plans (dispatch://INFRA-6542/artifact/report-md@v3,
-"The runs of this document"). A plan at `deep` is in the deeper run's simulator (`sim_deep.qnt`):
-the deeper run's TLC stage (`deep.qnt`) holds only INFRA-1232 normal of the corpus, and README.md, "Corpus plans that
-the deeper run's TLC stage does not hold", says why for each other plan.
+"The runs of this document").
 
-| Plan | Depth | Approved text | Variant | Head |
+| Plan | Modules | Approved text | Variant | Head |
 | --- | --- | --- | --- | --- |
-| [INFRA-1042-normal](INFRA-1042-normal.md) | `deep` | TLC: no end in 1800 s (410,842 states); simulator: no violation | TLC: no end in 1800 s (387,353 states); simulator: no violation | `be044c86` |
-| [INFRA-1042-speed](INFRA-1042-speed.md) | `deep` | TLC: no end in 1800 s (330,107 states); simulator: no violation | TLC: no end in 1800 s (251,077 states); simulator: no violation | `be044c86` |
-| [INFRA-1232-normal](INFRA-1232-normal.md) | `ci` | TLC: holds, 13,082 states, 27 s; `completion` broken | TLC: holds, 18,478 states, 35 s | `997cc243` |
-| [INFRA-1702-speed](INFRA-1702-speed.md) | `deep` | TLC: no end in 1800 s (645,355 states); simulator: no violation | TLC: no end in 1800 s (441,366 states); simulator: no violation | `be044c86` |
-| [INFRA-1742-normal](INFRA-1742-normal.md) | `deep` | TLC: no end in 1800 s (2,261,856 states); simulator: `completion` broken | TLC: no end in 1800 s (1,857,955 states); simulator: no violation | `be044c86` |
-| [INFRA-2043-speed](INFRA-2043-speed.md) | `deep` | TLC: no end in 1800 s (1,676,139 states); simulator: `completion` broken | TLC: no end in 1800 s (1,360,268 states); simulator: no violation | `be044c86` |
-| [INFRA-3193-normal](INFRA-3193-normal.md) | `deep` | TLC: holds, 244,416 states, 464 s | TLC: holds, 418,120 states, 1237 s | `be044c86` |
-| [INFRA-3348-speed](INFRA-3348-speed.md) | `deep` | TLC: no end in 1800 s (460,346 states); simulator: no violation | TLC: no end in 1800 s (250,316 states); simulator: no violation | `be044c86` |
-| [INFRA-3585-normal](INFRA-3585-normal.md) | `deep` | TLC: holds, 724,732 states, 839 s; `completion` broken | TLC: no end in 1800 s (1,338,920 states); simulator: no violation | `be044c86` |
-| [INFRA-4681-normal](INFRA-4681-normal.md) | `deep` | TLC: holds, 137,504 states, 95 s | TLC: holds, 175,960 states, 143 s | `997cc243` |
-| [INFRA-4681-speed](INFRA-4681-speed.md) | `deep` | TLC: no end in 1800 s (1,744,756 states); simulator: no violation | TLC: no end in 1800 s (1,380,254 states); simulator: no violation | `be044c86` |
-| [INFRA-479-normal](INFRA-479-normal.md) | `deep` | TLC: no end in 1800 s (395,785 states); simulator: no violation | TLC: no end in 1800 s (368,997 states); simulator: no violation | `be044c86` |
-| [INFRA-57-normal](INFRA-57-normal.md) | `deep` | TLC: no end in 1800 s (461,857 states); simulator: no violation | TLC: no end in 1800 s (558,450 states); simulator: no violation | `be044c86` |
-| [INFRA-988-speed](INFRA-988-speed.md) | `deep` | TLC: no end in 1800 s (264,359 states); simulator: no violation | TLC: no end in 1800 s (168,869 states); simulator: no violation | `be044c86` |
+| [INFRA-1042-normal](INFRA-1042-normal.md) | `sim_deep.qnt` | TLC: no end in 1800 s (410,842 states); simulator: no violation | TLC: no end in 1800 s (387,353 states); simulator: no violation | `be044c86` |
+| [INFRA-1042-speed](INFRA-1042-speed.md) | `sim_deep.qnt` | TLC: no end in 1800 s (330,107 states); simulator: no violation | TLC: no end in 1800 s (251,077 states); simulator: no violation | `be044c86` |
+| [INFRA-1232-normal](INFRA-1232-normal.md) | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | TLC: holds, 13,082 states, 27 s; `completion` broken | TLC: holds, 18,478 states, 35 s | `997cc243` |
+| [INFRA-1702-speed](INFRA-1702-speed.md) | `sim_deep.qnt` | TLC: no end in 1800 s (645,355 states); simulator: no violation | TLC: no end in 1800 s (441,366 states); simulator: no violation | `be044c86` |
+| [INFRA-1742-normal](INFRA-1742-normal.md) | `sim_deep.qnt` | TLC: no end in 1800 s (2,261,856 states); simulator: `completion` broken | TLC: no end in 1800 s (1,857,955 states); simulator: no violation | `be044c86` |
+| [INFRA-2043-speed](INFRA-2043-speed.md) | `sim_deep.qnt` | TLC: no end in 1800 s (1,676,139 states); simulator: `completion` broken | TLC: no end in 1800 s (1,360,268 states); simulator: no violation | `be044c86` |
+| [INFRA-3193-normal](INFRA-3193-normal.md) | `sim_deep.qnt` | TLC: holds, 244,416 states, 464 s | TLC: holds, 418,120 states, 1237 s | `be044c86` |
+| [INFRA-3348-speed](INFRA-3348-speed.md) | `sim_deep.qnt` | TLC: no end in 1800 s (460,346 states); simulator: no violation | TLC: no end in 1800 s (250,316 states); simulator: no violation | `be044c86` |
+| [INFRA-3585-normal](INFRA-3585-normal.md) | `sim_deep.qnt` | TLC: holds, 724,732 states, 839 s; `completion` broken | TLC: no end in 1800 s (1,338,920 states); simulator: no violation | `be044c86` |
+| [INFRA-4681-normal](INFRA-4681-normal.md) | `sim_deep.qnt` | TLC: holds, 137,504 states, 95 s | TLC: holds, 175,960 states, 143 s | `997cc243` |
+| [INFRA-4681-speed](INFRA-4681-speed.md) | `sim_deep.qnt` | TLC: no end in 1800 s (1,744,756 states); simulator: no violation | TLC: no end in 1800 s (1,380,254 states); simulator: no violation | `be044c86` |
+| [INFRA-479-normal](INFRA-479-normal.md) | `sim_deep.qnt` | TLC: no end in 1800 s (395,785 states); simulator: no violation | TLC: no end in 1800 s (368,997 states); simulator: no violation | `be044c86` |
+| [INFRA-57-normal](INFRA-57-normal.md) | `sim_deep.qnt` | TLC: no end in 1800 s (461,857 states); simulator: no violation | TLC: no end in 1800 s (558,450 states); simulator: no violation | `be044c86` |
+| [INFRA-988-speed](INFRA-988-speed.md) | `sim_deep.qnt` | TLC: no end in 1800 s (264,359 states); simulator: no violation | TLC: no end in 1800 s (168,869 states); simulator: no violation | `be044c86` |
 
 ## How the files are made
 

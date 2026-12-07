@@ -21,15 +21,15 @@ module plan_form {
   // text that runs it, its bounds and whether Legion's moves run to quiescence first, all but those of
   // the module's `REDUCE_OUTSIDE` (workflow.qnt, `othersMayAct`). `twins` names each property whose
   // twin (workflow.qnt, `onFixtures`) reads this setup: a fixture of examples.qnt `FIXTURES` names them,
-  // a plan of `PLANS` and a setup of `WITNESSES` none. `drop` is the planted fault that its runs drop
-  // when the module's `DROP` is "" (workflow.qnt, `dropOf`): one fault in faults_ci.qnt, else "".
+  // a plan of `PLANS` and a setup of `WITNESSES` none.
   type Setup = {
-    name: str, plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str], drop: str
+    name: str, plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str]
   }
   // The two scopes of the reduction (workflow.qnt, `REDUCE_OUTSIDE`; README.md, "Reductions"): the moves
   // of Legion, by name, that an act of an agent, the environment or the owner may come before; every
-  // other move of Legion runs to quiescence first. `all`, the reading of the ci run, of sim_deep.qnt's
-  // fixtures, of the tests and of gen/'s modules: none, so every move of Legion runs to quiescence.
+  // other move of Legion runs to quiescence first. `all`, the reading of the fast check (plan_workflow.qnt),
+  // of sim_deep.qnt's fixtures, of the tests and of gen/'s modules: none, so every move of Legion runs to
+  // quiescence.
   pure val REDUCE_ALL: Set[str] = Set()
   // `chains+uncoded`, the reading of the deeper run (deep.qnt): only the two chains that one transaction
   // of today's daemon makes (`startTask` with its first step made ready, `settle` with its outcome and the
