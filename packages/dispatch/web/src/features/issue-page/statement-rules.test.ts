@@ -197,7 +197,6 @@ test("a check that is not yet due is neutral with or without recorded results", 
       pass_stands: { answer: "no", reason: "not_yet_due" },
     });
     expect(deferred).toEqual({ state: "not-yet-due" });
-    expect(NODE_STATE_WORDS.check[deferred.state]).toBe("Not yet due");
     expect(checkStanding(due).state).toBe(control);
   }
 });

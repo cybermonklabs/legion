@@ -239,8 +239,9 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 // -update-results-fixtures writes it instead, as it writes theirs. It is an issue whose part, #1
 // on partRef, which its one check names, merged at ciJobCommit with a pass there, and whose own
 // pull request, #2 on wholeIssueRef, merged after it at finalHead. The check is compared with the
-// part's final head alone, and its pass stands there (R3 of dispatch://INFRA-6538): the head of
-// the issue's newest merge, #2's, is no subject of it.
+// part's final head alone, and its pass stands there, since a check that names branches is compared
+// only with the heads of pull requests on them: the head of the issue's newest merge, #2's, is no
+// subject of it.
 func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newHeadRuleRig(t)

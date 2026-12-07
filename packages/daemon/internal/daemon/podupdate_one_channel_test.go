@@ -161,7 +161,9 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	}
 }
 
-func TestPodUpdateTellsEveryRoleToCommitAndPush(t *testing.T) {
+// Every role, the reviewer and the merger among them, is sent the one ask of the round, so each
+// role is given the same steps to push its work before the pod goes.
+func TestPodUpdateSendsEveryRoleTheSameAsk(t *testing.T) {
 	t.Parallel()
 	workers := make([]podUpdateRole, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
@@ -179,19 +181,14 @@ func TestPodUpdateTellsEveryRoleToCommitAndPush(t *testing.T) {
 	for _, ask := range rig.asks() {
 		told[ask.Role] = ask.Text
 	}
+	first := claim.Roles[0]
 	for _, role := range claim.Roles {
 		text := told[role]
 		if text == "" {
 			t.Fatalf("the %s was asked nothing, want one ask", role)
 		}
-		for _, says := range []string{
-			"1. Push every commit that you want to keep to this issue's branch.",
-			"Then commit and push what it made.",
-			"If a subagent or a background job finishes after you answer, commit and push what it made.",
-		} {
-			if !strings.Contains(text, says) {
-				t.Errorf("the ask to the %s does not hold %q", role, says)
-			}
+		if text != told[first] {
+			t.Errorf("the ask to the %s says:\n%s\nwant the ask to the %s:\n%s", role, text, first, told[first])
 		}
 	}
 }

@@ -716,20 +716,20 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 	}
 }
 
-// This build, at version 16, creates the decision and reading blocks, every attribute of decision
-// and an ask's shaped, each read from version 12 and created from version 15, the release of the
-// typed-node pass that writes their nodes. It reads the plan_role block, read from version 13,
-// check's ci_repo, read from version 14, and check's branches, read from version 16, and creates
-// none of them: each is created only from version 17. A raise of the version by a change that is
-// not an element's writer sets that element's creatable_since to the new version plus one, so the
-// raise to 15, which writes neither plan_role nor ci_repo, moved both from 15 to 16, and the raise
-// to 16, which writes none of the three, moved both to 17 and gave branches 17. This build reads a
-// document that holds one of them and edits beside it; it writes an element of the decision group
-// into a document that holds none, and refuses a write that puts plan_role, ci_repo or branches
-// into one, saying it cannot write it yet (api's
+// This build creates the decision and reading blocks, every attribute of decision and an ask's
+// shaped, each read from version 12 and created from version 15, the release of the typed-node
+// pass that writes their nodes. It reads the plan_role block, read from version 13, check's
+// ci_repo, read from version 14, and check's branches, read from version 16, and creates none of
+// them: each is created only from the version after this build's. A raise of the version by a
+// change that is not an element's writer sets that element's creatable_since to the new version
+// plus one, so each raise that writes none of the three keeps them created from the version after
+// it. This build reads a document that holds one of them and edits beside it; it writes an element
+// of the decision group into a document that holds none, and refuses a write that puts plan_role,
+// ci_repo or branches into one, saying it cannot write it yet (api's
 // TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
 // of the build at 12, which reads the decision group and creates none of it). This case reads the
-// shipped manifest as it is, so it fails when blocks.json moves one of their numbers.
+// shipped manifest as it is, so it fails when blocks.json moves a since or the decision group's
+// numbers, or makes one of the three creatable at or before this build's version.
 func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
@@ -740,9 +740,9 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{Kind: TypedBlockElement, Name: "decision"}:                decisionGroup,
 		{Kind: TypedBlockElement, Name: "reading"}:                 decisionGroup,
 		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:     decisionGroup,
-		{Kind: TypedBlockElement, Name: "plan_role"}:               {Since: 13, CreatableSince: 17},
-		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:  {Since: 14, CreatableSince: 17},
-		{Kind: AttributeElement, Block: "check", Name: "branches"}: {Since: 16, CreatableSince: 17},
+		{Kind: TypedBlockElement, Name: "plan_role"}:               {Since: 13, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:  {Since: 14, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "check", Name: "branches"}: {Since: 16, CreatableSince: version + 1},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup

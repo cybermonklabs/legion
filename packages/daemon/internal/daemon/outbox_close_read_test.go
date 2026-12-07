@@ -170,9 +170,9 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 }
 
 // A before_merge check that names branches does not ask for the read at the newest merge's final
-// head: Dispatch compares it only with the heads of pull requests on those branches (R3 of
-// dispatch://INFRA-6538), and a read at one commit ignores them. A check that names no branch and
-// has no subject at that head still asks for it, beside a check that names branches or alone.
+// head: Dispatch compares it only with the heads of pull requests on those branches, and a read at
+// one commit ignores them. A check that names no branch and has no subject at that head still
+// asks for it, beside a check that names branches or alone.
 func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) {
 	t.Parallel()
 	const mergeHead = "1111111111111111111111111111111111111111"

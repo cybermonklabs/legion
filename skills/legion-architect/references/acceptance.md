@@ -26,8 +26,6 @@ Read, against the goal, every check and every requirement:
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
   Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
-If no tester step and no reviewer step comes before acceptance, decide each `before_merge` check yourself at every acceptance, running it where the deployment sends heavy work.
-
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
 - A `catch-up` naming an issue waiting for your acceptance, or its `owner-step`, is its wake: the `phase-finished` may never have reached you.
@@ -51,10 +49,9 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave it in `accepting`.
-Then start the last round: `request_backward_move` to `testing` where a tester step precedes yours, else to `reviewing` where a reviewer step does, its reason naming the closed children and the parent's checks that need their code.
-The tester sizes that round like any other; a reviewer's reason has it run those checks on the head merged with the base tip in its own checkout, push that merge nowhere and record each result at the head with that base commit.
-If no tester step and no reviewer step comes before acceptance, send the parent to `implementing` only for the merge with the base tip, and decide those checks at the merged head.
-Except on that route, the last round merges the base only on a trigger every pull request has: GitHub reads it `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it; the implementer then merges the base.
+Then start the last round with `request_backward_move` to the phase your prompt's acceptance part names for a parent whose pass names an older base commit, its reason naming the closed children and the parent's checks that need their code.
+The tester sizes that round like any other.
+Except on the route to `implementing`, the last round merges the base only on a trigger every pull request has: GitHub reads it `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it; the implementer then merges the base.
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).

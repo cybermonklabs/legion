@@ -413,14 +413,28 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			}),
 			want: CloseWait{Requests: []string{"44"}}},
 		// A part's check names its branch, so Dispatch compares it only with the heads of pull
-		// requests on that branch (R3 of dispatch://INFRA-6538): the head of the newest merge, of
-		// another pull request, is no subject of it, and a read at that head, which ignores
-		// branches, does not decide it.
+		// requests on that branch: the head of the newest merge, of another pull request, is no
+		// subject of it, and a read at that head, which ignores branches, does not decide it. Once
+		// its part has merged it reads as its state at the part's final head, as Dispatch gives that
+		// subject: a fail there is a fail with its deciding result and that head, and an unknown
+		// keeps the subject's reason, which Dispatch's answer for the check leaves out.
 		{name: "a part's check whose part merged at its own final head with a pass, the newest merge another pull request's",
 			facts: passing(oneCheck(cwPart("c-part", cwSubject(cwPartHead, 8, true, dispatch.PassStandsYes, "", "r-part"))))},
 		{name: "that check beside a read at the newest merge's head that finds no result of it there",
 			facts: passing(CheckReadAnswer{Results: cwResults(cwPart("c-part", cwSubject(cwPartHead, 8, true, dispatch.PassStandsYes, "", "r-part"))),
 				AtMergeHead: cwAtHead("c-part", cwNoResult)})},
+		{name: "a part's check whose part merged at its own final head with a fail, the newest merge another pull request's",
+			facts: passing(oneCheck(cwPart("c-part", cwSubject(cwPartHead, 8, true, dispatch.PassStandsNo, dispatch.PassStandsReasonFail, "r-part-fail")))),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-part", State: CheckStateFail, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonFail, Result: "r-part-fail", Commit: cwPartHead}}}},
+		{name: "a part's check whose part merged with no result at its own final head",
+			facts: passing(oneCheck(cwPart("c-part", cwSubject(cwPartHead, 8, true, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)))),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-part", State: CheckStateNoResult, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonNoResult}}}},
+		{name: "a part's check whose part merged at a head whose check runs Dispatch could not read",
+			facts: passing(oneCheck(cwPart("c-part", cwSubject(cwPartHead, 8, true, dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed)))),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-part", State: CheckStateUnknown, Answer: dispatch.PassStandsUnknown,
+				Reason: dispatch.PassStandsReasonReadFailed}}}},
 		{name: "a part's check whose part is still open, beside a read at the newest merge's head that passes",
 			facts: passing(CheckReadAnswer{Results: cwResults(cwPart("c-part", cwSubject(cwPartHead, 8, false, dispatch.PassStandsYes, "", "r-part"))),
 				AtMergeHead: cwAtHead("c-part", dispatch.PassStands{Answer: dispatch.PassStandsYes, Results: []string{"r-head"}, Commit: cwMergeHead})}),

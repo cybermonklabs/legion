@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -96,28 +95,14 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue, mergeHead string) (
 	return answer, nil
 }
 
-// needsReadAtHead says whether a before_merge check of results names no branch, has subjects and
-// has none of them at mergeHead: another pull request of the issue is open, so the state at the
-// newest merge's final head is read with ?at=. A check that names branches never asks for it:
-// Dispatch compares such a check only with the heads of pull requests on its branches (R3 of
-// dispatch://INFRA-6538), a read at one commit ignores them, and the close reads Dispatch's own
-// answer for it (record's checkAtMergeHead). Before the first merge there is no head to read.
+// needsReadAtHead says whether a check of results has subjects and is one the close reads at
+// mergeHead, the newest merge's final head (record.ReadAtMergeHead): a before_merge check that
+// names no branch and none of whose subjects is at that head, so another pull request of the
+// issue is open and the state at that head is read with ?at=. A check that names branches never
+// asks for it, and before the first merge there is no head to read.
 func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
-	if mergeHead == "" {
-		return false
-	}
 	for _, check := range results.Checks {
-		if check.When != dispatch.CheckBeforeMerge || len(check.Branches) > 0 || len(check.PassStands.Subjects) == 0 {
-			continue
-		}
-		atHead := false
-		for _, subject := range check.PassStands.Subjects {
-			if strings.EqualFold(subject.Basis.Commit, mergeHead) {
-				atHead = true
-				break
-			}
-		}
-		if !atHead {
+		if len(check.PassStands.Subjects) > 0 && record.ReadAtMergeHead(check, mergeHead) {
 			return true
 		}
 	}

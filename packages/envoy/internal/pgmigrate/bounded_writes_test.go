@@ -352,7 +352,11 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 // on it, as that migration writes them, each running a function that returns null. kept has an
 // update and a delete trigger with no WHEN clause; matched an insert trigger whose clause compares
 // by IS NOT DISTINCT FROM; either and called an insert trigger whose clause the census does not
-// read, an OR and a function call.
+// read, an OR and a function call. The four tables after them each have an insert trigger whose
+// clause, alone, a row of kind x rules out: stated's fires for each statement; guarded's,
+// guarded_copied, sits beside guarded_rewrites, a BEFORE INSERT trigger whose own clause a row of
+// kind x rules out too; folded's compares a column of folded_ci, a nondeterministic collation; and
+// defaulted's compares a column whose default, copied_from, meets the clause.
 const boundedTriggersFixtureSQL = `
 create table schema_migrations (version bigint primary key);
 insert into schema_migrations (version) values (1);
@@ -394,6 +398,20 @@ insert into kept select g, 'x' from generate_series(1, 10) g;
 insert into matched select g, 'x' from generate_series(1, 10) g;
 insert into either select g, 'x' from generate_series(1, 10) g;
 insert into called select g, 'x' from generate_series(1, 10) g;
+create table stated (id int primary key, kind text not null);
+create trigger stated_inserted after insert on stated for each statement execute function noop();
+create table guarded (id int primary key, kind text not null);
+create trigger guarded_copied after insert on guarded for each row when (new.kind = 'copied_from') execute function noop();
+create trigger guarded_rewrites before insert on guarded for each row when (new.kind = 'moved_from') execute function noop();
+create collation folded_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+create table folded (id int primary key, kind text collate folded_ci not null);
+create trigger folded_copied after insert on folded for each row when (new.kind = 'copied_from') execute function noop();
+create table defaulted (id int primary key, kind text default 'copied_from');
+create trigger defaulted_copied after insert on defaulted for each row when (new.kind = 'copied_from') execute function noop();
+insert into stated select g, 'x' from generate_series(1, 10) g;
+insert into guarded select g, 'x' from generate_series(1, 10) g;
+insert into folded select g, 'x' from generate_series(1, 10) g;
+insert into defaulted select g, 'x' from generate_series(1, 10) g;
 `
 
 // boundedTriggersDatabase connects to a database of the test's own, loaded with
@@ -529,36 +547,103 @@ func TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut(t *testing.T) {
 			"called_copied", nil, []string{"insert", "WHEN"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			entry := censusOf(t, ctx, conn, []string{row.sql})[0]
-			table, ok := tableNamed(entry, row.table)
-			if !ok || !table.Exists || table.Bytes <= 1 {
-				t.Fatalf("the census read %s as %+v (found %v); want it in the database and above the one-byte limit", row.table, table, ok)
-			}
-			var refusal string
-			for _, candidate := range entry.Refusals {
-				if strings.Contains(candidate, row.table+" is ") && strings.Contains(candidate, aboveTheLimit) && strings.Contains(candidate, boundedWritesRule) {
-					refusal = candidate
-				}
-			}
-			if entry.TableSizeExemption != "" || table.BoundedWrites != 0 || refusal == "" {
-				t.Fatalf("exemption %q, bounded writes %d, refusals %q; want %s refused on its size and the bounded-write rule", entry.TableSizeExemption, table.BoundedWrites, entry.Refusals, row.table)
-			}
-			t.Logf("%s: %q", entry.Migration.Name, refusal)
-			at := strings.LastIndex(refusal, row.runs)
-			if at < 0 {
-				t.Fatalf("the refusal does not name %s, which the migration can run", row.runs)
-			}
-			reason := refusal[at+len(row.runs):]
-			for _, marker := range row.markers {
-				if !strings.Contains(reason, marker) {
-					t.Errorf("the reason that follows %s, %q, does not name %s", row.runs, reason, marker)
-				}
-			}
-			for _, other := range row.others {
-				if strings.Contains(refusal, other) {
-					t.Errorf("the refusal names %s, which no statement of the migration can run", other)
-				}
-			}
+			requireTriggerRefusal(t, ctx, conn, row.sql, row.table, row.runs, row.others, row.markers)
 		})
+	}
+}
+
+// A table above the limit stays refused for bounded writes beside an enabled trigger off the
+// reviewed list wherever the census cannot be sure that no row of the migration runs it, though
+// the trigger's clause, as the rows give it, would be false: an insert beside a statement-level
+// insert trigger, which fires once for the statement whatever its rows; an insert beside a trigger
+// whose clause it makes false, while another enabled row-level BEFORE INSERT trigger of the table
+// could change the row first; the same beside a trigger in a catalog that holds an = of two texts
+// outside pg_catalog, and in one that holds a type named text there, each in a database of the
+// row's own, since the census reads both across the catalog; the same beside a trigger whose
+// column has a nondeterministic collation, under which other bytes can compare equal; and a row
+// that gives the compared column NULL, a cast of a string ('x'::text) or no value, so that the
+// column takes its default, none of which the census reads as a value that makes the comparison
+// false. Each refusal names the trigger, as those of
+// TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut do, and the reason that follows its
+// name says what the census could not rule out, with the number of the row where a row is why.
+func TestCensusRefusesABoundedWriteBesideATriggerItCannotBeSureOf(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	shared := boundedTriggersDatabase(t, ctx)
+	for _, row := range []struct {
+		name, sql, table string
+		// catalog is what a database of the row's own holds beside boundedTriggersFixtureSQL, ""
+		// for the test's shared one: the census reads it across the catalog, so in the shared
+		// database it would refuse every other row's table too.
+		catalog string
+		// runs is the trigger the refusal must name, and markers the words its reason must hold.
+		runs    string
+		markers []string
+	}{
+		{"an insert beside a statement-level insert trigger", "insert into stated (id, kind) values (11, 'x')", "stated", "",
+			"stated_inserted", []string{"insert", "FOR EACH STATEMENT"}},
+		{"an insert beside a trigger its row rules out, and another BEFORE INSERT trigger of the table", "insert into guarded (id, kind) values (11, 'x')", "guarded", "",
+			"guarded_copied", []string{"insert", "BEFORE INSERT trigger guarded_rewrites"}},
+		{"an insert beside a trigger its row rules out, in a catalog with an = of two texts outside pg_catalog", "insert into defaulted (id, kind) values (11, 'x')", "defaulted",
+			"create operator public.= (leftarg = text, rightarg = text, function = texteq);",
+			"defaulted_copied", []string{"insert", "outside pg_catalog"}},
+		{"an insert beside a trigger its row rules out, in a catalog with a type named text outside pg_catalog", "insert into defaulted (id, kind) values (11, 'x')", "defaulted",
+			"create type public.text as enum ('copied_from');",
+			"defaulted_copied", []string{"insert", "outside pg_catalog"}},
+		{"an insert beside a trigger its row rules out, on a column of a nondeterministic collation", "insert into folded (id, kind) values (11, 'x')", "folded", "",
+			"folded_copied", []string{"insert", "WHEN clause is not one the census reads"}},
+		{"a row that gives the compared column null", "insert into defaulted (id, kind) values (11, 'x'), (12, null)", "defaulted", "",
+			"defaulted_copied", []string{"insert", "row 2"}},
+		{"a row that gives the compared column a cast of a string", "insert into defaulted (id, kind) values (11, 'x'), (12, 'x'::text)", "defaulted", "",
+			"defaulted_copied", []string{"insert", "row 2"}},
+		{"rows that leave the compared column to its default", "insert into defaulted (id) values (11), (12)", "defaulted", "",
+			"defaulted_copied", []string{"insert", "row 1"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn := shared
+			if row.catalog != "" {
+				conn = fixtureDatabase(t, ctx, "pgmigrate_triggers", "bounded-write trigger tests", boundedTriggersFixtureSQL+row.catalog)
+			}
+			requireTriggerRefusal(t, ctx, conn, row.sql, row.table, row.runs, nil, row.markers)
+		})
+	}
+}
+
+// requireTriggerRefusal runs the census of sql, one pending migration, on conn, and fails unless
+// it reads table above the one-byte limit and refuses it on its size and the bounded-write rule,
+// admitting no bounded write of it, in a refusal that names runs, the trigger the census cannot
+// rule out, and none of others, the table's triggers it rules out, with a reason after the name
+// runs that holds each of markers.
+func requireTriggerRefusal(t *testing.T, ctx context.Context, conn *pgx.Conn, sql, table, runs string, others, markers []string) {
+	t.Helper()
+	entry := censusOf(t, ctx, conn, []string{sql})[0]
+	census, ok := tableNamed(entry, table)
+	if !ok || !census.Exists || census.Bytes <= 1 {
+		t.Fatalf("the census read %s as %+v (found %v); want it in the database and above the one-byte limit", table, census, ok)
+	}
+	var refusal string
+	for _, candidate := range entry.Refusals {
+		if strings.Contains(candidate, table+" is ") && strings.Contains(candidate, aboveTheLimit) && strings.Contains(candidate, boundedWritesRule) {
+			refusal = candidate
+		}
+	}
+	if entry.TableSizeExemption != "" || census.BoundedWrites != 0 || refusal == "" {
+		t.Fatalf("exemption %q, bounded writes %d, refusals %q; want %s refused on its size and the bounded-write rule", entry.TableSizeExemption, census.BoundedWrites, entry.Refusals, table)
+	}
+	t.Logf("%s: %q", entry.Migration.Name, refusal)
+	at := strings.LastIndex(refusal, runs)
+	if at < 0 {
+		t.Fatalf("the refusal does not name %s, which the migration can run", runs)
+	}
+	reason := refusal[at+len(runs):]
+	for _, marker := range markers {
+		if !strings.Contains(reason, marker) {
+			t.Errorf("the reason that follows %s, %q, does not name %s", runs, reason, marker)
+		}
+	}
+	for _, other := range others {
+		if strings.Contains(refusal, other) {
+			t.Errorf("the refusal names %s, which no statement of the migration can run", other)
+		}
 	}
 }

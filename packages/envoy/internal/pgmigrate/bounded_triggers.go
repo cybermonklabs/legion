@@ -122,17 +122,18 @@ func (facts boundedTable) readClause(node *pg_query.Node, clause *[]comparison) 
 }
 
 // readComparison reads expr, an = (equality) of one of kinds between a text column of NEW and a
-// string constant, each bare or cast to text (asText), into clause; false for any other.
+// string constant, each bare or cast to text (asText), into clause; false for any other. The
+// column is read as columnOf reads one qualified new: pg_get_triggerdef qualifies every column of
+// a WHEN clause with new. or old., since Postgres refuses an unqualified one there as ambiguous
+// between the two, so the one-part name columnOf also takes never comes.
 func (facts boundedTable) readComparison(expr *pg_query.A_Expr, clause *[]comparison, kinds ...pg_query.A_Expr_Kind) bool {
 	if !equality(expr) || !slices.Contains(kinds, expr.GetKind()) {
 		return false
 	}
 	for _, sides := range [][2]*pg_query.Node{{expr.GetLexpr(), expr.GetRexpr()}, {expr.GetRexpr(), expr.GetLexpr()}} {
-		ref := asText(sides[0]).GetColumnRef()
-		column := names(ref.GetFields())
-		if literal, ok := stringConstant(asText(sides[1]).GetAConst()); ok && columnReferenceFields.admits(ref.ProtoReflect()) &&
-			len(column) == 2 && column[0] == "new" && slices.Contains(facts.textColumns, column[1]) {
-			*clause = append(*clause, comparison{column: column[1], literal: literal})
+		column, isColumn := columnOf(asText(sides[0]), "new")
+		if literal, ok := stringConstant(asText(sides[1]).GetAConst()); ok && isColumn && slices.Contains(facts.textColumns, column) {
+			*clause = append(*clause, comparison{column: column, literal: literal})
 			return true
 		}
 	}

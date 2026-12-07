@@ -41,9 +41,9 @@ your commit changes no behavior, and name its report in the `--observed` of each
 commit that can affect one of your checks changes behavior. When you are not sure that your commit
 changes no behavior, and for every change of behavior, fail the round for it instead: the change goes
 back to the implementer, and you run no check on your own commit. At the head that holds your
-commit, record each of your checks as carried from the head you read, with an `--observed` that
-names the earlier pass that counts there and your commit, and with `--negative-control` carrying
-that pass's `negative_control`; read each check that a CI job runs from CI at that head.
+commit, record each of your checks as carried from the head you read, as *A new head* records a
+carry, with an `--observed` that names the earlier pass that counts there and your commit; read
+each check that a CI job runs from CI at that head.
 
 ## GitHub attribution
 

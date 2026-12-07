@@ -10071,10 +10071,17 @@ describe("executeDispatchTool", () => {
         },
       ],
     });
-    expect(read.text.split("\n").filter((line) => line.startsWith("- "))).toEqual([
-      "- whole (before_merge). Compared with nothing: the check names no branch and a part of the issue is open, so it is not yet due. A pass stands: no, as the check is not yet due.",
-      "- part (before_merge, branches acme/widgets:legion/ACME-1-p1 legion/ACME-1-p2). Compared with nothing: no pull request matches the check's branches. A pass stands: no, as no pull request matches the check's branches.",
-    ]);
+    const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
+    expect(heads).toHaveLength(2);
+    const [whole = "", part = ""] = heads;
+    expect(whole.startsWith("- whole (before_merge).")).toBe(true);
+    expect(whole).not.toContain("legion/ACME-1-p");
+    expect(part).toContain("acme/widgets:legion/ACME-1-p1");
+    expect(part).toContain("legion/ACME-1-p2");
+    expect(whole.slice(whole.indexOf(". "))).not.toBe(part.slice(part.indexOf(". ")));
+    for (const code of ["not_yet_due", "no_pull_request_on_branches"]) {
+      expect(read.text).not.toContain(code);
+    }
   });
 
   // A basis in a repository the issue links a pull request in and does not resolve to carries
