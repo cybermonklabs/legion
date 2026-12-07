@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // checkoutDelay is how long the jj the cases below start sleeps before a checkout, and
@@ -34,7 +35,7 @@ func slowCheckoutTools(t *testing.T, delay time.Duration) map[string]string {
 	t.Helper()
 	tools := testTools(t)
 	wrapper := filepath.Join(t.TempDir(), "jj")
-	script := "#!/bin/sh\ncase \" $* \" in *' sparse reset '*) sleep " + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64) + " ;; esac\nexec '" + tools["jj"] + "' \"$@\"\n"
+	script := "#!/bin/sh\ncase \" $* \" in *' sparse reset '*) sleep " + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64) + " ;; esac\nexec " + shellprefix.Literal(tools["jj"]) + " \"$@\"\n"
 	if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

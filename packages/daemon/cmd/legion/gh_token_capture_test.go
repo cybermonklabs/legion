@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -89,11 +91,11 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	}
 	home := t.TempDir()
 	bin := t.TempDir()
-	if err := execfile.Write(filepath.Join(bin, "legion"), []byte("#!/bin/sh\n"+testMainEnv+"=1 exec '"+legionCopy(t)+"' \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "legion"), []byte("#!/bin/sh\n"+testMainEnv+"=1 exec "+shellprefix.Literal(legionCopy(t))+" \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// The pane's `gh` wrapper, first on PATH, as the runtimes install it.
-	if err := execfile.Write(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nexec '"+filepath.Join(bin, "legion")+"' gh \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(filepath.Join(bin, "legion"))+" gh \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	base := []string{
@@ -211,7 +213,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	// usage with <URL> for <url>, as no gh this was read from does, stands for a later gh's help.
 	ran := filepath.Join(home, "ran")
 	config := filepath.Join(ghconfig.Dir(root, "acme"), ghconfig.ConfigFile)
-	aliases := ghconfig.Config + "aliases:\n    co: pr checkout\n    pv: pr view -R sjawhar/legion\n    pr pv2: pr view -R sjawhar/legion\n    shx: '!touch " + ran + "-shx'\n"
+	aliases := ghconfig.Config + "aliases:\n    co: pr checkout\n    pv: pr view -R sjawhar/legion\n    pr pv2: pr view -R sjawhar/legion\n    shx: " + strconv.Quote("!touch "+shellprefix.Literal(ran+"-shx")) + "\n"
 	if err := os.WriteFile(config, []byte(aliases), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -219,11 +221,11 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	if err := os.MkdirAll(extension, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := execfile.Write(filepath.Join(extension, "gh-hello"), []byte("#!/bin/sh\ntouch '"+ran+"-hello'\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(extension, "gh-hello"), []byte("#!/bin/sh\ntouch "+shellprefix.Literal(ran+"-hello")+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	drift := filepath.Join(home, "gh-drift")
-	if err := execfile.Write(drift, []byte("#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --help ]; then\n  '"+gh+"' \"$@\" | sed 's/<url>/<URL>/g'\n  exit\nfi\nexec '"+gh+"' \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(drift, []byte("#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --help ]; then\n  "+shellprefix.Literal(gh)+" \"$@\" | sed 's/<url>/<URL>/g'\n  exit\nfi\nexec "+shellprefix.Literal(gh)+" \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// Every command of the three reviews' reproductions, and controls: each either sends GitHub
@@ -430,7 +432,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	// guard never read; the Copilot API host GitHub names is handed the token by `gh agent-task`.
 	// Each is refused before gh runs, whatever names the editor, and the editor never runs.
 	editor := filepath.Join(home, "editor.sh")
-	if err := execfile.Write(editor, []byte("#!/bin/sh\ntouch '"+ran+"-editor'\nprintf 'from the editor\\n' > \"$1\"\n"), 0o700); err != nil {
+	if err := execfile.Write(editor, []byte("#!/bin/sh\ntouch "+shellprefix.Literal(ran+"-editor")+"\nprintf 'from the editor\\n' > \"$1\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -455,7 +457,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	// editor fails, so nothing it wrote is sent. Measured with the editor left to gh's own choice:
 	// nano ran in both, and discussion create posted what it wrote.
 	nano := t.TempDir()
-	if err := execfile.Write(filepath.Join(nano, "nano"), []byte("#!/bin/sh\ntouch '"+ran+"-nano'\nprintf 'from nano\\n' > \"$1\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(nano, "nano"), []byte("#!/bin/sh\ntouch "+shellprefix.Literal(ran+"-nano")+"\nprintf 'from nano\\n' > \"$1\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	editors := []string{"GH_EDITOR=" + editor, "EDITOR=" + editor, "VISUAL=" + editor, "PATH=" + nano + ":" + bin + ":" + filepath.Dir(git) + ":/usr/bin:/bin"}
@@ -859,7 +861,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	// it ran no push.
 	gitRecord := filepath.Join(t.TempDir(), "git-record")
 	recorder := t.TempDir()
-	recordingGit := "#!/bin/sh\n{ printf '%s\\t' \"$*\"; env | grep '^GIT_CONFIG_' | sort | tr '\\n' ' '; echo; } >>'" + gitRecord + "'\nexec '" + git + "' \"$@\"\n"
+	recordingGit := "#!/bin/sh\n{ printf '%s\\t' \"$*\"; env | grep '^GIT_CONFIG_' | sort | tr '\\n' ' '; echo; } >>" + shellprefix.Literal(gitRecord) + "\nexec " + shellprefix.Literal(git) + " \"$@\"\n"
 	if err := execfile.Write(filepath.Join(recorder, "git"), []byte(recordingGit), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1012,7 +1014,13 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		t.Errorf("gh auth setup-git sent %+v, want nothing", sent)
 	}
 	written, err := os.ReadFile(gitConfig)
-	if wrapperHelper := "helper = !" + filepath.Join(bin, "gh") + " auth git-credential"; err != nil || !strings.Contains(string(written), wrapperHelper) {
+	// gh quotes the path it names only when the path holds a space, `$` or `\` (cli/cli
+	// gitcredentials.shellQuote), so the line it wrote is compared in that form.
+	wrapper := filepath.Join(bin, "gh")
+	if strings.ContainsAny(wrapper, " $\\") {
+		wrapper = "'" + wrapper + "'"
+	}
+	if wrapperHelper := "helper = !" + wrapper + " auth git-credential"; err != nil || !strings.Contains(string(written), wrapperHelper) {
 		t.Fatalf("the helper gh wrote = %q, %v; want %q", written, err, wrapperHelper)
 	}
 	ghGit := []string{"GIT_CONFIG_GLOBAL=" + gitConfig, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.https://github.com.useHttpPath", "GIT_CONFIG_VALUE_0=true"}

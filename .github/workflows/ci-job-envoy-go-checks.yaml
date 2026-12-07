@@ -359,6 +359,9 @@ jobs:
       - name: Identity check test for deploy/scripts/up-dispatch.sh (fakes docker but for the runner's docker compose, which resolves the compose file)
         run: ../../.github/scripts/harness-pool.sh start deploy/scripts/up-dispatch_test.sh bash deploy/scripts/up-dispatch_test.sh
         working-directory: packages/envoy
+      - name: Banner test for lib/rig-banner.sh, the rigs' banner readers (logs only; no stack)
+        run: ../../.github/scripts/harness-pool.sh start scripts/lib/rig-banner.test.sh bash scripts/lib/rig-banner.test.sh
+        working-directory: packages/envoy
       - name: Reuse test for dev-postgres.sh (a fake docker; refuses a dispatch-pg off the pinned image)
         run: ../../.github/scripts/harness-pool.sh start scripts/dev-postgres.test.sh bash scripts/dev-postgres.test.sh
         working-directory: packages/envoy
