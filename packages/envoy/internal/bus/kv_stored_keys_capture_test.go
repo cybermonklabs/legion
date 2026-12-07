@@ -61,16 +61,29 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The start's wait is the deployment's (RequestTimeout), a bound of one send: on the cluster a
-	// request the members leave unanswered is sent again (EnsureKeyValue) and never answered later.
+	// The start's wait is the deployment's (RequestTimeout), a bound of one send, and this context
+	// serves the start alone (EnsureKeyValue): on the cluster the start sends again its lookup, its
+	// create and its reads of the bucket's stream when the members leave one unanswered
+	// (sentAgain, awaitStream), which never draws an answer later.
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := EnsureKeyValue(ctx, client.Conn, js, &nats.KeyValueConfig{Bucket: captureBucket, Replicas: 3, Storage: nats.MemoryStorage})
+	opened, err := EnsureKeyValue(ctx, client.Conn, js, &nats.KeyValueConfig{Bucket: captureBucket, Replicas: 3, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
+	// The puts and the read of the bucket's stream are each sent once, so they go through a
+	// context that waits to the test's deadline, the bucket opened again on it.
+	bucketJS, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream for the bucket: %v", err)
+	}
+	legacy, err := bucketJS.KeyValue(captureBucket)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	for _, key := range captureKeys {
 		if _, err := kv.Put(key, []byte("1")); err != nil {
 			t.Fatalf("put %s: %v", key, err)
@@ -78,7 +91,7 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	}
 	stream := "KV_" + captureBucket
 	cluster.AwaitReplicated(t, stream)
-	info, err := js.StreamInfo(stream)
+	info, err := bucketJS.StreamInfo(stream)
 	if err != nil || info.Cluster == nil || cluster.Member(info.Cluster.Leader) < 0 {
 		t.Fatalf("read the bucket's stream for its leader: %+v, %v", info, err)
 	}

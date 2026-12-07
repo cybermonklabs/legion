@@ -40,6 +40,9 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
+	// The context serves the start alone: each of its sends waits createdBucketSendWait, the span
+	// this row is about, and the start sends again each one the server leaves unanswered
+	// (sentAgain, awaitStream).
 	js, err := conn.JetStream(nats.MaxWait(createdBucketSendWait))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -49,7 +52,17 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	if err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The put is sent once, so it goes through the bucket opened again on a context that waits to
+	// the test's deadline.
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	legacy, err := bucketJS.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket the start created: %v", err)
+	}
+	if _, err := NewKeyValue(legacy, kv.WatchHandle(), kv.Streams()).Put("key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
 	}
 	if copies := testnats.Copies(testnats.AwaitSettledStream(t, cluster.JetStream(t), "KV_"+bucket).Cluster); copies != 3 {
@@ -170,6 +183,7 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	bucketJS, legacy := openedAgain(t, conn, bucket)
 	if _, err := raiseReplicas(t.Context(), slog.Default(), js, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
@@ -177,12 +191,29 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a start that finds the raised bucket: %v", err)
 	}
-	if !hasLeader(t, js, "KV_"+bucket) {
+	if !hasLeader(t, bucketJS, "KV_"+bucket) {
 		t.Fatal("the start answered while the raised bucket's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	if _, err := NewKeyValue(legacy, kv.WatchHandle(), kv.Streams()).Put("key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
+}
+
+// openedAgain is a context on conn that waits to the test's deadline, and bucket opened again on
+// it: the row's own read of the bucket's stream and its put are each sent once, while the context
+// of memberJetStream bounds each send by RequestTimeout. The bucket is opened before the start the
+// row is about, as that start opens its own, so the row's check follows the start at once.
+func openedAgain(t *testing.T, conn *nats.Conn, bucket string) (nats.JetStreamContext, nats.KeyValue) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	legacy, err := js.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	return js, legacy
 }
 
 // A start configured with one copy that finds a bucket another program, configured with three,
@@ -197,6 +228,7 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	bucketJS, legacy := openedAgain(t, conn, bucket)
 	if _, err := raiseReplicas(t.Context(), slog.Default(), js, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
@@ -204,10 +236,10 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	if err != nil {
 		t.Fatalf("a start at one copy that finds the raised bucket: %v", err)
 	}
-	if !hasLeader(t, js, "KV_"+bucket) {
+	if !hasLeader(t, bucketJS, "KV_"+bucket) {
 		t.Fatal("the start at one copy answered while the raised bucket's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	if _, err := NewKeyValue(legacy, kv.WatchHandle(), kv.Streams()).Put("key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -310,7 +342,14 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	if err != nil {
 		t.Fatalf("a start at one copy whose create met another start's: %v", err)
 	}
-	info, err := js.StreamInfo("KV_" + bucket)
+	// The read of the bucket's stream and the put are each sent once, so they go through a context
+	// that waits to the test's deadline. The bucket is opened again on it after the read, so the
+	// read follows the start at once: before the start, member 0 may not hold the bucket yet.
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	info, err := bucketJS.StreamInfo("KV_" + bucket)
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}
@@ -320,7 +359,11 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	if info.Cluster == nil || info.Cluster.Leader == "" {
 		t.Fatal("the start at one copy answered while the other start's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	legacy, err := bucketJS.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	if _, err := NewKeyValue(legacy, kv.WatchHandle(), kv.Streams()).Put("key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }

@@ -22,8 +22,11 @@ const catchupBucket = "envoy_catchup_test"
 // memberJetStream is a JetStream context on member i of cluster alone, as a program of the
 // deployment that connected to that member holds: every request a start makes goes to that one
 // member, so a member that has not applied a create answers for it. Its wait is the deployment's
-// (RequestTimeout), a bound of one send: a start sends again a request the member leaves
-// unanswered (EnsureKeyValue), which never draws an answer later.
+// (RequestTimeout), a bound of one send, and it serves only requests that are sent again when the
+// member leaves them unanswered, which never draws an answer later: a start's (EnsureKeyValue;
+// sentAgain, awaitStream), a keeper's raise (raiseReplicas; readAgain, updateStream) and a row's
+// own wait that asks again (testwait.Until). A request of a row's own that is sent once goes
+// through a context of the same connection that waits to the test's deadline (testnats.MaxWait).
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
@@ -303,9 +306,12 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 	}
 }
 
-// The value a raise kept is readable through the handle the raise answered with, on a real
+// The value a raise kept is readable at once through the handle the raise answered with, on a real
 // three-member cluster: the row above makes the wait happen, this one shows the bucket the wait
-// hands over is the one the caller reads keys from.
+// hands over is the one the caller reads keys from. The put and the get are each sent once, so
+// the handles they go through pair the jetstream handles each start answered with and the
+// bucket's legacy handle opened again on a context that waits to the test's deadline
+// (NewKeyValue), opened before the raise, as the raise's start opens its own.
 func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -314,14 +320,22 @@ func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	if _, err := created.Put("key", []byte("value")); err != nil {
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	legacy, err := bucketJS.KeyValue(catchupBucket)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	if _, err := NewKeyValue(legacy, created.WatchHandle(), created.Streams()).Put("key", []byte("value")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	raised, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("raise the bucket to three copies: %v", err)
 	}
-	entry, err := kv.Get("key")
+	entry, err := NewKeyValue(legacy, raised.WatchHandle(), raised.Streams()).Get("key")
 	if err != nil || string(entry.Value()) != "value" {
 		t.Fatalf("get after the raise = %v, %v; want value", entry, err)
 	}
