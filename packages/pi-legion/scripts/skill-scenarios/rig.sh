@@ -1687,9 +1687,9 @@ connections_needed() {
 # (bus: ENVOY_ALLOW_REMOTE_NATS), and the rig turns that guard off nowhere. Postgres is reached
 # through its unix socket, in a directory of the batch's own (pg_socket) that the container mounts:
 # each run's Dispatch serves dev sign-in, which refuses a database host that is neither loopback nor
-# a socket (loopbackDatabase, packages/envoy/cmd/dispatch/main.go), and pg_url, the login
-# label_texts gives a label's entry, names that socket too. The container runs as this user, so the
-# socket and its lock are this user's to remove.
+# a socket (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go), and pg_url,
+# the login label_texts gives a label's entry, names that socket too. The container runs as this
+# user, so the socket and its lock are this user's to remove.
 # NATS binds the loopback address claim_nats_host claims for the batch (`-a`; 127.0.0.1 off
 # Linux), so no client of another stack on this machine reaches it; services_down releases it.
 #
