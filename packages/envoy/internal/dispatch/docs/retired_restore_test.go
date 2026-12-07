@@ -9,7 +9,7 @@ import (
 // The decisions restore leaves an issue for a later pass while a document of it owes its block
 // index (restoreIssueDecisions' owing read, errBlockIndexOwed), and that read leaves a retired
 // document out: a retired document takes no new version (retiredWriteRefusal), and the block
-// index's owed pass is INFRA-8239's to leave it as it stands, so its null version is a debt no pass
+// index's owed pass is to leave it as it stands, so its null version is a debt no pass
 // pays, and an issue held back by it would be left on every pass for as long as the document
 // stands.
 //

@@ -112,7 +112,7 @@ var readingParents = `
 //
 // A retired document (refs.DocumentRetired) is owed no row by its marks: it takes no new version
 // (docs' retiredWriteRefusal), the graph backfill, rebuild-refs and its settlement write none of
-// its rows, and the block index's owed pass is INFRA-8239's to leave it too. Its node with no row
+// its rows, and the block index's owed pass is to leave it too. Its node with no row
 // is a difference, and the census reports it as one.
 var typedNodeOwed = `exists (
 		select 1 from graph_nodes typed

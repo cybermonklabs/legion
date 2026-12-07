@@ -503,7 +503,7 @@ func relationNodes(name string, nearKinds []string) string {
 // a block its latest version holds - one past the deferral bound, or one a build before wrote
 // during the roll - and the block-index reconciliation writes it. A retired document
 // (refs.DocumentRetired) is never left out so: it takes no new version (docs'
-// retiredWriteRefusal), and the block index's owed pass is to leave it as it stands (INFRA-8239),
+// retiredWriteRefusal), and the block index's owed pass is to leave it as it stands,
 // so the row its marks say it owes is no row an index is to write. A moved_to into it that
 // reaches no block that stands is unresolved, whatever its marks say.
 //

@@ -410,7 +410,7 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
 // and nothing else.
 //
-// It moved once more when the backfill came to write nothing of a retired document (INFRA-8467):
+// It moved once more when the backfill came to write nothing of a retired document:
 // its block selection (graphcensus.BlockRowsStatement), its read of a batch's rows again under the
 // owner locks (graphcensus.HeldBlockRowsStatement) and its stale mark's selection
 // (graphcensus.StaleDocumentsStatement) leave out every row of a document artifact_retirements

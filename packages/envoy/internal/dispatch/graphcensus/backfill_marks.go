@@ -31,8 +31,8 @@ import (
 //
 // A retired document (refs.DocumentRetired) is no document of this pass either: it takes no new
 // version (docs' retiredWriteRefusal) and keeps its rows as they stood when it was retired, so a
-// mark would owe it an index that the block index's owed pass is to leave undone for it
-// (INFRA-8239). The selection leaves it out (StaleDocumentsStatement). The mark itself does
+// mark would owe it an index that the block index's owed pass is to leave undone for it. The
+// selection leaves it out (StaleDocumentsStatement). The mark itself does
 // not read it again (StaleBatchMarkStatement): a mark writes no row of the document's blocks or
 // links, so a document retired between the selection and the mark may take one, as any writer
 // that only marks may mark a retired document.

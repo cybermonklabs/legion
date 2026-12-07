@@ -571,7 +571,7 @@ var recountProbe = `
 // count is read again while any document that is not retired owes its block index, and once
 // more after (recountProbe). A retired document is left out of that probe (refs.DocumentRetired):
 // it takes no new version (retiredWriteRefusal), and the block index's owed pass is to leave it as
-// it stands (INFRA-8239), so its null version would read the count again on every tick for as
+// it stands, so its null version would read the count again on every tick for as
 // long as the document stands. A retired decisions document that a later edit made owed again is
 // found by a probe of its own: before keeping a cached zero, the tick checks for debt on retired
 // decisions documents, even without an event (retiredDecisionsOwed). If that probe finds nothing
