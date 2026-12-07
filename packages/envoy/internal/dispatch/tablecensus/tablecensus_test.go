@@ -77,11 +77,13 @@ var errListRefused = errors.New("the test refuses this list read")
 // refusingDB is the DB a census loop of the census test reads through: its process's pool, every
 // list read of whose transactions fails while refuse is on. The switch is shared by every loop of
 // the test, so whichever loop takes the lease at a tick, and any that takes it after, fails. short
-// is the total-short control's switch, set for the whole run (process.census).
+// is the total-short control's switch, set for the whole run (process.census), and totals is the
+// test's note of each of the census's reads of the total (totalRow).
 type refusingDB struct {
 	DB
 	refuse *atomic.Bool
 	short  bool
+	totals *totalReads
 }
 
 func (db refusingDB) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -89,7 +91,7 @@ func (db refusingDB) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return refusingTx{Tx: tx, refuse: db.refuse, short: db.short}, nil
+	return refusingTx{Tx: tx, refuse: db.refuse, short: db.short, totals: db.totals}, nil
 }
 
 // refusingTx is a transaction of a refusingDB.
@@ -97,6 +99,7 @@ type refusingTx struct {
 	pgx.Tx
 	refuse *atomic.Bool
 	short  bool
+	totals *totalReads
 }
 
 // Query refuses each query while refuse is on: the list read is the census's one Query, and each
@@ -108,37 +111,90 @@ func (tx refusingTx) Query(ctx context.Context, sql string, args ...any) (pgx.Ro
 	return tx.Tx.Query(ctx, sql, args...)
 }
 
-// QueryRow reads the total short while short is on: the total read is the census's one statement
-// that reads pg_database_size (censusstore.ReadTotal), and its row then scans its total
-// totalShortBy bytes low (shortRow).
+// QueryRow hands the total read, the census's one statement that reads pg_database_size
+// (censusstore.ReadTotal), a totalRow, and every other read its row as Postgres sends it.
 func (tx refusingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	row := tx.Tx.QueryRow(ctx, sql, args...)
-	if tx.short && strings.Contains(sql, "pg_database_size") {
-		return shortRow{Row: row}
+	if !strings.Contains(sql, "pg_database_size") {
+		return row
 	}
-	return row
+	return totalRow{Row: row, ctx: ctx, tx: tx.Tx, short: tx.short, totals: tx.totals}
 }
 
 // totalShortBy is how much less than pg_database_size the total-short control makes a total line
 // read: a mebibyte, more than the init file and the slack (requireTheTables) together.
 const totalShortBy = 1 << 20
 
-// shortRow is the total read's row under the total-short control: it scans the row as Postgres
-// sent it, then lowers its one int64, the total, by totalShortBy.
-type shortRow struct {
+// totalRow is the row of the census's total read. Its Scan scans the row as Postgres sent it, and
+// then reads the bytes of every relation (relationBytes) in the next statement of the same
+// transaction: the total Postgres sent less those bytes is the bytes outside every relation that
+// the census's total counted (readOutsideNow), which say whether the relation cache init file was
+// in it (initFile.presentAt). Under the total-short control it then lowers the census's total by
+// totalShortBy. It notes the total as the census's line will read it and those outside bytes in
+// totals.
+type totalRow struct {
 	pgx.Row
+	ctx    context.Context
+	tx     pgx.Tx
+	short  bool
+	totals *totalReads
 }
 
-func (r shortRow) Scan(dest ...any) error {
+func (r totalRow) Scan(dest ...any) error {
 	if err := r.Row.Scan(dest...); err != nil {
 		return err
 	}
+	var total *int64
 	for _, into := range dest {
-		if total, ok := into.(*int64); ok {
-			*total -= totalShortBy
+		if bytes, ok := into.(*int64); ok {
+			total = bytes
 		}
 	}
+	if total == nil {
+		return errors.New("the test finds no int64 total among what the census's total read scans into")
+	}
+	var relations int64
+	if err := r.tx.QueryRow(r.ctx, relationBytes).Scan(&relations); err != nil {
+		return fmt.Errorf("the test's read of every relation's bytes after the census's total read: %w", err)
+	}
+	outside := *total - relations
+	if r.short {
+		*total -= totalShortBy
+	}
+	r.totals.note(totalRead{total: *total, outside: outside})
 	return nil
+}
+
+// totalReads is the test's note of each of the census's reads of the total (totalRow), oldest
+// first. The census test owns it, and the refusingDB of every one of its census loops notes into
+// it.
+type totalReads struct {
+	mu    sync.Mutex
+	reads []totalRead
+}
+
+// totalRead is one read of the total: the total as the census's line reads it, and the bytes
+// outside every relation that the total Postgres sent counted.
+type totalRead struct {
+	total, outside int64
+}
+
+func (r *totalReads) note(read totalRead) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reads = append(r.reads, read)
+}
+
+// newest is the newest read whose total is total, and whether there is one.
+func (r *totalReads) newest(total int64) (totalRead, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.reads) - 1; i >= 0; i-- {
+		if r.reads[i].total == total {
+			return r.reads[i], true
+		}
+	}
+	return totalRead{}, false
 }
 
 // skipOneRepeatOne is the listed seam of the skip-and-duplicate control: the tables the list read
@@ -173,9 +229,10 @@ func newProcess(t *testing.T, database *store.Store) process {
 }
 
 // census is the census this process's loop runs: Run's, reading through refuse's wrap of the
-// process's pool and writing its lines to log, with the run's control set on it.
-func (p process) census(ctrl string, refuse *atomic.Bool, log io.Writer) *census {
-	db := refusingDB{DB: p.database.Pool, refuse: refuse, short: ctrl == totalShort}
+// process's pool, which notes each of its reads of the total in totals, and writing its lines to
+// log, with the run's control set on it.
+func (p process) census(ctrl string, refuse *atomic.Bool, totals *totalReads, log io.Writer) *census {
+	db := refusingDB{DB: p.database.Pool, refuse: refuse, short: ctrl == totalShort, totals: totals}
 	c := newCensus(db, slog.New(slog.NewJSONHandler(log, nil)))
 	switch ctrl {
 	case skipAndDuplicate:
@@ -208,14 +265,14 @@ func newLoops(t *testing.T, start time.Time, cutDay string) *loops {
 	return &loops{t: t, fake: clocktest.New(start), cutDay: cutDay, cut: make(chan struct{})}
 }
 
-// start runs p's census loop on the fake, with the run's control and refuse's switch set on it
-// (process.census), until the test ends, when it is stopped and waited for, or until its log cuts
-// it (cuttingLog). The cleanup is registered after the store the loop reads through was opened,
-// so it runs before that store closes.
-func (l *loops) start(p process, ctrl string, refuse *atomic.Bool) {
+// start runs p's census loop on the fake, with the run's control, refuse's switch and the test's
+// totals set on it (process.census), until the test ends, when it is stopped and waited for, or
+// until its log cuts it (cuttingLog). The cleanup is registered after the store the loop reads
+// through was opened, so it runs before that store closes.
+func (l *loops) start(p process, ctrl string, refuse *atomic.Bool, totals *totalReads) {
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan struct{})
-	c := p.census(ctrl, refuse, &cuttingLog{loops: l, log: p.log, cancel: cancel, ended: ended})
+	c := p.census(ctrl, refuse, totals, &cuttingLog{loops: l, log: p.log, cancel: cancel, ended: ended})
 	go func() {
 		defer close(ended)
 		c.run(ctx, l.fake, p.leases)
@@ -511,22 +568,24 @@ func runOn(t *testing.T, conn session, doing string, statements ...string) {
 	}
 }
 
+// relationBytes reads the bytes of each fork of each relation pg_class lists but the shared
+// catalogs, whose files are in the server's global directory and not the database's.
+const relationBytes = `
+select sum(pg_relation_size(c.oid, 'main') + pg_relation_size(c.oid, 'fsm')
+	+ pg_relation_size(c.oid, 'vm') + pg_relation_size(c.oid, 'init'))::bigint
+from pg_catalog.pg_class c
+where not c.relisshared`
+
 // readOutsideNow reads the database's name, its total and the bytes of its directory outside
-// every relation: pg_database_size less each fork of each relation pg_class lists but the shared
-// catalogs, whose files are in the server's global directory and not the database's. The CTE reads
-// pg_database_size once, so the total and the bytes outside the relations count the same files.
-// What is left is the directory's own files: PG_VERSION, pg_filenode.map and, while it is there,
-// the relation cache init file (initFile). The test reads that file no other way: pg_stat_file and
-// pg_ls_dir are a superuser's, or a role's that is granted them, and the test's role in a Legion
-// pod is neither.
+// every relation: pg_database_size less relationBytes. The CTE reads pg_database_size once, so the
+// total and the bytes outside the relations count the same files. What is left is the directory's
+// own files: PG_VERSION, pg_filenode.map and, while it is there, the relation cache init file
+// (initFile). The test reads that file no other way: pg_stat_file and pg_ls_dir are a superuser's,
+// or a role's that is granted them, and the test's role in a Legion pod is neither.
 const readOutsideNow = `
 with total as (select pg_database_size(current_database()) as bytes),
-relations as (
-	select sum(pg_relation_size(c.oid, 'main') + pg_relation_size(c.oid, 'fsm')
-		+ pg_relation_size(c.oid, 'vm') + pg_relation_size(c.oid, 'init')) as bytes
-	from pg_catalog.pg_class c
-	where not c.relisshared)
-select current_database(), total.bytes, (total.bytes - relations.bytes)::bigint
+relations(bytes) as (` + relationBytes + `)
+select current_database(), total.bytes, total.bytes - relations.bytes
 from total, relations`
 
 // readOutside is readOutsideNow, read on conn.
@@ -541,12 +600,14 @@ func readOutside(t *testing.T, conn session) (database string, total, outside in
 // initFile is the relation cache init file of the census test's database, pg_internal.init, as
 // measureInitFile measured it: its bytes, and absent, the bytes the database holds outside every
 // relation (readOutsideNow) while the file is gone. pg_database_size counts every file of the
-// database's directory, this one too. A new backend writes the file as it starts, where it is
-// missing, and Postgres deletes it when a transaction changes the pg_class row of a catalog that
-// has a syscache, as an ANALYZE of pg_catalog.pg_class does that changes its reltuples, relpages,
-// relallvisible or relallfrozen; autovacuum runs such ANALYZEs in the test's database on its own
-// schedule. So the file can be there at the census's read of the total and gone at the test's, or
-// gone at the census's and there at the test's, once a backend started between the two.
+// database's directory, this one too. A new backend writes the file as it starts where it is
+// missing, but skips the write when a relcache invalidation arrives while it builds its cache.
+// Postgres unlinks the file when any transaction in this database commits a relcache invalidation
+// of a syscache catalog, a shared one such as pg_database included: an ANALYZE of
+// pg_catalog.pg_class that changes pg_class's own row does, and so does autovacuum where it
+// vacuums or analyzes such a catalog from this database, on its own schedule, which databases
+// created and dropped on the same server bring on for pg_database. So the file can be in the
+// census's read of the total and not in the test's, or the other way round.
 type initFile struct {
 	bytes, absent int64
 }
@@ -557,6 +618,29 @@ func (f initFile) presentAt(outside int64) bool {
 	return 2*(outside-f.absent) > f.bytes
 }
 
+// found says what a read that found outside bytes outside every relation found of the file.
+func (f initFile) found(outside int64) string {
+	state := "the relation cache init file (pg_internal.init) is gone"
+	if f.presentAt(outside) {
+		state = "the relation cache init file (pg_internal.init) is there"
+	}
+	return fmt.Sprintf("%d bytes outside every relation, where the database holds %d without the file and %d with it: %s",
+		outside, f.absent, f.absent+f.bytes, state)
+}
+
+// held says which of the pass's read of the total and the test's read after it had the file.
+func (f initFile) held(passHad, testHad bool) string {
+	switch {
+	case passHad && testHad:
+		return fmt.Sprintf("the pass's read of the total and the test's both had the relation cache init file (pg_internal.init, %d bytes)", f.bytes)
+	case passHad:
+		return fmt.Sprintf("the pass's read of the total had the relation cache init file (pg_internal.init, %d bytes) and the test's did not", f.bytes)
+	case testHad:
+		return fmt.Sprintf("the test's read had the relation cache init file (pg_internal.init, %d bytes) and the pass's read of the total did not", f.bytes)
+	}
+	return fmt.Sprintf("neither the pass's read of the total nor the test's had the relation cache init file (pg_internal.init, %d bytes)", f.bytes)
+}
+
 // recordSlack is how much more pg_database_size may read after a pass than the pass's total line
 // says for the record of the day: four 8 KiB pages. The pass reads the total before duty records
 // the day, and the record upserts two rows of duty_passes, which on the first day extends its heap
@@ -565,32 +649,31 @@ func (f initFile) presentAt(outside int64) bool {
 // an ANALYZE, which autovacuum runs in the test's database on its own schedule, may grow
 // pg_statistic between them, so requireTheTables allows, beside recordSlack, what pg_statistic
 // grew by from the pass's line of it to the test's reading of the tables, which it takes after
-// its read of pg_database_size. Such an ANALYZE can also delete the relation cache init file
-// (initFile), and a backend that starts later writes it again, so the file can be in one of the
-// two reads and not in the other. requireTheTables then allows that range moved once, by the
-// file's bytes: up where its own read counts the file, for a pass whose read did not, and down
-// where its own read leaves the file out, for a pass whose read counted it. It allows nothing
-// else: not every byte outside the relations, which would pass a total that left out any other
-// file of the database, and no fixed number.
+// its read of pg_database_size. Beyond those it allows only the relation cache init file's bytes,
+// where the file is in one of the two reads and not in the other (requireTheTables): not every
+// byte outside the relations, which would pass a total that left out any other file of the
+// database, and no fixed number.
 const recordSlack = 4 * 8192
 
 // requireTheTables fails t unless s, the set of day, holds a line for each table pg_class lists in
 // every schema and no other, each line carrying the sizes and rows the test reads of its table
 // after the pass, and a total line whose tables counts the table lines and whose total is 0 to
 // recordSlack, plus what pg_statistic grew by after its line, below pg_database_size after the
-// pass, or, where the relation cache init file is in one of the two reads and not the other, that
-// range moved by the file's bytes (recordSlack). It reads the total and the bytes outside every
-// relation in one statement (readOutsideNow), so it knows whether its own read counts the file
-// (initFile.presentAt), and so the one direction the range can move. It returns how far the file
-// moved the range that admitted the total: 0, or the file's bytes up or down. duty_passes,
-// pg_statistic and the shared catalogs are not held to the test's values, nor, where classAnalyzed
-// says the test analyzed pg_catalog.pg_class after the pass, are that table's live and dead rows,
-// which the ANALYZE set; each is logged with its reason.
+// pass, that range moved by the relation cache init file's bytes where the file is in one of the
+// two reads and not in the other. The pass's read is the newest of totals whose total is the
+// line's, and the test reads its own total and the bytes outside every relation in one statement
+// (readOutsideNow); the bytes outside every relation at each read say whether the file was in it
+// (initFile.presentAt). Where both reads had the file or neither did, the range stays; where only
+// the test's read had it, the range moves up by the file's bytes, and where only the pass's read
+// had it, down. It returns whether the pass's read and the test's had the file. duty_passes,
+// pg_statistic and the shared catalogs are not held to the test's values, nor, where
+// classAnalyzed says the test analyzed pg_catalog.pg_class after the pass, are that table's live
+// and dead rows, which the ANALYZE set; each is logged with its reason.
 func requireTheTables(t *testing.T, day string, s set, database *store.Store, file initFile,
-	classAnalyzed bool) (fileMoved int64) {
+	totals *totalReads, classAnalyzed bool) (passHad, testHad bool) {
 	t.Helper()
 	name, total, outside := readOutside(t, database.Pool)
-	filePresent := file.presentAt(outside)
+	testHad = file.presentAt(outside)
 	want := readTables(t, database)
 	requireTheNames(t, day, s.pass, s.tables, slices.Collect(maps.Keys(want)))
 	var statisticGrew int64
@@ -633,24 +716,32 @@ func requireTheTables(t *testing.T, day string, s set, database *store.Store, fi
 		t.Errorf("%s: the total line counts %d tables, and its pass wrote %d table lines", day, got, len(s.tables))
 	}
 	lineTotal := number(t, s.total, "total_bytes")
+	passRead, found := totals.newest(lineTotal)
+	if !found {
+		t.Fatalf("%s: the test noted no read of the total by the census that reads %d bytes, the total line's, so it cannot tell whether the pass's read had the relation cache init file (pg_internal.init)",
+			day, lineTotal)
+	}
+	passHad = file.presentAt(passRead.outside)
+	held := file.held(passHad, testHad)
+	var shift int64
+	switch {
+	case testHad && !passHad:
+		shift = file.bytes
+	case passHad && !testHad:
+		shift = -file.bytes
+	}
 	slack := recordSlack + statisticGrew
 	grew := total - lineTotal
-	// The one move of the range the file allows, which its state at the test's read decides.
-	shift, change := file.bytes, "the test's read counts it and the pass's did not"
-	if !filePresent {
-		shift, change = -file.bytes, "the pass's read counted it and the test's leaves it out"
+	if grew < shift || grew > shift+slack {
+		t.Errorf("%s: the total line reads %d bytes and pg_database_size reads %d after the pass, %+d, want %+d to %+d (%d for the record of the day and the %d bytes pg_statistic grew by from the pass's line of it to the test's reading of it, moved by %+d since %s)",
+			day, lineTotal, total, grew, shift, shift+slack, recordSlack, statisticGrew, shift, held)
+		return passHad, testHad
 	}
-	switch {
-	case grew >= 0 && grew <= slack:
-	case grew >= shift && grew <= shift+slack:
-		t.Logf("%s: the total line reads %d bytes and pg_database_size reads %d after the pass, %+d, within %+d to %+d, the range of an unchanged file moved by the %d bytes of the relation cache init file (pg_internal.init): %s",
-			day, lineTotal, total, grew, shift, shift+slack, file.bytes, change)
-		return shift
-	default:
-		t.Errorf("%s: the total line reads %d bytes and pg_database_size reads %d after the pass, %+d, want 0 to %+d (%d for the record of the day, and the %d bytes pg_statistic grew by from the pass's line of it to the test's reading of it), or %+d to %+d where the relation cache init file (pg_internal.init, %d bytes) changed between the two reads so that %s",
-			day, lineTotal, total, grew, slack, recordSlack, statisticGrew, shift, shift+slack, file.bytes, change)
+	if shift != 0 {
+		t.Logf("%s: the total line reads %d bytes and pg_database_size reads %d after the pass, %+d, within %+d to %+d, the range moved by %+d since %s",
+			day, lineTotal, total, grew, shift, shift+slack, shift, held)
 	}
-	return 0
+	return passHad, testHad
 }
 
 // prunePgClass reads every row of pg_class, which prunes the dead row versions of each of its
@@ -680,85 +771,87 @@ func addTable(t *testing.T, database *store.Store) {
 }
 
 // measureInitFile measures the relation cache init file of database (initFile) before the census
-// loops start, on a connection of its own. That connection is a new backend, which writes the file
-// as it starts where it is missing, so its first read of the bytes outside every relation counts
-// the file. Each round then creates a table, census_init_probe_<round>, which adds a row to
-// pg_class, analyzes pg_catalog.pg_class and reads those bytes again; the first read below the
-// first is the bytes without the file, and the drop is the file's bytes. An ANALYZE whose count of
-// pg_class's rows differs from its reltuples changes pg_class's own row in place, and Postgres
-// deletes the file at that update and again as the ANALYZE commits. After one ANALYZE reltuples
-// is pg_class's exact count, which the next round's new row changes, so the second round deletes
-// the file where the first did not, if the first's count happened to equal the reltuples it
-// found; a round whose read finds no drop, because a new backend wrote the file again before the
-// read, goes round again, three rounds at most.
+// loops start. Each round (measureRound) opens a new backend of its own, reads the bytes outside
+// every relation, creates a table, census_init_probe_<round>, which adds a row to pg_class,
+// analyzes pg_catalog.pg_class, reads those bytes again and closes the backend. The first round
+// whose second read is below its first measured the file: the drop is its bytes, and the second
+// read the bytes without it. A round can miss, and the next round goes again, ten rounds at most:
+// its backend skipped the write of the file, so its first read is already without it; its ANALYZE
+// counted as many rows as pg_class's reltuples and left pg_class's own row as it was, which the
+// next round's new row changes; or another backend wrote the file again between its two reads.
 //
 // It drops nothing and leaves no dead row in a table requireTheTables compares: its ANALYZEs
 // update pg_class's row in place, and pg_statistic, whose rows they rewrite, is not compared. A
 // later read can prune the dead rows a DROP or an UPDATE of a catalog row leaves, and change their
-// count between the census's read and the test's (addTable). It ends as addTable does, with the
-// prune read of pg_class and a flush of the connection's statistics, so what its own reads pruned
-// is counted before the census's first read.
+// count between the census's read and the test's (addTable). Each round ends as addTable does,
+// with the prune read of pg_class and a flush of its backend's statistics, so what its own reads
+// pruned is counted before the census's first read.
 func measureInitFile(t *testing.T, database *store.Store) initFile {
+	t.Helper()
+	var name string
+	var rounds []string
+	for round := range 10 {
+		var first, second int64
+		name, first, second = measureRound(t, database, round)
+		rounds = append(rounds, fmt.Sprintf("%d then %d", first, second))
+		if second < first {
+			file := initFile{bytes: first - second, absent: second}
+			t.Logf("the relation cache init file (pg_internal.init) of %s holds %d bytes: round %d's new backend read %d bytes outside every relation, and %d after the ANALYZE of pg_catalog.pg_class that followed its new row of pg_class",
+				name, file.bytes, round, first, second)
+			return file
+		}
+	}
+	t.Fatalf("%s holds these bytes outside every relation in each of %d rounds, read on a new backend and again after a new row of pg_class and an ANALYZE of pg_catalog.pg_class on it: %s; no second read is below its first, so no round measured the relation cache init file (pg_internal.init)",
+		name, len(rounds), strings.Join(rounds, ", "))
+	return initFile{}
+}
+
+// measureRound is round of measureInitFile, on a new backend of its own, which it closes again:
+// the database's name, and the bytes outside every relation before and after its new row of
+// pg_class and its ANALYZE of pg_catalog.pg_class.
+func measureRound(t *testing.T, database *store.Store, round int) (name string, first, second int64) {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := database.Pool.Dedicated(ctx, "census-init-file")
 	if err != nil {
-		t.Fatalf("open a new backend to measure the relation cache init file: %v", err)
+		t.Fatalf("open a new backend for round %d of the measure of the relation cache init file: %v", round, err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	name, _, present := readOutside(t, conn)
-	var file initFile
-	var reads []int64
-	for round := range 3 {
-		runOn(t, conn, "have Postgres delete the relation cache init file",
-			fmt.Sprintf(`create table census_init_probe_%d ()`, round), `analyze pg_catalog.pg_class`)
-		_, _, outside := readOutside(t, conn)
-		reads = append(reads, outside)
-		if outside < present {
-			file = initFile{bytes: present - outside, absent: outside}
-			break
-		}
-	}
-	if file.bytes == 0 {
-		t.Fatalf("%s holds %d bytes outside every relation on a new backend, and %v after each of %d ANALYZEs of pg_catalog.pg_class that followed a new row of pg_class, none of them less: no ANALYZE deleted the relation cache init file (pg_internal.init)",
-			name, present, reads, len(reads))
-	}
-	runOn(t, conn, "prune pg_class and flush the statistics of the connection that measured the relation cache init file",
+	name, _, first = readOutside(t, conn)
+	runOn(t, conn, "have Postgres delete the relation cache init file",
+		fmt.Sprintf(`create table census_init_probe_%d ()`, round), `analyze pg_catalog.pg_class`)
+	_, _, second = readOutside(t, conn)
+	runOn(t, conn, "prune pg_class and flush the statistics of a backend that measured the relation cache init file",
 		prunePgClass, flushNow)
-	t.Logf("the relation cache init file (pg_internal.init) of %s holds %d bytes: a new backend writes it, and Postgres deletes it when a catalog's pg_class row changes, as the ANALYZE of pg_catalog.pg_class here did; without it the database holds %d bytes outside every relation",
-		name, file.bytes, file.absent)
-	return file
+	return name, first, second
 }
 
-// writeInitFile opens a connection of its own on database and closes it again. That connection is
-// a new backend, which writes the relation cache init file (initFile) as it starts where the file
-// is missing, and writeInitFile fails t unless the file is there by that connection's read of the
-// bytes outside every relation. That read reads pg_class, which can prune it, so the connection
-// flushes its statistics before it closes (addTable).
+// writeInitFile opens a connection of its own on database and closes it again: a new backend,
+// which may write the relation cache init file (initFile) as it starts. It logs what that
+// connection's read of the bytes outside every relation finds of the file, and never fails on it:
+// the write is a best effort, and requireTheTables classifies the pass's own read of the total
+// (totalRow). The connection's read reads pg_class, which can prune it, so the connection flushes
+// its statistics before it closes (addTable).
 func writeInitFile(t *testing.T, database *store.Store, file initFile, day string) {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := database.Pool.Dedicated(ctx, "census-init-file-writer")
 	if err != nil {
-		t.Fatalf("%s: open a new backend, which writes the relation cache init file: %v", day, err)
+		t.Fatalf("%s: open a new backend before the pass: %v", day, err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	_, _, outside := readOutside(t, conn)
-	runOn(t, conn, "flush the statistics of the backend that wrote the relation cache init file", flushNow)
-	if !file.presentAt(outside) {
-		t.Fatalf("%s: a new backend reads %d bytes outside every relation, where the database holds %d without the relation cache init file (pg_internal.init) and %d with it: the backend did not write the file as it started",
-			day, outside, file.absent, file.absent+file.bytes)
-	}
+	runOn(t, conn, "flush the statistics of the backend that may have written the relation cache init file", flushNow)
+	t.Logf("%s: a new backend opened before the pass reads %s", day, file.found(outside))
 }
 
-// deleteInitFile analyzes pg_catalog.pg_class on a connection of database's pool, and fails t
-// unless the relation cache init file (initFile) is gone by that connection's read of the bytes
-// outside every relation. pg_class holds rows the last ANALYZE of it, measureInitFile's, did not
-// count, addTable's, so the ANALYZE changes pg_class's own row, and Postgres deletes the file at
-// that in-place update and again as the ANALYZE commits.
-// The connection flushes its statistics, the ANALYZE's and the read's, and goes back to the pool,
-// whose next read, requireTheTables's, most likely takes that connection again: a new connection
-// would be a new backend, which would write the file again.
+// deleteInitFile analyzes pg_catalog.pg_class on a connection of database's pool. pg_class most
+// likely holds rows the last ANALYZE of it did not count, addTable's, so the ANALYZE changes
+// pg_class's own row, and that unlinks the relation cache init file (initFile). It logs what that
+// connection's read of the bytes outside every relation finds of the file, and never fails on it:
+// requireTheTables reads the file's state at its own read. The connection flushes its statistics,
+// the ANALYZE's and the read's, and goes back to the pool, whose next read, requireTheTables's,
+// most likely takes that connection again rather than a new backend, which may write the file.
 func deleteInitFile(t *testing.T, database *store.Store, file initFile, day string) {
 	t.Helper()
 	conn, err := database.Pool.Acquire(context.Background())
@@ -769,10 +862,7 @@ func deleteInitFile(t *testing.T, database *store.Store, file initFile, day stri
 	runOn(t, conn, "analyze pg_catalog.pg_class", `analyze pg_catalog.pg_class`)
 	_, _, outside := readOutside(t, conn)
 	runOn(t, conn, "flush the statistics of the connection that analyzed pg_catalog.pg_class", flushNow)
-	if file.presentAt(outside) {
-		t.Fatalf("%s: the database holds %d bytes outside every relation after the test's ANALYZE of pg_catalog.pg_class, %d without the relation cache init file and %d with it: the ANALYZE did not remove pg_internal.init",
-			day, outside, file.absent, file.absent+file.bytes)
-	}
+	t.Logf("%s: after the pass, the connection that analyzed pg_catalog.pg_class reads %s", day, file.found(outside))
 }
 
 // Two envoy-dispatch processes run the census loop on one database and one clock, and between
@@ -780,12 +870,14 @@ func deleteInitFile(t *testing.T, database *store.Store, file initFile, day stri
 // schema, carrying what the size functions and pg_stat_all_tables read of it, and a total line.
 // The test compares each line with its own reading after the pass, save those requireTheTables
 // leaves out. The relation cache init file, pg_internal.init, which pg_database_size counts, can
-// be in the pass's read of the total and not in the test's, or the other way round: Postgres
-// deletes it and a new backend writes it again on their own schedules (initFile). The test
-// measures the file before the loops start (measureInitFile), allows its bytes only where the file
-// is in one read and not the other, and on the second day makes that happen: a new backend writes
-// the file before the pass, and an ANALYZE of pg_catalog.pg_class deletes it after the pass, so
-// the pass's read counts it and the test's does not.
+// be in the pass's read of the total and not in the test's, or the other way round (initFile). The
+// test measures the file before the loops start (measureInitFile), reads whether it is there at
+// the pass's own read of the total, in the census's transaction (totalRow), and at its own read,
+// and allows its bytes only where the two differ (requireTheTables). The second day aims at a pass
+// whose read has the file and a test's read without it: a new backend may write the file before
+// the pass, and an ANALYZE of pg_catalog.pg_class unlinks it after the pass. Where the two reads
+// came out so, requireTheTables admits the total only in the range moved down by the file's bytes;
+// any other pair of states is logged.
 // The other hours of a day log nothing, nor does a third process started later the same day. A
 // table added during a day is in the next day's set. A pass whose list read fails leaves its day
 // unserved, and the next tick, an hour on, logs the day's set. A pass whose loop's context ends
@@ -814,16 +906,17 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 	first := newProcess(t, database)
 	second := newProcess(t, storetest.SecondProcess(t, database))
 	refuse := &atomic.Bool{}
+	totals := &totalReads{}
 	const day4 = "2026-12-04"
 	l := newLoops(t, time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC), day4)
-	l.start(first, ctrl, refuse)
-	l.start(second, ctrl, refuse)
+	l.start(first, ctrl, refuse, totals)
+	l.start(second, ctrl, refuse, totals)
 	l.ticked()
 
 	const day1 = "2026-12-01"
 	flushProcesses(t, first, second)
 	firstDay := oneSet(t, day1, first.log, second.log)
-	requireTheTables(t, day1, firstDay, database, file, false)
+	requireTheTables(t, day1, firstDay, database, file, totals, false)
 
 	for range 11 {
 		l.advance()
@@ -831,7 +924,7 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 	// 12:30: a process restarted in the day, on a store of its own.
 	l.advance()
 	third := newProcess(t, storetest.SecondProcess(t, database))
-	l.start(third, ctrl, refuse)
+	l.start(third, ctrl, refuse, totals)
 	l.ticked()
 	for range 11 {
 		l.advance()
@@ -855,9 +948,9 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 		t.Errorf("%s's set holds no line of public.census_added, the table added on %s", day2, day1)
 	}
 	deleteInitFile(t, database, file, day2)
-	if moved := requireTheTables(t, day2, secondDay, database, file, true); moved != -file.bytes {
-		t.Errorf("%s: the moved range that admitted the total line is %+d, want %+d: the pass's read should count the relation cache init file (pg_internal.init), which a new backend wrote before the pass, and requireTheTables's read should leave it out, since the test's ANALYZE of pg_catalog.pg_class deleted it just before, so that the day compares a total read with the file against a read without it",
-			day2, moved, -file.bytes)
+	if passHad, testHad := requireTheTables(t, day2, secondDay, database, file, totals, true); !passHad || testHad {
+		t.Logf("%s: %s, so the day does not compare a pass's read with the file against a test's read without it",
+			day2, file.held(passHad, testHad))
 	}
 	for range 23 {
 		l.advance()
@@ -897,7 +990,7 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 	if slices.Contains(failedPasses, thirdDay.pass) {
 		t.Errorf("%s's set is pass %s's, which also logged that its list read failed", day3, thirdDay.pass)
 	}
-	requireTheTables(t, day3, thirdDay, database, file, false)
+	requireTheTables(t, day3, thirdDay, database, file, totals, false)
 	for range 22 {
 		l.advance()
 	}
@@ -917,7 +1010,7 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 			day4)
 	}
 	fourthDay := oneSet(t, day4, all...)
-	requireTheTables(t, day4, fourthDay, database, file, false)
+	requireTheTables(t, day4, fourthDay, database, file, totals, false)
 	l.advance()
 	oneSet(t, day4, all...)
 }
@@ -961,16 +1054,6 @@ const lineGap = 2 * time.Second
 // insertBound is the longest the insert into census_written may take: well under the second a
 // census read waits for a lock, so an insert queued behind such a read would miss it.
 const insertBound = 500 * time.Millisecond
-
-// seed runs each statement against the database, failing the test on the first that will not run.
-func seed(t *testing.T, database *store.Store, statements ...string) {
-	t.Helper()
-	for _, statement := range statements {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("seed %q: %v", statement, err)
-		}
-	}
-}
 
 // rows is a table's inserted, updated and deleted rows as pg_stat_all_tables counts them, and
 // whether it is a shared catalog.
@@ -1082,7 +1165,7 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 	leaseConns := storetest.RawLeases(t, database.Pool)
 	// census_locked holds three live rows and census_dropped two, and each one dead row, which its
 	// update left, so the lines of their failed reads have counts other than 0 to keep.
-	seed(t, database,
+	runOn(t, database.Pool, "seed",
 		`create table census_locked (id bigint primary key, note text)`,
 		`insert into census_locked (id, note) values (1, 'one'), (2, 'two'), (3, 'three')`,
 		`update census_locked set note = 'two again' where id = 2`,
@@ -1261,7 +1344,7 @@ func TestTheCensusNamesPartitionedTablesAndMaterializedViews(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	leases := storetest.Leases(t, database.Pool)
-	seed(t, database,
+	runOn(t, database.Pool, "seed",
 		`create table census_parted (id bigint not null, note text) partition by range (id)`,
 		`create table census_parted_low partition of census_parted for values from (0) to (100)`,
 		`create index on census_parted (id)`,
