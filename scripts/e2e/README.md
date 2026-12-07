@@ -670,6 +670,15 @@ Each item below names a script, then what it proves.
   and a first round's `REQUEST_CHANGES` from another review-App session is set aside, leaving the issue in reviewing and no commit recorded.
   No GitHub, no cluster
 
+- `review-head-relaunch.sh`
+
+  the daemon starts a reviewer again at the head its pull request moved to before it sends the reviewer its next task, on `review-range.sh`'s rig (check `c53-review-workspace`'s daemon arm):
+  the reviewer of a first round is launched at the pull request's head H1, which `claims.review_launch_head` records at that launch's generation, and its task names `Recorded review head: H1.` just before its two closing sentences;
+  after the reviewer requests changes, the implementer pushes H2 and the tester passes, the reviewer is launched again on its session at H2, at a higher generation, and the task of the second round names H2 and reaches that launch alone;
+  the operator's task sent at the unchanged H2 reaches the same launch, and no launch follows;
+  and the same two rounds with no push send the second task to the launch at H1, with no launch between.
+  No GitHub, no cluster
+
 - `experiment.sh`
 
   a project's declared experiment draws a group for each new issue, and the group sets how the issue is done, driven against the real Dispatch server this checkout builds, on a database of its own with its events on the run's own `nats-server`, and the whole daemon booted with `dispatch_url` at it, its project declaring the experiment `planning` at mode `on`, whose arm `a` names `plan: owner` and arm `b` `plan: default`:
@@ -1824,7 +1833,7 @@ The fixture is `review-proof.txt`: `same-before`, `base`, `same-after` at the ba
 |`<arm>-moved-file`, `<arm>-moved-diff`, `<arm>-moved-local`|after a second edit of the implementer's checkout, the reads print the moved head's file and diff, and the checkout keeps the recorded head and holds `second-local-edit`|
 |`<arm>-no-clone`|the state directory holds no `reviews/` (an issue pod's role-init makes it empty, to cover it) and one Git object store, the shared clone's|
 
-The moved head is the driver's relaunch through the runtime, not the daemon's own: the arm in which a booted daemon sends a moved pull request to a review launched at the new commit is not part of this run.
+The moved head is the driver's relaunch through the runtime, not the daemon's own: [`review-head-relaunch.sh`](#review-head-relaunchsh) proves that a booted daemon sends a moved pull request to a review launched at the new commit.
 What the pod arm stands in for lies outside the review read, as `shared-clone-kind.sh`'s does:
 each agent is a sleep stub, the store answers for an issue's first launch, the repository is public, and the roles' gh files hold a placeholder token.
 The runtimes, the loader, Agent Sandbox's pod, role-init's preparation of the review's objects, the image's `legion` and git, and gVisor are the real ones.
@@ -2853,6 +2862,7 @@ The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'
 | `proof` | the eight steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and that broker, and seeds one root implementing on an open pull request at `bf1`, holding its tree's slot, with its implementer's claim mid-launch, serving run 1, which the boot relaunches.
+`bf1` and `bf2` name the proof's two heads, each its name padded with zeros to a full commit ID, as GitHub spells a head, since the reviewer the tester's pass starts is launched at the head the record holds and its launch reads no other spelling (`readReviewBase`).
 Facts enter only as production's do:
 the implementer's push and its synchronize as `notifications.github.…` envelopes on the `ENVOY_NOTIFICATIONS` stream;
 the daemon's own HTTP routes for each role's registration, readiness, grants, completions and backward moves;
@@ -3451,7 +3461,7 @@ The `completion head` step's reports are the real `findHandoffReport` itself, ru
 | `a10-dispatch-restarted-the-retried-write-and-the-completion-land` | Dispatch started again on the same database and port; the same `handoff-write`; its completion | version 2; 200 and `implementing`; `GET /api/v1/issues/<KEY>/handoffs`, the list Conversation reads, holds version 2 by the planner's session newest, then version 1 |
 
 What the proof stands in for lies outside the records:
-the broker is a native `nats-server`; GitHub is one REST stand-in, the daemon's (each repository with default branch `main`, nothing else);
+the broker is a native `nats-server`; GitHub is one REST stand-in, the daemon's (each repository with default branch `main`, the open pull request of `HANDOFF_NOT_NEW`'s branch at the head its implementer last pushed, and A7's pull request at its head, a full commit ID, on a base tip of its own, which the reviewer A7's pass starts is launched over; nothing else);
 the Apps' tokens are placeholders; Envoy's listener is the package's `noticeListener`;
 and no agent runs: each claim is launched by the package's fake runtime, which provisions its own workspace.
 The issues, pull requests, slots and the claims the boot relaunches are seeded through the store, as every daemon test seeds its fixture.
@@ -3790,7 +3800,7 @@ and every check that nothing arrives watches a window, from the act it is about 
 
 What part one stands in for lies outside the approval path:
 the broker is a native `nats-server`;
-GitHub is the package's REST stand-in, `repositoriesGitHub` (each repository with default branch `main`, every other request answered 404);
+GitHub is a REST stand-in of the driver's own, `pullsGitHub` (each repository with default branch `main`, as the package's `repositoriesGitHub` answers it; the pull request of each member seeded in `testing` or `reviewing` open at its head, a full commit ID, on a base tip of its own, which the launch of a reviewer reads its base from; every other request answered 404);
 the Apps' tokens are placeholders; Envoy's listener is the package's `noticeListener`;
 and no agent runs: each claim is launched by the package's fake runtime, which provisions its own workspace.
 
@@ -4329,12 +4339,43 @@ With `internal/workflow/review.go` comparing the review's submission time with t
 GitHub's submission time is to the second, so the review the driver publishes in the second its round's entry was raised reads as submitted before that entry (in the measured run, `submitted_at=…12:28:03.000Z`, `entry_raised_at=…12:28:03.467Z` in the daemon's log), and the review decides the round and records no commit.
 Five tests of `internal/workflow` fail with it as well: `TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit`, `TestAReviewOfTheRoundBeforeAReadmissionMovesNoCommitWhateverTimeGitHubGivesIt`, `TestAReviewWithNoSubmissionTimeMovesTheCommitWhenItNamesItsEntry`, `TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry` and `TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit`.
 What the proof stands in for:
-the broker is a native `nats-server`; GitHub is one REST stand-in (`reviewRangeGitHub`: each repository with default branch `main`, and each issue's branch listing its one open pull request at the head the step last set, which the implementer's completion reads);
+the broker is a native `nats-server`; GitHub is one REST stand-in (`reviewRangeGitHub`: each repository with default branch `main`, each issue's branch listing its one open pull request at the head the step last set, which the implementer's completion reads, and that pull request answering at that head on a base tip of its own, mergeable and clean, which the reviewer's launch reads its base from: `readReviewBase` in `internal/daemon/github_reads.go`);
 the Apps' tokens are placeholders; Envoy's listener is the package's `noticeListener`;
 and no agent runs.
-The stand-in answers every other route `404`, so the daemon's own read of the pull request, at its start and after each recorded handoff (`readIssuePullRequest` in `internal/daemon/issue_reads.go`), fails and is logged, and the review reaches the daemon only as its webhook.
+The stand-in answers every other route `404`, so the daemon's own read of the pull request, at its start and after each recorded handoff (`readIssuePullRequest` in `internal/daemon/issue_reads.go`), finds the head the envelopes left and fails at its read of the reviews, which is logged, and the review reaches the daemon only as its webhook.
 The read of the pull request's reviews that applies a review whose webhook never arrived (`readReviews` in `internal/daemon/review_reads.go`) hands the workflow the same review, which records the reviewed commit in the same step when it is the reviewer's own review of the entry that stands: its footer names the entry the reviewer's phases row stands at (`review` in `internal/workflow/review.go`); this proof does not drive that read.
 `REVIEW_RANGE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
+
+## review-head-relaunch.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/review-head-relaunch.sh     # → "review head relaunch e2e: PASS in <n>s (evidence: <dir>)", exit 0
+```
+
+The daemon arm of check `c53-review-workspace`: when the head the daemon records for an issue's pull request moves between two review rounds, the whole daemon starts the reviewer again on its session at the new head before it sends the reviewer its task, and that task names the new head.
+[`shared-review-kind.sh`](#shared-review-kindsh) starts a real reviewer at a spec's head and reads the commit through `legion review-read`, and moves the head through the runtime itself;
+this proof is the daemon's own decision to start the reviewer again and where it sends the task.
+It runs where [`review-range.sh`](#review-rangesh) runs, with the same inputs and refusals, on that proof's rig (`reviewRangeLive`, `roundOne`, `requestChanges`, `roundTwo` and `reviewRangeGitHub` in `internal/daemon/review_range_live_test.go`), and the `driver` check builds a test binary of `TestReviewHeadRelaunchLive` (`internal/daemon/review_head_relaunch_live_test.go`, `-tags e2e`).
+A run in an issue pod, from a clone of the working copy under `TMPDIR` after `bun install --frozen-lockfile`, took 97 s with a warm Go build cache: 2 s for the prerequisites, 1 s for the broker, 69 s building the driver and 25 s for the proof, whose first 7 s build Dispatch.
+
+Two issues are seeded in `testing` on open pull requests at their first heads, each with its tester's launch for the boot to relaunch.
+Each launch is the package's fake runtime's, which records the spec the daemon handed it.
+The reviewer's launch head is that spec's `ReviewHead` and `ReviewBase`, which the tmux runtime hands its pane as `LEGION_REVIEW_HEAD` and `LEGION_REVIEW_BASE` (`specs.reviewerEnvironment`) and the Sandbox runtime its pod (`podkind.go`), and `claims.review_launch_head` at `claims.review_launch_generation`, which the daemon writes with the process that launch started.
+The process of a generation is the shim the driver dials with that launch's boot token, so a task that reaches a shim reached that launch's process and no other.
+Each check reads the task a launch's shim was prompted with, holds that it ends with the two sentences of its review round, and that `Recorded review head: <sha>.` stands just before them, once.
+
+| step | driven by | read back as |
+| :--- | :--- | :--- |
+| `round-1-launches-the-reviewer-at-the-first-head` | the relaunched tester of the first issue writes its `test` handoff and completes with `pass`; the reviewer the daemon starts registers | the reviewer's launch reviews the base tip GitHub answers to H1; `claims.review_launch_head` is H1 at that launch's generation, which `GET /legion/v1/operator/claims` names; the task names test version 1 and `Recorded review head: H1.` |
+| `round-2-relaunches-the-reviewer-at-the-moved-head` | the review App's `REQUEST_CHANGES` at H1; the implementer's push of H2 and GitHub's synchronize; the implementer's completion at H2; the tester's second `pass` | a launch of the reviewer at a higher generation, resuming the session file its first launch registered, at H2, recorded so in `claims`; the task names test version 2 and `Recorded review head: H2.` and reaches that launch's shim, while the shim launched at H1 was prompted with nothing after its task of round 1 |
+| `a-send-at-the-same-head-relaunches-nothing` | the reviewer's turn ends, and once its claim is idle the operator's `legion claims deliver` (`POST /legion/v1/operator/claims/<token>/deliver`) sends it a task, the record still at H2 | the task reaches the same shim and names `Recorded review head: H2.`; for 3 s the runtime records no launch above that generation, which the daemon's state still names |
+| `control-a-held-head-relaunches-nothing` | on the second issue, the same first round and request for changes, then the implementer's completion at H1 with no push and the tester's second `pass` | the record still at H1; the task of round 2 reaches the shim launched at H1 in round 1 and names `Recorded review head: H1.`; for 3 s no launch follows |
+
+The last step is the proof's control: it is `round-2-relaunches-the-reviewer-at-the-moved-head` with the push left out, so the generation that step reads rising is the moved head's doing and not the second round's.
+The third step holds the other side of the same decision, a send to a process already at the recorded head, which starts nothing.
+What the proof stands in for is `review-range.sh`'s: a native `nats-server`, `reviewRangeGitHub` as GitHub, placeholder App tokens, the package's `noticeListener` as Envoy's listener, and no agent.
+`REVIEW_HEAD_RELAUNCH_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output (`proof.log`).
 
 ## owner-steps.sh
 

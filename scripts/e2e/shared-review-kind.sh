@@ -825,7 +825,8 @@ sed 's#/pack$##' "$work/packs" >"$pod_evidence/object-stores"
 judge_no_clone "$pod_evidence"
 pass
 
-# The daemon arm goes here: a whole booted daemon that relaunches the reviewer at the moved head
-# itself, where this run's driver relaunches it through the runtime.
+# This run's drivers relaunch the reviewer at the moved head through the runtime;
+# review-head-relaunch.sh proves that a whole booted daemon relaunches it there itself before it
+# sends the review task.
 
 run_end

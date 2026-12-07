@@ -242,6 +242,17 @@
       "jj": true
     },
     {
+      "script": "review-head-relaunch.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "REVIEW_HEAD_RELAUNCH_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/review-head-relaunch.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself as review-range.sh does, and it reaches no outside service; a measured run in an issue pod took 97 seconds with a warm Go build cache",
+      "jj": true
+    },
+    {
       "script": "role-prompt-rule.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

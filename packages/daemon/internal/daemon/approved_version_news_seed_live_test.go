@@ -17,6 +17,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -442,8 +444,21 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 	})
 }
 
-// versionNewsHead is the head of key's pull request.
-func versionNewsHead(key string) string { return "head-" + strings.ToLower(key) }
+// versionNewsHead is the head of key's pull request: a full commit ID, as GitHub spells a head,
+// since a reviewer the seed starts is launched at the head the record holds, which its launch
+// reads as nothing else (readReviewBase).
+func versionNewsHead(key string) string { return versionNewsCommit("the head of " + key) }
+
+// versionNewsBase is the base tip key's pull request is on, which GitHub's stand-in answers
+// (pullsGitHub) and a reviewer's launch reads its diff from.
+func versionNewsBase(key string) string { return versionNewsCommit("the base tip of " + key) }
+
+// versionNewsCommit is a commit ID of the run's own: the first 40 hexadecimal characters of the
+// SHA-256 of of.
+func versionNewsCommit(of string) string {
+	sum := sha256.Sum256([]byte(of))
+	return hex.EncodeToString(sum[:20])
+}
 
 // dispatchAs sends one request to Dispatch as the person login (dispatchUser), requires a 2xx
 // answer and decodes it into into when it is not nil.

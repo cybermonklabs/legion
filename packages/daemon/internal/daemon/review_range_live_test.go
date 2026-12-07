@@ -343,26 +343,29 @@ func (r *reviewRangeLive) pullRequestHead(key string) string {
 // reviewRangeGitHub is GitHub's REST API as the daemon reads it through this proof: every
 // repository has default branch main, and the open pull requests of an issue's branch are that
 // issue's one, at the head the step last set. The implementer's completion reads that list before
-// it moves its issue on. Every other route is a 404, as in handoffRecordsDaemonGitHub, so the
-// daemon's own read of a pull request (readIssuePullRequest) fails and the record stands as the
-// envelopes left it.
+// it moves its issue on. The pull request itself (GET /pulls/{number}) answers at that head too,
+// on a base tip of its own, mergeable and clean: a reviewer's launch reads its base from it, at
+// the head the record holds (readReviewBase), and the daemon's own read of the pull request
+// (readIssuePullRequest) finds the head the envelopes left. Every other route is a 404, as in
+// handoffRecordsDaemonGitHub, so that read's read of the reviews fails and is logged.
 type reviewRangeGitHub struct {
 	url   string
 	mu    sync.Mutex
 	pulls map[string]*reviewRangePull
 }
 
-// reviewRangePull is one issue's open pull request, by the issue's branch.
+// reviewRangePull is one issue's open pull request, by the issue's branch, and the base tip it is
+// on.
 type reviewRangePull struct {
-	number int
-	head   string
+	number     int
+	head, base string
 }
 
 func newReviewRangeGitHub(t *testing.T, issues ...*reviewRangeIssue) *reviewRangeGitHub {
 	t.Helper()
 	g := &reviewRangeGitHub{pulls: map[string]*reviewRangePull{}}
 	for _, issue := range issues {
-		g.pulls[claim.IssueBranch(issue.key)] = &reviewRangePull{number: issue.number, head: issue.first}
+		g.pulls[claim.IssueBranch(issue.key)] = &reviewRangePull{number: issue.number, head: issue.first, base: headCommit(issue.key, "review base")}
 	}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: g.ServeHTTP})
 	return g
@@ -393,6 +396,17 @@ func (g *reviewRangeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		repo := parts[0] + "/" + parts[1]
 		_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
 			pull.number, branch, pull.head, repo, repo)
+	case r.Method == http.MethodGet && isRepository && len(parts) == 4 && parts[2] == "pulls":
+		for branch, pull := range g.pulls {
+			if strconv.Itoa(pull.number) == parts[3] {
+				repo := parts[0] + "/" + parts[1]
+				_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
+					pull.number, branch, pull.head, repo, pull.base, repo)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)

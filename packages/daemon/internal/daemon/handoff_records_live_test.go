@@ -24,7 +24,8 @@
 // starts and names in LEGION_E2E_NATS_URL. GitHub is the daemon's own REST stand-in
 // (handoffRecordsDaemonGitHub, which answers each repository with default branch main, lists the
 // one open pull request of the branch that completes rounds here at the head its implementer last
-// pushed, and nothing else). The Apps' tokens are workflowTokenRecorder's placeholders, Envoy's
+// pushed, answers A7's pull request, whose base the reviewer's launch reads, and nothing else).
+// The Apps' tokens are workflowTokenRecorder's placeholders, Envoy's
 // listener is the package's noticeListener, and no agent runs: each claim is launched by the
 // package's fake runtime, which provisions its workspace
 // in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it
@@ -220,12 +221,15 @@ func (r *handoffRecordsLive) seed() {
 	}
 	// The implementer's completion of implementing reads GitHub for the open pull request on its
 	// branch, so GitHub lists the one the record holds for the issue that completes rounds here, at
-	// the head the record holds until its implementer pushes a round.
+	// the head the record holds until its implementer pushes a round. A7's tester passes, and the
+	// reviewer that pass starts is launched at the head the record holds, a full commit ID, over the
+	// base tip GitHub answers for that pull request (readReviewBase), so GitHub answers A7's.
 	r.renewHead.pushed("head-" + r.renew)
-	r.github = handoffRecordsDaemonGitHub(t, claim.IssueBranch(r.renew), int(number)+2, &r.renewHead)
+	a7 := handoffRecordsPull{number: int(number) + 1, branch: claim.IssueBranch(r.a7), head: headCommit(r.a7, "test round"), base: headCommit(r.a7, "base tip")}
+	r.github = handoffRecordsDaemonGitHub(t, claim.IssueBranch(r.renew), int(number)+2, &r.renewHead, a7)
 	r.seedIssues([]dispatchSeed{
 		{key: r.a3, phase: phase.Planning, role: claim.RolePlanner},
-		{key: r.a7, phase: phase.Testing, role: claim.RoleTester, pr: int(number) + 1, head: "head-" + r.a7},
+		{key: r.a7, phase: phase.Testing, role: claim.RoleTester, pr: a7.number, head: a7.head},
 		{key: r.renew, phase: phase.Implementing, role: claim.RoleImplementer, pr: int(number) + 2, head: "head-" + r.renew},
 		{key: r.a10, phase: phase.Planning, role: claim.RolePlanner},
 	})
@@ -1275,8 +1279,11 @@ func (d *handoffDispatch) latest(key, word string) handoffRecord {
 // handoffRecordsDaemonGitHub is GitHub's REST API as the daemon reads it through this proof: every
 // repository has default branch main, and the open pull requests of branch are the one numbered
 // number, at the head head holds, which the implementer's completion of implementing reads before
-// it moves its issue on. Every other route is a 404: nothing else of GitHub is read here.
-func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead) string {
+// it moves its issue on. The pull request reviewed (GET /pulls/{number}) answers at its head, on
+// its base tip, mergeable and clean: the reviewer's launch reads that base (readReviewBase), and
+// the daemon's own read of that pull request (readIssuePullRequest) finds the head the record
+// holds. Every other route is a 404: nothing else of GitHub is read here.
+func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead, reviewed handoffRecordsPull) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
@@ -1287,11 +1294,22 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *h
 			repo := parts[0] + "/" + parts[1]
 			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
 				number, branch, head.at(), repo, repo)
+		case r.Method == http.MethodGet && isRepository && len(parts) == 4 && parts[2] == "pulls" && parts[3] == strconv.Itoa(reviewed.number):
+			repo := parts[0] + "/" + parts[1]
+			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
+				reviewed.number, reviewed.branch, reviewed.head, repo, reviewed.base, repo)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}
 	}})
+}
+
+// handoffRecordsPull is a pull request the stand-in answers whole: its number, the branch it is
+// open on, the head it stands at and the base tip it is on, each head a full commit ID.
+type handoffRecordsPull struct {
+	number             int
+	branch, head, base string
 }
 
 // handoffRecordsHead is the head GitHub shows a pull request at: the commit the implementer last
