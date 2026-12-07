@@ -222,13 +222,16 @@
 # required only for such a Go part. A relative path is made absolute against the caller's working
 # directory, so a later cd cannot change what it names. Before anything is built, written or
 # started, the run refuses a program that does not exist (a symlink to a missing path counts as
-# missing), is a directory or another file that is not a regular file, or has no execute
-# permission; and SESSION_DELIVERY_WEB_DIST without --serve, since no other mode serves a page, or
-# naming a path that does not exist, is not a directory or holds no regular file index.html. The
-# script cannot tell which revision built an input, so at the start of `build` it logs each one's
-# absolute path and SHA-256 for the caller to compare with the hash its own build recorded. A
-# program's is `sha256sum` of the file. The web directory's is the SHA-256 of the sha256sum lines
-# of its regular files sorted by path, the first field of what this prints:
+# missing), is a directory or another file that is not a regular file, has no execute permission
+# or cannot be read; and SESSION_DELIVERY_WEB_DIST without --serve, since no other mode serves a
+# page, or naming a path that does not exist, is not a directory, holds no regular file index.html
+# or holds a file or directory the run cannot read. The script cannot tell which revision built an
+# input, so it takes each one's SHA-256 in that check and logs its absolute path and SHA-256 at the
+# start of `build`, for the caller to compare with the hash its own build recorded. With any input
+# given, the build note, table.txt's first line and the --expect-lost verdict name each part's
+# source: an input by its path and SHA-256, every other part by the tree it is built from. A
+# program's SHA-256 is `sha256sum` of the file. The web directory's is the SHA-256 of the
+# sha256sum lines of its regular files sorted by path, the first field of what this prints:
 #   (cd -- <dir> && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) | sha256sum
 #
 # Except for the local RUM settings above, no DISPATCH_*, ENVOY_*, NATS_*, OMP*, PI_*,
@@ -340,14 +343,24 @@ fi
 
 # The prebuilt parts, checked before anything is built, written or started. Each path is made
 # absolute against the caller's working directory here, so no later cd changes what it names.
+# tree_sha256 DIR: the SHA-256 of the sha256sum lines of DIR's regular files sorted by path, the
+# digest a caller computes with the same command where it built DIR.
+tree_sha256() {
+  local sum
+  sum=$( (cd -- "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) | sha256sum) || return 1
+  printf '%s\n' "${sum%% *}"
+}
 # prebuilt_input VAR NAME program|web: sets VAR to the path the variable NAME holds, made absolute,
-# or to nothing when NAME is unset or empty, and refuses a path that is not one. A program is a
-# regular file this user may execute (`[ -x ]` alone takes a directory); the web app is a directory
-# holding a regular file index.html. `[[ -e ]]` follows a symlink, so one to a missing path is
-# missing.
+# and VAR_sha256 to that input's SHA-256, or both to nothing when NAME is unset or empty, and
+# refuses a path that is not one or whose SHA-256 it cannot compute. A program is a regular file
+# this user may execute and read (`[ -x ]` alone takes a directory), its SHA-256 the file's; the web
+# app is a directory holding a regular file index.html, its SHA-256 tree_sha256's, which fails on a
+# file or directory in it this user cannot read. `[[ -e ]]` follows a symlink, so one to a missing
+# path is missing.
 prebuilt_input() {
-  local name=$2 kind=$3 path=${!2:-} label
+  local name=$2 kind=$3 path=${!2:-} label digest
   printf -v "$1" '%s' ''
+  printf -v "${1}_sha256" '%s' ''
   [[ -n "$path" ]] || return 0
   label="$name=$path"
   if [[ "$path" != /* ]]; then
@@ -360,11 +373,17 @@ prebuilt_input() {
     [[ ! -d "$path" ]] || refuse "$label is a directory, not a program"
     [[ -f "$path" ]] || refuse "$label is not a regular file, so it is not a program"
     [[ -x "$path" ]] || refuse "$label cannot be run: it has no execute permission"
+    [[ -r "$path" ]] || refuse "$label cannot be read"
+    digest=$(sha256sum <"$path") || refuse "could not compute the SHA-256 of $label"
+    digest=${digest%% *}
   else
     [[ -d "$path" ]] || refuse "$label is not a directory"
     [[ -f "$path/index.html" ]] || refuse "$label holds no regular file index.html: it is no build of Dispatch's web app"
+    digest=$(tree_sha256 "$path") ||
+      refuse "could not compute the SHA-256 of $label: a file or directory in it cannot be read"
   fi
   printf -v "$1" '%s' "$path"
+  printf -v "${1}_sha256" '%s' "$digest"
 }
 prebuilt_input prebuilt_natsd SESSION_DELIVERY_NATSD_BIN program
 prebuilt_input prebuilt_dispatch SESSION_DELIVERY_DISPATCH_BIN program
@@ -374,6 +393,7 @@ prebuilt_input prebuilt_legion SESSION_DELIVERY_LEGION_BIN program
   refuse "SESSION_DELIVERY_WEB_DIST=$SESSION_DELIVERY_WEB_DIST is Dispatch's web app, and only --serve serves a page; give it with --serve"
 prebuilt_input prebuilt_web SESSION_DELIVERY_WEB_DIST web
 readonly prebuilt_natsd prebuilt_dispatch prebuilt_listener prebuilt_legion prebuilt_web
+readonly prebuilt_natsd_sha256 prebuilt_dispatch_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
@@ -386,7 +406,7 @@ readonly prebuilt_natsd prebuilt_dispatch prebuilt_listener prebuilt_legion preb
 anthropic_key=$(<"$model_key_file")
 [ -n "$anthropic_key" ] || refuse "the model key file $model_key_file is empty"
 # go builds each Go part no prebuilt input names, so a run with all four needs none.
-tools=(bun jq curl socat setsid psql git tar pgrep mkfifo python3)
+tools=(bun jq curl socat setsid psql git tar mkfifo python3)
 [[ -n "$prebuilt_natsd" && -n "$prebuilt_dispatch" && -n "$prebuilt_listener" && -n "$prebuilt_legion" ]] ||
   tools=(go "${tools[@]}")
 for tool in "${tools[@]}"; do
@@ -621,34 +641,17 @@ new_uuid() { cat /proc/sys/kernel/random/uuid; }
 # ---- builds -----------------------------------------------------------------------------------
 # A part a prebuilt input names is its caller's build: it is not built here, and the run uses it
 # where it is in place of $work/bin/<name> or the web app's build directory. The script cannot tell
-# which revision built it, so before any build command runs each one gets a line with its SHA-256,
-# for the caller to compare with the hash its own build recorded.
-# tree_sha256 DIR: the SHA-256 of the sha256sum lines of DIR's regular files sorted by path, the
-# digest a caller computes with the same command where it built DIR.
-tree_sha256() {
-  local sum
-  sum=$( (cd -- "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) | sha256sum) || return 1
-  printf '%s\n' "${sum%% *}"
-}
-# note_prebuilt PART NAME PATH: the line for the part the variable NAME names, with the SHA-256 of
-# the file, or tree_sha256 of the directory.
-note_prebuilt() {
-  local digest=''
-  if [[ -d "$3" ]]; then
-    digest=$(tree_sha256 "$3") || digest=''
-  else
-    digest=$(sha256sum <"$3") || digest=''
-    digest=${digest%% *}
-  fi
-  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fail "could not compute the SHA-256 of $2=$3"
-  note "$1 is the caller's build, not built here: $2=$3, sha256 $digest"
-}
+# which revision built it, so before any build command runs each one gets a line with its path and
+# the SHA-256 prebuilt_input computed, for the caller to compare with the hash its own build
+# recorded.
+# note_prebuilt PART NAME PATH SHA256: the line for the part the variable NAME names.
+note_prebuilt() { note "$1 is the caller's build, not built here: $2=$3, sha256 $4"; }
 begin build
-[[ -z "$prebuilt_natsd" ]] || note_prebuilt natsd SESSION_DELIVERY_NATSD_BIN "$prebuilt_natsd"
-[[ -z "$prebuilt_dispatch" ]] || note_prebuilt envoy-dispatch SESSION_DELIVERY_DISPATCH_BIN "$prebuilt_dispatch"
-[[ -z "$prebuilt_listener" ]] || note_prebuilt envoy-listener SESSION_DELIVERY_LISTENER_BIN "$prebuilt_listener"
-[[ -z "$prebuilt_legion" ]] || note_prebuilt "legion, the bridge," SESSION_DELIVERY_LEGION_BIN "$prebuilt_legion"
-[[ -z "$prebuilt_web" ]] || note_prebuilt "Dispatch's web app" SESSION_DELIVERY_WEB_DIST "$prebuilt_web"
+[[ -z "$prebuilt_natsd" ]] || note_prebuilt natsd SESSION_DELIVERY_NATSD_BIN "$prebuilt_natsd" "$prebuilt_natsd_sha256"
+[[ -z "$prebuilt_dispatch" ]] || note_prebuilt envoy-dispatch SESSION_DELIVERY_DISPATCH_BIN "$prebuilt_dispatch" "$prebuilt_dispatch_sha256"
+[[ -z "$prebuilt_listener" ]] || note_prebuilt envoy-listener SESSION_DELIVERY_LISTENER_BIN "$prebuilt_listener" "$prebuilt_listener_sha256"
+[[ -z "$prebuilt_legion" ]] || note_prebuilt "legion, the bridge," SESSION_DELIVERY_LEGION_BIN "$prebuilt_legion" "$prebuilt_legion_sha256"
+[[ -z "$prebuilt_web" ]] || note_prebuilt "Dispatch's web app" SESSION_DELIVERY_WEB_DIST "$prebuilt_web" "$prebuilt_web_sha256"
 tree=$repo_root
 tree_label="this checkout ($(cd "$repo_root" && git rev-parse --short HEAD 2>/dev/null || echo unknown) plus the working copy)"
 if [[ -n "$build_from" ]]; then
@@ -674,26 +677,58 @@ if [[ -n "$plugins_from" ]]; then
   plugins_label="$rev (git archive into $plugins_tree)"
 fi
 readonly plugins_tree
-note "listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd and Dispatch from this checkout"
-# natsd and Dispatch are this checkout's, the listener and the bridge the listener tree's. Each one
-# no prebuilt input names is built here, into $work/bin, its output in build-head.log or
-# build-tree.log.
-if [[ -z "$prebuilt_natsd" || -z "$prebuilt_dispatch" ]]; then
-  (cd "$repo_root/packages/envoy" &&
-    { [[ -n "$prebuilt_natsd" ]] || go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd; } &&
-    { [[ -n "$prebuilt_dispatch" ]] || go build -o "$work/bin/envoy-dispatch" ./cmd/dispatch; }) >"$work/logs/build-head.log" 2>&1 ||
-    fail "natsd or Dispatch did not build; see $work/logs/build-head.log"
+# What the build note, table.txt's first line and the --expect-lost verdict say each part came
+# from, set once. With no prebuilt input the listener and the bridge are built from the listener
+# tree and natsd and Dispatch from this checkout, and each of the three says so in its own words.
+# With any input, all three carry one text that names every part's source, an input by its path
+# and SHA-256, so none of them calls the caller's build the tree's; the web app is in it only when
+# an input names it.
+# part_source PATH SHA256 ELSE: one part's source in that text, the caller's build at PATH when a
+# prebuilt input names one, else ELSE.
+part_source() {
+  if [[ -n "$1" ]]; then
+    printf "the caller's build %s (sha256 %s)" "$1" "$2"
+  else
+    printf '%s' "$3"
+  fi
+}
+if [[ -z "$prebuilt_natsd$prebuilt_dispatch$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
+  sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd and Dispatch from this checkout"
+  sources_table="listener and bridge ${tree_label}; plugins ${plugins_label}"
+  sources_control=$tree_label
+else
+  sources_note="natsd: $(part_source "$prebuilt_natsd" "$prebuilt_natsd_sha256" "built from this checkout")"
+  sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from this checkout")"
+  sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
+  sources_note+="; legion (the bridge): $(part_source "$prebuilt_legion" "$prebuilt_legion_sha256" "built from $tree_label")"
+  [[ -z "$prebuilt_web" ]] ||
+    sources_note+="; Dispatch's web app: $(part_source "$prebuilt_web" "$prebuilt_web_sha256" "")"
+  sources_note+="; the listener's port handling and the bridge's argv read from $tree_label"
+  sources_note+="; pi-envoy and claude-envoy from $plugins_label"
+  sources_table=$sources_note
+  sources_control=$sources_note
 fi
-if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion" ]]; then
-  ({ [[ -n "$prebuilt_listener" ]] || (cd "$tree/packages/envoy" && go build -o "$work/bin/envoy-listener" ./cmd/listener); } &&
-    { [[ -n "$prebuilt_legion" ]] || (cd "$tree/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion); }) >"$work/logs/build-tree.log" 2>&1 ||
-    fail "the listener or legion did not build from $tree; see $work/logs/build-tree.log"
-fi
+readonly sources_note sources_table sources_control
+note "$sources_note"
+# natsd and Dispatch are this checkout's, the listener and the bridge the listener tree's. Each
+# one's path is its prebuilt input, else $work/bin/<name>, where it is built here, its output in
+# build-head.log or build-tree.log.
 natsd_bin=${prebuilt_natsd:-$work/bin/natsd}
 dispatch_bin=${prebuilt_dispatch:-$work/bin/envoy-dispatch}
 listener_bin=${prebuilt_listener:-$work/bin/envoy-listener}
 legion_bin=${prebuilt_legion:-$work/bin/legion}
 readonly natsd_bin dispatch_bin listener_bin legion_bin
+if [[ -z "$prebuilt_natsd" || -z "$prebuilt_dispatch" ]]; then
+  (cd "$repo_root/packages/envoy" &&
+    { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
+    { [[ -n "$prebuilt_dispatch" ]] || go build -o "$dispatch_bin" ./cmd/dispatch; }) >"$work/logs/build-head.log" 2>&1 ||
+    fail "natsd or Dispatch did not build; see $work/logs/build-head.log"
+fi
+if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion" ]]; then
+  ({ [[ -n "$prebuilt_listener" ]] || (cd "$tree/packages/envoy" && go build -o "$listener_bin" ./cmd/listener); } &&
+    { [[ -n "$prebuilt_legion" ]] || (cd "$tree/packages/daemon" && go build -o "$legion_bin" ./cmd/legion); }) >"$work/logs/build-tree.log" 2>&1 ||
+    fail "the listener or legion did not build from $tree; see $work/logs/build-tree.log"
+fi
 (cd "$tree" && bun install --frozen-lockfile) >"$work/logs/bun-install.log" 2>&1 ||
   fail "bun install in $tree failed; see $work/logs/bun-install.log"
 if [[ "$plugins_tree" != "$tree" ]]; then
@@ -1740,7 +1775,7 @@ bad=0
 lost_ok=1
 table="$work/table.txt"
 {
-  printf 'build: listener and bridge %s; plugins %s\n' "$tree_label" "$plugins_label"
+  printf 'build: %s\n' "$sources_table"
   printf '%-22s %-6s %-17s %-14s %4s %4s\n' disruption kind event marker pi cc
   while IFS=$'\t' read -r m d kind source sessions expected; do
     row=""
@@ -1882,10 +1917,10 @@ fi
 
 if [[ -n "$expect_lost" ]]; then
   if ((lost_ok == 1)); then
-    printf 'NEGATIVE CONTROL HOLDS: every %s event of window a counted 0 in both sessions (%s)\n' "$expect_lost" "$tree_label"
+    printf 'NEGATIVE CONTROL HOLDS: every %s event of window a counted 0 in both sessions (%s)\n' "$expect_lost" "$sources_control"
     exit 0
   fi
-  printf 'NEGATIVE CONTROL FAILED: an event of a kind in %s reached a session under window a (%s)\n' "$expect_lost" "$tree_label"
+  printf 'NEGATIVE CONTROL FAILED: an event of a kind in %s reached a session under window a (%s)\n' "$expect_lost" "$sources_control"
   exit 1
 fi
 
