@@ -77,7 +77,7 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			tree := trees[index]
-			want, _ := tree.JSON()
+			want := docs[index]
 			for writer, writing := range []struct{ name, markdown, pinned string }{
 				{"Go", goWritings[index], row.goWrites},
 				{"the Proof editor", editorWritings[index], row.editorWrites},

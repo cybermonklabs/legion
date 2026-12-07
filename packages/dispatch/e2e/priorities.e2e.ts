@@ -36,7 +36,7 @@ import {
   patchIssue,
   patchPriority,
 } from "./api";
-import { actionBar, placeCaretAtEnd, placeCaretIn } from "./editor";
+import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
 import { barAction, controlRow } from "./filters";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
@@ -3130,7 +3130,7 @@ test("a person's edit of a description keeps a hard break before inline HTML, st
     // `x`, the break and the HTML as its own characters.
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     const paragraphs = editor.locator("p");
-    await expect(paragraphs).toHaveText(reading.paragraphs.map((one) => one.text));
+    await expectParagraphReadings(editor, reading.paragraphs);
     expect(await aroundBreak(paragraphs.first()), "the break as the page opens").toEqual(sides);
 
     // One word of the second paragraph rewritten with the editor's own keys, then left: leaving

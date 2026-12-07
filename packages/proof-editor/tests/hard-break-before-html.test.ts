@@ -15,18 +15,12 @@
 
 import { expect, test } from "bun:test";
 
+import type { DocumentJSON } from "../src/document-json";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless";
 import { withMarksEditor } from "./marks-editor";
 
-type NodeJson = {
-  readonly type: string;
-  readonly attrs?: Readonly<Record<string, unknown>>;
-  readonly content?: readonly NodeJson[];
-  readonly text?: string;
-};
-
 /** `node` without the block ids, which each parse mints afresh. */
-function withoutBlockIds(node: NodeJson): NodeJson {
+function withoutBlockIds(node: DocumentJSON): DocumentJSON {
   const attrs = { ...node.attrs };
   delete attrs[BLOCK_ID_ATTR];
   return { ...node, attrs, content: node.content?.map(withoutBlockIds) };
@@ -34,7 +28,7 @@ function withoutBlockIds(node: NodeJson): NodeJson {
 
 /** The inline nodes of the paragraph `node` holds, at any depth, each as its type and its text or
  *  HTML value. */
-function inlines(node: NodeJson): string[] {
+function inlines(node: DocumentJSON): string[] {
   if (node.type === "paragraph") {
     return (node.content ?? []).map((child) =>
       [child.type, child.text ?? child.attrs?.value].filter((part) => part !== undefined).join(" ")
@@ -44,7 +38,7 @@ function inlines(node: NodeJson): string[] {
 }
 
 /** `node` with its paragraph's first inline HTML node holding `value`, and no node after it. */
-function withHtml(node: NodeJson, value: string): NodeJson {
+function withHtml(node: DocumentJSON, value: string): DocumentJSON {
   const content = node.content ?? [];
   const at = content.findIndex((child) => child.type === "html");
   if (at === -1) return { ...node, content: content.map((child) => withHtml(child, value)) };
@@ -78,7 +72,7 @@ const rows: readonly (readonly [html: string, where: keyof typeof containers, wr
 for (const [html, where, written] of rows) {
   test(`both writers keep a hard break before ${html} ${where}`, async () => {
     const engine = await createHeadlessProof();
-    const read = engine.parseMarkdown(containers[where]).toJSON() as NodeJson;
+    const read = engine.parseMarkdown(containers[where]).toJSON() as DocumentJSON;
     expect(inlines(read)).toEqual(["text x", "hardbreak", "html <i>", "text a", "html </i>"]);
     const tree = html === "<i>a</i>" ? read : withHtml(read, html);
     const doc = engine.schema.nodeFromJSON(tree);
@@ -96,9 +90,8 @@ for (const [html, where, written] of rows) {
       { proofMarks: false }
     );
     expect(live).toBe(written);
-    expect(live).toBe(headless);
 
-    expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as NodeJson)).toEqual(
+    expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
       withoutBlockIds(tree)
     );
   });
