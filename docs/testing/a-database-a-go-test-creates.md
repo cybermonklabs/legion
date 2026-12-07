@@ -218,6 +218,9 @@ Each call runs under `failuresOf`, which takes each `Errorf` and the `Fatalf` th
 So the refused create of a name already there (42P04), the clone of a database that is not there (3D000) and the drop of the connection's own database (55006) are compared with the text of their errors, apart from generated names.
 The scenario prints the name `cloneRowTemplate` answers beside the clones its prefix lists, and reads and drops the clone through the listed names alone, so a changed name differs as a value rather than as a later step that fails.
 Its one wait, until the backend that gave the template its table has ended before the clone, goes to the server itself through `setunset.Upstream`.
+In Dispatch's `store/storetest` scenario, the check of its filled template for a session the Fill left open (`noSessionLeftOpen`) reads the template's sessions once in each copy.
+Before `fillThroughStore` returns, each connection it records has written its Terminate and read its socket, sending nothing, until the server closed it (`awaitSessionEnd`), and a backend closes its socket only after it has left `pg_stat_activity`.
+So the check's poll, kept for a connection whose wait gave up, finds none of those backends on its first look, however slowly the server ends them.
 Neither scenario reaches the failure of a helper's turn of JIT off after a create that succeeded, which no step can bring about without a hook into the helper.
 The broker's scenario plants an unfinished build before its ordinary build-and-reuse steps.
 `TestTheTemplateDropReturnsTheSameFailureAndLeavesTheSameBuildWithTheRecorderSetAndUnset` also holds a session of another login on a leftover build, records `makeTemplate`'s error and the leftover's existence as values, releases the session, then records the successful rebuild.

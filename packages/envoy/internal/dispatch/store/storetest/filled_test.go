@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -290,11 +293,13 @@ func cancelStatementBehindALock(ctx context.Context, database *store.Store) (fun
 // template, though Postgres ends the backends of the connections database's pools close as it
 // returns only a moment after: a check that read the template's sessions at once found them, and
 // failed the template, in 12 of 20 runs of this row (store.Open's ping connection, the shared
-// pool's, the rooms pool's), so noSessionLeftOpen waits for them. The Fill holds eight connections
-// of the shared pool at once, so the pool closes eight as it returns; writes one row through the
-// rooms pool (store.Pool.Rooms), whose connections name themselves dispatch-rooms; and writes one
-// through a pool of its own opened from database.Pool.Config(), which it closes before it returns.
-// Each run makes a template of its own (filledKey), so -count=20 runs the check 20 times.
+// pool's, the rooms pool's), so each of those connections waits as it closes until its backend has
+// ended (fillThroughStore), and noSessionLeftOpen waits for any whose wait gave up. The Fill holds
+// eight connections of the shared pool at once, so the pool closes eight as it returns; writes one
+// row through the rooms pool (store.Pool.Rooms), whose connections name themselves dispatch-rooms;
+// and writes one through a pool of its own opened from database.Pool.Config(), which it closes
+// before it returns. Each run makes a template of its own (filledKey), so -count=20 runs the check
+// 20 times.
 func TestAFillWhoseConnectionsAreStillClosingMakesItsTemplate(t *testing.T) {
 	t.Parallel()
 	const held = 8
@@ -345,5 +350,91 @@ func TestAFillWhoseConnectionsAreStillClosingMakesItsTemplate(t *testing.T) {
 	}
 	if rows != held+2 {
 		t.Fatalf("the clone holds %d rows of its Fill; want the %d it wrote", rows, held+2)
+	}
+}
+
+// slowExitTables is how many temporary tables the Fill of
+// TestNoBackendAFillClosedIsListedOnceItsStoreHasClosed creates on the connection it gives back or
+// closes. A backend drops its temporary tables as it exits, before pg_stat_activity stops listing
+// it (awaitSessionEnd), so the more it has, the longer it stays listed after its Terminate.
+// Measured on the pod's PostgreSQL 18.7, five closes of each: once pgx's Close had returned, a
+// backend with no temporary table stayed listed for up to 3.1 ms, one with 250 for 28 to 37 ms, 500
+// for 55 to 70 ms, 1,000 for 111 to 142 ms and 2,000 for 260 to 308 ms; a read of the socket until
+// the server closed it took about as long, and none of the 25 backends read so was listed after.
+const slowExitTables = 1000
+
+// slowExit creates slowExitTables temporary tables on the connection that runs it.
+var slowExit = fmt.Sprintf(`do $$ begin for i in 1..%d loop execute format('create temp table slow_exit_%%s (n integer)', i); end loop; end $$`, slowExitTables)
+
+// The backends a Fill's store closed have ended on the server as fillThroughStore returns, so
+// noSessionLeftOpen's first look lists none of them, and the statements a Fill sends do not depend
+// on how soon the server ends them. Each row's Fill creates slowExitTables temporary tables on one
+// connection, which keeps that backend listed for about a tenth of a second after its Terminate: a
+// connection of the shared pool, which the pool closes as the store closes, or one Dedicated took
+// out, which the Fill closes itself. The row reads pg_stat_activity for the backends
+// fillThroughStore answered as soon as it returns, on a connection of its own opened before the
+// call. With awaitSessionEnd reading nothing, each of five runs failed here in both rows, each
+// listing its slow backend; with it, each of five passed.
+func TestNoBackendAFillClosedIsListedOnceItsStoreHasClosed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// slow creates the temporary tables on a connection of database's pools that it gives
+		// back or closes, and answers that connection's backend pid.
+		slow func(ctx context.Context, database *store.Store) (int32, error)
+	}{
+		{"a connection of the shared pool", func(ctx context.Context, database *store.Store) (int32, error) {
+			connection, err := database.Pool.Acquire(ctx)
+			if err != nil {
+				return 0, err
+			}
+			defer connection.Release()
+			_, err = connection.Exec(ctx, slowExit)
+			return int32(connection.Conn().PgConn().PID()), err
+		}},
+		{"a connection Dedicated took out and the Fill closed", func(ctx context.Context, database *store.Store) (int32, error) {
+			connection, err := database.Pool.Dedicated(ctx, dedicatedApplication)
+			if err != nil {
+				return 0, err
+			}
+			pid := int32(connection.PgConn().PID())
+			_, err = connection.Exec(ctx, slowExit)
+			return pid, errors.Join(err, connection.Close(ctx))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			template := Empty(t)
+			ctx := context.Background()
+			observer, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, "postgres")))
+			if err != nil {
+				t.Fatalf("connect to the server's postgres database: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = observer.Close(context.Background()) })
+			var slow int32
+			var fillReturned time.Time
+			backends, fillErr := fillThroughStore(filledKey(t), template, func(ctx context.Context, database *store.Store) error {
+				defer func() { fillReturned = time.Now() }()
+				var err error
+				slow, err = row.slow(ctx, database)
+				return err
+			})
+			closing := time.Since(fillReturned)
+			var listed []int32
+			readErr := observer.QueryRow(ctx, `select coalesce(array_agg(pid order by pid), '{}') from pg_stat_activity where pid = any($1)`, backends).Scan(&listed)
+			if fillErr != nil {
+				t.Fatalf("fillThroughStore: %v", fillErr)
+			}
+			if readErr != nil {
+				t.Fatalf("read pg_stat_activity for the backends fillThroughStore answered: %v", readErr)
+			}
+			if !slices.Contains(backends, slow) {
+				t.Fatalf("fillThroughStore answered the backends %v, without %d, on which the Fill created %d temporary tables; want it among them", backends, slow, slowExitTables)
+			}
+			if len(listed) > 0 {
+				t.Fatalf("pg_stat_activity still listed %v of the backends %v fillThroughStore answered, read as it returned %s after its Fill did; want none, since each has ended before it returns", listed, backends, closing)
+			}
+			t.Logf("fillThroughStore returned %s after its Fill did, and pg_stat_activity listed none of the backends %v it answered", closing, backends)
+		})
 	}
 }
