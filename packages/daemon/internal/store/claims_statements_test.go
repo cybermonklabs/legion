@@ -323,6 +323,8 @@ func fixtureRows() []planRow {
 	}
 	kept := []byte(`{"decisions": [{"ref": "r-1", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-7", "decision": "approve", "actor": "sami"}], "approved": 1, "latest": 2}`)
 	release := byIssueScan(2)
+	// A release mark names at most the issue's two fixture claims (readReleaseMark).
+	mark := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -436,8 +438,9 @@ func fixtureRows() []planRow {
 			return err
 		})),
 		{
-			keys:   []string{"internal/store releaseOvertaken 1", "internal/store Store.IssueReleaseStop 1"},
-			bounds: []pgplan.Bound{byIssue(2), scans(byTokenScan(), release)},
+			keys: []string{"internal/store readReleaseMark 1", "internal/store releaseOvertaken 1",
+				"internal/store Store.IssueReleaseStop 1"},
+			bounds: []pgplan.Bound{mark, byIssue(2), scans(byTokenScan(), release)},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.IssueReleaseStop(ctx, "legion", "LEGION-45", 5)
 				return err
@@ -524,9 +527,9 @@ func fixtureRows() []planRow {
 				return err
 			}),
 		{
-			keys: []string{"internal/store releaseOvertaken 1", "internal/store Store.issueRelease 1", "internal/store issueStopFences 1",
-				"internal/store Store.issueRelease 2"},
-			bounds: []pgplan.Bound{byIssue(2), scans(byTokenScan(), release), byIssue(2), byIssue(2)},
+			keys: []string{"internal/store readReleaseMark 1", "internal/store releaseOvertaken 1", "internal/store Store.issueRelease 1",
+				"internal/store issueStopFences 1", "internal/store Store.issueRelease 2"},
+			bounds: []pgplan.Bound{mark, byIssue(2), scans(byTokenScan(), release), byIssue(2), byIssue(2)},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
 					TreeGeneration: 1, Row: 5}, outOfWorkflow, false)
