@@ -120,11 +120,11 @@ const EXCLUDED_ALIASES: Readonly<Record<string, string>> = {
 };
 
 /** The owner an exclusion names: this issue's parent or another Dispatch issue, by its link. */
-const EXCLUSION_OWNER = /^dispatch:\/\/[A-Z][A-Z0-9]*-[0-9]+$/u;
+const EXCLUSION_OWNER = /^dispatch:\/\/INFRA-[0-9]+$/u;
 
 /** The architect's agreeing comment, which an exclusion's reason links. */
 const AGREEING_COMMENT =
-  /dispatch:\/\/[A-Z][A-Z0-9]*-[0-9]+\/comment\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/u;
+  /dispatch:\/\/INFRA-7681\/comment\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/u;
 
 /** The directory an exclusion's `conflictsWith.file` is named from. */
 const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -420,11 +420,11 @@ describe("the accessibility exclusions", () => {
         found.push(`${label}: ${route} has no state ${state}`);
       }
       if (!EXCLUSION_OWNER.test(owner)) {
-        found.push(`${label}: its owner ${owner} is no dispatch://<KEY>-<n>`);
+        found.push(`${label}: its owner ${owner} is no dispatch://INFRA-<number>`);
       }
       if (!AGREEING_COMMENT.test(reason)) {
         found.push(
-          `${label}: its reason links no agreeing comment (dispatch://<KEY>-<n>/comment/<uuid>)`
+          `${label}: its reason links no agreeing comment (dispatch://INFRA-7681/comment/<uuid>)`
         );
       }
       return [...found, ...conflictComplaints(label, exclusion)];
