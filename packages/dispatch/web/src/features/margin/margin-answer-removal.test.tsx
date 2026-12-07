@@ -34,8 +34,9 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [unanchoredAsk]);
-  queryClient.setQueryData(["asks", issue.key], []);
+  // The margin's open asks are its issue's own list (`["asks", key]`), as `listIssueAsks` answers
+  // it: every open ask of an open issue, anchored or not.
+  queryClient.setQueryData(["asks", issue.key], [{ ...unanchoredAsk, last_reply: null }]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
@@ -51,7 +52,6 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     route_status_reason: null,
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const held = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(held.promise);
@@ -87,7 +87,6 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     view.unmount();
     answerAsk.mockRestore();
     listIssueAsks.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
     getAsk.mockRestore();
   }

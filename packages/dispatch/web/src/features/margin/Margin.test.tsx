@@ -13,6 +13,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
@@ -738,6 +739,146 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
     const decided = await marginAskCard(anchoredAsk.id, "decided");
     expect(decided).toBe(needsYou);
     expect(within(decided).getByTestId(`ask-${anchoredAsk.id}`)).toBe(answered);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    listIssueAsks.mockRestore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// An issue-level ask answered from Needs you leaves it as the answer goes out, with its Inbox row
+// (`margin-answer-removal.test.tsx`), and stays out once the answer has landed, until the issue's
+// asks are read again: the list read before the press still holds it open, and only the read the
+// landing starts says what became of it.
+test("an unanchored ask answered from Needs you stays out of it from the landing until the issue's asks are read again", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  const answeredAsk: Ask = {
+    ...unanchoredAsk,
+    answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  };
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["asks", issue.key], [askRow(unanchoredAsk)]);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", issue.key], []);
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const refetched = Promise.withResolvers<IssueAskRow[]>();
+  const getAsk = answerAskThreads(unanchoredAsk);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation(() => refetched.promise);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const card = () => document.querySelector(`[data-margin-item="${unanchoredAsk.id}"]`);
+
+  try {
+    const needsYou = await marginAskCard(unanchoredAsk.id, "needs-you");
+    await user.click(await within(needsYou).findByRole("radio", { name: "Ship" }));
+    await user.click(within(needsYou).getByRole("button", { name: "Answer" }));
+    // The answer has landed, and the read of the issue's asks it set off is still out.
+    await waitFor(() => expect(listIssueAsks).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await act(async () => {});
+    expect(card()).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Needs you" })).not.toBeInTheDocument();
+
+    await act(async () => refetched.resolve([askRow(answeredAsk)]));
+    expect(card()).toBeNull();
+    expect(screen.getByRole("button", { name: "Open review panel (0 open asks)" })).toBeTruthy();
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    listIssueAsks.mockRestore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// While the answer to an issue-level ask is out, a change on the issue reads its asks again (an
+// event's refresh), and Dispatch, which has not taken the answer yet, would still list the ask
+// open. That read waits for the answer (the write's hold on the owner's ask lists,
+// `outstanding-answers.ts`), so it cannot bring the ask back into Needs you once the answer
+// lands: only the read made after the landing says what became of it.
+test("a read of the issue's asks asked while an unanchored ask's answer is out keeps the ask out of Needs you after the landing until the next read", async () => {
+  const user = userEvent.setup();
+  // Dispatch's own client, which holds a read back while a write it stands in is out.
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  const answeredAsk: Ask = {
+    ...unanchoredAsk,
+    answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  };
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["asks", issue.key], [askRow(unanchoredAsk)]);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", issue.key], []);
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  // Dispatch's list of the issue's asks: the ask open until Dispatch has taken the answer, and
+  // the read after that held until the row says so.
+  let taken = false;
+  const afterLanding = Promise.withResolvers<IssueAskRow[]>();
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation(async () =>
+    taken ? afterLanding.promise : [askRow(unanchoredAsk)]
+  );
+  const getAsk = answerAskThreads(unanchoredAsk);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const card = () => document.querySelector(`[data-margin-item="${unanchoredAsk.id}"]`);
+
+  try {
+    const needsYou = await marginAskCard(unanchoredAsk.id, "needs-you");
+    await user.click(await within(needsYou).findByRole("radio", { name: "Ship" }));
+    await user.click(within(needsYou).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalled());
+    expect(card()).toBeNull();
+
+    // A change on the issue reads its asks again while the answer is out.
+    await act(async () => {
+      void queryClient.invalidateQueries({ queryKey: ["asks", issue.key] });
+    });
+    expect(card()).toBeNull();
+
+    // Dispatch takes the answer, and the read of the issue's asks after it is still out.
+    await act(async () => {
+      taken = true;
+      answer.resolve(answeredAsk);
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await act(async () => {});
+    expect(card()).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Needs you" })).not.toBeInTheDocument();
+
+    await act(async () => afterLanding.resolve([askRow(answeredAsk)]));
+    expect(card()).toBeNull();
+    expect(screen.getByRole("button", { name: "Open review panel (0 open asks)" })).toBeTruthy();
   } finally {
     view.unmount();
     answerAsk.mockRestore();

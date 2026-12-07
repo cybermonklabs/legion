@@ -1,4 +1,10 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  type MutationKey,
+  type QueryClient,
+  type QueryKey,
+  useMutationState,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type Context,
   createContext,
@@ -13,10 +19,10 @@ import {
 
 import type { WriteBounds, WriteMethod } from "../../api/client";
 import { myAsksKey } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
+import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { SendStoppedError } from "../writes/keyed-write";
-import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
+import { type KeyedPress, type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
 import { inboxQuery } from "./inbox-query";
 
@@ -63,6 +69,21 @@ export interface OutstandingAnswerWrite<TVariables> {
   readonly variables: TVariables | undefined;
 }
 
+/** The key every write `outstandingAnswerWrite` makes carries, an Inbox's and a card's own alike:
+ *  what `useAsksTakenOut` finds the presses by. */
+const OUTSTANDING_ANSWERS: MutationKey = ["outstanding-answer"];
+
+/** The owner's own lists of `ask`, by their exact keys, which a surface beside the Inbox lists it
+ *  from (the margin's `useAnsweredAsks`, a document's ask blocks): its issue's (`["asks", key]`),
+ *  and, for an ask on a document, that document's (`["artifact", id, "asks"]`). */
+function ownerAskLists(ask: Ask): QueryKey[] {
+  const artifactId = ask.artifact_id ?? ask.anchor?.artifact_id;
+  return [
+    ...(ask.issue_key === null ? [] : [["asks", ask.issue_key]]),
+    ...(artifactId === undefined ? [] : [["artifact", artifactId, "asks"]]),
+  ];
+}
+
 /**
  * What an answer, a decline, a question back or a reply is written with, by a surface's own write
  * and by an Inbox's alike, around what the surface writes it with (`surfaceOf`, for each press).
@@ -78,7 +99,15 @@ export interface OutstandingAnswerWrite<TVariables> {
  * (`myAsksKey`): an answer, a decline or a question back moves whose turn the ask is, which the
  * Inbox number counts, and the counts hold no row to take out at once. The write is inline: the
  * surface shows a refusal itself, over what the reader wrote, so the shell's indicator carries
- * the write only while it is out.
+ * the write only while it is out. Each press carries `OUTSTANDING_ANSWERS`, so a surface that
+ * lists the ask from a read of its own leaves it out with the Inbox's row (`useAsksTakenOut`), and
+ * a press that takes the row out holds that surface's reads too, the owner's own ask lists
+ * (`ownerAskLists`): a read of one that answered while the write is out would list the ask open,
+ * read before Dispatch took the write, and bring it back once the write lands. A read of one asked
+ * while the write is out waits in its query's function and sends nothing; at the landing the
+ * surface's `onSuccess` asks the list again (`invalidateOwnerReads`), which cancels that waiting
+ * read and starts a fresh one, and the hold's end then lets that fresh read go, after Dispatch has
+ * taken the write. A read already out at the press is asked again the same way, so it waits too.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
@@ -88,15 +117,20 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   return {
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
-      keys: removes(press) ? [inboxQuery().queryKey] : [],
+      keys: removes(press) ? [inboxQuery().queryKey, ...ownerAskLists(press.ask)] : [],
     }),
     inline: true,
+    mutationKey: OUTSTANDING_ANSWERS,
     label: (press) => surfaceOf(press).label(press),
     method: (press) => surfaceOf(press).method,
     write: (press, bounds) => surfaceOf(press).write(press, bounds),
     onMutate: async (press) => {
       if (!removes(press)) return undefined;
       await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
+      for (const queryKey of ownerAskLists(press.ask)) {
+        if ((queryClient.getQueryState(queryKey)?.fetchStatus ?? "idle") === "idle") continue;
+        void queryClient.invalidateQueries({ exact: true, queryKey, refetchType: "active" });
+      }
       const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
       queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
         current?.filter((row) => row.id !== press.ask.id)
@@ -113,6 +147,47 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     },
     onSuccess: (data, press) => surfaceOf(press).onSuccess?.(data, press),
   };
+}
+
+/** A press `useAsksTakenOut` reads: the ask whose row it took out of the Inbox's read, when it was
+ *  made, and whether Dispatch has taken it. */
+interface TakenOut {
+  readonly askId: string;
+  readonly at: number;
+  readonly landed: boolean;
+}
+
+/**
+ * The asks the reader's answers and declines took out of the Inbox's read (`removesRow`), from
+ * whatever surface pressed them: each while its write is out, and once it has landed, until the
+ * caller's own list of those asks has answered a read made after the press (`readAt`, when that
+ * list last answered), which then says what became of the ask. A press Dispatch refused, or the
+ * reader stopped, takes nothing out, as its rollback puts the Inbox's row back. So a surface that
+ * lists open asks from a read of its own, not the Inbox's (the margin's Needs you), can leave out
+ * an ask the moment the Inbox's row leaves, and draw it again the moment the row comes back.
+ */
+export function useAsksTakenOut(readAt: number): ReadonlySet<string> {
+  const presses = useMutationState({
+    filters: {
+      mutationKey: OUTSTANDING_ANSWERS,
+      // A press that took the row out holds what the Inbox's read held before it (`onMutate`'s
+      // answer); one that left the row alone holds nothing.
+      predicate: ({ state }) =>
+        state.context !== undefined && (state.status === "pending" || state.status === "success"),
+    },
+    select: ({ state }): TakenOut => ({
+      askId: (state.variables as KeyedPress<AskPress>).variables.ask.id,
+      at: state.submittedAt,
+      landed: state.status === "success",
+    }),
+  });
+  return useMemo(
+    () =>
+      new Set(
+        presses.filter((press) => !press.landed || press.at > readAt).map((press) => press.askId)
+      ),
+    [presses, readAt]
+  );
 }
 
 /** What a press of one of these writes is written with, as the surface it belongs to last drew it

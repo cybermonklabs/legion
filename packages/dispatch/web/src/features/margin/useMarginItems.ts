@@ -23,6 +23,7 @@ import type { CarriedBlockIds } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { isDecisionEntry } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
@@ -480,14 +481,24 @@ export function useMarginItems(
   // every open ask of a document, and of an open issue, in the Inbox's order (`inInboxOrder`); and
   // of a closed issue, of which the Inbox lists none, only the open asks anchored to the visible
   // document, in the list's own order. The "Needs you" cards are drawn in this order
-  // (`CommentsTab.tsx`), not by where their anchors stand.
+  // (`CommentsTab.tsx`), not by where their anchors stand. An ask the reader's answer or decline
+  // took out of the Inbox leaves Needs you with the Inbox's row, before Dispatch answers, and comes
+  // back with it where Dispatch refuses the press (`useAsksTakenOut`): one of the visible
+  // document's own asks (`answeredAsks.asks`) stays, as its card moves to the decided asks in
+  // place once the list reads it answered.
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
+  const takenOut = useAsksTakenOut(answeredAsks.readAt);
   const needsYou = useMemo<Ask[]>(() => {
     const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
-    return everyOpenAsk
-      ? inInboxOrder(answeredAsks.all.filter(shown), comments.data ?? [])
-      : answeredAsks.asks.filter(shown);
-  }, [answeredAsks.all, answeredAsks.asks, blockFilterId, comments.data, everyOpenAsk]);
+    if (!everyOpenAsk) return answeredAsks.asks.filter(shown);
+    const visible = new Set(answeredAsks.asks.map((ask) => ask.id));
+    return inInboxOrder(
+      answeredAsks.all.filter(
+        (ask) => shown(ask) && (visible.has(ask.id) || !takenOut.has(ask.id))
+      ),
+      comments.data ?? []
+    );
+  }, [answeredAsks.all, answeredAsks.asks, blockFilterId, comments.data, everyOpenAsk, takenOut]);
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
     () =>
