@@ -24,6 +24,8 @@ This reference does not repeat them.
 
 - **`task-stopped`:** Legion stopped the task and holds the issue.
   Either a step failed and no earlier step of the type implementation can take the work back, and the reason names the task and the step: read the failed step's report.
+  Or a `ci_check` check failed at the end of a task that takes a fix and has no implementation step, and the reason names the task, the check and the head: no step failed, and no fix can start.
+  Or the merger sent such a task back from its merge, to `implementing` or to a step, and the reason names the merger and its reason: no step can take the work back.
   Or another architect of your tree stopped it with `stop_task`, and the reason names that architect and the notice carries `stoppedBy`: no step failed.
   A stop you make yourself sends you no notice: the 200 answer of `stop_task` is the record.
   A stop that ends a fix is the exception: one `task-stopped` notice, with no `stoppedBy`, says `Fix <n> of task <t> ended with the stop.` and names the branches that hold the work of the fix and of the steps beside it; Legion keeps them until no step of the task can run again, and you delete none.
@@ -41,12 +43,14 @@ This reference does not repeat them.
 - **`retro-held` for a fix or for CI:** a task that takes a fix and passed its last step, held before its retro; a task that takes none is held there for neither.
   For a fix: a fix of the task runs; wait for its end, which decides what runs next.
   For CI: a `ci_check` check has not passed at the task's head, and nothing is asked of you.
-  A failure there starts a fix where the task has an implementation step and no fix ran for that check at that head; else a `ci-failed` notice comes.
+  A failure there starts a fix where the task has an implementation step and no fix ran for that check at that head.
+  On a task with no implementation step it stops the task, and a `task-stopped` notice comes in place of a `ci-failed` notice.
+  Else, where a fix already ran for that check at that head, a `ci-failed` notice comes.
   To act before CI passes, send it back with `request_backward_move`, or stop its task with `stop_task`, which an issue whose experiment's group runs the default steps refuses (`PLAN_NOT_TAKEN`).
   `retry_or_escalate` refuses either hold (`409 FIX_RUNNING`, `409 CI_PENDING`), and a `todo` on the root leaves it held.
   The retro starts once nothing holds it.
 
-- **`ci-failed`:** a `ci_check` check fails at the head of a task held before its retro, and no fix takes it.
+- **`ci-failed`:** a `ci_check` check fails at the head of a task held before its retro, where a fix already ran for that check at that head.
   It comes once for that check at that head.
   Decide with the person, then send the task back with `request_backward_move`, or stop it with `stop_task`, unless its experiment's group runs the default steps (`PLAN_NOT_TAKEN`).
 
