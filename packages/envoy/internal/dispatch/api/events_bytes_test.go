@@ -183,16 +183,26 @@ var retainedEventTypes = map[string]string{
 // The allowance is the pages a batch starts and does not fill, divided by 1,000: two pages for
 // each index counted, which starts empty, gains its root page once it holds more than one page and
 // ends on a leaf page the batch did not fill, and one page each for the heap and the TOAST table.
-// The table has 30 indexes, 29 of its own and its TOAST table's, which eventsAllowancePages counts
-// from the catalog. Two of them, partial indexes, hold the events of ten types and no other:
-// events_issue_ask_turns the four ask turns (ask.answered, ask.handed_back, ask.opened and
-// ask.resolved), and events_issue_status_marks an issue.* event whose payload names a status
-// (issue.claimed, issue.closed, issue.created, issue.pull_request_closed, issue.released and
-// issue.updated). Each of those ten types takes the allowance of all 30 indexes:
-// (2 × 30 + 2) × 8,192 / 1,000 = 508 bytes an event, rounded up. A batch of any other type adds no
-// entry to either of the two, so it starts no page there, and its bound takes the allowance of the
-// table's other 28 indexes: (2 × 28 + 2) × 8,192 / 1,000 = 476 bytes an event, rounded up. So the
-// margin over each measured figure is its type's allowance plus what the rounding to 64 added.
+// The bounds were stated when the table had 30 indexes, 29 of its own and its TOAST table's,
+// which eventsAllowancePages counts from the catalog. Two of them, partial indexes, hold the
+// events of ten types and no other: events_issue_ask_turns the four ask turns (ask.answered,
+// ask.handed_back, ask.opened and ask.resolved), and events_issue_status_marks an issue.* event
+// whose payload names a status (issue.claimed, issue.closed, issue.created,
+// issue.pull_request_closed, issue.released and issue.updated). Each of those ten types took the
+// allowance of all 30 indexes: (2 × 30 + 2) × 8,192 / 1,000 = 508 bytes an event, rounded up. A
+// batch of any other type adds no entry to either of the two, so it starts no page there, and its
+// bound takes the allowance of the table's other 28 indexes: (2 × 28 + 2) × 8,192 / 1,000 = 476
+// bytes an event, rounded up. So the margin over each measured figure is its type's allowance
+// plus what the rounding to 64 added.
+//
+// The table now has 32 indexes. The two newer ones are partial indexes of issue events:
+// events_issue_parent holds an issue.created, issue.updated or issue.closed event whose payload
+// names a parent, and events_issue_blocked_by holds every issue.created, issue.updated and
+// issue.closed event. A batch of any other type adds no entry to either, so every other type's
+// allowance is as it was. By the rule those three types would take the allowance of all 32
+// indexes, (2 × 32 + 2) × 8,192 / 1,000 = 541 bytes an event, and a bound of 2,653. A bound is
+// stated again by the rule only when its measured figure passes it, and no figure passes the bound
+// stated at 30 indexes, so each bound stays as stated.
 var eventBytesBounds = map[string]int64{
 	"access_group.changed":                      924,
 	"architecture.sync_failed":                  3804,
