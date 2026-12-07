@@ -104,6 +104,7 @@ import {
   draw,
   FOCUS_VARIANTS,
   GONE_SESSION,
+  heldRead,
   holdsItsLine,
   idlePriorityWrite,
   LIVE_SESSION,
@@ -4529,14 +4530,16 @@ interface ReadStub<Answer> {
 }
 
 /** Lets a write `land` while every call of `read` from here on is held, and waits until the read
- *  the write's invalidation makes has started. Returns what answers the held reads. */
+ *  the write's invalidation makes has started. Returns what answers the held reads. Each held
+ *  call is a read the case holds on purpose (`heldRead`), which `settleReads` does not wait for
+ *  until it is answered. */
 async function landHeld<Answer>(
   read: ReadStub<Answer>,
   land: () => void
 ): Promise<(answer: Answer) => void> {
   const made = read.mock.calls.length;
   const reread = Promise.withResolvers<Answer>();
-  read.mockImplementation(() => reread.promise);
+  read.mockImplementation(() => heldRead(reread.promise));
   land();
   await waitFor(() => expect(read).toHaveBeenCalledTimes(made + 1));
   await settleReads();

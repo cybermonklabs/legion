@@ -1,8 +1,11 @@
+import { turn } from "@legion/test-fixtures/fake-clock";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { act, type RenderResult } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { onRealTurns } from "../../__tests__/fake-clock";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import type {
@@ -31,12 +34,49 @@ import { NoTooltips } from "./NoTooltips";
  *  `outside` every page of `main`. */
 export type Surface = "inside" | "outside";
 
-/** Draws `node` the way a page does: under a router and a query client of its own, inside
- *  `NoTooltips` or outside it. */
-export function draw(node: ReactNode, surface: Surface): RenderResult {
-  return renderWithQueries(
-    <MemoryRouter>{surface === "inside" ? <NoTooltips>{node}</NoTooltips> : node}</MemoryRouter>
+/** The query client of each tree `draw` drew, by the container it is drawn in. */
+const drawnClients = new Map<HTMLElement, QueryClient>();
+
+/** One entry for each call of a read that a case holds on purpose (`heldRead`), kept until the
+ *  answer it was given settles. */
+const heldReads = new Set<object>();
+
+/** The query clients of the drawn trees still on the page. A tree whose container has left it
+ *  (`undraw`, or the cleanup after each test) is forgotten. */
+function clientsOnThePage(): QueryClient[] {
+  for (const container of drawnClients.keys()) {
+    if (!container.isConnected) drawnClients.delete(container);
+  }
+  return [...drawnClients.values()];
+}
+
+/** The reads still out in the drawn trees on the page, each by its query key. */
+function readsOut(): string[] {
+  return clientsOnThePage().flatMap((client) =>
+    client
+      .getQueryCache()
+      .findAll({ fetchStatus: "fetching" })
+      .map((query) => JSON.stringify(query.queryKey))
   );
+}
+
+/** Draws `node` the way a page does: under a router and a query client of its own, inside
+ *  `NoTooltips` or outside it. A draw onto a page that holds no earlier draw starts with no read
+ *  held, so a read an earlier case held and never answered is not counted for this one. */
+export function draw(node: ReactNode, surface: Surface): RenderResult {
+  if (clientsOnThePage().length === 0) heldReads.clear();
+  let client: QueryClient | undefined;
+  function ClientOfTheDraw({ children }: { children: ReactNode }): ReactNode {
+    client = useQueryClient();
+    return children;
+  }
+  const view = renderWithQueries(
+    <MemoryRouter>{surface === "inside" ? <NoTooltips>{node}</NoTooltips> : node}</MemoryRouter>,
+    { wrapper: ClientOfTheDraw }
+  );
+  if (client === undefined) throw new Error("the drawn tree rendered no query client");
+  drawnClients.set(view.container, client);
+  return view;
 }
 
 /** Takes a drawn control off the page, its container with it, so the next draw's read of
@@ -44,17 +84,39 @@ export function draw(node: ReactNode, surface: Surface): RenderResult {
 export function undraw(view: RenderResult): void {
   view.unmount();
   view.container.remove();
+  drawnClients.delete(view.container);
 }
 
-/** Lets every read a control started answer and every render after it land. */
+/** Marks `answer`, which a stubbed read answers one call with, as a read the case holds on
+ *  purpose: `settleReads` waits for every read but it until `answer` settles. A stub that holds
+ *  each of its calls marks the answer of each (`read.mockImplementation(() => heldRead(held))`). */
+export function heldRead<T>(answer: Promise<T>): Promise<T> {
+  const hold = {};
+  heldReads.add(hold);
+  const settle = (): void => {
+    heldReads.delete(hold);
+  };
+  answer.then(settle, settle);
+  return answer;
+}
+
+/**
+ * Waits until every read the drawn trees started has answered, but those the case holds on
+ * purpose (`heldRead`), and every render after an answer has landed. It counts no turns: what
+ * it waits for is that no query of a drawn tree is fetching beyond the reads held, whatever
+ * number of turns a read's answer takes (a loaded runner's, or a held answer's). It first lets
+ * the real event loop turn once, inside `act`, so every promise the case's last step chained -
+ * a write it answered, a press's handler - has run and started the reads it starts; then it
+ * turns the loop inside `act` until the fact holds (`onRealTurns`), so each answer's render
+ * lands inside `act` before the fact is read again.
+ */
 export async function settleReads(): Promise<void> {
-  for (let turn = 0; turn < 5; turn += 1) {
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
-    });
-  }
+  await act(turn);
+  await onRealTurns(
+    () => readsOut().length <= heldReads.size,
+    "every read of the drawn trees answered",
+    { state: () => `out: ${readsOut().join(", ") || "none"}; held on purpose: ${heldReads.size}` }
+  );
 }
 
 /** The tokens of a class string, for reading whether an element carries each. */

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` events below are a picture failing to load, which user-event has no form for.
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
@@ -1847,14 +1848,20 @@ function nodesRemovedDuring(element: HTMLElement): () => readonly Node[] {
   };
 }
 
-/** Stop on the first observed batch, not on a polling interval that can miss the whole paint. */
+/** Steps the paint a task at a time until a batch puts the element past `before` paragraphs, and
+ *  answers how many it then holds. A step is a task, so the wait stops on the first batch, where a
+ *  poll on an interval can miss the whole paint; it counts no tasks, since how many tasks a batch
+ *  takes is each task's budget of this machine's time (`useRenderedMarkdown`'s `SLICE_MS`). */
 async function firstRepaintBatch(container: HTMLElement, before: number): Promise<number> {
-  let count = topParagraphs(container).length;
-  for (let task = 0; task < 200 && count <= before; task += 1) {
-    await act(nextTask);
-    count = topParagraphs(container).length;
-  }
-  return count;
+  await turnsUntil(
+    () => topParagraphs(container).length > before,
+    `a batch of the paint past ${before} paragraphs landed`,
+    {
+      state: () => `the element holds ${topParagraphs(container).length}`,
+      turn: () => act(nextTask),
+    }
+  );
+  return topParagraphs(container).length;
 }
 
 /**
@@ -2269,10 +2276,7 @@ describe("A long body parsed in the worker", () => {
 
       await act(() => worker.answer(0));
       // One task at a time up to the first batch, which is where the paint replaces that text.
-      for (let task = 0; task < 50 && topParagraphs(view.container).length === 0; task += 1) {
-        await act(nextTask);
-      }
-      const landed = topParagraphs(view.container).length;
+      const landed = await firstRepaintBatch(view.container, 0);
       expect(landed).toBeGreaterThan(0);
       expect(landed).toBeLessThan(paragraphs + 1);
 
@@ -2345,8 +2349,12 @@ describe("A long body parsed in the worker", () => {
       tasks.delete(id);
       return run;
     };
+    // Each steps the page's zero-delay tasks one at a time, in the order they were set, until its
+    // fact holds or no task is left, and counts none: how many tasks a paint takes is each task's
+    // budget of this machine's time (`useRenderedMarkdown`'s `SLICE_MS`). A paint is finite, so
+    // the tasks run out where its fact never comes.
     const stepUntil = (done: () => boolean): void => {
-      for (let step = 0; step < 20 && !done(); step += 1) {
+      while (!done()) {
         const run = takeTask();
         if (run === undefined) break;
         act(run);
@@ -2354,7 +2362,7 @@ describe("A long body parsed in the worker", () => {
       expect(done()).toBe(true);
     };
     const stepUntilError = (): unknown => {
-      for (let step = 0; step < 20; step += 1) {
+      for (;;) {
         const run = takeTask();
         if (run === undefined) break;
         let threw = false;
@@ -2645,15 +2653,18 @@ describe("A long body parsed in the worker", () => {
       view.rerender(<MarkdownBody markdown={editedAgain} />);
       await act(() => worker.answer(2));
 
-      // Each task leaves the whole prior body or a growing part of its replacement.
+      // Each task leaves the whole prior body or a growing part of its replacement: what the
+      // element holds is read before each task, a task at a time, until the replacement is whole.
       const seen: number[] = [];
-      for (let task = 0; task < 200; task += 1) {
-        seen.push(topParagraphs(view.container).length);
-        if (seen.at(-1) === paragraphs + 101) {
-          break;
-        }
-        await act(nextTask);
-      }
+      const holds = (): number => {
+        const count = topParagraphs(view.container).length;
+        seen.push(count);
+        return count;
+      };
+      await turnsUntil(() => holds() === paragraphs + 101, "the replacing paint's body whole", {
+        state: () => `the element held ${seen.at(-1)} paragraphs after ${seen.length - 1} tasks`,
+        turn: () => act(nextTask),
+      });
       expect(seen.at(-1)).toBe(paragraphs + 101);
       const filling = seen.findIndex((count) => count !== paragraphs + 1);
       expect(seen.slice(0, filling)).toEqual(seen.slice(0, filling).map(() => paragraphs + 1));
