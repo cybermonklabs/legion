@@ -309,7 +309,7 @@ index 2016750421..1d3050de23 100644
  			}
  		})
 diff --git a/scripts/e2e/README.md b/scripts/e2e/README.md
-index 34af42fb57..97394ba181 100644
+index 9445fa60a2..0bd92486b8 100644
 --- a/scripts/e2e/README.md
 +++ b/scripts/e2e/README.md
 @@ -2582,7 +2582,7 @@ A retro's agent that reports its retro completes as "The retro completes" says b
@@ -368,7 +368,7 @@ index 753daf5eb6..afe221dde7 100644
  ## What Legion refuses
  
 diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
-index e54cf4238e..63047f5f62 100644
+index 4906ae4b83..5ef6c25a7d 100644
 --- a/skills/legion-retro/SKILL.md
 +++ b/skills/legion-retro/SKILL.md
 @@ -6,7 +6,7 @@ description: "Use when the Legion daemon gives you, the implementer, an issue's
@@ -386,7 +386,7 @@ index e54cf4238e..63047f5f62 100644
  Retro writes no handoff.
 -In the workspace it changes nothing; outside it, it writes only step 4's `mktemp -d` directory, the PR body, the Dispatch comment and message, and, with no reviewer step, the review-thread replies and resolutions of step 1.
 +In the workspace it changes nothing; outside it, it writes only step 4's `mktemp -d` directory, the PR body, the Dispatch comment and message, the `report_defect` calls, and, with no reviewer step, the review-thread replies and resolutions of step 1.
- It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
+ It sets no GitHub or Dispatch label; the daemon keeps phase state.
  What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
  
  ## Defects
@@ -450,7 +450,7 @@ index e70c4d42c2..158dd78986 100644
  3. Otherwise the check's name is wrong, as a called workflow's job named without its caller is (`<job>` for `<caller> / <job>`).
     Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro.
 diff --git a/skills/legion-worker/references/findings.md b/skills/legion-worker/references/findings.md
-index b6e34e4505..4cfce129f2 100644
+index ec5a9548a9..094e26d440 100644
 --- a/skills/legion-worker/references/findings.md
 +++ b/skills/legion-worker/references/findings.md
 @@ -31,7 +31,8 @@ Take the first step that fits:

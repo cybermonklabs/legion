@@ -53,7 +53,7 @@ index 17460c6914..889049d05e 100644
  A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
  
 diff --git a/skills/legion-architect/references/acceptance.md b/skills/legion-architect/references/acceptance.md
-index ae1ff71729..8370ba94c9 100644
+index f77c233802..fccc1ef35d 100644
 --- a/skills/legion-architect/references/acceptance.md
 +++ b/skills/legion-architect/references/acceptance.md
 @@ -73,7 +73,9 @@ Once the children close:

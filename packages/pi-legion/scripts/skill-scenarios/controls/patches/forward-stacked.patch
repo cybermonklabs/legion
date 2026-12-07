@@ -22,20 +22,18 @@ index ce32e0972a..a9ad57f5cc 100644
  
     ```bash
 diff --git a/skills/legion-architect/references/acceptance.md b/skills/legion-architect/references/acceptance.md
-index 051e0fce09..8370ba94c9 100644
+index 43d634f894..fccc1ef35d 100644
 --- a/skills/legion-architect/references/acceptance.md
 +++ b/skills/legion-architect/references/acceptance.md
-@@ -90,7 +90,12 @@ When the merger reports:
+@@ -90,6 +90,11 @@ When the merger reports:
    the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
    The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
  
--- a squash into a base other than the default branch:
 +- the base is another Legion issue's recorded pull-request branch in this project and repository:
 +  the merger waits, whatever that pull request's state, until the base's change reaches the default branch and this pull request targets it.
 +  Start nothing.
 +  Other bases merge as usual.
 +
-+- a squash into one of those other bases, a base other than the default branch:
+ - a squash into a base other than the default branch:
    tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
    Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
- 
