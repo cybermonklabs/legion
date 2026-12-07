@@ -67,7 +67,8 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 // The database holds three vectors of each process's identity, windows of no comment, which no
 // step of the coverage pass but the identity steps touches, and embedder_active records an
 // identity neither process carries. Then:
-//   - each process ran its coverage pass after it registered, which is the order main.go has;
+//   - each process ran its coverage pass after it registered, which is the order serve has
+//     (startup_http.go);
 //   - the identity each process's pass names active is one a process carries, and every seeded
 //     vector of it is the one seeded: neither process dropped the vectors of an identity a
 //     process found active. The process whose identity is active drops the other identity's
