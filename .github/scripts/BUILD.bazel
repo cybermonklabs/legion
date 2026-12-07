@@ -733,6 +733,32 @@ harness_test(
     ],
 )
 
+# Job test: the changes step's resolved base and registry mode, using the real base policy and
+# its transitive fetch helper against local Git fixtures.
+harness_test(
+    name = "ci_find_base_test",
+    src = "ci-find-base.test.sh",
+    data = [
+        "ci-find-base.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: the shared entry-history step's selected fetches and worker stamp. The fixture runs
+# both helpers, so the stamp script outside this package is part of the target's inputs too.
+harness_test(
+    name = "ci_entry_history_test",
+    src = "ci-entry-history.test.sh",
+    data = [
+        "ci-entry-history.sh",
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+        "//scripts:daemon-contract-order.sh",
+    ],
+)
+
 # Job test: the Dispatch lint's choice of check or check --exact (fixture git remotes; no GitHub):
 # dispatch-modules-mode.sh, which lint's boundary target (dispatch_envoy_boundary) runs first,
 # fetches through fetch-depth-if-shallow.sh.

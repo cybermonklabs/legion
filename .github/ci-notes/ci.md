@@ -195,6 +195,7 @@ The checkout is one commit deep, so the step "Fetch the git history this entry's
 - for one that runs `bazel/go/contract-order-status.sh` as its workspace status command (`x86-64-stamped`), or that holds `x86-64-worker-image`, the checked-out commit's history and main's, which the contract entries' merge order reads (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
 
 ci.yaml writes the step once, in the shard job, as the anchor `.github/workflows/ci.yaml#git_history`, and the browser and lint jobs repeat it by its alias.
+The step runs `.github/scripts/ci-entry-history.sh`, which calls `.github/scripts/fetch-depth-if-shallow.sh` for a missing base and `scripts/daemon-contract-order.sh --stamp` for the worker image's stamp.
 The flags decide the base's fetch, so a configuration that passes the base gets it in whichever job runs it.
 The fetch with no blob makes origin the checkout's promisor remote: git fetches a blob a target reads when it reads it, and a test's own fetch from origin takes no blob either.
 `//packages/envoy/internal/dispatch/pmdoc/gen:differential` reads the base with `git archive` and fetches nothing itself: in run 47789266992, whose step fetched for the merge order alone, it failed with `fatal: not a tree object` on the base.
@@ -600,9 +601,9 @@ of the same ref and entry, but never a running one.
 Every base-reading check reads one CI_BASE_SHA: the migration check, the pmdoc differential,
 the move registry, the daemon API contract, ShellCheck, the clone gate, browser recipe admission
 and the Dispatch boundary target's choice of check.
-The changes job runs `.github/scripts/edited-migrations-base.sh`, resolves its answer to a whole
-commit, and gives it to `bazel-shards plan --base`; each job exports that commit from the plan.
-The script is the only base policy:
+The changes job runs `.github/scripts/ci-find-base.sh`, which calls `.github/scripts/edited-migrations-base.sh`, resolves its answer to a whole commit, and appends `sha` and `registry_mode` to GITHUB_OUTPUT.
+The job gives that commit to `bazel-shards plan --base`; each job exports it from the plan.
+edited-migrations-base.sh is the only base policy:
 - on a pull request and on a schedule, the checked-out commit's first parent;
 - on a merge group, the merge base of HEAD with main, under every queued entry ahead of it;
 - on a dispatch with a migration-base input, that commit;
