@@ -56,10 +56,14 @@ func (r *idleWakeRig) startChecker(issue idleRigIssue) {
 	}, time.Now().UTC()))
 }
 
-// startWaitsForPod is the roles the served state names as waiting for the issue's pod.
+// startWaitsForPod is the roles of the starts the served state names as waiting for the issue's pod.
 func (r *idleWakeRig) startWaitsForPod(issue idleRigIssue) []string {
 	r.t.Helper()
-	return r.api.state().Issues[issue.key].StartWaitsForPod
+	var roles []string
+	for _, start := range r.api.state().Issues[issue.key].StartWaitsForPod {
+		roles = append(roles, string(start.Role))
+	}
+	return roles
 }
 
 // claimOf is whether the operator's listing holds a claim of role on the issue.

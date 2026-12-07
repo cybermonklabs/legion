@@ -231,7 +231,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 				entry = first
 			}
 			result := applyFacts(t, pool, engine)("checker-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker",
-				Claim: claim.Token("checker-claim"), Summary: "checked", Commit: stepHead, Verdict: "pass", Entry: entry})
+				Claim: wakeTokenOf(t, root.Key, "checker"), Summary: "checked", Commit: stepHead, Verdict: "pass", Entry: entry})
 			got := issueOf(t, pool, engine, root.Key)
 			if refusalCode(result) != tc.refused || got.Phase != tc.then {
 				t.Fatalf("the checker's pass of entry %d at %s, with entry %d standing at step 2: refusal %+v, %s now stands in %s; want refusal %q and %s",
