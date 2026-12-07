@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
 )
@@ -120,6 +121,49 @@ func TestMergeWindowQueueCapsSetting(t *testing.T) {
 			}
 			if err != nil || !maps.Equal(boot.MergeWindowQueueCaps, row.want) {
 				t.Fatalf("MergeWindowQueueCaps of %q = %v, %v; want %v", row.value, boot.MergeWindowQueueCaps, err, row.want)
+			}
+		})
+	}
+}
+
+// DISPATCH_MERGE_BOT_MODES as the boot reads it: unset, every repository's merge bot is off; each
+// entry names a repository of DISPATCH_MERGE_WINDOW_REPOS, its name compared without regard to
+// case, once, with the mode off or print, and anything else stops startup, naming the setting and
+// the entry.
+func TestMergeBotModesSetting(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, repos, value string
+		want               mergebot.Modes
+		refusal            string
+	}{
+		{name: "unset", repos: "acme/widgets"},
+		{name: "print for one repository", repos: "acme/widgets,acme/gadgets", value: " Acme/Widgets = print ", want: mergebot.Modes{"acme/widgets": mergebot.ModePrint}},
+		{name: "a mode for each repository", repos: "acme/widgets,acme/gadgets", value: "acme/widgets=print,acme/gadgets=off",
+			want: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}},
+		{name: "a repository the window does not serve", repos: "acme/widgets", value: "acme/other=print",
+			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/other=print": acme/other is not one of the merge window's repositories`},
+		{name: "a mode with the window off", value: "acme/widgets=print",
+			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=print": acme/widgets is not one of the merge window's repositories`},
+		{name: "a mode the bot does not have", repos: "acme/widgets", value: "acme/widgets=act",
+			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=act": the mode must be off or print`},
+		{name: "a repository named twice", repos: "acme/widgets", value: "acme/widgets=print,acme/widgets=off",
+			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=off": acme/widgets is named twice`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":      row.repos,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+				"DISPATCH_MERGE_BOT_MODES":         row.value,
+			}))
+			if row.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), row.refusal) {
+					t.Fatalf("resolveBootConfig(%q) = %v; want the refusal %q", row.value, err, row.refusal)
+				}
+				return
+			}
+			if err != nil || !maps.Equal(boot.MergeBotModes, row.want) {
+				t.Fatalf("MergeBotModes of %q = %v, %v; want %v", row.value, boot.MergeBotModes, err, row.want)
 			}
 		})
 	}
