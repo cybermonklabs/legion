@@ -435,7 +435,7 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 					// Existing math opts in for one read. Do not change the process-wide
 					// staged setting while this parallel test measures the actual budget.
 					budget := NewWriteBudget()
-					tree, err = parseMarkdownReadingMath(markdown, fromStart, true, "", budget, nil, true, false)
+					tree, err = parseMarkdown(blockReader.withMath(true, false), markdown, fromStart, true, "", budget, nil)
 					weight = budget.elements.made
 				} else {
 					size := MeasureDocument(markdown)
