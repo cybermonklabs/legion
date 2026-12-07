@@ -25,10 +25,11 @@ import (
 
 // These adapters are deliberately test-only. cr-jobs binds them to production behavior, not to
 // the expected tables below; its completed implementation must leave none nil. The pool decision
-// is bound to PoolDecisionFor (poolDecisionOf); the event-source rules are still to bind.
+// is bound to PoolDecisionFor (poolDecisionOf), and the event-source rules to EventSourceRules, the
+// classification BuildEventSources reads each recorded run by (triggerRuleOf, recordedRuleOf).
 var (
-	inventoryTriggerRule  func(triggerMember) (sourceDecision, error)
-	inventoryRecordedRule func(recordedClass) (sourceDecision, error)
+	inventoryTriggerRule  = triggerRuleOf
+	inventoryRecordedRule = recordedRuleOf
 	inventoryPoolDecision = poolDecisionOf
 )
 

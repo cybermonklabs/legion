@@ -110,7 +110,7 @@ func newCapacityCommand(stdout io.Writer) *cobra.Command {
 	inputs.Flags().StringVar(&out, "out", "", "the gzip JSON capacity input file to write atomically")
 	inputs.Flags().StringVar(&selectionInput, "selection-input", "", "the selection input a source-(4) candidate's generator capture is read from (optional)")
 	return group(&cobra.Command{Use: "capacity", Short: "prepare recorded capacity replay inputs"}, inputs, newManifestCommand(stdout),
-		newSelectionInputCommand(stdout), newSelectCommand(stdout), newPoliciesCommand(stdout))
+		newSelectionInputCommand(stdout), newSelectCommand(stdout), newPoliciesCommand(stdout), newSourcesCommand(stdout))
 }
 
 // newPoliciesCommand is `legion-sim capacity policies --capacity-input <file> --workload
@@ -189,6 +189,78 @@ func newPoliciesCommand(stdout io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&commit, "commit", "", "the commit of the simulator, read from the build where it is not given")
 	cmd.Flags().StringVar(&runnerOut, "runner-out", "", "the runner policy to write atomically")
 	cmd.Flags().StringVar(&cancellationOut, "cancellation-out", "", "the cancellation policy to write atomically")
+	return cmd
+}
+
+// newSourcesCommand is `legion-sim capacity sources --window <file> --capacity-input <file> --manifest
+// <file> [--commit <sha>] --out <file>`: it writes API contract v9's event-source manifest of a
+// replay span (capacity.BuildEventSources) from the window, the capacity input built from it and the
+// arrival manifest drawn over it, each read strictly, in canonical JSON, and prints the file's
+// SHA-256, the run header's event_source_manifest_digest, its status and each fact it lacks. It
+// reads no network.
+func newSourcesCommand(stdout io.Writer) *cobra.Command {
+	var windowPath, capacityInput, manifest, commit, out string
+	cmd := &cobra.Command{
+		Use:   "sources",
+		Short: "write the event-source manifest of a window's recorded events under an arrival manifest, without network reads",
+		Long: "Write API contract v9's event-source manifest of a window: each recorded (workflow, event) class of the\n" +
+			"capacity input's runs in the window's reach, as one source for each way its runs are played, with its source\n" +
+			"kind, scaling rule, recorded count and run ids, and each queue settings change and jump of the window's record\n" +
+			"as a queue source. A selected pull request's events follow its copies at their offsets from its ready second;\n" +
+			"a schedule keeps its cron strings at each workload revision; a class whose dependence on the arrivals is not\n" +
+			"known takes an explicit bound, never zero; a class no rule knows, and a class the candidate adds or removes,\n" +
+			"stays a source; each fact the inputs lack is named, and the manifest is then incomplete.",
+		Args: noArguments,
+		RunE: func(*cobra.Command, []string) error {
+			for _, field := range []struct{ flag, value string }{{"--window", windowPath}, {"--capacity-input", capacityInput},
+				{"--manifest", manifest}, {"--out", out}} {
+				if field.value == "" {
+					return usageError{fmt.Errorf("%s is required", field.flag)}
+				}
+			}
+			w, windowDigest, err := window.Read(windowPath, "")
+			if err != nil {
+				return err
+			}
+			in, inputDigest, err := capacity.ReadInputs(capacityInput, "")
+			if err != nil {
+				return err
+			}
+			m, manifestDigest, err := capacity.ReadManifest(manifest)
+			if err != nil {
+				return err
+			}
+			sources, err := capacity.BuildEventSources(w, windowDigest, in, inputDigest, m, manifestDigest, commitOf(commit))
+			if err != nil {
+				return err
+			}
+			digest, _, err := capacity.WriteEventSources(out, sources)
+			if err != nil {
+				return err
+			}
+			runs, bounded := 0, 0
+			for _, source := range sources.Sources {
+				runs += source.RecordedCount
+				if source.ScalingRule == capacity.ScaleExplicitBound {
+					bounded++
+				}
+			}
+			gaps := sources.Gaps()
+			fmt.Fprintf(stdout, "event_source_manifest_digest: %s\n", digest)
+			fmt.Fprintf(stdout, "sources: %d, of %d recorded events, %d bounded\n", len(sources.Sources), runs, bounded)
+			fmt.Fprintf(stdout, "span: %s to %s\n", w.From.UTC().Format(time.RFC3339), w.End().UTC().Format(time.RFC3339))
+			fmt.Fprintf(stdout, "status: %s, %d gaps\n", sources.Status(), len(gaps))
+			for _, gap := range gaps {
+				fmt.Fprintf(stdout, "gap: %s %s: %s\n", gap.Repository, gap.Subject, gap.Reason)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&windowPath, "window", "", "the window the capacity input and the arrival manifest were built from")
+	cmd.Flags().StringVar(&capacityInput, "capacity-input", "", "the capacity input that capacity inputs wrote")
+	cmd.Flags().StringVar(&manifest, "manifest", "", "the arrival manifest that capacity manifest wrote, read strictly")
+	cmd.Flags().StringVar(&commit, "commit", "", "the commit of the simulator, read from the build where it is not given")
+	cmd.Flags().StringVar(&out, "out", "", "the event-source manifest to write atomically")
 	return cmd
 }
 

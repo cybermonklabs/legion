@@ -1,0 +1,3329 @@
+{
+  "producer_revision": "fixture",
+  "schema_version": 1,
+  "source_digest": "e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+  "sources": [
+    {
+      "coverage_complete": true,
+      "event_name": "workflow_dispatch",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the record keeps no actor or cause of a dispatch, so whether the target arrivals change it is not known",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (1 run dispatched with no actor or cause the record keeps), so they are bounded as if each scaled with the arrivals: 1 × ⌈10/4⌉ = 3 runs over the span",
+          "value": 3
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47638279274"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/ci-caches.yaml#workflow_dispatch:manual:explicit_bound",
+      "source_kind": "manual",
+      "workflow_paths": [
+        ".github/workflows/ci-caches.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "push",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 7,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a push to a selected pull request's head branch follows each of its copies, at its recorded offset from the pull request's ready second",
+        "bound": null,
+        "candidate": null,
+        "copies": [
+          {
+            "created_at": "2026-12-06T10:01:09Z",
+            "offset_ns": -86000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636161064"
+          },
+          {
+            "created_at": "2026-12-06T10:26:39Z",
+            "offset_ns": 1444000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638470230"
+          },
+          {
+            "created_at": "2026-12-06T10:29:58Z",
+            "offset_ns": 1643000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638743674"
+          },
+          {
+            "created_at": "2026-12-06T10:05:26Z",
+            "offset_ns": -147000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636555619"
+          },
+          {
+            "created_at": "2026-12-06T10:17:16Z",
+            "offset_ns": -95000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47637634483"
+          },
+          {
+            "created_at": "2026-12-06T10:35:56Z",
+            "offset_ns": 1025000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47639303163"
+          },
+          {
+            "created_at": "2026-12-06T10:24:13Z",
+            "offset_ns": -130000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638251586"
+          }
+        ],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "arrival_copy",
+      "source_event_ids": [
+        "47636161064",
+        "47636555619",
+        "47637634483",
+        "47638251586",
+        "47638470230",
+        "47638743674",
+        "47639303163"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/ci-results-push.yaml#push:branch_push:arrival_copy",
+      "source_kind": "branch_push",
+      "workflow_paths": [
+        ".github/workflows/ci-results-push.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "push",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 41,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the record does not show whether the target arrivals change the push",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (41 runs of a push to the head branch of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 41 × ⌈10/4⌉ = 123 runs over the span",
+          "value": 123
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47635906787",
+        "47635987098",
+        "47636072092",
+        "47636116490",
+        "47636140536",
+        "47636208194",
+        "47636372051",
+        "47636420481",
+        "47636454491",
+        "47636485474",
+        "47636573091",
+        "47636578186",
+        "47636605676",
+        "47636643568",
+        "47636682447",
+        "47636708315",
+        "47636725393",
+        "47636747968",
+        "47636789622",
+        "47636930411",
+        "47636954615",
+        "47637046635",
+        "47637095572",
+        "47637399376",
+        "47637445036",
+        "47637486597",
+        "47637607313",
+        "47637639266",
+        "47637808713",
+        "47638405260",
+        "47638462468",
+        "47638674667",
+        "47638696645",
+        "47638811535",
+        "47638979259",
+        "47638997602",
+        "47639092461",
+        "47639101444",
+        "47639152549",
+        "47639183931",
+        "47639240982"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/ci-results-push.yaml#push:branch_push:explicit_bound",
+      "source_kind": "branch_push",
+      "workflow_paths": [
+        ".github/workflows/ci-results-push.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "push",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 9,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the push is to a branch that is no open pull request's head, no merge group's and not the default branch: neither a copy nor the simulated queue pushes to it",
+        "bound": null,
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "once_at_recorded_time",
+      "source_event_ids": [
+        "47636042098",
+        "47636056670",
+        "47636793606",
+        "47636793631",
+        "47636793793",
+        "47636794386",
+        "47637893984",
+        "47638383875",
+        "47638426823"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/ci-results-push.yaml#push:branch_push:once_at_recorded_time",
+      "source_kind": "branch_push",
+      "workflow_paths": [
+        ".github/workflows/ci-results-push.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "merge_group",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 5,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a merge group's run is the simulated queue's, which builds each group",
+        "bound": null,
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "simulated_queue",
+      "source_event_ids": [
+        "47635906910",
+        "47635908759",
+        "47635910383",
+        "47635912061",
+        "47635913693"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/ci.yaml#merge_group:queue:simulated_queue",
+      "source_kind": "queue",
+      "workflow_paths": [
+        ".github/workflows/ci.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 42,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (7 runs naming no pull request, 35 runs of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 42 × ⌈10/4⌉ = 126 runs over the span",
+          "value": 126
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47635912795",
+        "47635989948",
+        "47636063479",
+        "47636071026",
+        "47636077326",
+        "47636121471",
+        "47636152550",
+        "47636215789",
+        "47636377035",
+        "47636426104",
+        "47636460193",
+        "47636488959",
+        "47636582633",
+        "47636611400",
+        "47636640806",
+        "47636687217",
+        "47636714600",
+        "47636733384",
+        "47636752832",
+        "47636794113",
+        "47636799103",
+        "47636802041",
+        "47636805856",
+        "47636936478",
+        "47636960341",
+        "47637055679",
+        "47637102756",
+        "47637453185",
+        "47637618811",
+        "47637646009",
+        "47637817620",
+        "47637900642",
+        "47638388681",
+        "47638411130",
+        "47638467420",
+        "47638680256",
+        "47638701005",
+        "47638990696",
+        "47639003475",
+        "47639098554",
+        "47639107829",
+        "47639190046"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/ci.yaml#pull_request:outside_pr:explicit_bound",
+      "source_kind": "outside_pr",
+      "workflow_paths": [
+        ".github/workflows/ci.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 7,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a selected pull request's event follows each of its copies, at its recorded offset from the pull request's ready second",
+        "bound": null,
+        "candidate": null,
+        "copies": [
+          {
+            "created_at": "2026-12-06T10:01:11Z",
+            "offset_ns": -84000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636165577"
+          },
+          {
+            "created_at": "2026-12-06T10:26:43Z",
+            "offset_ns": 1448000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638475113"
+          },
+          {
+            "created_at": "2026-12-06T10:30:01Z",
+            "offset_ns": 1646000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638748641"
+          },
+          {
+            "created_at": "2026-12-06T10:05:35Z",
+            "offset_ns": -138000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636569654"
+          },
+          {
+            "created_at": "2026-12-06T10:17:22Z",
+            "offset_ns": -89000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47637644470"
+          },
+          {
+            "created_at": "2026-12-06T10:36:00Z",
+            "offset_ns": 1029000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47639308619"
+          },
+          {
+            "created_at": "2026-12-06T10:24:16Z",
+            "offset_ns": -127000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638256976"
+          }
+        ],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "arrival_copy",
+      "source_event_ids": [
+        "47636165577",
+        "47636569654",
+        "47637644470",
+        "47638256976",
+        "47638475113",
+        "47638748641",
+        "47639308619"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/ci.yaml#pull_request:selected_pr:arrival_copy",
+      "source_kind": "selected_pr",
+      "workflow_paths": [
+        ".github/workflows/ci.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "workflow_dispatch",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 4,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the record keeps no actor or cause of a dispatch, so whether the target arrivals change it is not known",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (4 runs dispatched with no actor or cause the record keeps), so they are bounded as if each scaled with the arrivals: 4 × ⌈10/4⌉ = 12 runs over the span",
+          "value": 12
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47636597389",
+        "47636819643",
+        "47638309035",
+        "47638888959"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/ci.yaml#workflow_dispatch:manual:explicit_bound",
+      "source_kind": "manual",
+      "workflow_paths": [
+        ".github/workflows/ci.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 32,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (3 runs naming no pull request, 29 runs of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 32 × ⌈10/4⌉ = 96 runs over the span",
+          "value": 96
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47635912387",
+        "47635989773",
+        "47636070882",
+        "47636077074",
+        "47636121251",
+        "47636152287",
+        "47636215610",
+        "47636376970",
+        "47636425844",
+        "47636460017",
+        "47636488688",
+        "47636611156",
+        "47636640575",
+        "47636714323",
+        "47636752701",
+        "47636793856",
+        "47636936311",
+        "47637102586",
+        "47637452822",
+        "47637618511",
+        "47637818081",
+        "47637900363",
+        "47638388527",
+        "47638410863",
+        "47638467020",
+        "47638680207",
+        "47638700827",
+        "47638990424",
+        "47639003174",
+        "47639098381",
+        "47639107565",
+        "47639189786"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/codeql.yaml#pull_request:outside_pr:explicit_bound",
+      "source_kind": "outside_pr",
+      "workflow_paths": [
+        ".github/workflows/codeql.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 7,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a selected pull request's event follows each of its copies, at its recorded offset from the pull request's ready second",
+        "bound": null,
+        "candidate": null,
+        "copies": [
+          {
+            "created_at": "2026-12-06T10:01:11Z",
+            "offset_ns": -84000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636165267"
+          },
+          {
+            "created_at": "2026-12-06T10:26:42Z",
+            "offset_ns": 1447000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638474782"
+          },
+          {
+            "created_at": "2026-12-06T10:30:01Z",
+            "offset_ns": 1646000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638748301"
+          },
+          {
+            "created_at": "2026-12-06T10:05:35Z",
+            "offset_ns": -138000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636569482"
+          },
+          {
+            "created_at": "2026-12-06T10:17:22Z",
+            "offset_ns": -89000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47637644240"
+          },
+          {
+            "created_at": "2026-12-06T10:36:00Z",
+            "offset_ns": 1029000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47639308353"
+          },
+          {
+            "created_at": "2026-12-06T10:24:16Z",
+            "offset_ns": -127000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638256818"
+          }
+        ],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "arrival_copy",
+      "source_event_ids": [
+        "47636165267",
+        "47636569482",
+        "47637644240",
+        "47638256818",
+        "47638474782",
+        "47638748301",
+        "47639308353"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/codeql.yaml#pull_request:selected_pr:arrival_copy",
+      "source_kind": "selected_pr",
+      "workflow_paths": [
+        ".github/workflows/codeql.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "schedule",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "GitHub starts a scheduled run from its cron at calendar times, whatever the arrivals: a historical run stands at its recorded time, and the cron strings at each workload revision give a candidate's",
+        "bound": null,
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [
+          {
+            "candidate": false,
+            "crons": [
+              "17 2 * * *",
+              "41 13 * * *"
+            ],
+            "evidence": "the input holds .github/workflows/dispatch-browser-nightly.yaml at this revision",
+            "revision": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+            "status": "held",
+            "types": [],
+            "workflows": []
+          }
+        ],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "once_at_recorded_time",
+      "source_event_ids": [
+        "47638316782"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/dispatch-browser-nightly.yaml#schedule:schedule:once_at_recorded_time",
+      "source_kind": "schedule",
+      "workflow_paths": [
+        ".github/workflows/dispatch-browser-nightly.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "workflow_dispatch",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the record keeps no actor or cause of a dispatch, so whether the target arrivals change it is not known",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (1 run dispatched with no actor or cause the record keeps), so they are bounded as if each scaled with the arrivals: 1 × ⌈10/4⌉ = 3 runs over the span",
+          "value": 3
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47635920761"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/dispatch-browser-nightly.yaml#workflow_dispatch:manual:explicit_bound",
+      "source_kind": "manual",
+      "workflow_paths": [
+        ".github/workflows/dispatch-browser-nightly.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 3,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (3 runs of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 3 × ⌈10/4⌉ = 9 runs over the span",
+          "value": 9
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47635912416",
+        "47636376891",
+        "47638467127"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/dispatch-unit-repeat.yaml#pull_request:outside_pr:explicit_bound",
+      "source_kind": "outside_pr",
+      "workflow_paths": [
+        ".github/workflows/dispatch-unit-repeat.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a selected pull request's event follows each of its copies, at its recorded offset from the pull request's ready second",
+        "bound": null,
+        "candidate": null,
+        "copies": [
+          {
+            "created_at": "2026-12-06T10:05:35Z",
+            "offset_ns": -138000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636569490"
+          }
+        ],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "arrival_copy",
+      "source_event_ids": [
+        "47636569490"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/dispatch-unit-repeat.yaml#pull_request:selected_pr:arrival_copy",
+      "source_kind": "selected_pr",
+      "workflow_paths": [
+        ".github/workflows/dispatch-unit-repeat.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 15,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (15 runs of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 15 × ⌈10/4⌉ = 45 runs over the span",
+          "value": 45
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47636519488",
+        "47636519647",
+        "47636519999",
+        "47636520268",
+        "47636520484",
+        "47636520648",
+        "47636521180",
+        "47636521313",
+        "47636521822",
+        "47636521979",
+        "47636522121",
+        "47636522400",
+        "47636522569",
+        "47636522768",
+        "47636523098"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/e2e.yaml#pull_request:outside_pr:explicit_bound",
+      "source_kind": "outside_pr",
+      "workflow_paths": [
+        ".github/workflows/e2e.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "workflow_run",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a workflow_run run starts once, at the replayed completion of the parent run its trigger names",
+        "bound": null,
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [
+          {
+            "candidate": false,
+            "crons": [],
+            "evidence": "the input holds .github/workflows/image-candidate.yaml at this revision",
+            "revision": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+            "status": "held",
+            "types": [
+              "completed"
+            ],
+            "workflows": [
+              "Release Envoy Listener"
+            ]
+          }
+        ],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "parent_completion",
+      "source_event_ids": [
+        "47638322994"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/image-candidate.yaml#workflow_run:workflow_chain:parent_completion",
+      "source_kind": "workflow_chain",
+      "workflow_paths": [
+        ".github/workflows/image-candidate.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 137,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (18 runs naming no pull request, 119 runs of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 137 × ⌈10/4⌉ = 411 runs over the span",
+          "value": 411
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47635912529",
+        "47635957010",
+        "47635977285",
+        "47635989746",
+        "47635993418",
+        "47636006289",
+        "47636032967",
+        "47636058216",
+        "47636063400",
+        "47636070889",
+        "47636077176",
+        "47636121238",
+        "47636121579",
+        "47636130360",
+        "47636152285",
+        "47636215510",
+        "47636238841",
+        "47636258160",
+        "47636280495",
+        "47636299049",
+        "47636367329",
+        "47636376912",
+        "47636384226",
+        "47636401226",
+        "47636425935",
+        "47636451713",
+        "47636460020",
+        "47636460370",
+        "47636484153",
+        "47636485564",
+        "47636488732",
+        "47636554300",
+        "47636556158",
+        "47636582538",
+        "47636596058",
+        "47636607163",
+        "47636611134",
+        "47636613435",
+        "47636640569",
+        "47636669102",
+        "47636687137",
+        "47636714409",
+        "47636720069",
+        "47636721930",
+        "47636733202",
+        "47636752700",
+        "47636755240",
+        "47636755366",
+        "47636793862",
+        "47636798924",
+        "47636801658",
+        "47636805622",
+        "47636854839",
+        "47636871848",
+        "47636924401",
+        "47636936310",
+        "47636942209",
+        "47636957556",
+        "47636960153",
+        "47636978832",
+        "47637001673",
+        "47637012018",
+        "47637018861",
+        "47637025214",
+        "47637055509",
+        "47637061631",
+        "47637102661",
+        "47637109243",
+        "47637159285",
+        "47637192543",
+        "47637287096",
+        "47637327541",
+        "47637415383",
+        "47637451039",
+        "47637452968",
+        "47637493298",
+        "47637508914",
+        "47637510097",
+        "47637618382",
+        "47637623814",
+        "47637645815",
+        "47637744084",
+        "47637774716",
+        "47637786762",
+        "47637795714",
+        "47637807808",
+        "47637817492",
+        "47637890193",
+        "47637900689",
+        "47637933971",
+        "47637972221",
+        "47637989278",
+        "47638052966",
+        "47638078231",
+        "47638205923",
+        "47638270961",
+        "47638301191",
+        "47638372693",
+        "47638388509",
+        "47638396200",
+        "47638410868",
+        "47638455849",
+        "47638467035",
+        "47638589385",
+        "47638613499",
+        "47638680192",
+        "47638694895",
+        "47638695121",
+        "47638698541",
+        "47638700799",
+        "47638709339",
+        "47638715444",
+        "47638731313",
+        "47638794119",
+        "47638819440",
+        "47638838022",
+        "47638885703",
+        "47638931535",
+        "47638969468",
+        "47638974627",
+        "47638990434",
+        "47639003108",
+        "47639048453",
+        "47639062887",
+        "47639098395",
+        "47639107527",
+        "47639151925",
+        "47639189401",
+        "47639189776",
+        "47639233076",
+        "47639259624",
+        "47639261566",
+        "47639261837",
+        "47639265237",
+        "47639291985",
+        "47639296408",
+        "47639303888"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/large-pr-label.yaml#pull_request:outside_pr:explicit_bound",
+      "source_kind": "outside_pr",
+      "workflow_paths": [
+        ".github/workflows/large-pr-label.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 17,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a selected pull request's event follows each of its copies, at its recorded offset from the pull request's ready second",
+        "bound": null,
+        "candidate": null,
+        "copies": [
+          {
+            "created_at": "2026-12-06T10:01:11Z",
+            "offset_ns": -84000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636165319"
+          },
+          {
+            "created_at": "2026-12-06T10:01:45Z",
+            "offset_ns": -50000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636219807"
+          },
+          {
+            "created_at": "2026-12-06T10:14:47Z",
+            "offset_ns": 732000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47637409879"
+          },
+          {
+            "created_at": "2026-12-06T10:26:20Z",
+            "offset_ns": 1425000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638442695"
+          },
+          {
+            "created_at": "2026-12-06T10:26:42Z",
+            "offset_ns": 1447000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638474738"
+          },
+          {
+            "created_at": "2026-12-06T10:30:01Z",
+            "offset_ns": 1646000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638748413"
+          },
+          {
+            "created_at": "2026-12-06T10:31:23Z",
+            "offset_ns": 1728000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638886378"
+          },
+          {
+            "created_at": "2026-12-06T10:31:39Z",
+            "offset_ns": 1744000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638911116"
+          },
+          {
+            "created_at": "2026-12-06T10:05:35Z",
+            "offset_ns": -138000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636569488"
+          },
+          {
+            "created_at": "2026-12-06T10:11:03Z",
+            "offset_ns": 190000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47637061614"
+          },
+          {
+            "created_at": "2026-12-06T10:13:47Z",
+            "offset_ns": 354000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47637314365"
+          },
+          {
+            "created_at": "2026-12-06T10:05:12Z",
+            "offset_ns": -819000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47636531264"
+          },
+          {
+            "created_at": "2026-12-06T10:17:22Z",
+            "offset_ns": -89000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47637644333"
+          },
+          {
+            "created_at": "2026-12-06T10:22:41Z",
+            "offset_ns": 230000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47638116278"
+          },
+          {
+            "created_at": "2026-12-06T10:36:00Z",
+            "offset_ns": 1029000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47639308311"
+          },
+          {
+            "created_at": "2026-12-06T10:24:16Z",
+            "offset_ns": -127000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638256812"
+          },
+          {
+            "created_at": "2026-12-06T10:28:03Z",
+            "offset_ns": 100000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638586349"
+          }
+        ],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "arrival_copy",
+      "source_event_ids": [
+        "47636165319",
+        "47636219807",
+        "47636531264",
+        "47636569488",
+        "47637061614",
+        "47637314365",
+        "47637409879",
+        "47637644333",
+        "47638116278",
+        "47638256812",
+        "47638442695",
+        "47638474738",
+        "47638586349",
+        "47638748413",
+        "47638886378",
+        "47638911116",
+        "47639308311"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/large-pr-label.yaml#pull_request:selected_pr:arrival_copy",
+      "source_kind": "selected_pr",
+      "workflow_paths": [
+        ".github/workflows/large-pr-label.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request_review",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run was created before simulation_from: it is the record's state at the start, which no arrival of the span changes",
+        "bound": null,
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "once_at_recorded_time",
+      "source_event_ids": [
+        "47635886215"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/large-pr-lanes.yaml#pull_request_review:carry_in:once_at_recorded_time",
+      "source_kind": "carry_in",
+      "workflow_paths": [
+        ".github/workflows/large-pr-lanes.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request_review",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 85,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (8 runs naming no pull request, 77 runs of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 85 × ⌈10/4⌉ = 255 runs over the span",
+          "value": 255
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47636069554",
+        "47636152448",
+        "47636294491",
+        "47636298163",
+        "47636302627",
+        "47636304246",
+        "47636307234",
+        "47636310088",
+        "47636311874",
+        "47636313483",
+        "47636314511",
+        "47636317180",
+        "47636319953",
+        "47636322313",
+        "47636458463",
+        "47636596821",
+        "47636597098",
+        "47636690019",
+        "47636928203",
+        "47636934633",
+        "47636941354",
+        "47636944839",
+        "47637006015",
+        "47637280733",
+        "47637441663",
+        "47637468338",
+        "47637482196",
+        "47637525198",
+        "47637549891",
+        "47637695261",
+        "47637697245",
+        "47637697381",
+        "47637697695",
+        "47637697891",
+        "47637941368",
+        "47637946499",
+        "47637950347",
+        "47638101903",
+        "47638165829",
+        "47638209903",
+        "47638212325",
+        "47638215198",
+        "47638254445",
+        "47638533776",
+        "47638536640",
+        "47638538765",
+        "47638540535",
+        "47638542720",
+        "47638544553",
+        "47638544803",
+        "47638547679",
+        "47638549135",
+        "47638551580",
+        "47638553719",
+        "47638556124",
+        "47638557899",
+        "47638560277",
+        "47638561967",
+        "47638586816",
+        "47638682543",
+        "47638740161",
+        "47638779385",
+        "47638822027",
+        "47638823198",
+        "47638824731",
+        "47638826817",
+        "47638842835",
+        "47638844778",
+        "47638846393",
+        "47638848162",
+        "47638849773",
+        "47638850989",
+        "47638852605",
+        "47638853568",
+        "47638854647",
+        "47638895347",
+        "47638957432",
+        "47638958950",
+        "47638960391",
+        "47638961790",
+        "47638963313",
+        "47638964545",
+        "47639135577",
+        "47639242244",
+        "47639271834"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/large-pr-lanes.yaml#pull_request_review:outside_pr:explicit_bound",
+      "source_kind": "outside_pr",
+      "workflow_paths": [
+        ".github/workflows/large-pr-lanes.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request_review",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 55,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a selected pull request's event follows each of its copies, at its recorded offset from the pull request's ready second",
+        "bound": null,
+        "candidate": null,
+        "copies": [
+          {
+            "created_at": "2026-12-06T10:02:23Z",
+            "offset_ns": -12000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636276596"
+          },
+          {
+            "created_at": "2026-12-06T10:02:24Z",
+            "offset_ns": -11000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636279299"
+          },
+          {
+            "created_at": "2026-12-06T10:02:27Z",
+            "offset_ns": -8000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636283195"
+          },
+          {
+            "created_at": "2026-12-06T10:02:30Z",
+            "offset_ns": -5000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636286945"
+          },
+          {
+            "created_at": "2026-12-06T10:02:33Z",
+            "offset_ns": -2000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636291300"
+          },
+          {
+            "created_at": "2026-12-06T10:02:35Z",
+            "offset_ns": 0,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636295034"
+          },
+          {
+            "created_at": "2026-12-06T10:26:09Z",
+            "offset_ns": 1414000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638426861"
+          },
+          {
+            "created_at": "2026-12-06T10:26:11Z",
+            "offset_ns": 1416000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638429065"
+          },
+          {
+            "created_at": "2026-12-06T10:26:12Z",
+            "offset_ns": 1417000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638431408"
+          },
+          {
+            "created_at": "2026-12-06T10:26:14Z",
+            "offset_ns": 1419000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638433863"
+          },
+          {
+            "created_at": "2026-12-06T10:26:15Z",
+            "offset_ns": 1420000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638436237"
+          },
+          {
+            "created_at": "2026-12-06T10:26:17Z",
+            "offset_ns": 1422000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638438668"
+          },
+          {
+            "created_at": "2026-12-06T10:26:21Z",
+            "offset_ns": 1426000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638445523"
+          },
+          {
+            "created_at": "2026-12-06T10:30:27Z",
+            "offset_ns": 1672000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638793653"
+          },
+          {
+            "created_at": "2026-12-06T10:30:29Z",
+            "offset_ns": 1674000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638797236"
+          },
+          {
+            "created_at": "2026-12-06T10:30:31Z",
+            "offset_ns": 1676000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638800908"
+          },
+          {
+            "created_at": "2026-12-06T10:07:00Z",
+            "offset_ns": -53000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636693428"
+          },
+          {
+            "created_at": "2026-12-06T10:07:02Z",
+            "offset_ns": -51000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636697457"
+          },
+          {
+            "created_at": "2026-12-06T10:07:05Z",
+            "offset_ns": -48000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636702653"
+          },
+          {
+            "created_at": "2026-12-06T10:07:08Z",
+            "offset_ns": -45000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636706842"
+          },
+          {
+            "created_at": "2026-12-06T10:07:10Z",
+            "offset_ns": -43000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636710415"
+          },
+          {
+            "created_at": "2026-12-06T10:07:13Z",
+            "offset_ns": -40000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636714966"
+          },
+          {
+            "created_at": "2026-12-06T10:07:16Z",
+            "offset_ns": -37000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636719057"
+          },
+          {
+            "created_at": "2026-12-06T10:07:18Z",
+            "offset_ns": -35000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636722327"
+          },
+          {
+            "created_at": "2026-12-06T10:07:20Z",
+            "offset_ns": -33000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636726115"
+          },
+          {
+            "created_at": "2026-12-06T10:07:23Z",
+            "offset_ns": -30000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636730176"
+          },
+          {
+            "created_at": "2026-12-06T10:07:25Z",
+            "offset_ns": -28000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636733755"
+          },
+          {
+            "created_at": "2026-12-06T10:07:28Z",
+            "offset_ns": -25000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636738140"
+          },
+          {
+            "created_at": "2026-12-06T10:07:31Z",
+            "offset_ns": -22000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636742993"
+          },
+          {
+            "created_at": "2026-12-06T10:07:34Z",
+            "offset_ns": -19000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636746849"
+          },
+          {
+            "created_at": "2026-12-06T10:07:37Z",
+            "offset_ns": -16000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636750674"
+          },
+          {
+            "created_at": "2026-12-06T10:07:39Z",
+            "offset_ns": -14000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636754299"
+          },
+          {
+            "created_at": "2026-12-06T10:07:42Z",
+            "offset_ns": -11000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636758873"
+          },
+          {
+            "created_at": "2026-12-06T10:07:44Z",
+            "offset_ns": -9000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636762494"
+          },
+          {
+            "created_at": "2026-12-06T10:07:47Z",
+            "offset_ns": -6000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636766425"
+          },
+          {
+            "created_at": "2026-12-06T10:07:50Z",
+            "offset_ns": -3000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636770832"
+          },
+          {
+            "created_at": "2026-12-06T10:07:53Z",
+            "offset_ns": 0,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636774873"
+          },
+          {
+            "created_at": "2026-12-06T10:04:05Z",
+            "offset_ns": -886000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47636431203"
+          },
+          {
+            "created_at": "2026-12-06T10:04:07Z",
+            "offset_ns": -884000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47636433804"
+          },
+          {
+            "created_at": "2026-12-06T10:04:42Z",
+            "offset_ns": -849000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47636484035"
+          },
+          {
+            "created_at": "2026-12-06T10:18:51Z",
+            "offset_ns": 0,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47637771135"
+          },
+          {
+            "created_at": "2026-12-06T10:25:50Z",
+            "offset_ns": -33000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638398210"
+          },
+          {
+            "created_at": "2026-12-06T10:25:52Z",
+            "offset_ns": -31000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638401781"
+          },
+          {
+            "created_at": "2026-12-06T10:25:55Z",
+            "offset_ns": -28000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638405273"
+          },
+          {
+            "created_at": "2026-12-06T10:25:57Z",
+            "offset_ns": -26000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638409345"
+          },
+          {
+            "created_at": "2026-12-06T10:26:00Z",
+            "offset_ns": -23000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638413385"
+          },
+          {
+            "created_at": "2026-12-06T10:26:03Z",
+            "offset_ns": -20000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638417082"
+          },
+          {
+            "created_at": "2026-12-06T10:26:05Z",
+            "offset_ns": -18000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638420317"
+          },
+          {
+            "created_at": "2026-12-06T10:26:07Z",
+            "offset_ns": -16000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638424261"
+          },
+          {
+            "created_at": "2026-12-06T10:26:10Z",
+            "offset_ns": -13000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638428543"
+          },
+          {
+            "created_at": "2026-12-06T10:26:12Z",
+            "offset_ns": -11000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638431745"
+          },
+          {
+            "created_at": "2026-12-06T10:26:16Z",
+            "offset_ns": -7000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638436852"
+          },
+          {
+            "created_at": "2026-12-06T10:26:18Z",
+            "offset_ns": -5000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638440826"
+          },
+          {
+            "created_at": "2026-12-06T10:26:20Z",
+            "offset_ns": -3000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638444174"
+          },
+          {
+            "created_at": "2026-12-06T10:26:23Z",
+            "offset_ns": 0,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638447687"
+          }
+        ],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "arrival_copy",
+      "source_event_ids": [
+        "47636276596",
+        "47636279299",
+        "47636283195",
+        "47636286945",
+        "47636291300",
+        "47636295034",
+        "47636431203",
+        "47636433804",
+        "47636484035",
+        "47636693428",
+        "47636697457",
+        "47636702653",
+        "47636706842",
+        "47636710415",
+        "47636714966",
+        "47636719057",
+        "47636722327",
+        "47636726115",
+        "47636730176",
+        "47636733755",
+        "47636738140",
+        "47636742993",
+        "47636746849",
+        "47636750674",
+        "47636754299",
+        "47636758873",
+        "47636762494",
+        "47636766425",
+        "47636770832",
+        "47636774873",
+        "47637771135",
+        "47638398210",
+        "47638401781",
+        "47638405273",
+        "47638409345",
+        "47638413385",
+        "47638417082",
+        "47638420317",
+        "47638424261",
+        "47638426861",
+        "47638428543",
+        "47638429065",
+        "47638431408",
+        "47638431745",
+        "47638433863",
+        "47638436237",
+        "47638436852",
+        "47638438668",
+        "47638440826",
+        "47638444174",
+        "47638445523",
+        "47638447687",
+        "47638793653",
+        "47638797236",
+        "47638800908"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/large-pr-lanes.yaml#pull_request_review:selected_pr:arrival_copy",
+      "source_kind": "selected_pr",
+      "workflow_paths": [
+        ".github/workflows/large-pr-lanes.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "delete",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the record does not show whether the target arrivals change the deletion",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (1 run of the deletion of a branch the record does not name as a merge group's), so they are bounded as if each scaled with the arrivals: 1 × ⌈10/4⌉ = 3 runs over the span",
+          "value": 3
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47639287246"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/merge-group-removed.yaml#delete:branch_push:explicit_bound",
+      "source_kind": "branch_push",
+      "workflow_paths": [
+        ".github/workflows/merge-group-removed.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "delete",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 5,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run was created before simulation_from: it is the record's state at the start, which no arrival of the span changes",
+        "bound": null,
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "once_at_recorded_time",
+      "source_event_ids": [
+        "47635904110",
+        "47635904210",
+        "47635905064",
+        "47635905292",
+        "47635905643"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/merge-group-removed.yaml#delete:carry_in:once_at_recorded_time",
+      "source_kind": "carry_in",
+      "workflow_paths": [
+        ".github/workflows/merge-group-removed.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 94,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (11 runs naming no pull request, 83 runs of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 94 × ⌈10/4⌉ = 282 runs over the span",
+          "value": 282
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47635956926",
+        "47635977372",
+        "47635993452",
+        "47636006297",
+        "47636032894",
+        "47636058271",
+        "47636121600",
+        "47636130374",
+        "47636238829",
+        "47636258067",
+        "47636280435",
+        "47636298977",
+        "47636367308",
+        "47636384095",
+        "47636401142",
+        "47636451753",
+        "47636460359",
+        "47636484171",
+        "47636485624",
+        "47636554257",
+        "47636556587",
+        "47636596016",
+        "47636607118",
+        "47636613422",
+        "47636669030",
+        "47636720133",
+        "47636721991",
+        "47636755209",
+        "47636755456",
+        "47636854869",
+        "47636871779",
+        "47636924396",
+        "47636942111",
+        "47636957716",
+        "47636978856",
+        "47637001760",
+        "47637012020",
+        "47637018813",
+        "47637025266",
+        "47637061595",
+        "47637109167",
+        "47637159293",
+        "47637192546",
+        "47637287028",
+        "47637327624",
+        "47637415336",
+        "47637451036",
+        "47637493215",
+        "47637508886",
+        "47637510191",
+        "47637623820",
+        "47637744250",
+        "47637774783",
+        "47637788491",
+        "47637795569",
+        "47637807744",
+        "47637890134",
+        "47637934081",
+        "47637972164",
+        "47637989201",
+        "47638053024",
+        "47638077562",
+        "47638206161",
+        "47638270879",
+        "47638301232",
+        "47638372377",
+        "47638396161",
+        "47638455831",
+        "47638589294",
+        "47638613525",
+        "47638695019",
+        "47638695119",
+        "47638698455",
+        "47638709430",
+        "47638715463",
+        "47638731304",
+        "47638794130",
+        "47638819428",
+        "47638838057",
+        "47638885683",
+        "47638931551",
+        "47638969489",
+        "47638974630",
+        "47639062752",
+        "47639151905",
+        "47639189288",
+        "47639232901",
+        "47639259612",
+        "47639261535",
+        "47639261798",
+        "47639265229",
+        "47639292218",
+        "47639296441",
+        "47639303894"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/pr-title.yaml#pull_request:outside_pr:explicit_bound",
+      "source_kind": "outside_pr",
+      "workflow_paths": [
+        ".github/workflows/pr-title.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 10,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a selected pull request's event follows each of its copies, at its recorded offset from the pull request's ready second",
+        "bound": null,
+        "candidate": null,
+        "copies": [
+          {
+            "created_at": "2026-12-06T10:01:45Z",
+            "offset_ns": -50000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636219823"
+          },
+          {
+            "created_at": "2026-12-06T10:14:47Z",
+            "offset_ns": 732000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47637409903"
+          },
+          {
+            "created_at": "2026-12-06T10:26:20Z",
+            "offset_ns": 1425000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638442722"
+          },
+          {
+            "created_at": "2026-12-06T10:31:23Z",
+            "offset_ns": 1728000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638886427"
+          },
+          {
+            "created_at": "2026-12-06T10:31:40Z",
+            "offset_ns": 1745000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638911215"
+          },
+          {
+            "created_at": "2026-12-06T10:11:03Z",
+            "offset_ns": 190000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47637061702"
+          },
+          {
+            "created_at": "2026-12-06T10:13:47Z",
+            "offset_ns": 354000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47637314368"
+          },
+          {
+            "created_at": "2026-12-06T10:05:12Z",
+            "offset_ns": -819000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47636531332"
+          },
+          {
+            "created_at": "2026-12-06T10:22:41Z",
+            "offset_ns": 230000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47638116380"
+          },
+          {
+            "created_at": "2026-12-06T10:28:03Z",
+            "offset_ns": 100000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638586312"
+          }
+        ],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "arrival_copy",
+      "source_event_ids": [
+        "47636219823",
+        "47636531332",
+        "47637061702",
+        "47637314368",
+        "47637409903",
+        "47638116380",
+        "47638442722",
+        "47638586312",
+        "47638886427",
+        "47638911215"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/pr-title.yaml#pull_request:selected_pr:arrival_copy",
+      "source_kind": "selected_pr",
+      "workflow_paths": [
+        ".github/workflows/pr-title.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request_target",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 116,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (11 runs naming no pull request, 105 runs of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 116 × ⌈10/4⌉ = 348 runs over the span",
+          "value": 348
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47635908287",
+        "47635977570",
+        "47635987962",
+        "47636006541",
+        "47636033273",
+        "47636058015",
+        "47636066792",
+        "47636074843",
+        "47636118432",
+        "47636121942",
+        "47636130829",
+        "47636148396",
+        "47636212337",
+        "47636239125",
+        "47636258422",
+        "47636281012",
+        "47636299481",
+        "47636367859",
+        "47636374258",
+        "47636401495",
+        "47636422494",
+        "47636452170",
+        "47636456366",
+        "47636460733",
+        "47636463920",
+        "47636484432",
+        "47636485897",
+        "47636486671",
+        "47636554650",
+        "47636556567",
+        "47636596788",
+        "47636607478",
+        "47636608459",
+        "47636621787",
+        "47636640535",
+        "47636647657",
+        "47636669350",
+        "47636712309",
+        "47636720440",
+        "47636750580",
+        "47636755533",
+        "47636755728",
+        "47636791038",
+        "47636792636",
+        "47636872107",
+        "47636932791",
+        "47636942386",
+        "47636957965",
+        "47636979383",
+        "47637002016",
+        "47637025704",
+        "47637098394",
+        "47637192900",
+        "47637272093",
+        "47637287703",
+        "47637323703",
+        "47637327836",
+        "47637406039",
+        "47637415339",
+        "47637449492",
+        "47637451343",
+        "47637493687",
+        "47637509325",
+        "47637613643",
+        "47637744581",
+        "47637774906",
+        "47637795517",
+        "47637808058",
+        "47637813640",
+        "47637897232",
+        "47637934538",
+        "47637972899",
+        "47637989463",
+        "47638053597",
+        "47638078265",
+        "47638139292",
+        "47638271036",
+        "47638301398",
+        "47638372337",
+        "47638386320",
+        "47638396480",
+        "47638408874",
+        "47638455658",
+        "47638464865",
+        "47638589630",
+        "47638613895",
+        "47638676358",
+        "47638695211",
+        "47638695312",
+        "47638698228",
+        "47638709763",
+        "47638715694",
+        "47638794375",
+        "47638819825",
+        "47638838469",
+        "47638913553",
+        "47638931556",
+        "47638969631",
+        "47638974984",
+        "47638987637",
+        "47639000040",
+        "47639049163",
+        "47639063342",
+        "47639095679",
+        "47639103966",
+        "47639152110",
+        "47639187833",
+        "47639189686",
+        "47639233920",
+        "47639248375",
+        "47639260200",
+        "47639262038",
+        "47639262208",
+        "47639265515",
+        "47639296712",
+        "47639304049"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/private-names.yaml#pull_request_target:outside_pr:explicit_bound",
+      "source_kind": "outside_pr",
+      "workflow_paths": [
+        ".github/workflows/private-names.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request_target",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 17,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a selected pull request's event follows each of its copies, at its recorded offset from the pull request's ready second",
+        "bound": null,
+        "candidate": null,
+        "copies": [
+          {
+            "created_at": "2026-12-06T10:01:10Z",
+            "offset_ns": -85000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636163176"
+          },
+          {
+            "created_at": "2026-12-06T10:01:45Z",
+            "offset_ns": -50000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47636220414"
+          },
+          {
+            "created_at": "2026-12-06T10:14:48Z",
+            "offset_ns": 733000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47637410257"
+          },
+          {
+            "created_at": "2026-12-06T10:26:20Z",
+            "offset_ns": 1425000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638442888"
+          },
+          {
+            "created_at": "2026-12-06T10:26:41Z",
+            "offset_ns": 1446000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638472499"
+          },
+          {
+            "created_at": "2026-12-06T10:30:00Z",
+            "offset_ns": 1645000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638746383"
+          },
+          {
+            "created_at": "2026-12-06T10:31:24Z",
+            "offset_ns": 1729000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638887044"
+          },
+          {
+            "created_at": "2026-12-06T10:31:40Z",
+            "offset_ns": 1745000000000,
+            "pull_request": "cybermonklabs/legion#7482",
+            "ready_at": "2026-12-06T10:02:35Z",
+            "run_id": "47638911514"
+          },
+          {
+            "created_at": "2026-12-06T10:05:33Z",
+            "offset_ns": -140000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636565865"
+          },
+          {
+            "created_at": "2026-12-06T10:11:03Z",
+            "offset_ns": 190000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47637062656"
+          },
+          {
+            "created_at": "2026-12-06T10:13:47Z",
+            "offset_ns": 354000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47637314704"
+          },
+          {
+            "created_at": "2026-12-06T10:05:12Z",
+            "offset_ns": -819000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47636531275"
+          },
+          {
+            "created_at": "2026-12-06T10:17:20Z",
+            "offset_ns": -91000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47637640699"
+          },
+          {
+            "created_at": "2026-12-06T10:22:41Z",
+            "offset_ns": 230000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47638116843"
+          },
+          {
+            "created_at": "2026-12-06T10:35:57Z",
+            "offset_ns": 1026000000000,
+            "pull_request": "cybermonklabs/legion#7411",
+            "ready_at": "2026-12-06T10:18:51Z",
+            "run_id": "47639305066"
+          },
+          {
+            "created_at": "2026-12-06T10:24:14Z",
+            "offset_ns": -129000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638254869"
+          },
+          {
+            "created_at": "2026-12-06T10:28:03Z",
+            "offset_ns": 100000000000,
+            "pull_request": "cybermonklabs/legion#7364",
+            "ready_at": "2026-12-06T10:26:23Z",
+            "run_id": "47638586767"
+          }
+        ],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "arrival_copy",
+      "source_event_ids": [
+        "47636163176",
+        "47636220414",
+        "47636531275",
+        "47636565865",
+        "47637062656",
+        "47637314704",
+        "47637410257",
+        "47637640699",
+        "47638116843",
+        "47638254869",
+        "47638442888",
+        "47638472499",
+        "47638586767",
+        "47638746383",
+        "47638887044",
+        "47638911514",
+        "47639305066"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/private-names.yaml#pull_request_target:selected_pr:arrival_copy",
+      "source_kind": "selected_pr",
+      "workflow_paths": [
+        ".github/workflows/private-names.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 20,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
+        "bound": {
+          "interval": {
+            "end": "2026-12-06T10:37:00Z",
+            "start": "2026-12-06T09:58:20Z"
+          },
+          "justification": "whether the target arrivals change these runs is not known (1 run naming no pull request, 19 runs of a pull request outside the ready population), so they are bounded as if each scaled with the arrivals: 20 × ⌈10/4⌉ = 60 runs over the span",
+          "value": 60
+        },
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "explicit_bound",
+      "source_event_ids": [
+        "47635912354",
+        "47635989745",
+        "47636070856",
+        "47636077070",
+        "47636215609",
+        "47636376847",
+        "47636425896",
+        "47636459991",
+        "47636488719",
+        "47636611108",
+        "47636640511",
+        "47636714363",
+        "47636752688",
+        "47636793869",
+        "47637055339",
+        "47637452906",
+        "47638410861",
+        "47638467117",
+        "47638990477",
+        "47639189872"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/workflow-files.yaml#pull_request:outside_pr:explicit_bound",
+      "source_kind": "outside_pr",
+      "workflow_paths": [
+        ".github/workflows/workflow-files.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "pull_request",
+      "evidence_ref": {
+        "digest": "sha256:6db8f1bd45ef07a594154bcfe89d2d3f3de748ccea36b763cfb3a559c253cc44",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:e99faeca861930234b98043076af18721419f73e465042419edf88857ee9966b",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a selected pull request's event follows each of its copies, at its recorded offset from the pull request's ready second",
+        "bound": null,
+        "candidate": null,
+        "copies": [
+          {
+            "created_at": "2026-12-06T10:05:35Z",
+            "offset_ns": -138000000000,
+            "pull_request": "cybermonklabs/legion#2918",
+            "ready_at": "2026-12-06T10:07:53Z",
+            "run_id": "47636569535"
+          }
+        ],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "arrival_copy",
+      "source_event_ids": [
+        "47636569535"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/workflow-files.yaml#pull_request:selected_pr:arrival_copy",
+      "source_kind": "selected_pr",
+      "workflow_paths": [
+        ".github/workflows/workflow-files.yaml"
+      ]
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "jump",
+      "evidence_ref": {
+        "digest": "sha256:20099416c8446d3fc49504d81dee8c620e8228f628c9c0daf5868d9d5d67300a",
+        "files": [
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a jump is read from the record's exit order, a stay that left ahead of an entry standing before it, and plays at its recorded time in recorded_schedule mode alone, under the fifo order with no fitted models: the simulated modes record jump inference as disabled",
+        "bound": null,
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "recorded_schedule"
+        ],
+        "queue_events": [
+          {
+            "at": "2026-12-06T10:05:00Z",
+            "id": "cybermonklabs/legion#7166@2026-12-06T10:05:00Z"
+          }
+        ],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "once_at_recorded_time",
+      "source_event_ids": [
+        "cybermonklabs/legion#7166@2026-12-06T10:05:00Z"
+      ],
+      "source_id": "cybermonklabs/legion:jump:queue:once_at_recorded_time",
+      "source_kind": "queue",
+      "workflow_paths": []
+    },
+    {
+      "coverage_complete": true,
+      "event_name": "settings_changed",
+      "evidence_ref": {
+        "digest": "sha256:20099416c8446d3fc49504d81dee8c620e8228f628c9c0daf5868d9d5d67300a",
+        "files": [
+          {
+            "artifact": "window",
+            "digest": "sha256:a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 1,
+      "rule_parameters": {
+        "arrival_manifest_digest": "66b98c0f556e7756ed0d00ece496f2367a276512bd87a6042fb1a090e5957411",
+        "basis": "a queue settings change is the repository's own act, at the time its settings history records, whatever the arrivals",
+        "bound": null,
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [
+          {
+            "at": "2026-12-06T10:10:00Z",
+            "id": "cybermonklabs/legion:main@2026-12-06T10:10:00Z"
+          }
+        ],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T10:37:00Z",
+        "simulation_from": "2026-12-06T09:58:20Z",
+        "triggers": [],
+        "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+      },
+      "scaling_rule": "once_at_recorded_time",
+      "source_event_ids": [
+        "cybermonklabs/legion:main@2026-12-06T10:10:00Z"
+      ],
+      "source_id": "cybermonklabs/legion:settings_changed:queue:once_at_recorded_time",
+      "source_kind": "queue",
+      "workflow_paths": []
+    }
+  ]
+}

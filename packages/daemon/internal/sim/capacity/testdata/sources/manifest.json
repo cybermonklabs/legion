@@ -1,0 +1,45 @@
+{
+  "cohort_end": "2026-12-06T10:36:00Z",
+  "cohort_from": "2026-12-06T09:58:20Z",
+  "n": 4,
+  "producer_revision": "fixture",
+  "remainder": [
+    "cybermonklabs/legion#7411",
+    "cybermonklabs/legion#2918"
+  ],
+  "schema_version": 1,
+  "seed": "7",
+  "source_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "sources": [
+    {
+      "copies": 2,
+      "head": "af95afa8037149693d46bf86b5f25a01accafd07",
+      "number": 7482,
+      "ready_at": "2026-12-06T10:02:35Z",
+      "repository": "cybermonklabs/legion"
+    },
+    {
+      "copies": 3,
+      "head": "399149e2196bec69cbab8bdb4667bfac931a7b01",
+      "number": 2918,
+      "ready_at": "2026-12-06T10:07:53Z",
+      "repository": "cybermonklabs/legion"
+    },
+    {
+      "copies": 3,
+      "head": "4b9c7464ff5aa604f3d77795db8158da3f7325b8",
+      "number": 7411,
+      "ready_at": "2026-12-06T10:18:51Z",
+      "repository": "cybermonklabs/legion"
+    },
+    {
+      "copies": 2,
+      "head": "b1b802e20c520307880774a991195e4427e8c0de",
+      "number": 7364,
+      "ready_at": "2026-12-06T10:26:23Z",
+      "repository": "cybermonklabs/legion"
+    }
+  ],
+  "target": 10,
+  "window_digest": "a364fbc578dd0f91c941521138b076e702ab61297e7e84f9c34d48aa0039ad70"
+}

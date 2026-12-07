@@ -1,0 +1,64 @@
+{
+  "format": 3,
+  "project": "ACME",
+  "from": "2026-12-06T09:58:20Z",
+  "to": "2026-12-06T10:36:00Z",
+  "before": "20s",
+  "after": "1m0s",
+  "parts": [],
+  "caps": [],
+  "tickInterval": "1m0s",
+  "issues": {},
+  "repositories": {
+    "cybermonklabs/legion": {
+      "baseBranch": "main",
+      "queueSettings": [
+        {
+          "branch": "main",
+          "params": {
+            "mergeMethod": "SQUASH",
+            "maxEntriesToBuild": 5,
+            "minEntriesToMerge": 1,
+            "maxEntriesToMerge": 5,
+            "minEntriesToMergeWaitMinutes": 5,
+            "groupingStrategy": "ALLGREEN",
+            "checkResponseTimeoutMinutes": 60
+          },
+          "source": "taken",
+          "readAt": "2026-12-06T19:03:14Z"
+        },
+        {
+          "branch": "main",
+          "from": "2026-12-06T10:10:00Z",
+          "params": {
+            "mergeMethod": "SQUASH",
+            "maxEntriesToBuild": 8,
+            "minEntriesToMerge": 1,
+            "maxEntriesToMerge": 5,
+            "minEntriesToMergeWaitMinutes": 5,
+            "groupingStrategy": "ALLGREEN",
+            "checkResponseTimeoutMinutes": 60
+          },
+          "source": "history"
+        }
+      ],
+      "pullRequests": [
+        {
+          "number": 6862,
+          "base": "main",
+          "queueStays": [{ "entered": "2026-12-06T10:12:00Z", "exited": "2026-12-06T10:30:00Z" }]
+        },
+        {
+          "number": 7166,
+          "base": "main",
+          "queueStays": [{ "entered": "2026-12-06T10:05:00Z", "exited": "2026-12-06T10:08:00Z", "merged": true }]
+        },
+        {
+          "number": 7477,
+          "base": "main",
+          "queueStays": [{ "entered": "2026-12-06T09:50:00Z", "exited": "2026-12-06T10:20:00Z", "merged": true }]
+        }
+      ]
+    }
+  }
+}

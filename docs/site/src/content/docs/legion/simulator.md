@@ -853,6 +853,65 @@ The webhook canceller's calls, with no canceller caller of the background manife
 
 The fixtures under `packages/daemon/internal/sim/capacity/testdata/policies` are shape fixtures of 2026-12-06 and 2026-12-07, outside the scored week: their `CAPTURED.md` names each capture, and the policies written from them are no fit of that week's delays.
 
+## Write the event-source manifest
+
+A capacity replay plays every recorded event of its span from a source: a copy of a ready pull request, the simulated queue, the calendar, a parent run, or the record itself.
+`capacity sources` writes where each event comes from, and how it scales when the arrival manifest's copies replace the recorded ready pull requests, as API contract v9's event-source manifest:
+
+```sh
+"$TMPDIR/legion-sim" capacity sources --window w1.json.gz --capacity-input w1.capacity.json.gz \
+  --manifest w1.manifest.json --out w1.event-sources.json
+```
+
+It sends no request.
+It reads the window, the capacity input built from it and the arrival manifest drawn over it, the manifest as strictly as `capacity manifest` writes it, and refuses files that do not belong together: an input or a manifest of another window, an input whose reach is not the window's, a cohort outside the span, a manifest of a repository whose runs the input does not hold, and an input whose capacity reads of a repository did not finish.
+`--commit <sha>` names the build's commit where the build does not record it.
+It prints the file's sha256, the run header's `event_source_manifest_digest`, the count of sources, events and bounded sources, the span, the status, and each gap.
+
+The file is v9's wire and nothing more: one JSON object in canonical key order with `schema_version` 1, `source_digest` (the sha256 of the capacity input the sources were classified from), `producer_revision` and `sources`.
+Each source has `source_id`, `source_kind`, `event_name`, `workflow_paths`, `source_event_ids`, `scaling_rule`, `rule_parameters`, `evidence_ref`, `recorded_count` and `coverage_complete`, and its reader refuses any other member at any level.
+v9 leaves the shape of `rule_parameters` open, so it carries the rest: the source's `repository`, `window_digest` and `arrival_manifest_digest`, the span `simulation_from` and `simulation_end` (the window's `from` and its `to` plus its run-out), the capacity `modes` it plays in, the rule's `basis`, an explicit `bound`, `copies`, `triggers`, `queue_events`, the `candidate`'s change of the class, and each fact the source lacks in `incomplete`.
+A source is `coverage_complete` exactly where `incomplete` is empty.
+
+Each `evidence_ref` is v9's: `files`, each an `artifact` at a fixed `version` with its `sha256:` `digest`, and `digest`, `sha256:` over the RFC 8785 canonical JSON of `files`.
+None of the three inputs is a published artifact yet, so each is named by its kind (`capacity-input`, `arrival-manifest`, `window`), its own format version as a string, and its sha256: a workflow class's evidence is all three, and a queue source's the window.
+
+### The sources
+
+Each run of each project repository created in the input's reach, from the reach before the span to the run-out, is classified, once, as its first attempt; a class, one workflow path and one event, is one source for each rule its runs take, `source_id` `<repository>:<workflow path>#<event>:<kind>:<scaling rule>`:
+
+- a run created before `simulation_from` is `carry_in`, `once_at_recorded_time`: the record's state at the start;
+
+- a `pull_request`, `pull_request_review` or `pull_request_target` run of a manifest's pull request is `selected_pr`, `arrival_copy`: it follows each copy at its offset from the pull request's ready second, which `copies` keeps for each run with its `created_at` and `ready_at`, negative for a run before readiness;
+  a run of any other pull request, or of none named, is `outside_pr`, `explicit_bound`;
+
+- a `push` the merge queue made (to a `gh-readonly-queue/` branch, or to the default branch where its activity record names a `merge_queue_merge`) is `branch_push`, `simulated_queue`; a push to a selected pull request's head follows its copies (`arrival_copy`); a push to a branch no open pull request heads, no group's and not the default branch is `once_at_recorded_time`; any other push is bounded;
+
+- a `schedule` run is `schedule`, `once_at_recorded_time`: GitHub starts it from its cron at calendar times, whatever the arrivals, and `triggers` keeps the workflow's cron strings at each revision its runs stood at and at the candidate's;
+
+- a `workflow_dispatch` run is `manual`, `explicit_bound`: the record keeps no actor or cause of a dispatch;
+
+- a `workflow_run` run is `workflow_chain`, `parent_completion`: it starts once, at its replayed parent's completion, and `triggers` keeps the parent workflows and activity types its trigger names at each revision;
+
+- a `merge_group` run, and the deletion of a `gh-readonly-queue/` branch, are `queue`, `simulated_queue`; any other deletion is bounded.
+
+The window gives two `queue` sources of each project repository, `once_at_recorded_time`, with each event's id and time in `queue_events`:
+
+- `settings_changed`: each change of a queue's settings that the window's settings history records in the span, a person's act whatever the arrivals, `<repository>:<branch>@<time>`; the settings in force at the start are no change;
+
+- `jump`: each jump the record's exit order shows, a stay of this project that entered in the span and left ahead of a stay of the same base that entered before it and left after it or never, `<repository>#<number>@<entry>`; it plays in `recorded_schedule` mode alone, since the simulated modes record jump inference as disabled.
+
+A class whose dependence on the arrivals is not known takes `explicit_bound`, never zero: as many runs as if each scaled with the arrivals, its runs times ⌈target/N⌉, the most copies a source has, over the span, as `bound`'s `value`, `interval` and `justification`, which counts each cause.
+A class of an event no rule knows stays a source with `source_kind` null, that bound, and `incomplete` naming why; `workflow_call` makes no run of its own and takes its caller's class.
+A trigger the input cannot read at a revision is `unknown` and named in `incomplete`.
+
+`candidate` says what the candidate head (the capacity input's candidate revision) makes of a workflow class: `kept`, `removed` (its workflow or trigger is gone; the source keeps its recorded runs), `added` (a trigger no recorded run is of, a source with `recorded_count` 0 and, for a schedule, its crons), or `unknown`, with the evidence; `unknown_additions` says why the classes it adds are not known, where the input does not hold its whole set of workflows.
+It is null where the input names no candidate head, and the status is then incomplete.
+An added class whose runs are the candidate's selection over the span's events, rather than the queue's, the calendar's or a parent's, is not counted by its own source and is incomplete; an added dispatch has no bound the record can give.
+A manifest that leaves out a recorded run of its capacity input, a settings change or a jump of its window, a class or a source does not account for them.
+
+The fixtures under `packages/daemon/internal/sim/capacity/testdata/sources` are the runs of every event of 2026-12-06 09:58 to 10:36, outside the scored week, with a controlled window, settings change, stays and arrival manifest; their `CAPTURED.md` names each file's source.
+
 ## Read a window's own measures
 
 `score` reads each measure from the record alone.

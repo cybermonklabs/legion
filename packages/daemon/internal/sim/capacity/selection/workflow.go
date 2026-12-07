@@ -25,14 +25,24 @@ type Workflow struct {
 }
 
 // Trigger is one event of a workflow's `on:`: its activity types where it names them, each
-// filter it names (branches, branches-ignore, tags, tags-ignore, paths, paths-ignore, workflows)
-// and its dispatch inputs.
+// filter it names (branches, branches-ignore, tags, tags-ignore, paths, paths-ignore, workflows),
+// its dispatch inputs, and a schedule's cron strings in the file's order, each as written.
 type Trigger struct {
 	Event    string
 	Types    []string
 	HasTypes bool
 	Filters  map[string][]string
 	Inputs   []Input
+	Crons    []string
+}
+
+// ActivityTypes is the activity types the trigger starts a run for: the types it names, else the
+// event's default types (none for an event that has no activity types).
+func (t Trigger) ActivityTypes() []string {
+	if t.HasTypes {
+		return t.Types
+	}
+	return defaultTypes[t.Event]
 }
 
 // Input is one input a workflow declares, of workflow_call or workflow_dispatch.
@@ -262,6 +272,17 @@ func triggers(on *yaml.Node) ([]Trigger, error) {
 					}
 					t.Inputs = append(t.Inputs, in)
 				}
+			}
+		}
+		// A schedule's `on:` member is a list of `cron:` entries, not a mapping; GitHub starts the
+		// workflow at each one's calendar times.
+		if t.Event == "schedule" && config.Kind == yaml.SequenceNode {
+			for j, entry := range config.Content {
+				cron, _, ok := scalar(member(entry, "cron"))
+				if !ok || cron == "" {
+					return nil, fmt.Errorf("on.schedule[%d] names no cron", j)
+				}
+				t.Crons = append(t.Crons, cron)
 			}
 		}
 		out = append(out, t)
