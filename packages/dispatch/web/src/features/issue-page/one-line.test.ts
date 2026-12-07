@@ -1,8 +1,21 @@
 import { expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
-import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  environmentManager,
+  QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
-import { createElement, type ReactNode, StrictMode, useEffect, useMemo, useState } from "react";
+import {
+  createElement,
+  type ReactNode,
+  StrictMode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import {
   MemoryRouter,
@@ -23,9 +36,11 @@ import { type AgentText, useAgentText } from "../refs/AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
   AgentRegistryPoller,
+  type AgentRow,
   DraftNaming,
   namesValues,
 } from "../refs/agent-registry";
+import { readAgentStates } from "../refs/agent-registry-store";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -942,28 +957,45 @@ function MoveStage({
   );
 }
 
+/** Reads an otherwise unnamed session at the new route's commit, while the poller holds the cut. */
+function ReadStatesAtCommit({
+  answer,
+}: {
+  readonly answer: (reading: Promise<readonly AgentRow[]>) => void;
+}): ReactNode {
+  const client = useQueryClient();
+  const { pathname } = useLocation();
+  useLayoutEffect(() => {
+    if (pathname === "/agents") answer(readAgentStates(client, { sessions: ["s-9"] }));
+  }, [answer, client, pathname]);
+  return null;
+}
+
 /**
- * Each states read the shell's poller sent from a move on, from the issue's page, where the page
- * drew `s-1` alone, to the agents page, where it draws `s-3` alone, once the read of the agents
- * page's set has answered. The issue's page draws `mover` to move, a navigation at default
- * priority from a passive effect, as the issue page's own moves and redirects are; with no
- * `mover`, the row navigates in `flushSync`, at the priority of a press. The page runs on the
- * real clock and the move outside `act`: `act` runs a commit's passive effects before the
- * microtasks its render queued, where a browser runs those of a commit at default priority in a
- * later task of React's scheduler, after those microtasks, as here.
+ * Calls `answer` with each states read sent from a move on, from the issue's page, where the
+ * page drew `s-1` alone, to the agents page, where it draws `s-3` alone, once the read of the
+ * agents page's set has answered. `atCommit`, drawn beside the page, can read at the new route's
+ * commit, before the poller's passive restart. The issue's page draws `mover` to move, a
+ * navigation at default priority from a passive effect, as the issue page's own moves and
+ * redirects are; with no `mover`, the row navigates in `flushSync`, at the priority of a press.
+ * The page runs on the real clock and the move outside `act`: `act` runs a commit's passive
+ * effects before the microtasks its render queued, where a browser runs those of a commit at
+ * default priority in a later task of React's scheduler, after those microtasks, as here.
  */
-async function readsAfterMove(
-  mover: ReactNode | undefined
-): Promise<readonly (readonly string[])[]> {
+async function onMovedPage<Answer>(
+  mover: ReactNode | undefined,
+  answer: (reads: readonly (readonly string[])[]) => Answer | Promise<Answer>,
+  atCommit: ReactNode = null
+): Promise<Answer> {
   const wasServer = environmentManager.isServer();
   environmentManager.setIsServer(() => false);
   const acting = reactGlobals.IS_REACT_ACT_ENVIRONMENT;
   reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
   const reads: (readonly string[])[] = [];
-  const answer = statesOf([session("s-1"), session("s-3")]);
+  const statesAnswer = statesOf([session("s-1"), session("s-3"), session("s-9")]);
   const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
     reads.push([...sessions]);
-    return answer(sessions, roles);
+    return statesAnswer(sessions, roles);
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const control: MoveControl = {};
@@ -977,7 +1009,8 @@ async function readsAfterMove(
           { client },
           createElement(AgentRegistryPoller),
           createElement(RoutedHost),
-          createElement(MoveStage, { control, mover })
+          createElement(MoveStage, { control, mover }),
+          atCommit
         )
       )
     );
@@ -994,7 +1027,7 @@ async function readsAfterMove(
         reads.at(-1)?.join() === "s-3" &&
         screen.queryByTestId("routed")?.textContent === "Title of s-3"
     );
-    return reads.slice(before);
+    return await answer(reads.slice(before));
   } finally {
     cleanup();
     reactGlobals.IS_REACT_ACT_ENVIRONMENT = acting;
@@ -1002,6 +1035,11 @@ async function readsAfterMove(
     client.clear();
     environmentManager.setIsServer(() => wasServer);
   }
+}
+
+/** The navigation rows share the real poller, store and scheduler with reads at the new commit. */
+function readsAfterMove(mover: ReactNode | undefined): Promise<readonly (readonly string[])[]> {
+  return onMovedPage(mover, (reads) => reads);
 }
 
 /** Those of `reads` that name `s-1`, which only the issue's page drew. */
@@ -1024,4 +1062,26 @@ test("a navigation through Navigate with replace names no session of the route b
 
 test("a synchronous navigation names no session of the route before in any states read", async () => {
   expect(namingRouteBefore(await readsAfterMove(undefined))).toEqual([]);
+});
+
+test("a states read asked for while a navigation holds the page's cut answers every session it names", async () => {
+  const mover = createElement(NavigateInEffect, { to: "/agents" });
+  let reading: Promise<readonly AgentRow[]> | undefined;
+  const atCommit = createElement(ReadStatesAtCommit, {
+    answer: (answer) => {
+      reading = answer;
+    },
+  });
+  await onMovedPage(
+    mover,
+    async (reads) => {
+      expect(reading).toBeDefined();
+      expect(
+        (await reading)?.map((row) => row.session_id),
+        `states reads: ${JSON.stringify(reads)}`
+      ).toContain("s-9");
+      expect(reads.some((sessions) => sessions.includes("s-9"))).toBe(true);
+    },
+    atCommit
+  );
 });

@@ -72,8 +72,9 @@ function countDown(counts: Map<string, number>, value: string): void {
 /**
  * Kept names survive unmounts to avoid changing requests when rows scroll away.
  * Draft names leave with their last reader, so typed prefixes do not accumulate.
- * A route restart retains only mounted readers' names, and cuts no new set until each restarted
- * text reader has named what it draws at the new route (`awaitHold`).
+ * A route restart retains only mounted readers' names. The page cuts no set while any
+ * `awaitHold` is unreleased: the poller's, from the route's commit to its passive restart, or a
+ * restarted text reader's, until it has named what it draws at the new route or let its names go.
  * Batch notifications in a microtask so one commit adds all its names before a read begins.
  */
 class RegistryPage extends Subscribed {
@@ -219,8 +220,8 @@ class RegistryPage extends Subscribed {
     });
   }
 
-  /** Cuts the set into chunks, once it changed and no restarted text reader is still to name what
-   *  it draws at the new route (`awaitHold`). */
+  /** Cuts a changed set only after every `awaitHold` is released: the poller's, from the route's
+   *  commit to its passive restart, and each restarted text reader's hold of its new names. */
   #cut(): void {
     if (!this.#stale || this.#awaiting > 0) return;
     this.#stale = false;
@@ -547,10 +548,15 @@ export async function readAgentStates(
   if (registry.known) return registry.rows ?? EMPTY_AGENTS;
   const release = page.name(values, false);
   try {
+    const chunks = [...page.chunksOf(values)];
+    const chunked = new Set(chunks.flat());
+    // A route's hold can leave new names outside the last cut, but a press must read them too.
+    const outside = values.filter((value) => !chunked.has(value));
+    for (let at = 0; at < outside.length; at += KNOWN_SESSIONS_MAX) {
+      chunks.push(outside.slice(at, at + KNOWN_SESSIONS_MAX));
+    }
     const answers = await Promise.all(
-      page
-        .chunksOf(values)
-        .map((chunk) => client.fetchQuery({ ...agentStatesQuery(chunk), staleTime: 0 }))
+      chunks.map((chunk) => client.fetchQuery({ ...agentStatesQuery(chunk), staleTime: 0 }))
     );
     const rows = new Map<string, AgentRow>();
     for (const answer of answers) {
