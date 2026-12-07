@@ -5093,7 +5093,7 @@ Do not edit the script while a run is going: bash reads it as it runs.
 
 `envoy-session-recovery.ts` drives the current checkout's served stack with one Chromium browser and real Oh My Pi, Claude Code and published Codex processes, and Codex router processes of its own.
 The driver owns the stack, HTTP holds, browser, replacement processes and cleanup.
-`lib/session-recovery-host.ts` holds the shared host operations and death/resume windows; `lib/session-recovery-cc.ts`, `lib/session-recovery-pi.ts` and `lib/session-recovery-codex.ts` hold the host-specific scenarios.
+`lib/session-recovery-host.ts` holds the shared host operations, the death/resume windows and step (9) (`openAcceptRecovery`); `lib/session-recovery-cc.ts`, `lib/session-recovery-pi.ts` and `lib/session-recovery-codex.ts` hold the host-specific scenarios, and `lib/session-recovery-stop.ts` holds step (11).
 There are no historical-build modes or pinned revisions in this proof.
 Pre-fix runs remain recorded evidence, not a permanent runtime feature.
 
@@ -5114,6 +5114,7 @@ For both Claude and Pi, five more windows hold actual HTTP requests at a loopbac
 - `slash-never`: hold the actual slash-refusal reply, reject any native user row or written receipt before SIGKILL and again after death, drop the reply, and require the same bounded unconfirmed outcome.
   Claude receives an unknown slash command.
   Pi receives `/record`, whose built-in has only a terminal handler at `.omp-pin`; unknown Pi slash text is a prompt, not a refusal input.
+  It runs step (9) first (below): the proxy also holds the answer of the Send's accept.
 
 - `before-bound`: resume after the held accept commits and before expiry, require one native row, no card and a written receipt, and reject any not-delivered DOM transition.
 
@@ -5145,9 +5146,11 @@ the real `createCodexUserTurnRouter`, persistent user-turn state and channel del
 Its native queue call never answers, and its admission readiness answers what the driver names.
 Each case registers a new session id with the stack's listener through envoy-client's registration, under the Codex package and its delivery modes, so the listener stores a person's Send for that id and the live view lists it with Send.
 The browser sends from that session's live view.
-The driver reads the frame the listener stored on the session's agent subject, hands it to a `take` process and ends that process, then starts a `resume` process whose recovery runs at start and at each heartbeat.
+The driver reads the frame the listener stored on the session's agent subject, hands it to a `take` process and ends that process, then starts a `resume` process.
+Both run the router's recovery at start and at each heartbeat, as the plugin's session does (`startChannelSession`), and write each line the router logs as a `log` record.
 
 - `recovery-slash`: an unknown `/unknown-<token>` command.
+  Step (9) runs first (below), on the `take` process.
   The proxy holds the refusal reply that `prepare`'s `/` branch posts, the driver SIGKILLs the process and drops the reply, and Dispatch must store its unconfirmed outcome once the session is gone, which the live view shows as not delivered.
   The resumed process must post one reply, which Dispatch stores as the session's answer with the plugin's command refusal, and none on three later heartbeats.
 
@@ -5191,6 +5194,7 @@ The resume carries a prompt of its own, as a person who comes back and types: Co
   The resumed plugin may ask `/recover` about it at most twice, once from its recovery pass and once from the redelivered frame, and never again in the five heartbeats after the write.
 
 - `shared-slash-never` ((8)(e)), as `slash-never`: an unknown `/unknown-<token>` command, whose refusal reply is held, and nothing resumes the app server.
+  It runs step (9) first (below).
   Before the end and after it, the Send must be an accepted user turn with no user row, written receipt or reply; the person is then told as in `shared-accept-never`, and Dispatch stores no answer.
 
 - `shared-recovery-slash` ((8)(f)), as `recovery-slash`: `shared-slash-never`, then the app server is resumed.
@@ -5214,10 +5218,46 @@ The negative control of the five cases that end the app server is a run of a cop
 There, each Send shows accepted with no word after the bound, and each case ends on its `send-after-bound` record.
 That run is recorded evidence; this proof has no mode that builds another commit.
 
+Step (9) makes a frame's open accept and a recovery pass of the same process meet on every run, in `slash-never` on Claude Code and Oh My Pi, Codex's `recovery-slash`, `shared-slash-never` and `shared-recovery-slash` (`openAcceptRecovery` in `lib/session-recovery-host.ts`).
+Beside the request gate, the proxy holds the answer of the Send's accept (`holdAnswer`): it forwards the accept, so Dispatch commits it, and keeps Dispatch's answer from the session until the run lets it go, as Dispatch's own answer or as a 503.
+Within 5 s of the hold's start, the run waits for a recovery pass's step for that attempt that waits behind the accept, and never for that step to run.
+On Claude Code and Codex that point is the channel's stderr line `the recovery of attempt <message>#<attempt> waits behind another action on that attempt`.
+At a build with no owner of the attempt, such as `c15853e8`, it is the proxy's record of a `/recover` of the attempt answered 200.
+Claude Code keeps none of an MCP server's stderr once it has connected, so the driver rewrites the Claude session's `mcp.json` (restored at cleanup) to start the channel through `channel-stderr.sh`, which appends the channel's stderr to `channel-stderr/<pid>.log` in the evidence directory; the case first replaces a Claude Code process the stack started before that rewrite.
+Codex keeps each line of an MCP server's stderr in `logs_2.sqlite` in its home, as `MCP server stderr (bun): …` with the app server process that ran it; the `take` process writes it as a `log` record.
+The run then lets the answer go and waits, within 5 s, for that step's end: the line `the recovery of attempt <message>#<attempt> that waited has ended`, or, at a build with no owner, the refusal post that ends the handling of that `/recover`'s answer.
+Each hold ends well inside the 10 s after which every host's accept gives up.
+Two heartbeats after the first refusal post, the run records `open-accept-recovery`: the hold's start and release, the point seen and when, the attempt's `/recover` requests while the answer was held with their answers, every refusal post of the Send, and the Send's user rows and cards.
+It then requires one refusal post, at most one user row and no card.
+On Oh My Pi no recovery pass reaches an attempt whose accept is open.
+Its pass recovers only a receipt that waits for recovery to prove its native write (`recoverNative`; `NativeWriteReceipts.flush` and `send`), and `restore` sets that only for a `reserved` receipt beside a native row of its message.
+`acceptForHandoff` persists the `accepted` record before the turn reaches Oh My Pi, so no native row stands beside a `reserved` receipt.
+So Pi's `slash-never` holds the answer for three heartbeats, requires that no log line said a step waits behind it and that no `/recover` of the attempt came, and records that in `open-accept-recovery` with the point `none`.
+
+Step (11), `stopOpenAccept` in `lib/session-recovery-stop.ts`, runs on Oh My Pi and on the Claude Code session behind `legion claude-bridge`, each on a new session and twice: `stop-open-accept-success` lets the held answer go as Dispatch's own, and `stop-open-accept-failure` as a 503 after Dispatch committed the accept.
+A first Send whose model step is held keeps a turn running, so the live view offers Stop.
+The proxy holds the answer of a second Send's accept.
+While it is held, a recovery pass comes: on Claude Code, the channel's line that the pass's step for that attempt waits behind the accept; on Oh My Pi, whose pass leaves the attempt alone, a heartbeat, read as the listener's `last_seen`.
+Then the browser presses the live view's Stop button.
+Within 7 s of the hold's start, with the answer still held, the Stop must answer `stopped` and name the Send, Dispatch must hold the Send's `withdrawn_at`, the session's own record must hold the withdrawal, and the Send's row must show `Not run`.
+The session's record is the `withdrawn` entry of the Claude turn-state file, or Oh My Pi's private native-write receipt in the `withdrawn` state.
+A missing one fails the run on a line that names it and what Dispatch and the session hold.
+The run then lets the answer go.
+For the bound (60 s), through a later heartbeat and until the session's consumer has acknowledged every frame, the Send must never reach the session, and Dispatch must keep it withdrawn and unwritten.
+Reaching the session means a user row, a card or a queued Claude Code command in the transcript, or an entry in Oh My Pi's steering or follow-up queue (`get_state`).
+Each run records `stop-open-accept`.
+Codex offers no Stop: nothing under `packages/claude-envoy/src/codex/` wires `turnStop`, so step (11) does not run there.
+Steps (9) and (11) run in `all`.
+
+The negative control of step (9) runs `codex-shared-recovery-slash` from a scratch checkout of `c15853e86a92cc2043a2101fb3d570bbd8092c30` with only this proof's driver files copied in: this driver, `lib/` and `packages/claude-envoy/tests/codex-served-recovery.ts`, and no product code.
+There `/recover` answers 200 while the accept is open, the refusal is posted twice, and step (9) fails on its count of refusal posts.
+The negative control of step (11) runs `stop-open-accept` against a build that defers the withdrawal until the accept ends: it stores no withdrawal while the answer is held, and the run fails on the line that names what is missing.
+Both are recorded evidence, and neither is part of `all`.
+
 Run from the authoritative checkout.
 `TMPDIR`, the loopback `LEGION_TEST_PG_DSN`, the model gateway's `ANTHROPIC_BASE_URL` and its key file must be available as for `--serve`.
 `LEGION_TEST_CODEX` is required for `all` and `codex-admission` and must name the real absolute published 0.154.0 executable, not a shim.
-`LEGION_TEST_CODEX_SHARED_BINARY` is required for `all`, `codex-shared` and both controls and must name the real absolute published 0.173.0 executable, as `packages/claude-envoy/scripts/check-codex-shared.sh` installs it with its integrity pins; the fixture requires `codex --version` to print `codex-cli 0.173.0`.
+`LEGION_TEST_CODEX_SHARED_BINARY` is required for `all`, `open-accept-recovery`, `codex-shared`, `codex-shared-recovery-slash` and both controls and must name the real absolute published 0.173.0 executable, as `packages/claude-envoy/scripts/check-codex-shared.sh` installs it with its integrity pins; the fixture requires `codex --version` to print `codex-cli 0.173.0`.
 No copy of a sessions database is needed: the stack creates and drops its own database.
 The driver reuses caller-supplied `GOCACHE`, `GOMODCACHE` and `BUN_INSTALL_CACHE_DIR`; otherwise the stack uses caches under its evidence directory.
 Keep caller-supplied caches, installations and toolchains under `TMPDIR`.
@@ -5226,9 +5266,12 @@ Keep caller-supplied caches, installations and toolchains under `TMPDIR`.
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts all
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts command-completion
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts silent-command
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts open-accept-recovery
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts stop-open-accept
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts codex-admission
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts codex-recovery
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared-recovery-slash
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared-control-a
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared-control-b
 ```
@@ -5236,9 +5279,12 @@ cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absol
 Omitting the selection selects `all`.
 `command-completion` runs only Claude's reply probe and Pi's silent command.
 `silent-command` runs only Pi's silent command.
+`open-accept-recovery` runs only the cases of step (9): `slash-never` on Claude Code and Oh My Pi, Codex's `recovery-slash`, `shared-slash-never` and `shared-recovery-slash`.
+`stop-open-accept` runs only step (11), its success and failure runs on Claude Code and on Oh My Pi.
 `codex-admission` runs only the three live served Codex cases.
 `codex-recovery` runs only the two Codex recovery cases.
 `codex-shared` runs only the seven shared-app-server cases, and `codex-shared-control-a` and `codex-shared-control-b` each run only their negative control.
+`codex-shared-recovery-slash` runs only `shared-recovery-slash`, the case of step (9)'s negative control.
 All selections use the same stack/browser owner; focused selections omit the other scenarios, not stack setup.
 
 The hybrid model forwards only the stack's initial subscription/role setup to the configured gateway, because Claude's deferred MCP tools need its real ToolSearch setup.
