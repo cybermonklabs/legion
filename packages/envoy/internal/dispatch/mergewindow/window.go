@@ -352,7 +352,7 @@ func (w *window) holder(i int) bool {
 // approval and no queue place, neither of them unread, cannot be ready, whatever else is unread.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
-	maybe := p.Queued || len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews) || queuePlaceUnread(p)
+	maybe := p.Queued || len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews) || QueuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" || w.readiness[i].Ready && !w.trunkKnown[i])
 }
 
@@ -368,7 +368,7 @@ func (w *window) queueHolder(i int) bool {
 // read.
 func (w *window) queueUnread(i int) bool {
 	p := w.prs[i]
-	return w.mayLandOnDefault(i) && (queuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
+	return w.mayLandOnDefault(i) && (QueuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
 }
 
 // queueEntry is whether pull request q is a confirmed or unread entry of the merge queue: it is

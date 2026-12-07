@@ -125,15 +125,19 @@ type PullRequest struct {
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued" or
-// "approved at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a
-// settled refusal, such as GitHub's answer that the pull request conflicts with its base; it is
-// "" for a refusal with nothing more to say. Basis is for ready only. Since is when a pull request
-// ready on its approval became ready: the time of the earliest standing approval that makes it
-// ready, zero on the queued basis or where no such approval's time is recorded.
+// "approved at <sha7>"), or, when a fact Ready needs was not read, which one: Unread in words for
+// the check's summary, and Fact by its name (UnreadState, UnreadReviews, UnreadCarry,
+// UnreadChecks or UnreadQueue), for a reader that records it. Reason explains a settled refusal,
+// such as GitHub's answer that the pull request conflicts with its base; it is "" for a refusal
+// with nothing more to say. Failed is, for a refusal on a required check that failed at Head, the
+// name of that check, "" for every other answer. Basis is for ready only. Since is when a pull
+// request ready on its approval became ready: the time of the earliest standing approval that
+// makes it ready, zero on the queued basis or where no such approval's time is recorded.
 type Readiness struct {
-	Ready                 bool
-	Basis, Unread, Reason string
-	Since                 time.Time
+	Ready                       bool
+	Basis, Unread, Fact, Reason string
+	Failed                      string
+	Since                       time.Time
 }
 
 // QueueEntry is one entry of a repository's merge queue as the reconcile's last read of the
