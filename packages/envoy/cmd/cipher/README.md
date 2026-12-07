@@ -165,6 +165,18 @@ list without it and a `rollback_guard: yes|-` line, and `--json` a `rollback_gua
 written in the store's own console carries no guard: the rule for a rollback is in the broker's
 operate guide, "Rolling back past the project tags".
 
+A secret the model judge decides declares, in its `target` tag, the kind of target a request for
+it names: `github-repository`, `azure-resource-group`, `google-project` or `tailscale-device`.
+`agent-secrets secret create --target-kind KIND` writes the tag, `secret retag --target-kind
+KIND|none` changes it or removes it, `secret show` prints it as a `target_kind:` line after the
+`judge:`, `guidance:` and `decides:` lines, and `--json` carries it as `target_kind`, `""` for a
+secret without it. Any other value, and `none` on create, is refused before anything is written,
+naming `target-malformed`. A create or retag that would leave a secret with a `judge` tag and no
+kind is refused before anything is written too, naming `--target-kind` and
+`judge-scope-no-target`, as the broker refuses such a secret: `AIRLOCK_JUDGE_PROBE` and
+`DATADOG_DISPATCH_RUM_READ`, which the broker exempts by name, and an administrator's or an
+`anthropic-federation` secret, which the judge never decides, need none.
+
 A secret can be served behind the broker's proxy. Its `proxy` tag names a kind of the broker's
 profiles file, one lowercase word such as `github` or `anthropic`. A session then gets a
 placeholder in place of the value, and the broker's proxy puts the credential into the calls the

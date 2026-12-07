@@ -708,7 +708,8 @@ marked with tags or annotations:
   the judge made of the secret again at its next release. A profile of the secret that is behind
   a kind carries the seconds in its fingerprint, where its `proxy` block once held them, so a
   change of the tag ends that profile's grants, as an edit of its entry does. Set it with
-  `agent-secrets secret create|retag --judge 900`, and remove it with `--judge none`.
+  `agent-secrets secret create|retag --judge 900` beside a `--target-kind`, and remove it with
+  `--judge none`.
 - **`guidance`** is optional: the owner's instruction to the model judge, saying when to grant a
   request for the secret. The judge shows it whole to its model, so a value longer than 2000
   characters is refused `guidance-too-long`. It decides nothing a live grant may do, so it is in
@@ -721,7 +722,8 @@ marked with tags or annotations:
   A value outside those four refuses the key as `target-malformed`; a key the model judge decides
   that declares none is refused as `judge-scope-no-target`, apart from the two exempt names
   ([A judged request's target](#a-judged-requests-target)).
-  Write this tag in the secret store, not with `secret create` or `secret retag`.
+  Set it with `agent-secrets secret create|retag --target-kind <kind>`, and remove it with
+  `--target-kind none`; the CLI refuses, before it writes, a judged key it would leave with none.
 - **`dispatch-project`** is optional. It names the one Dispatch project the secret belongs to, by
   its key as Dispatch writes it (`PRIV`: an upper-case letter, then one to nine upper-case
   letters or digits). A secret of a private project goes only to a session or pod whose
@@ -2715,8 +2717,9 @@ The new `request_secrets.target_locations` column keeps a non-GitHub target for 
 reuse; the existing account and repository columns keep GitHub targets.
 The release returns the grant's target in `locations`, and reuse requires the same target.
 
-Set the source's `target` tag in the secret store; `secret create` and `secret retag` do not write
-that tag.
+Set the source's `target` tag with `agent-secrets secret create|retag --target-kind <kind>`;
+`secret show` prints it as a `target_kind:` line.
+Both commands refuse, before they write, a key the model judge decides that would carry no kind.
 The loader refuses a tag outside the four kinds as `target-malformed`.
 A key the model judge decides must declare a kind, or the loader refuses it as
 `judge-scope-no-target`; `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ` are exempt by name.

@@ -7,9 +7,12 @@ body: |-
   device (`https://api.tailscale.com/api/v2/device/<device>`), for a request of one name, on the
   exec form and now on `agent-secrets request` too. A secret's new `target` tag declares the kind a
   request for it names, `github-repository`, `azure-resource-group`, `google-project` or
-  `tailscale-device`, and a profile takes its source's. The policy load refuses a key whose tag is
-  no kind (`target-malformed`) and a key the judge decides that declares none
-  (`judge-scope-no-target`), but for `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ`, by name.
+  `tailscale-device`, and a profile takes its source's. `agent-secrets secret create` and `retag`
+  write it with `--target-kind`, `retag --target-kind none` removes it, and `secret show` prints it
+  as `target_kind`. The policy load refuses a key whose tag is no kind (`target-malformed`) and a
+  key the judge decides that declares none (`judge-scope-no-target`), but for `AIRLOCK_JUDGE_PROBE`
+  and `DATADOG_DISPATCH_RUM_READ`, by name; `secret create` and `retag` refuse, before they write, a
+  `--target-kind` that is no kind and a write that would leave a judged key with none.
   A request for a key that declares a kind takes a target of that kind alone (`400 TARGET_REFUSED`),
   and the judge's new check `target` hands a request that names none, or GitHub's account form, to
   its person with no model call. The airlock holds each call of a grant the judge decided to its

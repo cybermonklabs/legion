@@ -261,6 +261,7 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   1 to 900 (`--judge 900` is 15 minutes); a request that names no `--ttl` gets that long. Any
   other value is refused before anything is written, as the broker refuses it
   (`judge-out-of-range`). Without it a person decides every request that needs a decision. A
+  secret the judge decides also declares its `--target-kind`. A
   profile is decided by its source's tag, so tag the stored secret. `retag --judge none` gives
   the decision back to a person, and ends each live grant the judge made of the secret at its
   next release; lowering the seconds below a live judged grant's lifetime ends that grant the
@@ -281,6 +282,17 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   source's guidance, so the judge shows one guidance for every profile made from that source; to
   give them different rules, name each profile in it with its own. `retag --guidance none`
   removes it; writing it ends no grant.
+- **`--target-kind KIND`** declares the kind of target a request for the secret names:
+  `github-repository`, `azure-resource-group`, `google-project` or `tailscale-device`
+  ([A judged request's target](/legion/broker/concepts/#a-judged-requests-target)). The judge's
+  grant of the secret then reaches only the one target its request names. A secret the judge
+  decides needs it, so a `--judge` that would leave the secret without one is refused before
+  anything is written, as the broker refuses such a secret (`judge-scope-no-target`);
+  `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ` are exempt by name, and an `--admin true`
+  or `anthropic-federation` secret, which the judge never decides, needs none. Any other value,
+  and on `create` the word `none`, is refused before anything is written (`target-malformed`). A
+  profile takes its source's kind, so tag the stored secret. `retag --target-kind none` removes
+  it from a secret the judge no longer decides.
 - **`--project`** is optional. It names the one Dispatch project the secret belongs to, by its
   key as Dispatch writes it: `--project PRIV`. A secret of a **private** project goes only to a
   session or pod whose credential names that project; every other one is denied
@@ -643,6 +655,7 @@ last_changed: 2026-10-06T20:31:08Z
 judge: -
 guidance: -
 decides: nobody, for a session its tags allow; otherwise a person, on the broker page
+target_kind: -
 version: 8ae2ea20-8e93-4f1a-b3d1-2e5396ecef72 AWSCURRENT
 ```
 

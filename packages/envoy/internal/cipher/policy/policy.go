@@ -168,8 +168,10 @@ const (
 	// TagTarget declares the kind of target a request for the key names (R12): one of
 	// record.TargetKinds, github-repository, azure-resource-group, google-project or
 	// tailscale-device. Any other value refuses the key (ReasonTargetMalformed). A key the model
-	// judge decides must carry it (ReasonJudgeScopeNoTarget), but for the two names
-	// judgeScopesWithNoTarget lists, by their own names alone, and a profile takes its source's.
+	// judge decides must carry it (ReasonJudgeScopeNoTarget, JudgeScopeLacksTarget), but for the
+	// two names judgeScopesWithNoTarget lists, by their own names alone, and a profile takes its
+	// source's. `agent-secrets secret create|retag --target-kind` writes it, and refuses before it
+	// writes to leave a key the judge decides without one.
 	// A request for a key that declares a kind takes a target of that kind alone (requests'
 	// checkTarget), and the judge hands one that names none to its person. It decides nothing a
 	// live grant may do, so it is in no policy version.

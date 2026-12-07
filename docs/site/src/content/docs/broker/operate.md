@@ -703,12 +703,12 @@ gives the judge nothing: an older broker reads them from the profiles file's `pr
 ignores the `judge` and `guidance` tags, so every request goes to its person until the file sets
 them again. A broker of this release refuses a profiles file that still sets `judge` or
 `guidance` on a profile, naming the tag to write instead, and does not start with one: tag the
-keys (`agent-secrets secret retag <NAME> --judge <seconds> --guidance '<text>'`) and take the two
-fields out of the file before you roll this release out. A profile behind a kind is served with
-its source's `judge` seconds in its fingerprint, where its block held them, so tagging the source
-with the seconds its block held and then taking the two fields out ends no grant. Tag it with
-other seconds, or leave it untagged, and each live grant of that profile ends at the first broker
-of this release.
+keys (`agent-secrets secret retag <NAME> --judge <seconds> --guidance '<text>' --target-kind <kind>`)
+and take the two fields out of the file before you roll this release out. A profile behind a kind
+is served with its source's `judge` seconds in its fingerprint, where its block held them, so
+tagging the source with the seconds its block held and then taking the two fields out ends no
+grant. Tag it with other seconds, or leave it untagged, and each live grant of that profile ends
+at the first broker of this release.
 
 Whoever can get a token for a listed account logs in as its service. Kubernetes access control on
 the daemon's namespace is that boundary: anyone who may create pods there naming the account,
@@ -1695,8 +1695,8 @@ Before rolling this release out, give each stored key the model judge decides a 
 A profile inherits the tag from its source.
 The loader refuses any other value as `target-malformed`, and a judged key with none as
 `judge-scope-no-target`; `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ` are exempt by name.
-Write this tag through the secret store's own interface, since `secret create` and `secret retag`
-do not write it.
+Write it with `agent-secrets secret retag <NAME> --target-kind <kind>`; `secret create` takes
+`--target-kind` too, and both refuse, before they write, to leave a judged key with no kind.
 Have sessions ask for each kinded judge key alone with `--target` naming its resource, on either
 the exec form or `agent-secrets request`.
 An absent target or a GitHub account without a repository goes to the key's person, with no model

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // TestEachStoreTakesTheTagValuesItCan: AWS Secrets Manager takes a tag value of at most 256
@@ -29,7 +30,7 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 		} {
 			store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman}, "v1")
 			before := store.calls()
-			_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--judge", "300", "--guidance", c.guidance)
+			_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--judge", "300", "--guidance", c.guidance, "--target-kind", record.TargetGitHubRepository)
 			tags := store.tags(t, "API_KEY")
 			if aws {
 				if code != exitUsageError || !strings.Contains(stderr, c.refusal) || !strings.Contains(stderr, "AWS Secrets Manager") {
@@ -53,7 +54,7 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 
 		inSet := "grant for the release job when the reason names k14-grant: run 3/4 = ok + done @ 12.00"
 		store.put(t, "SET_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman}, "v1")
-		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "SET_KEY", "--judge", "300", "--guidance", inSet); code != 0 || store.tags(t, "SET_KEY")[policy.TagGuidance] != inSet {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "SET_KEY", "--judge", "300", "--guidance", inSet, "--target-kind", record.TargetGitHubRepository); code != 0 || store.tags(t, "SET_KEY")[policy.TagGuidance] != inSet {
 			t.Errorf("guidance in AWS's set: exit %d stderr %q, tags %v; want it written", code, stderr, store.tags(t, "SET_KEY"))
 		}
 

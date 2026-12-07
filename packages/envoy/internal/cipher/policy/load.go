@@ -802,6 +802,17 @@ func ownershipOf(owner string) ownerKind {
 // (Profiles.serve), so a profile of either declares none here either.
 var judgeScopesWithNoTarget = []string{"AIRLOCK_JUDGE_PROBE", "DATADOG_DISPATCH_RUM_READ"}
 
+// JudgeScopeLacksTarget reports whether a key named name lacks the target kind R12 demands of it:
+// judged says the model judge decides it (a judge tag, on a key no person approves every release
+// of, Secret.PersonApprovesEveryRelease), targetKind is its target tag (TagTarget), "" for none,
+// and the two names judgeScopesWithNoTarget lists are exempt by their own names alone. It is the
+// one statement of the rule the loader refuses a key by (ReasonJudgeScopeNoTarget) and
+// `agent-secrets secret create` and `secret retag` refuse a write by before they make it, so the
+// two cannot exempt different names.
+func JudgeScopeLacksTarget(name string, judged bool, targetKind string) bool {
+	return judged && targetKind == "" && !slices.Contains(judgeScopesWithNoTarget, name)
+}
+
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
 // proxy and proxy-narrowed, answering the reason it is refused when it is, and the detail for a
 // refusal of the word-name or namespace rule. Its name is the one its slug gives back
@@ -911,7 +922,7 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		}
 		s.TargetKind = raw
 	}
-	if s.Judge != 0 && !s.PersonApprovesEveryRelease() && s.TargetKind == "" && !slices.Contains(judgeScopesWithNoTarget, s.Name) {
+	if JudgeScopeLacksTarget(s.Name, s.Judge != 0 && !s.PersonApprovesEveryRelease(), s.TargetKind) {
 		return Secret{}, ReasonJudgeScopeNoTarget, "", nil
 	}
 	// Read after the rules that weigh the other tags: no rule of TagRules reads the project.
