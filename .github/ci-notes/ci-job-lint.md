@@ -63,7 +63,7 @@ The first runs the policy's own tests, and the second holds the files.
 `--parser toml` reads both mise files, since mise.lock is TOML too: Conftest 0.71.1 maps no parser to a `.lock` name, and `--parser` forces one parser on every input.
 `--data` loads .github/ci-tools.yaml with Conftest's own YAML parser as `data.tools`, and `--combine` gives the policy both TOML files at once, which it tells apart by their paths.
 The task copies no lock, reads no pin with a regular expression and reads no file through Conftest's `ignore` parser.
-This relation was first written as a rule of .github/scripts/check-ci-tools.sh, with a TOML reader and a map of the mise rows, and the policy replaced it: check-ci-tools.sh holds each row to its own rules and reads neither mise file.
+.github/scripts/check-ci-tools.sh holds each row to its own rules and reads neither mise file.
 install-mise builds each tool's mise spec from the same row's `primary` and `version`, so the policy also holds what install-mise asks mise for to mise.toml's pin.
 
 ## How a later change adds a check

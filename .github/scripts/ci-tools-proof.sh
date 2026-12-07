@@ -172,7 +172,9 @@
 #       packages/daemon/docker/worker.Dockerfile pins, which is where
 #       .github/actions/install-jj reads an installed jj from, and prints the path and the
 #       file's sha256. That directory is derived from the `ARG JJ_TOOL` spec rather than
-#       written here, so an ARG that moves to another fork moves the seed with it.
+#       written here, so an ARG that moves to another fork moves the seed with it, and it is
+#       under the data directory mise reads: MISE_DATA_DIR, then $XDG_DATA_HOME/mise, then
+#       ~/.local/share/mise.
 #       Measured at mise 2026.12.4 on 2026-12-07, with empty mise directories and HOME: with
 #       `$MISE_DATA_DIR/installs/<the spec's own directory>/<version>/jj` in place as a file of
 #       mode 0755 and nothing else there, `mise install github:sjawhar/jj@<version>` exits 0
@@ -1523,21 +1525,19 @@ payload_path() {
 # where it was.
 seed_mise_jj() {
   [ "$#" -eq 1 ] || die "seed-mise-jj takes the file to seed mise's install with, and this call gave $#"
-  local file=$1 dockerfile="$root/packages/daemon/docker/worker.Dockerfile" jj_tool spec version dir
+  local file=$1 dockerfile="$root/packages/daemon/docker/worker.Dockerfile" jj_tool version dir
   [ -f "$file" ] || die "seed-mise-jj: there is no file at '$file' to seed mise's install with"
   jj_tool=$(sed -n 's/^ARG JJ_TOOL=//p' "$dockerfile")
   [ -n "$jj_tool" ] || die "seed-mise-jj: $dockerfile names no ARG JJ_TOOL"
   version=${jj_tool##*@}
   [ "$version" != "$jj_tool" ] ||
     die "seed-mise-jj: the ARG JJ_TOOL '$jj_tool' names no version after an @, so this rig cannot name mise's install directory for it"
-  # mise's own directory for a tool is that tool's spec with its `:` and its `/` written as `-`,
-  # and it is derived here rather than written out: an ARG that moved to another fork would
-  # otherwise leave this rig seeding a directory mise never reads, and the case would download
-  # the real jj and fail as "did not refuse", naming the wrong cause.
-  spec=${jj_tool%@*}
-  spec=${spec//:/-}
-  spec=${spec//\//-}
-  dir="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/$spec/$version"
+  # mise's own directory for a tool is derived from the spec (mise_tool_dir) rather than written
+  # out: an ARG that moved to another fork would otherwise leave this rig seeding a directory mise
+  # never reads, and the case would download the real jj and fail as "did not refuse", naming the
+  # wrong cause. For the same reason it sits under the data directory mise reads, which is not
+  # always ~/.local/share/mise.
+  dir="$(mise_tool_dir "$jj_tool")/$version"
   # The directory holds this one file and nothing else, which is what the measurement above was
   # taken on: a half-written install an earlier `mise install` left behind is not that reading.
   rm -rf "$dir"
@@ -1553,6 +1553,9 @@ seed_mise_jj() {
 # to mise.lock and mise.toml, so the spec printed here is one the lock holds.
 mise_spec() {
   local row=$1 address repo version
+  # This first read runs in this shell, so the row it caches serves the two reads after it, each
+  # in a command substitution of its own; where it refuses, the rig ends on its refusal.
+  ci_tools_field "$row" primary > /dev/null
   address=$(ci_tools_field "$row" primary)
   case $address in
     https://github.com/*/*/releases/*) ;;
@@ -1570,9 +1573,9 @@ mise_spec_verb() {
 }
 
 # mise_tool_dir <spec>: mise's install directory of that spec's tool, which holds every version of
-# it. mise names it after the spec with its `:` and its `/` written as `-`, as seed_mise_jj
-# reads it, under the data directory install-mise reads: MISE_DATA_DIR, then
-# $XDG_DATA_HOME/mise, then ~/.local/share/mise.
+# it. mise names it after the spec with its `:` and its `/` written as `-`, under the data
+# directory mise reads, as install-mise reads it too: MISE_DATA_DIR, then $XDG_DATA_HOME/mise,
+# then ~/.local/share/mise.
 mise_tool_dir() {
   local tool=${1%@*}
   tool=${tool//:/-}

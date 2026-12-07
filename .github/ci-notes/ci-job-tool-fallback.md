@@ -55,13 +55,13 @@ between them is at most 2 + 4 + 8 + 16 + 30 = 60 s (`download-retry.ts` at the a
 and the stand-in shortens none of it, since the action's curl carries no `--retry` for the
 stand-in's bound to cut, so 66 s at most each and 198 s for the three (4), and mise's own
 attempts at the golangci-lint, ShellCheck and Conftest release assets, which the stand-in shortens
-neither, since mise fetches with a client of its own (2). The earlier two tools took 8.0 s and
+neither, since mise fetches with a client of its own (2). golangci-lint and ShellCheck took 8.0 s and
 7.6 s behind a refused connection at mise 2026.12.4, measured in a gVisor issue pod, including
 the lock's `url_api`, which install-mise sends to a closed port. The budget allows about 8 s per
 tool install under the fault: three in the head's own install-mise, three controls and three
 second-source cases, or 72 s, plus about 3 s in each of the three primary checksum cases, or
 about 81 s.
-That rounds up to two minutes rather than the earlier one.
+That rounds up to two minutes.
 The sum is 19, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
 limit carries ten minutes over the sum.
 The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
@@ -105,33 +105,26 @@ and the two corrupted cases move about 10.5 MB in all. The arranged network fail
 use the shortened ladder. The extra work fitted the budget of that change, 12 minutes plus 10
 minutes of headroom.
 
-THE RAISE OF mise TO 2026.12.4 ADDS THE NEXT-TO-LAST ITEM AND A MINUTE OF BYTES. mise now comes
-through .github/actions/install-mise, whose `jdx/mise-action` downloads it with its own retries
-before the fallback reads the row, and the mise row's copy is the release's bare binary,
-205,213,040 bytes, where it was the 37,439,195-byte tarball. `stage` fetches it once over the
-real sources, so that item's 323 MB is now about 491 MB, and two installs read it whole: the
-head's own install-jj from the package and jj-second-source from the origin on loopback, about
-336 MB more than the tarball cost. The minute the bytes item gains is that, and the sum was 17
-minutes plus 10 of headroom, for a 27-minute limit.
+THE mise ROW, INSTALLED THROUGH .github/actions/install-mise, ADDS THE NEXT-TO-LAST ITEM AND THE
+BYTES ITEM'S FOURTH MINUTE. The action's `jdx/mise-action` downloads mise with its own retries
+before the fallback reads the row, which is what the three install-jj steps of the next-to-last
+item carry. The mise row's copy is the release's bare binary, 205,213,040 bytes, where it was the
+37,439,195-byte tarball. `stage` fetches it once over the real sources, which takes that item's
+323 MB to about 491 MB, and two installs read it whole: the head's own install-jj from the package
+and jj-second-source from the origin on loopback, about 336 MB more than the tarball cost.
 
-THE golangci-lint AND shellcheck ROWS ADD THE LAST ITEM AND TWENTY-TWO STEPS: the head's own
-install-mise with `tools: rows`, the two controls with their removal and mark steps and the
-step that reads them, and the four cases of 21 to 24 with the two steps that put each tool's
-install back. Their tarballs are 15,585,535 bytes (golangci-lint) and 2,559,196 bytes
-(ShellCheck), read at the release on 2026-12-07, so `stage`, the head's install from the
-package and the four cases from the origin move about 73 MB in all, which the bytes item's
-minute already holds beside its 491 MB. The fetches of their primary that ci_tools_fetch makes
-under the fault, six of them, and the two dead copies of the controls are shortened like every
-fetch this job arranges to fail, so they fall in the item of about a second each. What no
-stand-in shortens is mise's own attempts, the last item, and the sum is 18 minutes plus 10 of
-headroom, for a 28-minute limit.
-
-Conftest adds ten steps: its removal, mark and negative-control install, the corrupt/install/report
-steps of cases 25 and 26, and the step that restores its install.
-Its linux-x64 tarball is 22,868,063 bytes, read from the release on 2026-12-07.
-The four reads by stage, the faulted install and the two cases move about 91.5 MB.
-The four-minute bytes allowance remains; the extra mise attempts raise the final item to two
-minutes and the job limit to 29 minutes, including the same ten minutes of headroom.
+THE golangci-lint, ShellCheck AND Conftest ROWS ADD THE LAST ITEM AND THIRTY-TWO STEPS: the head's
+own install-mise with `tools: rows`; for each tool a control with its removal and mark steps, and
+the step that reads the three; the corrupt, install and report steps of cases 21 to 26; and the
+three steps that put each tool's install back. Their tarballs are 15,585,535 bytes
+(golangci-lint), 2,559,196 bytes (ShellCheck) and 22,868,063 bytes (Conftest's linux-x64), each
+read at the release on 2026-12-07. `stage`, the head's install from the package and each tool's
+two cases from the origin read each tarball four times: about 73 MB for golangci-lint and
+ShellCheck and about 91.5 MB for Conftest, which the bytes item's four minutes hold beside the
+491 MB. The fetches of their primary that ci_tools_fetch makes under the fault, nine of them, and
+the three dead copies of the controls are shortened like every fetch this job arranges to fail,
+so they fall in the item of about a second each. What no stand-in shortens is mise's own
+attempts, the last item, and the sum is 19 minutes plus 10 of headroom, for a 29-minute limit.
 Conftest's tarball holds LICENSE, README.md and conftest at its root; install-mise strips no
 directory component for that repository, while the other two archives need one stripped.
 

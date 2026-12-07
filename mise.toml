@@ -34,9 +34,7 @@ run = ".github/scripts/census-input.sh"
 # data (data.tools), not a third combined input forced through the TOML parser.
 [tasks."check:tool-pins"]
 description = "The six row-backed tool assets equal mise.toml's pins and mise.lock's versions, checksums and URLs"
-shell = "bash -c"
 run = '''
-set -euo pipefail
 conftest verify --policy rules/conftest/tool-pins --data .github/ci-tools.yaml
 conftest test --combine --parser toml --policy rules/conftest/tool-pins --data .github/ci-tools.yaml mise.toml mise.lock
 '''
@@ -96,13 +94,15 @@ outputs = []
 # from a task's `dir`, so the `cd` keeps them at the root. golangci-lint takes a lock, and a
 # second run started while one holds it fails after 5 seconds, so a later golangci-lint task runs
 # after this one (`depends`) or passes --allow-parallel-runners.
-# The `sources` hold every file the boundary step's filter read (.github/ci-gates/lint.go_notices.py):
-# every Go file but the tools module's, every go.mod and go.sum, the workspace, every file of
-# packages/envoy (the configuration, the list, cmd/dispatch-modules with its baseline, and the files
-# beside each package's source), the module notes, the mode script with the fetch it runs, and the
-# pin of golangci-lint here, with its lock. node_modules holds none of them and is taken out, since
-# mise walks the sources on every run: with Bun's install in place, the walk alone took 39 s with
-# node_modules in it and 3 s without, in a gVisor issue pod.
+# The `sources` hold the inputs of the task's three parts: every Go file but the tools module's,
+# every go.mod and go.sum, and the workspace, from which dispatch-modules is built and which
+# golangci-lint loads; every file of packages/envoy (the configuration, the list,
+# cmd/dispatch-modules with its baseline, and the files beside each package's source); the module
+# notes, which check and prove read; this file and its lock, which pin the golangci-lint that
+# prove and the lint run; and the mode script with the fetch it runs, which choose between check
+# and check --exact. node_modules holds none of them and is taken out, since mise walks the
+# sources on every run: with Bun's install in place, the walk alone took 39 s with node_modules in
+# it and 3 s without, in a gVisor issue pod.
 [tasks."check:golangci-boundaries"]
 description = "Dispatch reaches Envoy through public packages: dispatch-modules check and prove, then golangci-lint's boundary rules"
 env = { GOPROXY = "off", GOTOOLCHAIN = "local" }

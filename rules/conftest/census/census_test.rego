@@ -149,7 +149,8 @@ test_incomplete_triples_have_a_count_preparation_error if {
 	"preparation error: check-attr did not answer with one NUL triple per path" in result
 }
 
-# The --combine shape ([{path, contents}]) is no longer an input form of this policy.
+# check:census gives the policy its one JSON document directly as input; the array that
+# --combine would make ([{path, contents}]) is malformed input, refused as a preparation error.
 test_wrapped_combine_array_is_refused if {
 	result := deny with input as [{"path": "census.json", "contents": fixture}]
 	"preparation error: expected one JSON document with string paths, attrs, nested, gitattributes, base_gitattributes and base_ref fields" in result

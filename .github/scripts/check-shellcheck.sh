@@ -10,8 +10,9 @@
 # `git diff --name-only --no-renames --diff-filter=d <base> HEAD` names, and the whole class where
 # that diff holds .gitattributes, mise.toml, mise.lock or .github/workflows/ci-job-lint.yaml, each
 # of which can change what the class holds or how ShellCheck runs; a change to this script is held
-# by its harness. A base this clone lacks is refused, since the task fetches nothing
-# (GIT_NO_LAZY_FETCH=1; the spec's R2). With no base, or an empty one (the lint job's on a
+# by its harness. A base this clone lacks is refused, since the task fetches nothing: the root
+# mise.toml's header says no task downloads anything, and the lint job runs its Git checks with
+# GIT_NO_LAZY_FETCH=1. With no base, or an empty one (the lint job's on a
 # dispatched or scheduled run), they are the whole class.
 #
 # It runs one `shellcheck --norc --severity=error --format=gcc -- <file>` for each file, in

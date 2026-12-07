@@ -75,6 +75,9 @@ runs:
         esac
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        # This first read runs in this shell, so the row it caches serves the two reads after it,
+        # each in a command substitution of its own; where it refuses, the step ends on its refusal.
+        ci_tools_field "$row" version > /dev/null
         version=$(ci_tools_field "$row" version)
         digest=$(ci_tools_digest "$row")
         # api.github.com goes to a closed local port, so no request of mise reaches it: mise reads
@@ -194,6 +197,9 @@ runs:
           # mise's name for the tool is the release repository the row's primary names, at the
           # row's version, so the row is the one place the spec is written, and
           # check:tool-pins holds both to mise.toml and mise.lock.
+          # This first read runs in this shell, so the row it caches serves the three reads after
+          # it, each in a command substitution of its own, and the fallback's fetch.
+          ci_tools_field "$row" primary > /dev/null
           address=$(ci_tools_field "$row" primary)
           repo=${address#https://github.com/}
           repo=${repo%%/releases/*}
