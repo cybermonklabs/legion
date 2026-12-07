@@ -153,7 +153,9 @@ export async function readAskThrough(
  *  reads and put two parts of one card in two places. */
 export async function verticalOrder(items: Record<string, Locator>): Promise<string[]> {
   const parts = Object.entries(items);
-  for (const [, locator] of parts) await expect(locator.first()).toBeVisible();
+  for (const [, locator] of parts) {
+    await expect(locator.first()).toBeVisible();
+  }
   const page = parts[0]?.[1].page();
   if (page === undefined) return [];
   let read: number[] | null | undefined;
