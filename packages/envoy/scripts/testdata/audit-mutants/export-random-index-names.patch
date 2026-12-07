@@ -1,0 +1,21 @@
+# check: c-export-fence
+# must fail: replay-reconciles
+--- a/packages/envoy/internal/cipher/auditexport/batch.go
++++ b/packages/envoy/internal/cipher/auditexport/batch.go
+@@ -10,6 +10,8 @@
+ 	"io"
+ 	"maps"
+ 	"net/http"
++	"strconv"
++	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/cipher/audit"
+ )
+@@ -278,6 +280,7 @@
+ 	if err != nil {
+ 		return IndexSummary{}, err
+ 	}
++	key = key[:len(key)-len(".ndjson")] + "-" + strconv.FormatInt(time.Now().UnixNano(), 36) + ".ndjson"
+ 	candidate := IndexSummary{
+ 		Key: key, Start: b.start, End: b.end, Rows: b.rows, Fragmented: b.fragmented,
+ 		ProjectionVersion: b.version, Bytes: len(b.body), SHA256: sha256.Sum256(b.body),

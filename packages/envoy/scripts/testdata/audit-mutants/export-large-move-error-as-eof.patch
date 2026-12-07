@@ -1,0 +1,13 @@
+# check: c-export-large
+# must fail: source-error-not-eof
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -444,7 +444,7 @@
+ 		f.sent++
+ 		tag, err := f.tx.Exec(f.statements, "move absolute "+strconv.FormatInt(row-1, 10)+" in "+auditProjectionCursor)
+ 		if err != nil {
+-			return 0, err
++			return 0, io.EOF
+ 		}
+ 		if tag.String() != "MOVE 1" {
+ 			return 0, fmt.Errorf("store: the projection's native row %d is missing, though its header counts it", row-1)

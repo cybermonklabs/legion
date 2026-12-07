@@ -20,9 +20,9 @@ body: |-
   path fixes every resource it affects (any call under the repository but a fork, a transfer, a
   generate and a dispatch; reads of the group, the project or the device; a device's `DELETE`; and
   Azure's token exchange), and refuses the rest `403 TARGET_NO_RESOURCE`, `TARGET_MISMATCH` or
-  `ROUTE_NOT_CONFINED`. Migration 0059 adds `request_secrets.target_locations`, which records a
-  target of the three new kinds for a release and a reuse; it rewrites no row, and the release
-  before it inserts as it did.
+  `ROUTE_NOT_CONFINED`. Migration `20261207193644_request_secrets_target_locations` adds
+  `request_secrets.target_locations`, which records a target of the three new kinds for a release
+  and a reuse; it rewrites no row, and the release before it inserts as it did.
 time: 2026-12-07T16:26:24Z
 custom:
     Issue: pr7704

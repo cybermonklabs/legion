@@ -1,0 +1,18 @@
+# check: c-export-fence
+# must fail: backlog-drain
+--- a/packages/envoy/internal/cipher/api/handlers_grantlog.go
++++ b/packages/envoy/internal/cipher/api/handlers_grantlog.go
+@@ -249,11 +249,8 @@
+ 	if limit == 0 || limit > grantLogLimit {
+ 		limit = grantLogLimit
+ 	}
+-	giveBack, ok := s.takeGrantLogPage(w, r)
+-	if !ok {
+-		return
+-	}
+-	defer giveBack()
++	// Fault: no page-build bound; every page reads, projects, encodes and writes at once, as the
++	// route did before the bound.
+ 	// The audit table is the request machine's own store, and this route only reads it, so it
+ 	// reaches it through the machine the broker already wires rather than through a dependency
+ 	// of its own.

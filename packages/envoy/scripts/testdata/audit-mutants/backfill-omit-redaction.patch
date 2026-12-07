@@ -1,0 +1,22 @@
+# check: c-legacy-backfill
+# must fail: backfill-redaction
+# Drop only legacy facts redaction. The actual command and canonical join still run.
+--- a/packages/envoy/internal/cipher/store/audit_backfill.go
++++ b/packages/envoy/internal/cipher/store/audit_backfill.go
+@@ -337,6 +337,7 @@
+ // takes it past backfillBatchBytes. A batch of many distinct pairs costs one statement each.
+ func backfillFacts(ctx context.Context, tx pgx.Tx, candidates []backfillRow) ([]string, error) {
+ 	var known audit.Redactor
++	_ = known
+ 	encoded := make(map[factsKey]string)
+ 	facts := make([]string, 0, len(candidates))
+ 	size := 0
+@@ -351,7 +352,7 @@
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			data, err := json.Marshal(known.Facts(joined[0]))
++			data, err := json.Marshal(joined[0])
+ 			if err != nil {
+ 				return nil, err
+ 			}

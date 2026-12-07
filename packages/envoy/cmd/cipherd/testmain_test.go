@@ -20,9 +20,13 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const cipherdTestParallelism = 4
 
-// TestMain sets the package's default -parallel (cipherdTestParallelism) and removes the binaries
-// the package's tests built (cmdtest.Main).
+// TestMain first runs the migration-disposal role and exits when this binary was started as that
+// target (migrationDisposalRole). Otherwise it sets the package's default -parallel
+// (cipherdTestParallelism) and removes the binaries the package's tests built (cmdtest.Main).
 func TestMain(m *testing.M) {
+	if code, target := migrationDisposalRole(); target {
+		os.Exit(code)
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

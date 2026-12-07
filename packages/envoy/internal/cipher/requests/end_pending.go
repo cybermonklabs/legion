@@ -7,7 +7,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // pendingScope selects the pending requests endPendingRequests ends, by comparing one column with
@@ -46,8 +48,16 @@ type requestEnd struct {
 	DecidedAt *time.Time
 	// Detail is the request's decision_detail and its record event's detail.
 	Detail string
-	// AuditDetail is the audit row's detail; nil leaves the column's default, {}.
-	AuditDetail map[string]any
+	// AuditReason is the reason the audit row's detail names; "" leaves the empty object.
+	AuditReason string
+}
+
+// Audit is the audit row end writes for the request r it ended.
+func (end requestEnd) Audit(r endedRequest) audit.RequestEnded {
+	return audit.RequestEnded{
+		Kind: audit.Kind("request." + end.State), EnrollmentID: r.EnrollmentID, RequestID: r.ID, Actor: end.Actor,
+		Detail: audit.RequestEndDetail{Reason: end.AuditReason},
+	}
 }
 
 // endedRequest is one request endPendingRequests ended.
@@ -57,15 +67,13 @@ type endedRequest struct {
 	RecordID     *string
 }
 
-// endPendingRequestsStatement is one statement: the request rows, their audit rows, and their
-// records' events are written together or not at all.
+// endPendingRequestsStatement is one statement: the request rows and their records' events are
+// written together or not at all, and it answers the requests it ended, whose audit rows
+// endPendingRequests then appends in the same transaction.
 const endPendingRequestsStatement = `with ended as (
 	update requests set state=$2::text, decided_at=coalesce($3::timestamptz, now()), decided_by=$4::text, decision_detail=$5::text
 	where state='pending' and %s
 	returning id, enrollment_id, record_id
-), audited as (
-	insert into audit (kind, enrollment_id, request_id, actor, detail)
-	select 'request.' || $2::text, enrollment_id, id, $6::text, coalesce($7::jsonb, '{}'::jsonb) from ended
 ), recorded as (
 	insert into credential_request_events (record_id, event, actor, detail)
 	select record_id, $2::text, $6::text, $5::text from ended where record_id is not null
@@ -73,28 +81,36 @@ const endPendingRequestsStatement = `with ended as (
 select id, enrollment_id, record_id from ended`
 
 // endPendingRequests moves the requests scope selects that are still pending to end.State inside
-// tx, writing in the same statement each one's audit row and, for a request with a
-// credential-request record, the record's terminal event. A request no longer pending is left as
-// it is. It is how every writer but a decision (Machine.ApplyPageDecision and ApplyJudgeDecision,
-// which write their own event) ends a pending request: the requesting session's cancel (Cancel),
-// the sweep's expiry and its denial of what a broker with BROKER_SIGNIN=off can never put to a
-// person (expirePending, denyUndecidable), Create's end of a request signed for another broker
-// address (endSignedForAnotherBroker), and an enrollment's end (PendingEnder). Each writes the
-// record's event with the request's transition, but no reader relies on that event being there,
-// since a database can hold requests an older broker cancelled without one:
-// Machine.PendingForApprover and ReadRecord take an agent_secret record's state from its request
-// row, and record.ChainVerifier releases only on the approved event a decision writes.
+// tx, writing in the same statement, for a request with a credential-request record, the record's
+// terminal event, and then, once that statement's rows are read and closed, each ended request's
+// audit row (end.Audit) in tx (store.AppendAudit). A request no longer pending is left as it is.
+// It is how every writer but a decision (Machine.ApplyPageDecision and ApplyJudgeDecision, which
+// write their own event) ends a pending request: the requesting session's cancel (Cancel), the
+// sweep's expiry and its denial of what a broker with BROKER_SIGNIN=off can never put to a person
+// (expirePending, denyUndecidable), Create's end of a request signed for another broker address
+// (endSignedForAnotherBroker), and an enrollment's end (PendingEnder). Each writes the record's
+// event with the request's transition, but no reader relies on that event being there, since a
+// database can hold requests an older broker cancelled without one: Machine.PendingForApprover
+// and ReadRecord take an agent_secret record's state from its request row, and
+// record.ChainVerifier releases only on the approved event a decision writes.
 func endPendingRequests(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) ([]endedRequest, error) {
-	var auditDetail any
-	if end.AuditDetail != nil {
-		auditDetail = end.AuditDetail
-	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(endPendingRequestsStatement, pendingScopeWhere[scope]),
-		arg, end.State, end.DecidedAt, end.DecidedBy, end.Detail, end.Actor, auditDetail)
+		arg, end.State, end.DecidedAt, end.DecidedBy, end.Detail, end.Actor)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[endedRequest])
+	ended, err := pgx.CollectRows(rows, pgx.RowToStructByPos[endedRequest])
+	if err != nil {
+		return nil, err
+	}
+	events := make([]audit.Event, len(ended))
+	for i, r := range ended {
+		events[i] = end.Audit(r)
+	}
+	if err := store.AppendAudit(ctx, tx, events...); err != nil {
+		return nil, err
+	}
+	return ended, nil
 }
 
 // PendingEnder is the enroll.PendingEnder an enroll.Service ends an enrollment's pending requests
@@ -117,7 +133,7 @@ const enrollmentEndedDetail = "the requesting enrollment ended: "
 func (PendingEnder) EndPendingRequests(ctx context.Context, tx pgx.Tx, enrollmentID, actor, reason string) (int, error) {
 	detail := enrollmentEndedDetail + reason
 	ended, err := endPendingRequests(ctx, tx, requestsOfEnrollment, enrollmentID, requestEnd{
-		State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: detail, AuditDetail: map[string]any{"reason": detail},
+		State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: detail, AuditReason: detail,
 	})
 	return len(ended), err
 }

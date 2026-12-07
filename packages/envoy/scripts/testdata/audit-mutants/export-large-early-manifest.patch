@@ -1,0 +1,13 @@
+# check: c-export-large
+# must fail: manifest-last
+--- a/packages/envoy/internal/cipher/auditexport/batch.go
++++ b/packages/envoy/internal/cipher/auditexport/batch.go
+@@ -207,6 +207,8 @@
+ 	const fragmentBytes = audit.ProjectionFragmentBytes
+ 	buf := b.stage
+ 	fill := n
++	earlySum := sha256.Sum256(buf[:n])
++	_, _ = a.gcs.Create(ctx, manifestKey(c, b.version), manifestContentType, rowMetadata(c, b.version), appendManifest(nil, b.version, c, int64(n), &earlySum))
+ 	total := int64(fill)
+ 	var part int64
+ 	done := false

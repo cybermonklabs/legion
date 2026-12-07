@@ -1,0 +1,12 @@
+# check: c-maintenance-prerequisite
+# must fail: migration-runner-idle
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -165,5 +165,6 @@
+ 		var acquired bool
+-		release, acquired, err = advisory.TryHold(ctx, runner.Conn(), advisory.MigrationRunner())
++		release, err = advisory.Hold(ctx, runner.Conn(), advisory.MigrationRunner())
++		acquired = err == nil
+ 		if err != nil {
+ 			return runner, nil, fmt.Errorf("lock the migration runner: %w", err)
+ 		}

@@ -1,0 +1,6 @@
+# architecture-invalid-front-matter: TestAuditRuntimeArchitecture copies the head's .dispatch/architecture and adds the unknown key audit_harness_unknown_key to the front matter of the first note that covers internal/cipher/audit. The unchanged checker must exit 1, and the coverage helper's parse phase must fail. Both must name that note, and the helper makes no coverage claim.
+# check: c-component-file
+# seed: architecture-invalid-front-matter
+# must fail: validity
+# must fail: parse
+# must pass: seed-fault-observed

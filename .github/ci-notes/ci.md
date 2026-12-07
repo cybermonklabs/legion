@@ -4447,6 +4447,84 @@ envoy-go's unit step having run them already, so the -run comes from
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
 
+The lock/schema compatibility rows use one `BASELINE_SHA`, selected by
+`.github/scripts/edited-migrations-base.sh`, with `migration-base` passed from `ci.yaml`.
+A dispatch on main must name that input; otherwise selection fails with exit 2.
+`releases_multiprocess_test.go` reads the selected commit through `internal/testbaseline.Commit`,
+exports it with `git archive`, and builds its broker once per test process with `GOWORK=off`.
+Head uses the supplied broker; only cross-release lock cases build the two storetest bootstraps.
+Its binaries and source live until `cmdtest.Main` ends, not until the first caller's test ends.
+The eight-class table drives real HTTP/boot flows in both releases; storetest-template runs
+each release's actual bootstrap in a test executable on `postgres` under a fresh login.
+The maintenance rows run two actual `migrate` commands and keep a real concurrent build
+active for more than 300 seconds while the previous serving broker boots and serves authenticated
+requests within its unchanged startup bound. That broker is the one production runs during the
+roll, extracted from the pinned image by `audit-check.sh build`, not the merge-base build.
+It starts once the builder's progress row shows the scan phase, and a monitor samples the
+build's locks every 20 ms from the builder's start until the concurrent statement ends, at its
+version record or by an error, a deadlock or the end of the builder's backend.
+The serving-boot and failed-build controls run real-PostgreSQL store tests and short real
+boots and builds, not the long race.
+These are CI-only runtime proofs, not results of the short local database tests.
+The merge-base identity proves lock/schema compatibility; it does not replace the audit
+harness's separately pinned previous-serving image.
+
+The job runs as a matrix of five legs, each on a runner of its own, so the legs run beside each
+other: `core` is the job as it ran before the legs, under the raised bounds given below, and
+`backfill`, `export`, `export-large` and `reader-resources` each run one audit mode, its head and
+its controls.
+`backfill` left `core` when its head's 2,000,000-row copied corpus outlasted the mode's 15-minute
+child guard there (at `aaf6e00b`); its child guard is 60 minutes and its leg's bound 120.
+Before its tagged run, each leg calls `audit-check.sh build` once with `--checks`, which builds and
+declares only the controls whose `# check:` header that leg's modes judge; `core` alone also
+checks the shared parser, and `core` and `backfill` pass `--integration-base` set to the same
+`BASELINE_SHA`.
+That build makes the head broker, client and driver, and a broker for each code mutant of the
+leg's checks under `testdata/audit-mutants`; a seeded fault under `testdata/audit-seeds` runs the
+unchanged head broker.
+`core`'s build also makes the source-invariant test, the unchanged architecture checker and its
+test binary with the `go list` package inventory the architecture scenario judges, and the
+integration-base broker and client, and it extracts the pinned previous-serving image's binaries
+when the runner's container runtime can pull that image; `backfill`'s build makes the same, since
+its copied corpus reads the integration-base producers and the previous-serving broker.
+The `export`, `export-large` and `reader-resources` modes read none of those, so their builds make
+none of them.
+In `core` the normal tagged discovery still chooses the tests, less the four parents the other
+legs run (`-skip`), and the step then requires a pass event from each of the ten audit entry
+points; each other leg runs its one parent (`TestAuditRuntimeBackfill`, `TestAuditRuntimeExport`,
+`TestAuditRuntimeExportLarge` or `TestAuditRuntimeReaderResources`) and requires its pass event.
+`writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`,
+`architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`
+use the same event/property/control runner and retain each mutant's own source and binary
+identity through `AUDIT_SOURCE_ROOT`.
+`reader-resources` runs its head as five groups, one driver run each, and judges a property that
+several groups list across all of them.
+The result-writer target observes uncertain-unlock backend disposal before the command's
+deferred `Store.Close`; the relay suppresses rows without closing its transport.
+The same result writer holds two-command runner A after its acknowledged unlock, so the row reads
+A's builder backend still alive without the runner class before its connection closes.
+An always-run upload keeps each leg's safe evidence, `core`'s under its old artifact name and
+each other leg's under that name with the leg appended, and explicit named terminal-event checks
+refuse a missing or skipped runtime entry point.
+`core`'s bound is 60 minutes and its tagged step's `-timeout` is 45 minutes, raised from 30 and 20:
+the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
+once for the old-boot control, and runs the scenario again for each of its controls.
+The bounds of the `export`, `export-large` and `reader-resources` legs are measurement guards, not
+budgets: each child of those modes has a 30-minute guard
+(`export`, and each `reader-resources` head group and control) or a 60-minute one
+(`export-large`), and their sums (14, 14 and 21 children) pass GitHub's 360-minute job limit, so
+each leg's job takes that limit and its tagged step a `-timeout` of 340 minutes.
+Any leg whose measured time passes the 45-minute bar is split, or the cause of its time fixed.
+The head broker and client, control brokers, integration-base broker and client, the architecture
+checker and its test binary, copied maintenance brokers, archived lock/schema baseline broker,
+storetest bootstraps and copied-source test targets use `-trimpath`.
+With matching Go toolchain, flags and environment, those builds reuse unchanged packages across source paths.
+The audit driver keeps ordinary `go test -c -tags multiprocess` flags, without `-trimpath`, to match gotestsum's compile flags.
+The source-invariant test is also built without `-trimpath`.
+`audit-check.sh build` sets `CGO_ENABLED=0`, `GOWORK=off` and `GOMAXPROCS=1` and builds with `-p=1`;
+the tagged test step keeps the runner's defaults.
+Those environments can differ, so cache reuse between the two steps is not guaranteed.
+
 ## What formal-models runs
 
 The select job builds the Go command, validates the manifest, runs the fixed-seed fixture

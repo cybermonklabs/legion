@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0059_request_secrets_target_locations.up.sql
+-- packages/envoy/internal/cipher/store/migrations/20261207193644_request_secrets_target_locations.up.sql
 -- A request may name a target of a kind beyond GitHub's (R12): an Azure resource group, a Google
 -- project or a Tailscale device, each the one location its signed request names
 -- (record.AuthorizationDetail.Target). Each name a request names records that location as the

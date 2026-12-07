@@ -418,11 +418,11 @@ check "k43's control tree refuses a tree whose judge makes no per-key call to re
 # process and cipherd write beside the six checks: a key's call that answered person, a hand-over
 # that met a bound of the judge process (bound alone), a key the admitted-keys file did not admit
 # (admitted, after the six), and a grant whose reason named another issue (issue, after admitted).
-# The two readers are read out of the script and run on a judged_detail that answers each row from
-# a file of its own. ---
+# The two readers are read out of lib/judged.sh, which judge-check.sh sources, and run on a
+# judged_detail that answers each row from a file of its own. ---
 for function in judged_summary judged_failed_check; do
-  definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
-  [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
+  definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/lib/judged.sh")"
+  [[ -n "$definition" ]] || { printf 'FAIL: lib/judged.sh defines no %s()\n' "$function"; exit 1; }
   eval "$definition"
 done
 # shellcheck disable=SC2329 # judged_summary and judged_failed_check, eval'd above, call it

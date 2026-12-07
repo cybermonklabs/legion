@@ -1,0 +1,16 @@
+# check: c-reader-resources
+# must fail: one-selection-per-row
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -377,6 +377,11 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return 0, err
+ 	}
++	// Fault: select the immutable audit row again on every source read, replays included.
++	if _, err := f.tx.Exec(f.statements, "select id from audit where source_generation = $1 and at = $2 and id = $3",
++		pgtype.UUID{Bytes: f.identity.SourceGeneration, Valid: true}, f.identity.At, f.identity.AuditID); err != nil {
++		return 0, err
++	}
+ 	if int(at.Segment) >= auditProjectionSegments || at.Ordinal < 0 || len(dst) == 0 {
+ 		return 0, errors.New("store: an invalid projection source position")
+ 	}

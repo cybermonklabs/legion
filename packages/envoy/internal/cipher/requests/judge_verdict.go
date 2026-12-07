@@ -13,7 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
@@ -102,19 +104,19 @@ func (m *Machine) CommitVerdict(ctx context.Context, v wire.JudgeVerdict) (strin
 	// The decision wrote nothing it is known to have written: its row hands the request to its
 	// person and says why. A COMMIT that failed may still have applied, which the row's own
 	// transaction reads before it writes (logJudged's approvalLanded).
-	row := judgedDetail(detail)
-	row["applied"] = false
+	row := detail
+	row.Applied = audit.AppliedFalse
 	if errors.Is(err, ErrCommitUncertain) {
-		row["applied"] = AppliedUnknown
+		row.Applied = audit.AppliedUnknown
 	}
-	row["not_applied"] = record.Sanitize(err.Error(), maxJudgedText)
+	row.NotApplied = new(record.Sanitize(err.Error(), maxJudgedText))
 	return m.handOverVerdict(ctx, v, row)
 }
 
 // handOverVerdict writes a posted verdict's row through logJudged, held: the request is its
 // person's from that row on. An approval that, it turns out, committed (JudgedAlreadyApplied) has
 // its own row already, and answers what it left the request as.
-func (m *Machine) handOverVerdict(ctx context.Context, v wire.JudgeVerdict, row auditDetail) (string, error) {
+func (m *Machine) handOverVerdict(ctx context.Context, v wire.JudgeVerdict, row audit.Judged) (string, error) {
 	wrote, err := m.logJudged(ctx, v.RecordID, v.Model, row, true)
 	switch {
 	case errors.Is(err, ErrJudgeHoldEnded), errors.Is(err, pgx.ErrNoRows):
@@ -265,44 +267,49 @@ func judgeRefusal(why string) string {
 // and each key's call; with the run's raw answer and error where it has them. Every text is
 // clamped and filtered as the judge clamps its own (record.Sanitize). The row's verdict and
 // applied are its transaction's to write.
-func verdictDetail(v wire.JudgeVerdict) auditDetail {
-	checks := make([]wire.JudgeCheck, 0, len(v.Checks))
+func verdictDetail(v wire.JudgeVerdict) audit.Judged {
+	checks := make([]audit.JudgedCheck, 0, len(v.Checks))
 	for _, c := range v.Checks {
 		c.Check, c.Detail = record.Sanitize(c.Check, record.MaxReasonRunes), record.Sanitize(c.Detail, maxJudgedText)
-		checks = append(checks, c)
+		checks = append(checks, audit.JudgedCheck(c))
 	}
 	if v.Bound != "" {
-		checks = []wire.JudgeCheck{{Check: wire.CheckBound, Detail: v.Bound}}
+		checks = []audit.JudgedCheck{{Check: wire.CheckBound, Detail: v.Bound}}
 	}
 	asked := len(v.Calls) > 0
-	detail := auditDetail{
-		"checks": checks, "model": v.Model, "prompt_digest": v.PromptDigest,
-		"scope_digest": record.Sanitize(v.ScopeDigest, record.MaxReasonRunes), "policy_revision": strconv.FormatInt(v.PolicyRevision, 10),
-		"asked": asked, "reason": record.Sanitize(runReason(v.Keys), record.MaxReasonRunes),
+	detail := audit.Judged{
+		Checks: checks, Model: v.Model, PromptDigest: new(v.PromptDigest),
+		ScopeDigest: new(record.Sanitize(v.ScopeDigest, record.MaxReasonRunes)), PolicyRevision: new(strconv.FormatInt(v.PolicyRevision, 10)),
+		Asked: asked, Reason: record.Sanitize(runReason(v.Keys), record.MaxReasonRunes),
 		// A verdict carries no price, and a zero cost would read as a call that was free.
-		"priced": false,
+		Priced: false,
 	}
 	if asked {
 		usage := wire.JudgeUsage{}
 		if v.Usage != nil {
 			usage = *v.Usage
 		}
-		detail["tokens"] = usage
-		calls := make([]wire.JudgeCall, 0, len(v.Calls))
-		for _, c := range v.Calls {
-			calls = append(calls, wire.JudgeCall{
-				Key: record.Sanitize(c.Key, record.MaxReasonRunes), Verdict: record.Sanitize(c.Verdict, record.MaxReasonRunes),
-				Reason: record.Sanitize(c.Reason, record.MaxReasonRunes), Error: record.Sanitize(c.Error, maxJudgedText),
-				RawAnswer: record.Sanitize(c.RawAnswer, maxJudgedText),
-			})
+		detail.Tokens = &audit.JudgedTokens{
+			CacheRead: int(usage.CacheRead), CacheWrite: int(usage.CacheWrite), Input: int(usage.Input),
+			Metered: usage.Metered, Output: int(usage.Output), Reasoning: int(usage.Reasoning),
 		}
-		detail["calls"] = calls
+		detail.Calls = make([]audit.JudgedCall, 0, len(v.Calls))
+		for _, c := range v.Calls {
+			call := audit.JudgedCall{
+				Key: record.Sanitize(c.Key, record.MaxReasonRunes), Verdict: audit.CallVerdict(record.Sanitize(c.Verdict, record.MaxReasonRunes)),
+				Reason: record.Sanitize(c.Reason, record.MaxReasonRunes), RawAnswer: record.Sanitize(c.RawAnswer, maxJudgedText),
+			}
+			if failed := record.Sanitize(c.Error, maxJudgedText); failed != "" {
+				call.Error = &failed
+			}
+			detail.Calls = append(detail.Calls, call)
+		}
 	}
 	if v.RawAnswer != "" {
-		detail["raw_answer"] = record.Sanitize(v.RawAnswer, maxJudgedText)
+		detail.RawAnswer = record.Sanitize(v.RawAnswer, maxJudgedText)
 	}
 	if v.Error != "" {
-		detail["error"] = record.Sanitize(v.Error, maxJudgedText)
+		detail.Error = new(record.Sanitize(v.Error, maxJudgedText))
 	}
 	return detail
 }
@@ -336,14 +343,13 @@ func issueOfEachGrant(signed string, reasons []string) *wire.JudgeCheck {
 // of the judge's hold, so the request is on its person's list the moment the row is; then commits
 // them and answers cause. It writes no decision, no grant and no grant audit row.
 func (m *Machine) handOverPosted(ctx context.Context, tx pgx.Tx, enr enrollmentRow, requestID string, who decider, cause error, failed *wire.JudgeCheck) (Decision, bool, error) {
-	row := judgedDetail(who.judged)
+	row := who.judged
 	if failed != nil {
-		checks, _ := row["checks"].([]wire.JudgeCheck)
-		row["checks"] = append(slices.Clone(checks), *failed)
+		row.Checks = append(slices.Clone(row.Checks), audit.JudgedCheck(*failed))
 	}
-	row["applied"], row["not_applied"], row["verdict"] = false, cause.Error(), JudgedHandedOver
+	row.Applied, row.NotApplied, row.Verdict = audit.AppliedFalse, new(cause.Error()), JudgedHandedOver
 	actor := who.actor()
-	if err := audit(ctx, tx, judgedKind, enr.ID, requestID, nil, actor, row); err != nil {
+	if err := store.AppendAudit(ctx, tx, audit.RequestJudged{EnrollmentID: enr.ID, RequestID: requestID, Actor: actor, Judged: row}); err != nil {
 		return Decision{}, false, err
 	}
 	if _, err := tx.Exec(ctx, `update requests set judge_until = null where id=$1`, requestID); err != nil {

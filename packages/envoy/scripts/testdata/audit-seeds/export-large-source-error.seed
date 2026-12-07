@@ -1,0 +1,4 @@
+# check: c-export-large
+# must pass: source-error-not-eof
+# must pass: seed-fault-observed
+# seed: export-large-source-error

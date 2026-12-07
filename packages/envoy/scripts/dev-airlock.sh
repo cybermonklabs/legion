@@ -905,6 +905,14 @@ start_broker() {
 BROKER_LOGS=()
 BROKER_API_ADDRS=()
 BROKER_PROXY_ADDRS=()
+# The database is migrated first, as a rollout runs `envoy-broker migrate` before it serves a
+# release that holds a non-transactional migration (cmd/cipherd/README.md): a serving boot stops at
+# the first such file and leaves it, and every file after it, pending.
+echo "dev-airlock: migrating the database..." >&2
+if ! BROKER_DATABASE_URL="$POSTGRES_URL" "$BROKER_BIN" migrate >>"$WORK_DIR/migrate.log" 2>&1; then
+  echo "dev-airlock: envoy-broker migrate failed (see $WORK_DIR/migrate.log)" >&2
+  exit 1
+fi
 for n in $(seq 1 "$BROKER_COUNT"); do
   log="$WORK_DIR/broker$n.log"
   BROKER_LOGS[n]="$log"

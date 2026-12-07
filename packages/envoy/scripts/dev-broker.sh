@@ -798,6 +798,14 @@ fi
 # dying of SIGPIPE before it drained. tee ends once the broker exits and closes the pipe. ---
 echo "dev-broker: starting broker..." >&2
 : >"$BROKER_LOG"
+# The database is migrated first, as a rollout runs `envoy-broker migrate` before it serves a
+# release that holds a non-transactional migration (cmd/cipherd/README.md): a serving boot stops at
+# the first such file and leaves it, and every file after it, pending.
+echo "dev-broker: migrating the database..." >&2
+if ! BROKER_DATABASE_URL="$POSTGRES_URL" "$BROKER_BIN" migrate >>"$BROKER_LOG" 2>&1; then
+  echo "dev-broker: envoy-broker migrate failed (see $BROKER_LOG)" >&2
+  exit 1
+fi
 # BROKER_MACHINE_LOGIN_URL is a placeholder: no Dispatch runs here, and devrelay stands in for it
 # (it approves a login by its code without a page). BROKER_DRAIN_SECONDS=0 turns the drain off
 # (see the header). The BROKER_AIRLOCK_* block is the proxy the profiles file's kind needs

@@ -325,6 +325,11 @@ STANDS
   */cipherd)
     cat >"$out" <<'BROKER'
 #!/usr/bin/env bash
+# dev-broker.sh migrates the database before it serves: the stub answers that run at once.
+if [[ $# -eq 1 && $1 == migrate ]]; then
+  echo "fake broker: migrated" >&2
+  exit 0
+fi
 if [[ $# -ne 0 ]]; then
   echo "fake broker: unexpected arguments: $*" >&2
   exit 2
@@ -1207,6 +1212,7 @@ printf 'PASS: DEV_BROKER_PROXIED_GITHUB_IP serves the proxied GitHub on that add
 override_broker="${temporary_dir}/override-broker"
 cat >"$override_broker" <<'OVERRIDE'
 #!/usr/bin/env bash
+[[ $# -eq 1 && $1 == migrate ]] && exit 0
 echo "override broker: started with profiles=${BROKER_PROFILES_FILE:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:1%s"}\n' "$$" >&2

@@ -1,0 +1,13 @@
+# check: c-reader-resources
+# must fail: rewind-same-portal
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -372,7 +372,7 @@
+ 	}
+ 	id := f.identity
+ 	f.sent++
+-	if _, err := tx.Exec(f.statements, "declare "+auditProjectionCursor+" scroll cursor without hold for "+auditProjectionSourceSQL,
++	if _, err := tx.Exec(f.statements, "declare "+auditProjectionCursor+" no scroll cursor without hold for "+auditProjectionSourceSQL,
+ 		pgx.QueryExecModeDescribeExec, pgtype.UUID{Bytes: id.SourceGeneration, Valid: true}, id.At, id.AuditID); err != nil {
+ 		return err
+ 	}

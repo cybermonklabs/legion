@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -498,7 +499,7 @@ func TestAJudgedGrantsAirlockReleaseCarriesItsTarget(t *testing.T) {
 	}
 
 	judged := ask(policytest.JudgedTarget)
-	dec, err := m.ApplyJudgeDecision(t.Context(), *judged.RecordID, judgeModel, map[string]any{"verdict": "grant", "issue": "ACME-1353"}, m.scopeForDecision(t.Context(), *judged.RecordID))
+	dec, err := m.ApplyJudgeDecision(t.Context(), *judged.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *judged.RecordID))
 	if err != nil || dec.GrantID == "" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want a grant", dec, err)
 	}

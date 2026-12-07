@@ -2095,6 +2095,11 @@ def reduce_line(line: str) -> tuple:
 # LEGION_KEPT_PROPERTY_RUNS are the counts the pull-request lane reduces: each is read at run
 # time by the test it governs, so go compiles the same files with them set as without.
 ENV_ALLOWED = frozenset({
+    # The job's PostgreSQL service container, which broker-multiprocess's tagged step names to the
+    # audit runtime drivers: TestAuditRuntimeBackfill runs psql, pg_dump and pg_restore inside it,
+    # and the export and reader-resources rigs route their relays to its address. Each reads it at
+    # run time, so go compiles the same files and runs the same tests with it set as without.
+    "AUDIT_PG_SERVICE_CONTAINER",
     "BROKER_TEST_DATABASE_URL", "CI_OK_EXEMPT",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step
@@ -2153,8 +2158,9 @@ ENV_ALLOWED = frozenset({
     "LEGION_KEPT_PROPERTY_RUNS",
     "LEGION_RUN_FUZZ_ITERS", "LEGION_TEST_NATS_URL", "LEGION_TEST_PG_DSN",
     # The commit a bypass run's tree is compared with on a workflow_dispatch of main:
-    # envoy-go-build's migration-base step (for its edited-migrations check and pmdoc differential)
-    # and text-checks' origin/main step (for TestRegistryMoves) each set it for
+    # envoy-go-build's migration-base step (for its edited-migrations check and pmdoc differential),
+    # text-checks' origin/main step (for TestRegistryMoves) and broker-multiprocess's baseline step
+    # (for its lock/schema compatibility baseline) each set it for
     # .github/scripts/edited-migrations-base.sh, which reads it to pick the base commit. go reads
     # it nowhere.
     "MIGRATION_BASE",

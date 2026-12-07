@@ -349,16 +349,16 @@ func (b *fleetBrowser) to(p *fleetProcess) {
 	b.at.Store(&addr)
 }
 
-// pageAnswer is what the page answered one decision: its status, where it sent the browser, and
+// decisionAnswer is what the page answered one decision: its status, where it sent the browser, and
 // the text of its body.
-type pageAnswer struct {
+type decisionAnswer struct {
 	status   int
 	location string
 	text     string
 }
 
 // decide opens recordID's page and posts its Approve, or its Deny, for the record.
-func (b *fleetBrowser) decide(t *testing.T, recordID string, approve bool) pageAnswer {
+func (b *fleetBrowser) decide(t *testing.T, recordID string, approve bool) decisionAnswer {
 	t.Helper()
 	form := ciphertest.DecisionForm(t, b.Page(t, recordID).Body, recordID)
 	if form == nil {
@@ -369,14 +369,14 @@ func (b *fleetBrowser) decide(t *testing.T, recordID string, approve bool) pageA
 		value = "approve"
 	}
 	res := b.FromPage(t, "/approve", ciphertest.Decision(form, value))
-	return pageAnswer{status: res.Status, location: res.Header.Get("Location"), text: ciphertest.PageText(t, res.Body)}
+	return decisionAnswer{status: res.Status, location: res.Header.Get("Location"), text: ciphertest.PageText(t, res.Body)}
 }
 
 // decided is the page's 303 for a decision of recordID that the broker applied.
 func decided(recordID string) string { return "/approve/" + recordID + "?decided=" + recordID }
 
 // stale reports whether the page answered 503 POLICY_STALE (approval's writePolicyStale).
-func (a pageAnswer) stale() bool {
+func (a decisionAnswer) stale() bool {
 	return a.status == http.StatusServiceUnavailable && strings.Contains(a.text, "behind the committed policy revision")
 }
 

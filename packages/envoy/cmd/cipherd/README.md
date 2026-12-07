@@ -47,8 +47,8 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
-operate page's "A migration recorded under another file".
+It takes the subcommands below in place of serving; one of them, `envoy-broker versions`, is in
+the operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
 it reads the same configuration, binds no listener and applies no migration.
@@ -58,6 +58,186 @@ sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPAT
 the operate page's "What to run".
 It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
 binds no listener and applies no migration.
+`envoy-broker migrate` applies every pending database migration, in version order.
+It reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs, binds no listener,
+and reads no serving settings.
+Exit codes are 0 for success (including nothing pending), 1 for connection or migration failure,
+and 2 for usage or configuration errors.
+SIGINT and SIGTERM cancel the run.
+
+`envoy-broker audit-generation rotate <fresh-uuid>` makes that UUID the active source generation
+of the audit table, sealing the one active before it: the step a database move or restore runs on
+its destination, once the data is in place and before any writer or exporter resumes, so the
+destination's later rows belong to a generation no other history holds.
+It reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs, binds no listener,
+applies no migration, and signs in as the migrations' login, since its fence takes the audit table
+in a mode only the table's owner may.
+In one READ COMMITTED transaction with a five-second `lock_timeout`, it locks `audit` in SHARE ROW
+EXCLUSIVE mode, which waits for every writer already appending, holds off every later one and
+serializes two rotations, then the registry row, then the active generation and its export
+progress row; it seals that generation, inserts the new one and its progress row, and updates the
+registry, all in one commit.
+A writer queued behind it appends into the new generation; a REPEATABLE READ or SERIALIZABLE
+transaction whose snapshot is older fails with SQLSTATE 40001 rather than append into the sealed
+one.
+The command never chooses a UUID of its own.
+
+| Exit | Meaning | Standard output |
+| --- | --- | --- |
+| 0 | The UUID is the active generation: rotated now, or by an identical earlier rotation | one JSON line `{"result":"rotated"\|"already-active","generation":…,"predecessor":…}` |
+| 1 | Another failure before the commit (database unreachable, sign-in refused); nothing changed | none |
+| 2 | Usage or configuration error | none |
+| 3 | The five-second lock wait ran out; nothing changed; run the same UUID again with the destination stopped | none |
+| 4 | The UUID is the initial generation or one a rotation sealed; nothing changed | none |
+| 5 | The commit's outcome is unknown; keep the destination stopped and run the same UUID again, which answers 0 or a retry | none |
+
+Every nonzero exit writes one line to standard error naming the reason.
+Keep the destination stopped after a nonzero exit.
+
+`envoy-broker audit-export verify --bucket <bucket> --index <batch-index-key> --row-id <audit-id>`
+verifies one batch index of the audit archive by its content, the way the exporter's own
+reconciliation does; `--all-rows` in place of `--row-id` verifies every record of the index.
+It reads the index, then each selected row's complete bytes, inline or its manifest and every
+fragment in order, and checks the index's key, metadata, digest and framing, each row's length,
+SHA-256 and JSON to its end under the recorded projection version, and the row's own identity
+against the index's and manifest's claims.
+It reads Cloud Storage with Application Default Credentials and makes GET requests alone, and it
+needs no database, migration, listener, model setting or sign-in credential.
+`BROKER_AUDIT_TEST_GCS_URL` points it at a stand-in instead, and only with a development store
+(`BROKER_SECRETS_STORE=memory`), as for a serving broker.
+Standard output holds one JSON line for each verified row,
+`{"source_generation","xact_id","audit_id","at","projection_version","bytes","sha256","form":"inline"|"fragmented"}`,
+then one last line: `PASS: <n> logical rows, <m> fragmented`, `FAIL: <reason>` or
+`UNKNOWN: <reason>`, the reason an object key and a fixed code.
+It never prints a row's content, caller text or a credential.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every selected row verified |
+| 1 | UNKNOWN: a storage, credential or read error, or a projection version this build has no codec for, decided nothing |
+| 2 | Usage error, or the stand-in under a production store; nothing was read, and standard output is empty |
+| 3 | Incomplete: a missing index, fragment or manifest, or a row id the index does not hold |
+| 4 | Corrupt: a digest, length, size-bound, framing or JSON failure |
+| 5 | Foreign: a reconstructed identity differs from the index's or manifest's claim |
+
+With `BROKER_AUDIT_EXPORT_BUCKET` set, the serving broker exports every committed audit row to
+that bucket once, at start and then every 60 seconds, on its work pool, and reports
+`cipher_audit_export_enabled 1` and `cipher_audit_export_lag_seconds`, the age in seconds of the
+oldest committed row not yet exported, on its metrics port; unset, it reports
+`cipher_audit_export_enabled 0`, no lag series, and makes no storage request.
+
+Ordinary rows are read in runs: one work-pool connection, one READ COMMITTED READ ONLY
+transaction and one forward-only NO SCROLL cursor over the span helper
+`audit_projection_spans_v1` serve up to 1,000 rows in export order, and the run ends at a row
+boundary once it has read them or 2 seconds after its BEGIN.
+A row whose decoded source is above 256 KiB leaves its run, and each fill of it takes a
+connection, a READ ONLY transaction and a SCROLL cursor of its own.
+Each of them ends before the exporter makes any storage request.
+An active generation whose committed export cursor names a transaction the database has not
+begun, or, past its start, no row of that generation, stops that generation's export alone:
+the other generations go on, and the lag counts its backlog from the generation's start, since
+no position verified before its history changed is trusted.
+A sealed generation is held to neither check, since a restored history may no longer hold the row
+its cursor names.
+
+New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
+the 57 numbered files keep their ids, names and identities.
+The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
+version-table transaction, without changing applied history.
+Serving boot still applies transactional migrations, but stops at the first pending file marked
+`-- pgmigrate:non-transactional` and leaves that file and every later pending file for `migrate`.
+It logs the first pending file rather than executing later files ahead of it.
+Run `migrate` before rolling out a release with such files.
+The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
+dedicated connection; it holds no boot key `8330001` across the build.
+A failed build records no version; a retry removes its own invalid index before rebuilding it.
+Explicit commands serialize before any version-table write on the canonical advisory registry's
+`MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.
+Each attempt uses nonblocking `TryHold`, then waits on the runner's context-aware clock outside
+PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advisory waiter open.
+The holder keeps the class through every concurrent build and version record, then explicitly
+unlocks before resetting its dedicated connection.
+An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
+The eight deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
+the storetest template still uses blocking `Hold` on the server's `postgres` database.
+
+The audit expansion (`20261206180444_audit_expansion`) is transactional, so serving boot applies
+it: each new audit row records its frozen facts (`facts`, the grant log's join at the moment the
+row is appended; NULL on a row an older broker wrote), its transaction (`xact_id`) and its source
+generation, and `at` is read only after the row's transaction holds its id.
+It adds the generation registry, each generation's export progress and the append-only
+`audit_facts_backfill`, and rewrites, updates and deletes no audit row.
+Its three indexes, (`at`, `id`), (`source_generation`, `xact_id`, `id`) and the partial
+(`source_generation`, `id`) of rows with no `xact_id`, are concurrent builds that `migrate`
+applies.
+
+Serving also opens one Store-owned work pool, capped at four connections, alongside its request
+pool and dedicated LISTEN connection.
+Grant-log reads use only the work pool; saturation or connection failure never borrows request
+capacity.
+Both pools keep the configured connection hooks and the 30-second idle-in-transaction default,
+which a database-URL `idle_in_transaction_session_timeout` overrides.
+The existing metrics endpoint exposes `broker_db_pool_max_connections{pool="request|work"}`
+from the actual pool configurations.
+
+`envoy-broker audit-facts backfill` freezes into `audit_facts_backfill` the facts of every audit
+row whose own `facts` is SQL NULL, the row an older broker wrote, in every source generation:
+the rows the previous release appends after the expansion, which hold a transaction id, are
+among them, and a row whose `facts` holds the empty object or anything else is not.
+It takes no argument, reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs,
+binds no listener, applies no migration and switches to no other role.
+It runs as the login the migration job supplies, whose grants decide what it may write, on the
+Store's work pool.
+It first refuses a database whose `broker_schema_migrations` does not record this build's
+migrations, with none pending.
+Each batch is one REPEATABLE READ transaction with a five-second `lock_timeout`.
+It reads a page of at most 1,000 audit rows of every generation, in `id` order and then
+`source_generation`, the order of the `id` index every form of the table keeps, and takes the
+page's rows whose facts are missing; it stops early once their facts reach 8 MiB of JSON, the row
+that reaches that bound included.
+It freezes each row's facts from the grant log's join in the batch's snapshot, as the writer does
+when it appends, redacted of the credentials of a known shape, with the row's own `at` and with
+`frozen_at` the batch's transaction time.
+These are facts read when the batch runs, not the facts the row would have held when it was
+written.
+It inserts them with `ON CONFLICT DO NOTHING`, so a row another pass froze first keeps its facts
+and its `frozen_at`; where that pass committed after the batch's snapshot, the batch fails with
+SQLSTATE 40001 instead.
+A row that names an enrollment or a request with no row stops the pass, naming it.
+A batch that fails before COMMIT rolls back completely.
+Earlier committed batches stay, and the next pass skips their winners.
+If the COMMIT reply is lost, the whole batch may have committed but is not counted.
+That pass fails, and a later invocation safely observes its winners.
+After its walk the pass counts, in a fresh snapshot, the rows of every generation whose facts are
+still missing, and walks again until a count finds none, so a row whose transaction took a lower
+id and committed behind the walk is not left out.
+That completion holds for the count's snapshot: a broker that still writes no facts adds such
+rows again.
+It changes no audit row, signed request or record, and the export's projection v1 reads no
+backfilled facts, so no archived object and no retry of one changes.
+SIGINT and SIGTERM cancel the statement it runs, on the server too, and end the process.
+
+Standard output holds one JSON line, the pass's receipt:
+`{"complete":…,"inserted":…,"remaining":…,"checked_at":…,"source_generation":…,"schema_digest":…,"session_user":…,"current_user":…}`.
+`inserted` counts the rows the pass's committed batches inserted, never a row another pass froze
+first.
+`remaining`, `checked_at` (UTC) and `source_generation` come from the final count;
+`source_generation` is the generation active then, and the count covers every generation.
+A pass that ends on no count leaves out `remaining` and `source_generation`, and its
+`checked_at` is the time it stopped.
+`schema_digest` is the digest of the migration set the pass checked, and `session_user` and
+`current_user` are the login it signed in as and the role it ran as; each is left out where the
+pass did not read it.
+
+| Exit | Meaning | Standard output |
+| --- | --- | --- |
+| 0 | The final count found no row whose facts are missing | the receipt, `complete` true and `remaining` 0 |
+| 1 | The pass failed or was cancelled, configuration or schema is unsupported, or the database refused sign-in or a required right (SQLSTATE 42501 for a denied insert) | the receipt, `complete` false |
+| 2 | Invalid arguments | none |
+
+Every nonzero exit writes one line to standard error naming the reason.
+Neither the receipt nor that line holds a URL, a credential, caller text or facts.
+
 `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--config <descriptor> --against-config <old descriptor>]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the
@@ -321,7 +501,7 @@ After the six checks and its Dispatch reads, a run records `issue`, then `target
 The reason must name an issue Dispatch holds, whose status is not `done` and whose project the credential names.
 Otherwise the judge posts a hand-over, with no model call and no refusal: one `request.judged` row names `issue`, with a detail starting `no-key`, `not-found`, `done` or `project`.
 This includes the probe and RUM keys, and replay uses the row's frozen projects; no frozen projects means a hand-over and no decision counted.
-Migration 0059 adds the column `request_secrets.target_locations`: the one location of a target of a kind beyond GitHub's (an Azure resource group, a Google project or a Tailscale device), which a release answers as the grant's locations and a reuse compares, null for a GitHub target, for no target and for every row written before it.
+Migration `20261207193644_request_secrets_target_locations` adds the column `request_secrets.target_locations`: the one location of a target of a kind beyond GitHub's (an Azure resource group, a Google project or a Tailscale device), which a release answers as the grant's locations and a reuse compares, null for a GitHub target, for no target and for every row written before it.
 It is nullable with no default, so it rewrites no row, and the release before it, which writes none, inserts as it did.
 An older broker refuses a `BROKER_API_ACCOUNTS` entry named `judge`, a caller its table does not know, so take that entry out, and give the older broker its judge settings back if it is to run a judge, before rolling the broker back past this release.
 

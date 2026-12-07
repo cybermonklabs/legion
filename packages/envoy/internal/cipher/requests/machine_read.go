@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -628,13 +629,12 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 			return Release{}, err
 		}
 	}
-	// A release with no command, every release from a client from before the field among them,
-	// collects and parses nothing for a redaction it would not make.
-	command := []string{}
-	if len(call.Command) > 0 {
-		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
+	// The release's redactor reads every value the release handed out, so its row and its line
+	// hold none of them in the reason of the grant's request, the call's reason or the command.
+	use := grantUse{
+		names: releasedNames(read), redact: audit.NewRedactor(handedOut(read, release.Airlock)),
+		command: call.Command, callReason: callReasonOf(call.Reason, checked.reason),
 	}
-	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
 	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
 		// The row is what says the values left the broker, and a release whose row failed hands
 		// nothing over, so what it minted is given back.

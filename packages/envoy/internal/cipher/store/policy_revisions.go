@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
@@ -166,11 +167,10 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 	return committed, nil
 }
 
-type policyFieldChange struct {
-	Old any `json:"old"`
-	New any `json:"new"`
-}
-
+// writePolicyChanges appends, through the one audit writer (AppendAudit), one policy.changed row
+// for each name, in name order, whose audited fields differ between the snapshot of the revision
+// before head (previous) and head's own: each field that changed, with null on the side where the
+// name was not served (audit.PolicyChanged).
 func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage, head policyrev.Head) error {
 	var before, after struct {
 		Audited map[string]policyrev.Fields `json:"audited"`
@@ -188,41 +188,40 @@ func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage
 	for name := range after.Audited {
 		names[name] = struct{}{}
 	}
+	var events []audit.Event
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		old, had := before.Audited[name]
 		now, has := after.Audited[name]
 		if had == has && old == now {
 			continue
 		}
-		changes := make(map[string]policyFieldChange, 5)
-		add := func(field string, was, is any) {
+		text := func(was, is string) *audit.PolicyTextChange {
 			if had && has && was == is {
-				return
+				return nil
 			}
-			if !had {
-				was = nil
+			change := &audit.PolicyTextChange{}
+			if had {
+				change.Old = &was
 			}
-			if !has {
-				is = nil
+			if has {
+				change.New = &is
 			}
-			changes[field] = policyFieldChange{Old: was, New: is}
+			return change
 		}
-		add("owner", old.Owner, now.Owner)
-		add("tier", old.Tier, now.Tier)
-		add("requesters", old.Requesters, now.Requesters)
-		add("max-grant", old.MaxGrant, now.MaxGrant)
-		add("judge", old.Judge, now.Judge)
-		detail, err := json.Marshal(struct {
-			Revision string                       `json:"policy_revision"`
-			Name     string                       `json:"name"`
-			Changes  map[string]policyFieldChange `json:"changes"`
-		}{head.RevisionString(), name, changes})
-		if err != nil {
-			return err
+		changes := audit.PolicyFieldChanges{
+			Owner: text(old.Owner, now.Owner), Tier: text(old.Tier, now.Tier),
+			Requesters: text(old.Requesters, now.Requesters), MaxGrant: text(old.MaxGrant, now.MaxGrant),
 		}
-		if _, err := tx.Exec(ctx, `insert into audit(kind,actor,detail) values('policy.changed','broker',$1)`, detail); err != nil {
-			return err
+		if !had || !has || old.Judge != now.Judge {
+			changes.Judge = &audit.PolicyJudgeChange{}
+			if had {
+				changes.Judge.Old = &old.Judge
+			}
+			if has {
+				changes.Judge.New = &now.Judge
+			}
 		}
+		events = append(events, audit.PolicyChanged{Actor: "broker", Revision: head.RevisionString(), Name: name, Changes: changes})
 	}
-	return nil
+	return AppendAudit(ctx, tx, events...)
 }

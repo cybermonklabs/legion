@@ -3663,6 +3663,49 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	}
 }
 
+// TestLoadReadsTheAuditArchiveSettings pins the audit archive's two settings: unset, there is no
+// bucket and no stand-in; set, the bucket is read trimmed and the stand-in's URL without the
+// slash it ends in. A value the exporter could not act on refuses the start naming the setting:
+// a gs:// URL or an uppercase name for the bucket, a stand-in that is no http(s) server root, and
+// a stand-in with no bucket to write to.
+func TestLoadReadsTheAuditArchiveSettings(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuditExportBucket != "" || cfg.AuditTestGCSURL != "" {
+		t.Fatalf("with neither set the archive settings read %q and %q; want both empty", cfg.AuditExportBucket, cfg.AuditTestGCSURL)
+	}
+	e := validEnv()
+	e["BROKER_AUDIT_EXPORT_BUCKET"] = " example-audit.archive_1 "
+	e["BROKER_AUDIT_TEST_GCS_URL"] = "http://127.0.0.1:18090/"
+	if cfg, err = Load(env(e)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuditExportBucket != "example-audit.archive_1" || cfg.AuditTestGCSURL != "http://127.0.0.1:18090" {
+		t.Errorf("the archive settings read %q and %q; want the bucket trimmed and the server without its slash", cfg.AuditExportBucket, cfg.AuditTestGCSURL)
+	}
+	for _, c := range []struct{ bucket, url, setting, want string }{
+		{"gs://example-audit", "", "BROKER_AUDIT_EXPORT_BUCKET", "must be a Cloud Storage bucket name"},
+		{"Example-Audit", "", "BROKER_AUDIT_EXPORT_BUCKET", "must be a Cloud Storage bucket name"},
+		{"ab", "", "BROKER_AUDIT_EXPORT_BUCKET", "must be a Cloud Storage bucket name"},
+		{"example-audit", "127.0.0.1:18090", "BROKER_AUDIT_TEST_GCS_URL", "must be an absolute http(s) URL"},
+		{"example-audit", "http://127.0.0.1:18090/storage/v1/", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090?x=1", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090?", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090#", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"", "http://127.0.0.1:18090", "BROKER_AUDIT_TEST_GCS_URL", "BROKER_AUDIT_EXPORT_BUCKET is unset"},
+	} {
+		e := validEnv()
+		e["BROKER_AUDIT_EXPORT_BUCKET"] = c.bucket
+		e["BROKER_AUDIT_TEST_GCS_URL"] = c.url
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), c.setting) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("bucket %q, stand-in %q: err = %v; want a refusal naming %s and %q", c.bucket, c.url, err, c.setting, c.want)
+		}
+	}
+}
+
 // judgeSettings are the model judge's own settings, which cipher-judge reads in its own
 // environment and the broker refuses (removedVars): its model's four and the account whose
 // identity token it presents, and the local stack's switch that skips its checks.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -118,11 +119,10 @@ type fencedTx struct {
 	ended []fencedEnd
 }
 
-// fencedEnd is one grant end a fencedTx wrote: the grant.revoked row's grant, its enrollment and
-// request, and its detail.
+// fencedEnd is one grant end a fencedTx wrote: the grant.revoked row it appended, which the
+// grant-log line logged once the transaction commits carries.
 type fencedEnd struct {
-	enrollmentID, requestID, grantID string
-	detail                           auditDetail
+	row audit.GrantEnded
 }
 
 // beginFenced begins a transaction with opts and fences it against set (fence), answering the
@@ -149,7 +149,7 @@ func (f *fencedTx) commit(ctx context.Context, m *Machine) error {
 		// The grant's own release path reads no enrollment row here, so the line names the
 		// enrollment and nothing else of the session; the route's read fills the rest in
 		// (grantLogEvent).
-		m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: end.enrollmentID}, end.requestID, end.grantID, rawJSON(end.detail))
+		m.logGrantRow(string(end.row.Kind), GrantEndedActor, enrollmentRow{ID: end.row.EnrollmentID}, end.row.RequestID, end.row.GrantID, rawJSON(end.row.Detail))
 	}
 	return nil
 }
@@ -194,11 +194,14 @@ func (m *Machine) endGrant(ctx context.Context, tx *fencedTx, grantID string, re
 	if err != nil {
 		return err
 	}
-	rowDetail := auditDetail{"reason": reason.Error()}
-	if err := audit(ctx, tx.Tx, "grant.revoked", enrollmentID, requestID, &grantID, GrantEndedActor, rowDetail); err != nil {
+	ended := audit.GrantEnded{
+		Kind: audit.KindGrantRevoked, EnrollmentID: enrollmentID, RequestID: requestID, GrantID: grantID, Actor: GrantEndedActor,
+		Detail: audit.GrantEndDetail{Reason: new(reason.Error())},
+	}
+	if err := store.AppendAudit(ctx, tx.Tx, ended); err != nil {
 		return err
 	}
-	tx.ended = append(tx.ended, fencedEnd{enrollmentID: enrollmentID, requestID: requestID, grantID: grantID, detail: rowDetail})
+	tx.ended = append(tx.ended, fencedEnd{row: ended})
 	return reason
 }
 
