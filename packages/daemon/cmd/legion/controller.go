@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/programfile"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -636,7 +638,7 @@ func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
 		if file.Executable {
 			mode = 0o700
 		}
-		if err := os.WriteFile(target, file.Content, mode); err != nil {
+		if err := programfile.Write(target, os.O_TRUNC, mode, bytes.NewReader(file.Content)); err != nil {
 			return fmt.Errorf("write the repository skill file %s: %w", file.Path, err)
 		}
 	}

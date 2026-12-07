@@ -320,7 +320,9 @@ start_held listener envoy_port ENVOY_LISTEN_FD -- \
   ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="dispatch-plain-session-$$" NATS_URLS="$nats_url" \
   ENVOY_OIDC_ISSUER="$issuer_url" ENVOY_OIDC_AUDIENCE="$identity_audience" ENVOY_DISPATCH_PRINCIPAL="$identity_principal" \
   "$work/bin/envoy-listener"
-until_true 60 "the Envoy listener" curl -fsS -H "Authorization: Bearer $(cat "$work/envoy-token")" "http://127.0.0.1:$envoy_port/v1/sessions"
+# The listener's bearer reaches curl on standard input, never as an argument every process can read.
+listener_serves() { printf 'Authorization: Bearer %s' "$(cat "$work/envoy-token")" | curl -fsS -H @- "http://127.0.0.1:$envoy_port/v1/sessions"; }
+until_true 60 "the Envoy listener" listener_serves
 mkdir -p "$work/web-dist"
 # Dispatch's DATABASE_URL carries the DSN's password, so xtrace is off while its start line expands.
 case $- in *x*) traced=1 ;; *) traced=0 ;; esac

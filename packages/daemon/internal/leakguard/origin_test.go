@@ -35,7 +35,6 @@ import (
 // base that is no https URL, or a base that carries user information refuses the read rather than
 // reading under a trust nobody configured.
 func TestTheGuardReadsTheDestinationWithTheOriginsBundleForItsBaseAlone(t *testing.T) {
-	t.Parallel()
 	authority := newGuardAuthority(t)
 	home := t.TempDir()
 	git := fixturegit.Isolated(t, home)

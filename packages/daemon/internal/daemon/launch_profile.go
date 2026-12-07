@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -46,30 +48,24 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 // Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
 func (w *workflowRuntime) replayLaunches(ctx context.Context, project string, budget time.Duration) error {
 	read, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
-	rows, err := w.pool.Query(read, `select c.issue, l.claim, l.generation, coalesce(l.role_profile, '')
-		from claim_launches l join claims c on c.token = l.claim
-		where c.project = $1 and c.role <> 'controller' and not exists (
-			select 1 from processed_events p where p.source = $2
-			and p.event_id = 'launch-started:' || l.claim || ':' || l.generation::text)
-		order by l.claim, l.generation`, project, terminalSource)
-	if err != nil {
-		cancel()
-		return fmt.Errorf("read unapplied actual launches: %w", err)
-	}
-	var facts []intake.ClaimLaunched
-	for rows.Next() {
-		var fact intake.ClaimLaunched
-		var generation int64
-		if err := rows.Scan(&fact.Issue, &fact.Claim, &generation, &fact.Profile); err != nil {
-			rows.Close()
-			cancel()
-			return err
+	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
+		rows, err := tx.Query(ctx, `select c.issue, l.claim, l.generation, coalesce(l.role_profile, '')
+			from claim_launches l join claims c on c.token = l.claim
+			where c.project = $1 and c.role <> 'controller' and not exists (
+				select 1 from processed_events p where p.source = $2
+				and p.event_id = 'launch-started:' || l.claim || ':' || l.generation::text)
+			order by l.claim, l.generation`, project, terminalSource)
+		if err != nil {
+			return nil, fmt.Errorf("read unapplied actual launches: %w", err)
 		}
-		fact.Generation = uint64(generation)
-		facts = append(facts, fact)
-	}
-	err = rows.Err()
-	rows.Close()
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (intake.ClaimLaunched, error) {
+			var fact intake.ClaimLaunched
+			var generation int64
+			err := row.Scan(&fact.Issue, &fact.Claim, &generation, &fact.Profile)
+			fact.Generation = uint64(generation)
+			return fact, err
+		})
+	})
 	cancel()
 	if err != nil {
 		return err
