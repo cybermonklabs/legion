@@ -195,12 +195,12 @@ func simulatedTraceSet(t *testing.T) capacity.TraceSet {
 	}})
 }
 
-// simulatedReport is a run's records of one job instance of acme/widgets whose intrinsic work came
+// simulatedRecords is a run's records of one job instance of acme/widgets whose intrinsic work came
 // from job 81001, started at 10:07:30Z and, where stop is set, cancelled with that effective stop,
 // or else holding from 10:09:00Z to 10:12:00Z; beside it, a competing repository's recorded job,
 // which plays no attempt of the run's own, and an instance of a repository whose jobs take no
 // trace.
-func simulatedReport(stop time.Time) *sim.CapacityReport {
+func simulatedRecords(stop time.Time) []sim.CapacityEvent {
 	start := time.Date(2026, 11, 23, 10, 7, 30, 0, time.UTC)
 	source := &sim.JobSource{RunID: 8001, RunAttempt: 1, JobID: 81001}
 	run := &sim.RunRecord{Run: "run-1", Attempt: "run-1/1", Number: 1, Event: "merge_group", Workflow: placeWorkflow}
@@ -221,7 +221,7 @@ func simulatedReport(stop time.Time) *sim.CapacityReport {
 		events = append(events, sim.CapacityEvent{Kind: sim.EventJobEnded, At: stop, Repo: placeRepo, Job: &sim.JobRecord{Instance: "copy-1/ci-ok",
 			Attempt: "run-1/1", StartedAt: start, EndedAt: stop, Source: source, CancelClass: "replaced", Outcome: "cancelled"}})
 	}
-	return &sim.CapacityReport{Mode: sim.ModeSimulatedHistorical, Events: events}
+	return events
 }
 
 func at(t *testing.T, clock string) time.Time {
@@ -247,7 +247,7 @@ func TestASimulatedJobPlaysItsTraceFromItsSimulatedStart(t *testing.T) {
 	keep := map[string]bool{placeRepo: true}
 	place := func(t *testing.T, stop time.Time) capacity.TraceContribution {
 		t.Helper()
-		instances := jobs.TracedInstances(simulatedReport(stop), keep)
+		instances := jobs.TracedInstances(simulatedRecords(stop), keep)
 		if len(instances) != 1 || instances[0].Instance != "copy-1/ci-ok" {
 			t.Fatalf("the run's traced instances are %+v, want copy-1/ci-ok alone", instances)
 		}

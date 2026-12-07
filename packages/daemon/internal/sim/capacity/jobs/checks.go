@@ -69,9 +69,9 @@ func (g *group) states() []sim.RequiredCheckState {
 	return states
 }
 
-// reportOwn reports an ended instance's own check run: to each required check of its group it is
-// mapped to, and, for a run a copy's own event started, where its name is a required context in
-// force now.
+// reportOwn reports an ended instance's own check run, caused by its end: to each required check of
+// its group it is mapped to, and, for a run a copy's own event started, where its name is a
+// required context in force now.
 func (m *Model) reportOwn(in *instance) {
 	policy := policyJobEnd
 	if in.hold != nil && in.hold.begun {
@@ -79,7 +79,7 @@ func (m *Model) reportOwn(in *instance) {
 	}
 	if g := in.run.group; g != nil {
 		for _, c := range in.checks {
-			m.settle(g, c, m.report(in, c.state.Context, in.outcome.Conclusion, policy), in.outcome.Conclusion)
+			m.settle(g, c, m.report(in, c.state.Context, in.outcome.Conclusion, policy, in.endPlace), in.outcome.Conclusion)
 		}
 		return
 	}
@@ -92,21 +92,22 @@ func (m *Model) reportOwn(in *instance) {
 	}
 	for _, ctx := range version.Checks {
 		if ctx.Context == in.job.Name && (ctx.AppID == 0 || ctx.AppID == actionsApp) {
-			m.report(in, ctx.Context, in.outcome.Conclusion, policy)
+			m.report(in, ctx.Context, in.outcome.Conclusion, policy, in.endPlace)
 		}
 	}
 }
 
 // earlyPost makes a failing job's early post, the failing check its last step posts, where its
-// group is the front of its queue at the post: it concludes each required check of that context
-// the group has not concluded yet. Behind the front the step posts nothing.
-func (m *Model) earlyPost(in *instance) {
+// group is the front of its queue at the post, caused by the record at cause (its start): it
+// concludes each required check of that context the group has not concluded yet. Behind the front
+// the step posts nothing.
+func (m *Model) earlyPost(in *instance, cause int) {
 	g := in.run.group
 	if in.state != stateRunning || g == nil || !g.front || g.ended {
 		return
 	}
 	post := in.job.EarlyPost
-	report := m.report(in, post.Context, "failure", policyEarlyPost)
+	report := m.report(in, post.Context, "failure", policyEarlyPost, cause)
 	for _, c := range g.checks {
 		if c.state.Context == post.Context && (c.state.AppID == 0 || c.state.AppID == actionsApp) {
 			m.settle(g, c, report, "failure")
@@ -114,15 +115,16 @@ func (m *Model) earlyPost(in *instance) {
 	}
 }
 
-// report records a check report of the instance's now, and answers its place among the run's
-// records.
-func (m *Model) report(in *instance, context, conclusion, policy string) int {
+// report records a check report of the instance's now, caused by the record at cause, to its
+// group at that group's head, and answers its place among the run's records.
+func (m *Model) report(in *instance, context, conclusion, policy string, cause int) int {
 	record := &sim.CheckRecord{Context: context, AppID: actionsApp, Attempt: in.run.attempt, Instance: in.id, Source: in.work.Source,
 		State: "completed", Conclusion: conclusion, Policy: policy}
 	if in.run.group != nil {
 		record.Group = in.run.group.job.ID
+		record.Head = sim.GroupHead(record.Group)
 	}
-	return m.clock.Emit(sim.CapacityEvent{Kind: sim.EventCheckReported, Repo: in.run.repo, Copy: in.run.copy, Check: record})
+	return m.clock.Emit(sim.CapacityEvent{Kind: sim.EventCheckReported, Repo: in.run.repo, Copy: in.run.copy, Cause: new(cause), Check: record})
 }
 
 // settle concludes a required check at the report placed at report, where it has no conclusion
@@ -160,8 +162,13 @@ func (m *Model) evaluate(g *group, report int) {
 }
 
 // resolve gives the group's one resolution through the run's clock, with each required check's
-// observed state now.
+// observed state now, caused by the check report placed at report, or, for -1, by the group's
+// creation, which a resolution at the creation and one at the check deadline it set both rest on.
 func (m *Model) resolve(g *group, passed, timedOut bool, report int) {
 	g.resolved = true
-	m.clock.Resolve(g.job.ID, sim.GroupResolution{Passed: passed, TimedOut: timedOut, Checks: g.states(), ResolvingEvent: report})
+	cause := report
+	if report < 0 {
+		cause = g.job.Event
+	}
+	m.clock.Resolve(g.job.ID, sim.GroupResolution{Passed: passed, TimedOut: timedOut, Checks: g.states(), ResolvingEvent: report, Cause: new(cause)})
 }

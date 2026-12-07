@@ -20,7 +20,7 @@ import (
 )
 
 // jmEvents is each record of kind of the run.
-func jmEvents(got sim.Result, kind sim.CapacityEventKind) []sim.CapacityEvent {
+func jmEvents(got jmResult, kind sim.CapacityEventKind) []sim.CapacityEvent {
 	var out []sim.CapacityEvent
 	for _, ev := range got.Capacity.Events {
 		if ev.Kind == kind {
@@ -31,7 +31,7 @@ func jmEvents(got sim.Result, kind sim.CapacityEventKind) []sim.CapacityEvent {
 }
 
 // jmBoundary is the run's one boundary snapshot.
-func jmBoundary(t *testing.T, got sim.Result) *sim.BoundaryRecord {
+func jmBoundary(t *testing.T, got jmResult) *sim.BoundaryRecord {
 	t.Helper()
 	records := jmEvents(got, sim.EventBoundarySnapshot)
 	if len(records) != 1 {
@@ -76,7 +76,7 @@ func TestAnUncoveredRunOutMakesTheResultIncomplete(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, err := sim.Run(jmWindow(t, "18:00", 180, jmPull(t, 101, "10:00")), sim.Options{
+				got, err := jmRun(jmWindow(t, "18:00", 180, jmPull(t, 101, "10:00")), sim.Options{
 					Admission: "main+cap=2", Merge: "github-queue", Priority: "rank", Seed: 1,
 					Capacity: &sim.CapacityOptions{Mode: sim.ModeSimulatedHistorical, Arrivals: []sim.CapacityArrival{jmCopy(t, 101, 1, "10:00")},
 						Scenario: sim.CopyScenarioFitted, Conflicts: &sim.ConflictModel{Stretches: 10}, Jobs: model, Coverage: []sim.CompetitorCoverage{covered}},
@@ -112,7 +112,7 @@ func TestAnUncoveredRunOutMakesTheResultIncomplete(t *testing.T) {
 // tsRun plays copies of #101 and #102, each arriving at 10:00, under the queue settings from
 // midnight and each later version given, with the runs given for each copy's groups, every job
 // reporting its own required check `build`, on a pool of four slots.
-func tsRun(t *testing.T, world *jmWorld, first window.QueueParams, runs map[string][]jobs.Run, later ...window.QueueSettings) sim.Result {
+func tsRun(t *testing.T, world *jmWorld, first window.QueueParams, runs map[string][]jobs.Run, later ...window.QueueSettings) jmResult {
 	t.Helper()
 	w := jmWindow(t, "16:00", 180, jmPull(t, 101, "10:00"), jmPull(t, 102, "10:00"))
 	w.Repositories[jmRepo].QueueSettings = append([]window.QueueSettings{{From: jmAt(t, "00:00"), Params: &first, Source: "history"}}, later...)
@@ -123,7 +123,7 @@ func tsRun(t *testing.T, world *jmWorld, first window.QueueParams, runs map[stri
 
 // tsMoment is the moment of the one record of kind of the group named, the zero time where it
 // has none.
-func tsMoment(t *testing.T, got sim.Result, kind sim.CapacityEventKind, group string) time.Time {
+func tsMoment(t *testing.T, got jmResult, kind sim.CapacityEventKind, group string) time.Time {
 	t.Helper()
 	records := jmOf(got, kind, group)
 	if len(records) > 1 {
@@ -168,14 +168,14 @@ func TestEachTimedSettingsChangeChangesTheQueue(t *testing.T) {
 		at     string
 		change func(window.QueueParams) *window.QueueParams
 		runs   func(*jmWorld) map[string][]jobs.Run
-		check  func(t *testing.T, with, without sim.Result)
+		check  func(t *testing.T, with, without jmResult)
 	}{
 		{"MaxEntriesToBuild", base, "10:30", func(p window.QueueParams) *window.QueueParams { p.MaxEntriesToBuild = 2; return &p },
 			func(w *jmWorld) map[string][]jobs.Run {
 				run := w.run(jmCI, "merge_group", jmJob{key: "build", work: time.Hour, outcome: "success"})
 				return map[string][]jobs.Run{jmID(101, 1): {run}, jmID(102, 1): {run}}
 			},
-			func(t *testing.T, with, without sim.Result) {
+			func(t *testing.T, with, without jmResult) {
 				if at := tsMoment(t, without, sim.EventGroupCreated, jmGroup(102, 1, 1)); !at.Equal(jmAt(t, "11:00:20")) {
 					t.Fatalf("with no change #102's group was created at %s; want 11:00:20", at)
 				}
@@ -188,9 +188,9 @@ func TestEachTimedSettingsChangeChangesTheQueue(t *testing.T) {
 				run := w.run(jmCI, "merge_group", jmJob{key: "build", work: 10 * time.Minute, outcome: "success"})
 				return map[string][]jobs.Run{jmID(101, 1): {run}, jmID(102, 1): {run}}
 			},
-			func(t *testing.T, with, without sim.Result) {
+			func(t *testing.T, with, without jmResult) {
 				for _, row := range []struct {
-					got        sim.Result
+					got        jmResult
 					head, tail string
 				}{{without, "10:10:23.5", "10:10:25.5"}, {with, "10:10:23.5", "10:10:23.5"}} {
 					if head, tail := tsMoment(t, row.got, sim.EventGroupMerged, jmGroup(101, 1, 1)), tsMoment(t, row.got, sim.EventGroupMerged, jmGroup(102, 1, 1)); !head.Equal(jmAt(t, row.head)) || !tail.Equal(jmAt(t, row.tail)) {
@@ -205,7 +205,7 @@ func TestEachTimedSettingsChangeChangesTheQueue(t *testing.T) {
 					jmID(102, 1): {w.run(jmQuick, "merge_group", jmJob{key: "build", work: 20 * time.Minute, outcome: "success"})},
 				}
 			},
-			func(t *testing.T, with, without sim.Result) {
+			func(t *testing.T, with, without jmResult) {
 				if at := tsMoment(t, without, sim.EventGroupRemoved, jmGroup(101, 1, 1)); !at.Equal(jmAt(t, "10:05:10")) {
 					t.Fatalf("with no change #101's group was removed at %s; want 10:05:10", at)
 				}
@@ -221,7 +221,7 @@ func TestEachTimedSettingsChangeChangesTheQueue(t *testing.T) {
 				run := w.run(jmCI, "merge_group", jmJob{key: "build", work: time.Hour, outcome: "success"})
 				return map[string][]jobs.Run{jmID(101, 1): {run}, jmID(102, 1): {run}}
 			},
-			func(t *testing.T, with, without sim.Result) {
+			func(t *testing.T, with, without jmResult) {
 				if at := tsMoment(t, without, sim.EventGroupCreated, jmGroup(102, 1, 1)); !at.Equal(jmAt(t, "11:00:20")) {
 					t.Fatalf("with no clear #102's group was created at %s; want 11:00:20", at)
 				}
@@ -313,7 +313,7 @@ func TestAQueueIndependentClassKeepsItsRecordedCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := sim.Run(w, sim.Options{Admission: "main+cap=2", Merge: "github-queue", Priority: "rank", Seed: 1,
+	got, err := jmRun(w, sim.Options{Admission: "main+cap=2", Merge: "github-queue", Priority: "rank", Seed: 1,
 		Capacity: &sim.CapacityOptions{Mode: sim.ModeSimulatedHistorical, Arrivals: arrivals, Scenario: sim.CopyScenarioFitted,
 			Conflicts: &sim.ConflictModel{Stretches: 10}, Jobs: model}})
 	if err != nil {
@@ -540,7 +540,7 @@ func TestRecordedScheduleModePlaysTheObservedJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := sim.Run(jmWindow(t, "8/00:00", 180, jmPull(t, 101, "10:00")), sim.Options{Admission: "main+cap=2", Merge: "github-queue", Priority: "rank", Seed: 1,
+	got, err := jmRun(jmWindow(t, "8/00:00", 180, jmPull(t, 101, "10:00")), sim.Options{Admission: "main+cap=2", Merge: "github-queue", Priority: "rank", Seed: 1,
 		Capacity: &sim.CapacityOptions{Mode: sim.ModeRecordedSchedule, Arrivals: []sim.CapacityArrival{jmCopy(t, 101, 1, "10:00")},
 			Scenario: sim.CopyScenarioFitted, Jobs: jobs.NewRecorded(play)}})
 	if err != nil {

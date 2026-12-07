@@ -18,18 +18,22 @@ import (
 // event source's (Trigger), the push to the base after a group's merge, or its parent's completion.
 // It holds the workflow's path, the revision the run's mode chose for it and that revision's status
 // (selection.WorkloadFor), the event's name, the recorded run whose template it follows (0 for
-// none), each job its selection at that revision gives it, in the selection's order, the
-// concurrency group its workflow puts it in (nil for none), which the model runs GitHub's rule on,
-// and the workflow_run runs its completion starts, once.
+// none) with that run's attempt and the revision and status of its proof as the record gives them,
+// which stay its source evidence, each job its selection at that revision gives it, in the
+// selection's order, the concurrency group its workflow puts it in (nil for none), which the model
+// runs GitHub's rule on, and the workflow_run runs its completion starts, once.
 type Run struct {
-	Workflow       string
-	Revision       string
-	RevisionStatus string
-	Event          string
-	SourceRun      int64
-	Jobs           []Job
-	Concurrency    *selection.Group
-	Chained        []Run
+	Workflow         string
+	Revision         string
+	RevisionStatus   string
+	Event            string
+	SourceRun        int64
+	SourceAttempt    int
+	TemplateRevision string
+	TemplateStatus   string
+	Jobs             []Job
+	Concurrency      *selection.Group
+	Chained          []Run
 }
 
 // Job is one job of a run's selection, with the two facts of its steps the model plays: the check
@@ -90,11 +94,13 @@ func lastKey(key string) string {
 }
 
 // Trigger is an event that starts runs at a moment of the run's clock, apart from every group: a
-// copy's own event, or an event source's (a schedule, an independent push, a bounded class). It
-// holds its moment, the recorded moment of the event it copies (zero for none), the repository and
-// copy it is of ("" for none), its identity (which keys its jobs' draws in place of a group's),
-// the pull-request event of the copy's source it plays, where it is one (the model records it as
-// pr_event at its moment), and the runs it starts.
+// copy's own event, an event source's (a schedule, an independent push, a bounded class), or the
+// push to the base a group's merge makes. It holds its moment, the recorded moment of the event it
+// copies (zero for none), the repository and copy it is of ("" for none), its identity (which keys
+// its jobs' draws in place of a group's, and names its declared source where it is a root), the
+// pull-request event of the copy's source it plays, where it is one (the model records it as
+// pr_event at its moment), the place of the record whose transition made it (nil for an event no
+// record of the run makes, such as a source's), and the runs it starts.
 type Trigger struct {
 	At         time.Time
 	RecordedAt time.Time
@@ -102,6 +108,7 @@ type Trigger struct {
 	Copy       string
 	ID         string
 	Event      *sim.PRRecord
+	Cause      *int
 	Runs       []Run
 }
 

@@ -231,16 +231,44 @@ func jmByCopy(runs map[string][]jobs.Run) func(sim.JobGroup) ([]jobs.Run, error)
 	return func(g sim.JobGroup) ([]jobs.Run, error) { return runs[g.Copy], nil }
 }
 
+// jmResult is a capacity run's result with every record the run made, which the test keeps whole
+// through an event log of its own (sim.EventLog), as the run keeps none: its Capacity is the run's
+// report beside those records.
+type jmResult struct {
+	sim.Result
+	Capacity *jmRecords
+}
+
+// jmRecords is a capacity run's report and its records in their order.
+type jmRecords struct {
+	*sim.CapacityReport
+	Events []sim.CapacityEvent
+}
+
+// jmRun is sim.Run of w under opts, a capacity run, with an event log of the test's own among the
+// run's readers.
+func jmRun(w window.Window, opts sim.Options) (jmResult, error) {
+	log := &sim.EventLog{}
+	options := *opts.Capacity
+	options.Events = append(slices.Clone(options.Events), log)
+	opts.Capacity = &options
+	got, err := sim.Run(w, opts)
+	if err != nil || got.Capacity == nil {
+		return jmResult{Result: got}, err
+	}
+	return jmResult{Result: got, Capacity: &jmRecords{CapacityReport: got.Capacity, Events: log.Events}}, nil
+}
+
 // jmPlay runs w in simulated historical mode under the job model of cfg, with the world's
 // templates and fits, over the copies given.
-func jmPlay(t *testing.T, w window.Window, world *jmWorld, cfg jobs.Config, arrivals ...sim.CapacityArrival) (sim.Result, *jobs.Model) {
+func jmPlay(t *testing.T, w window.Window, world *jmWorld, cfg jobs.Config, arrivals ...sim.CapacityArrival) (jmResult, *jobs.Model) {
 	t.Helper()
 	cfg.Mode, cfg.Durations, cfg.Outcomes = sim.ModeSimulatedHistorical, world.templates, world.outcomes
 	model, err := jobs.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := sim.Run(w, sim.Options{
+	got, err := jmRun(w, sim.Options{
 		Admission: "main+cap=2", Merge: "github-queue", Priority: "rank", Seed: 1,
 		Capacity: &sim.CapacityOptions{Mode: sim.ModeSimulatedHistorical, Arrivals: arrivals, Scenario: sim.CopyScenarioFitted,
 			Conflicts: &sim.ConflictModel{Stretches: 10}, Jobs: model},
@@ -253,7 +281,7 @@ func jmPlay(t *testing.T, w window.Window, world *jmWorld, cfg jobs.Config, arri
 
 // jmOf is each record of kind of the group named, by its group, job or check payload ("" for a run
 // no group started, or a competing job).
-func jmOf(got sim.Result, kind sim.CapacityEventKind, group string) []sim.CapacityEvent {
+func jmOf(got jmResult, kind sim.CapacityEventKind, group string) []sim.CapacityEvent {
 	var out []sim.CapacityEvent
 	for _, ev := range got.Capacity.Events {
 		if ev.Kind == kind && (ev.Group != nil && ev.Group.Group == group || ev.Check != nil && ev.Check.Group == group ||
@@ -266,7 +294,7 @@ func jmOf(got sim.Result, kind sim.CapacityEventKind, group string) []sim.Capaci
 
 // jmOne holds that exactly one record of kind of the group stands (of the job named, for a job's
 // record), at the clock given, and answers it.
-func jmOne(t *testing.T, got sim.Result, kind sim.CapacityEventKind, group, name, clock string) sim.CapacityEvent {
+func jmOne(t *testing.T, got jmResult, kind sim.CapacityEventKind, group, name, clock string) sim.CapacityEvent {
 	t.Helper()
 	var records []sim.CapacityEvent
 	for _, ev := range jmOf(got, kind, group) {
@@ -285,7 +313,7 @@ func jmOne(t *testing.T, got sim.Result, kind sim.CapacityEventKind, group, name
 }
 
 // jmWaits is each job_wait_changed of the job named in the group named.
-func jmWaits(got sim.Result, group, name string) []sim.CapacityEvent {
+func jmWaits(got jmResult, group, name string) []sim.CapacityEvent {
 	var instance string
 	for _, ev := range jmOf(got, sim.EventJobStarted, group) {
 		if ev.Job.Name == name {

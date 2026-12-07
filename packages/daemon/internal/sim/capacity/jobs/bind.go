@@ -405,7 +405,9 @@ func (k *binder) plans(repo string, recorded raw.Run, seen map[int64]bool) []Run
 }
 
 // plan is the run rs, a run of the recorded run's delivery at revision, gives, and false where its
-// workflow does not start it there.
+// workflow does not start it there. A run that follows the recorded run as its template keeps the
+// record's attempt, its proven workflow revision and its proof's status as its source evidence
+// (withTemplate).
 func (k *binder) plan(repo string, rs selection.RunSelection, recorded raw.Run, revision string) (Run, bool) {
 	workflow := cmp.Or(rs.Workflow, recorded.Path)
 	status := selection.Exact
@@ -420,18 +422,32 @@ func (k *binder) plan(repo string, rs selection.RunSelection, recorded raw.Run, 
 	case rs.Status != selection.StatusRun || rs.Selection == nil || status != selection.Exact:
 		reason := cmp.Or(rs.Reason, "the document holds no complete selection of its jobs at an exact revision")
 		k.gap("%s: its jobs have no attempt: %s", subject, reason)
-		return unselected(workflow, revision, status, recorded, reason), true
+		return withTemplate(unselected(workflow, revision, status, recorded, reason), recorded, rs, status), true
 	}
 	workflows, err := k.workflowsOf(repo, *rs.Selection)
 	if err == nil {
 		var plan Run
 		plan, err = PlanRun(*rs.Selection, status, recorded.Event, sourceRun(k.b.Mode, recorded), workflows)
 		if err == nil {
-			return plan, true
+			return withTemplate(plan, recorded, rs, status), true
 		}
 	}
 	k.gap("%s: its jobs have no attempt: %v", subject, err)
-	return unselected(workflow, revision, status, recorded, err.Error()), true
+	return withTemplate(unselected(workflow, revision, status, recorded, err.Error()), recorded, rs, status), true
+}
+
+// withTemplate gives a run that follows the recorded run as its template (Run.SourceRun) the
+// record's attempt, the workflow revision its proof names (the commit GitHub recorded where it
+// names none) and its proof's status; a run that follows no template keeps none.
+func withTemplate(plan Run, recorded raw.Run, rs selection.RunSelection, status string) Run {
+	if plan.SourceRun == 0 {
+		return plan
+	}
+	plan.SourceAttempt, plan.TemplateRevision, plan.TemplateStatus = recorded.Attempt, recorded.HeadSHA, status
+	if p := rs.Provenance; p != nil && p.WorkflowRevision != nil {
+		plan.TemplateRevision = p.WorkflowRevision.Commit
+	}
+	return plan
 }
 
 // sourceRun is the recorded run whose template a simulated run follows: the recorded run itself in

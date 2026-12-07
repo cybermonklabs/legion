@@ -430,10 +430,10 @@ func (c *playClock) Emit(ev sim.CapacityEvent) int {
 	return len(c.events) - 1
 }
 
-// recordedReport is the product's recorded-schedule play of in over the fixture week: the runs
+// recordedRecords is the product's recorded-schedule play of in over the fixture week: the runs
 // capacity.RecordedSchedule plays, checked against their proven workflow revisions, played by
-// jobs.Recorded at their recorded moments.
-func recordedReport(t *testing.T, in capacity.Inputs) *sim.CapacityReport {
+// jobs.Recorded at their recorded moments, as the records it makes.
+func recordedRecords(t *testing.T, in capacity.Inputs) []sim.CapacityEvent {
 	t.Helper()
 	play, err := capacity.RecordedSchedule(in, selectionOf(t, in), spanFrom, spanEnd)
 	if err != nil {
@@ -452,7 +452,7 @@ func recordedReport(t *testing.T, in capacity.Inputs) *sim.CapacityReport {
 		clock.now = at
 		model.Wake(clock)
 	}
-	return &sim.CapacityReport{Mode: sim.ModeRecordedSchedule, Events: clock.events, Incomplete: clock.gaps}
+	return clock.events
 }
 
 // account is the product's API accounting of contributions under mode at recorded load over the
@@ -469,21 +469,22 @@ func account(t *testing.T, mode sim.CapacityMode, contributions []capacity.Trace
 }
 
 // recordedStream is the product's recorded-schedule run of the fixture week over in: its recorded
-// play (recordedReport), each traced job instance placed from templates, bound to in
+// play (recordedRecords), each traced job instance placed from templates, bound to in
 // (capacity.BindTraces, capacity.TraceSet.Place), and the run's accounting under bg and limits.
 func recordedStream(t *testing.T, in capacity.Inputs, templates *export, bg capacity.BackgroundManifest, limits capacity.LimitManifest) compare.Stream {
 	t.Helper()
-	report := recordedReport(t, in)
+	records := recordedRecords(t, in)
 	o, manifestDigest, bindingsDigest := templates.read(t)
 	set, err := capacity.BindTraces(in, o.Manifest, manifestDigest, o.Bindings, bindingsDigest, selection.WorkloadHistorical)
 	if err != nil {
 		t.Fatal(err)
 	}
-	contributions, err := set.Place(string(sim.ModeRecordedSchedule), jobs.TracedInstances(report, map[string]bool{repo: true}))
+	contributions, err := set.Place(string(sim.ModeRecordedSchedule), jobs.TracedInstances(records, map[string]bool{repo: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return compare.StreamOf(report, spanFrom, spanEnd, contributions, account(t, sim.ModeRecordedSchedule, contributions, bg, limits, nil, capacity.CancellationPolicy{}))
+	return compare.StreamOf(string(sim.ModeRecordedSchedule), records, spanFrom, spanEnd, contributions,
+		account(t, sim.ModeRecordedSchedule, contributions, bg, limits, nil, capacity.CancellationPolicy{}))
 }
 
 // play is one traced request a hand-built stream plays: its trace and sequence, its instant, and
@@ -519,7 +520,7 @@ func playedStream(t *testing.T, mode sim.CapacityMode, m capacity.TraceManifest,
 		placed = append(placed, capacity.PlacedRequest{TraceID: p.trace, RequestSeq: p.seq, At: p.at, ResponseAt: p.response, Request: requestOf(t, m, p.trace, p.seq)})
 	}
 	contributions := []capacity.TraceContribution{{Instance: "copy-1/build", Repository: repo, Status: capacity.ContributionComplete, Requests: placed}}
-	return compare.StreamOf(&sim.CapacityReport{Mode: mode}, spanFrom, spanEnd, contributions, account(t, mode, contributions, bg, limits, cancels, policy))
+	return compare.StreamOf(string(mode), nil, spanFrom, spanEnd, contributions, account(t, mode, contributions, bg, limits, cancels, policy))
 }
 
 // shifted is each request of the fixture's two traces played by after its recorded instant, its
@@ -546,7 +547,7 @@ func shifted(after time.Duration) []play {
 func simulatedStream(t *testing.T, in capacity.Inputs, templates *export, after time.Duration, bg capacity.BackgroundManifest, limits capacity.LimitManifest,
 	extra ...sim.CapacityEvent) compare.Stream {
 	t.Helper()
-	report := &sim.CapacityReport{Mode: sim.ModeSimulatedHistorical}
+	var records []sim.CapacityEvent
 	for _, source := range []struct {
 		run, job      int64
 		event         string
@@ -569,20 +570,20 @@ func simulatedStream(t *testing.T, in capacity.Inputs, templates *export, after 
 			}
 			return record
 		}
-		report.Events = append(report.Events,
+		records = append(records,
 			sim.CapacityEvent{Kind: sim.EventWorkflowCreated, At: start.Add(-time.Minute), Repo: repo, Run: &sim.RunRecord{Run: id, Attempt: id + "/1", Number: 1,
 				Event: source.event, Workflow: ciWorkflow, Revision: source.revision, SourceRun: source.run}},
 			sim.CapacityEvent{Kind: sim.EventJobReady, At: start, Repo: repo, Job: job(time.Time{})},
 			sim.CapacityEvent{Kind: sim.EventJobStarted, At: start, Repo: repo, Job: job(time.Time{})},
 			sim.CapacityEvent{Kind: sim.EventJobEnded, At: start.Add(source.recorded), Repo: repo, Job: job(start.Add(source.recorded))})
 	}
-	report.Events = append(report.Events, extra...)
+	records = append(records, extra...)
 	o, manifestDigest, bindingsDigest := templates.read(t)
 	set, err := capacity.BindTraces(in, o.Manifest, manifestDigest, o.Bindings, bindingsDigest, selection.WorkloadHistorical)
 	if err != nil {
 		t.Fatal(err)
 	}
-	contributions, err := set.Place(string(sim.ModeSimulatedHistorical), jobs.TracedInstances(report, map[string]bool{repo: true}))
+	contributions, err := set.Place(string(sim.ModeSimulatedHistorical), jobs.TracedInstances(records, map[string]bool{repo: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +592,8 @@ func simulatedStream(t *testing.T, in capacity.Inputs, templates *export, after 
 			t.Fatalf("instance %s's simulated placement is %s: %v", c.Instance, c.Status, c.Reasons)
 		}
 	}
-	return compare.StreamOf(report, spanFrom, spanEnd, contributions, account(t, sim.ModeSimulatedHistorical, contributions, bg, limits, nil, capacity.CancellationPolicy{}))
+	return compare.StreamOf(string(sim.ModeSimulatedHistorical), records, spanFrom, spanEnd, contributions,
+		account(t, sim.ModeSimulatedHistorical, contributions, bg, limits, nil, capacity.CancellationPolicy{}))
 }
 
 func fixtureLimits(t *testing.T) capacity.LimitManifest {
@@ -2412,7 +2414,7 @@ func TestTwoCopiesOfOneTemplateAreNotCollapsed(t *testing.T) {
 	// A candidate stream at the manifest multiplicity: copy-1 and copy-2 of pull request 5 each run
 	// `build`, both drawn from job 71001's template, from 12:00:00 and 12:02:00 on 2026-11-25 for its
 	// 300 s.
-	report := &sim.CapacityReport{Mode: sim.ModeCandidate}
+	var records []sim.CapacityEvent
 	for i, copyID := range []string{"copy-1", "copy-2"} {
 		id := "pr_event:" + copyID + "/7001|" + ciWorkflow
 		start := utc("2026-11-25T12:00:00Z").Add(time.Duration(i) * 2 * time.Minute)
@@ -2420,11 +2422,11 @@ func TestTwoCopiesOfOneTemplateAreNotCollapsed(t *testing.T) {
 			return &sim.JobRecord{Instance: id + "|1|build", Attempt: id + "|1", Workflow: ciWorkflow, Key: "build", Name: "build", ReadyAt: start, StartedAt: start,
 				EndedAt: ended, Source: &sim.JobSource{RunID: 7001, RunAttempt: 1, JobID: 71001}}
 		}
-		report.Events = append(report.Events, runOf(repo, copyID, id, "", ciWorkflow, "pull_request", 0, start),
+		records = append(records, runOf(repo, copyID, id, "", ciWorkflow, "pull_request", 0, start),
 			sim.CapacityEvent{Kind: sim.EventJobStarted, At: start, Repo: repo, Copy: copyID, Job: job(time.Time{})},
 			sim.CapacityEvent{Kind: sim.EventJobEnded, At: start.Add(5 * time.Minute), Repo: repo, Copy: copyID, Job: job(start.Add(5 * time.Minute))})
 	}
-	candidate := compare.StreamOf(report, spanFrom, spanEnd, nil, capacity.Accounting{})
+	candidate := compare.StreamOf(string(sim.ModeCandidate), records, spanFrom, spanEnd, nil, capacity.Accounting{})
 	if len(candidate.Jobs) != 2 || candidate.Jobs[0].Instance == candidate.Jobs[1].Instance {
 		t.Fatalf("the stream holds %+v", candidate.Jobs)
 	}
@@ -3332,15 +3334,15 @@ func buildStream(t *testing.T, mode sim.CapacityMode, m capacity.TraceManifest, 
 	t.Helper()
 	const id = "pr_event:copy-1/7001|" + ciWorkflow
 	at := utc("2026-11-25T12:00:00Z")
-	report := &sim.CapacityReport{Mode: mode, Events: []sim.CapacityEvent{runOf(repo, "copy-1", id, "", ciWorkflow, "pull_request", 0, at),
+	records := []sim.CapacityEvent{runOf(repo, "copy-1", id, "", ciWorkflow, "pull_request", 0, at),
 		{Kind: sim.EventJobReady, At: at, Repo: repo, Copy: "copy-1", Job: &sim.JobRecord{Instance: id + "|1|build", Attempt: id + "|1", Workflow: ciWorkflow, Key: "build",
-			Name: "build", ReadyAt: at}}}}
+			Name: "build", ReadyAt: at}}}
 	var placed []capacity.PlacedRequest
 	for i, seq := range seqs {
 		placed = append(placed, capacity.PlacedRequest{TraceID: trace, RequestSeq: seq, At: at.Add(time.Duration(i+1) * time.Second), Request: requestOf(t, m, trace, seq)})
 	}
 	contributions := []capacity.TraceContribution{{Instance: id + "|1|build", Repository: repo, Status: capacity.ContributionComplete, Requests: placed}}
-	return compare.StreamOf(report, spanFrom, spanEnd, contributions, account(t, mode, contributions, background(t), fixtureLimits(t), nil, capacity.CancellationPolicy{}))
+	return compare.StreamOf(string(mode), records, spanFrom, spanEnd, contributions, account(t, mode, contributions, background(t), fixtureLimits(t), nil, capacity.CancellationPolicy{}))
 }
 
 // scriptReport is the comparison of the candidate's stream of job `build`, which plays the head
@@ -3509,11 +3511,12 @@ func fixtureReports(t *testing.T) (compare.Inputs, compare.Stream, compare.Repor
 // identityOf is the run_identity of the fixture's stream of seed and scenario.
 func identityOf(t *testing.T, seed uint64, scenario string) string {
 	t.Helper()
-	id, err := capacity.RunIdentity(capacity.RunInputs{AdmissionRule: "main", ArrivalManifestDigest: strings.Repeat("1", 64), ArrivalMultiplicity: "one",
-		CancellationPolicyDigest: strings.Repeat("2", 64), CapacityInputDigest: strings.Repeat("3", 64), CohortEnd: spanEnd, CohortFrom: spanFrom,
-		EventSourceManifestDigest: strings.Repeat("4", 64), MergeRule: "github-queue", Mode: string(sim.ModeRecordedSchedule), PriorityRule: "rank",
-		RecordedWindowDigest: strings.Repeat("5", 64), RunnerPolicyDigest: strings.Repeat("6", 64), Scenario: scenario, Seed: strconv.FormatUint(seed, 10),
-		SelectionInputDigest: strings.Repeat("7", 64), SimulationEnd: spanEnd, SimulationFrom: spanFrom, WorkloadRevision: selection.WorkloadHistorical})
+	id, err := capacity.RunIdentity(capacity.RunInputs{RuleIDs: capacity.RuleIDs{Admission: "main", Merge: "github-queue", Priority: "rank"},
+		ArrivalManifestDigest: strings.Repeat("1", 64), ArrivalMultiplicity: "one", CancellationPolicyDigest: strings.Repeat("2", 64),
+		RunnerInputDigest: strings.Repeat("3", 64), CohortEnd: spanEnd, CohortFrom: spanFrom, EventSourceManifestDigest: strings.Repeat("4", 64),
+		Mode: string(sim.ModeRecordedSchedule), RecordedWindowDigest: strings.Repeat("5", 64), RunnerPolicyDigest: strings.Repeat("6", 64),
+		CopyConflictScenario: scenario, Seed: strconv.FormatUint(seed, 10), SelectionInputDigest: strings.Repeat("7", 64), SimulationEnd: spanEnd,
+		SimulationFrom: spanFrom, WorkloadRevision: selection.WorkloadHistorical})
 	if err != nil {
 		t.Fatal(err)
 	}

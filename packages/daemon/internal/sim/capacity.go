@@ -3,6 +3,7 @@ package sim
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"math/rand/v2"
 	"slices"
@@ -80,7 +81,8 @@ type CapacityArrival struct {
 // reports end each group the queue builds. A recorded_schedule run plays the record's own stays
 // and groups, so it reads no Conflicts, and its Jobs, where given, is the playback of the record's
 // own runs and jobs, told of no group. Coverage is each competitor whose contribution must span
-// the run's whole execution span [Window.From, Window.End).
+// the run's whole execution span [Window.From, Window.End). Events is each reader of the run's
+// records, which takes each record as the run makes it (EventSink); the run keeps none of them.
 type CapacityOptions struct {
 	Mode      CapacityMode
 	Arrivals  []CapacityArrival
@@ -89,7 +91,51 @@ type CapacityOptions struct {
 	Conflicts *ConflictModel
 	Jobs      JobModel
 	Coverage  []CompetitorCoverage
+	Events    []EventSink
 }
+
+// EventSink is a reader of a capacity run's records: the event stream's writer, and each reader
+// that reads what the stream holds, such as the comparison's. The run calls Begin once, before its
+// first record, with what its start fixes, and then Event with each record in the order it made
+// them, numbered (CapacityEvent.Seq) as it made them. A record whose payload a later transition
+// completes (a replaced group's replacement) reaches the readers once it is complete, and every
+// record made after it waits behind it, so each reader takes them in their order.
+type EventSink interface {
+	Begin(start CapacityStart)
+	Event(ev CapacityEvent)
+}
+
+// CapacityStart is what a capacity run's start fixes before its first record: whether it reads
+// jumps from the record and why not, the predecessor links its copies drop, and the queue settings
+// in force at the window's start in each queue it plays.
+type CapacityStart struct {
+	JumpInference           JumpInference
+	DroppedPredecessorLinks int
+	InitialSettings         []InitialSettings
+}
+
+// InitialSettings is the version of a queue's settings in force at a capacity run's start: the
+// repository, its base branch, the version's identity ("" where none is in force) and its
+// parameters, nil where it holds none.
+type InitialSettings struct {
+	Repository string
+	BaseBranch string
+	Version    string
+	Params     *window.QueueParams
+}
+
+// EventLog is an EventSink that keeps every record it is given, for a reader that reads them
+// whole after the run, such as a test of a small run.
+type EventLog struct {
+	Start  CapacityStart
+	Events []CapacityEvent
+}
+
+// Begin keeps the run's start.
+func (l *EventLog) Begin(start CapacityStart) { l.Start = start }
+
+// Event keeps one record.
+func (l *EventLog) Event(ev CapacityEvent) { l.Events = append(l.Events, ev) }
 
 // CompetitorCoverage is one competitor of a capacity run's runners or budgets whose record the run
 // reads over its execution span: its identity, its kind (occupancy, schedule, background caller or
@@ -198,13 +244,15 @@ type JobModel interface {
 	GroupCreated(group JobGroup, clock JobClock) GroupChecks
 	// GroupAtFront tells the model that the group has become the front of its queue at the
 	// clock's moment: no group stands ahead of it, so the queue's branch is at the group's base.
-	// A group stays the front until the queue ends it.
-	GroupAtFront(group string, clock JobClock)
+	// A group stays the front until the queue ends it. event is the place of the record of the
+	// queue's change that made it the front.
+	GroupAtFront(group string, event int, clock JobClock)
 	// GroupEnded tells the model the queue ended the group at the clock's moment, with why, the
 	// kind of the queue's change: it merged (EventGroupMerged), the queue replaced it
-	// (EventGroupReplaced), or its entry left the queue (EventGroupRemoved). The model applies
-	// its cancellation policy to the work still running.
-	GroupEnded(group string, reason string, clock JobClock)
+	// (EventGroupReplaced), or its entry left the queue (EventGroupRemoved), and event, the place
+	// of that change's record. The model applies its cancellation policy to the work still
+	// running.
+	GroupEnded(group string, reason string, event int, clock JobClock)
 	// Wake runs the model at a moment it asked for.
 	Wake(clock JobClock)
 	// Deadline runs the model at the check deadline of a group the queue still holds unresolved.
@@ -276,7 +324,8 @@ type JobKey struct {
 
 // JobGroup is one group a capacity run's queue created: its identity, its repository, the copy it
 // was built for and that copy's stay, its members in order (the entries ahead, then its own copy),
-// the moment it was created, and the queue settings in force then with that version's identity.
+// the moment it was created, the queue settings in force then with that version's identity, and
+// the place of its creation record (group_created), the cause of the runs its event starts.
 type JobGroup struct {
 	ID              string
 	Repo            string
@@ -286,6 +335,7 @@ type JobGroup struct {
 	Created         time.Time
 	Settings        window.QueueParams
 	SettingsVersion string
+	Event           int
 }
 
 // GroupChecks is a group's required checks as the job model froze them at its creation: the
@@ -327,13 +377,16 @@ type RequiredCheckState struct {
 
 // GroupResolution is a group's resolution as its jobs give it: passed, or failed, with TimedOut
 // set where its checks' deadline failed it; each required check's observed state at the
-// resolution, and the place of the check_reported record that resolved it, -1 where the group's
-// creation or its deadline did.
+// resolution, the place of the check_reported record that resolved it, -1 where the group's
+// creation or its deadline did, and the place of the record whose transition resolved it, which
+// is that check_reported record or, for a resolution at the group's creation or at its deadline,
+// which the creation set, the group's creation record.
 type GroupResolution struct {
 	Passed         bool
 	TimedOut       bool
 	Checks         []RequiredCheckState
 	ResolvingEvent int
+	Cause          *int
 }
 
 // QueueCapacity is what a merge rule reads of a queue under capacity mode beside the queue's own
@@ -395,7 +448,11 @@ type ConflictQuestion struct {
 // GroupChange is one change a step of a capacity run's queue made to its groups: a group
 // created, replaced, removed with its entry, or merged, as the event kinds name them. PullRequest
 // is the handle of the entry the group is of, Ahead the entries a created group stands on,
-// Replaces the group a created one replaces, and Reason why a group was replaced or removed.
+// Replaces the group a created one replaces, and Reason why a group was replaced or removed. By
+// is the handle of the entry whose own transition made the change: 0 for the change's own entry,
+// another entry's for a group replaced because an entry ahead of it left or jumped and for a group
+// merged because the group of an entry behind it passed for it, and UnattributedChange where the
+// rule cannot name one.
 type GroupChange struct {
 	Kind        CapacityEventKind
 	Group       string
@@ -403,8 +460,13 @@ type GroupChange struct {
 	Ahead       []int
 	Replaces    string
 	Reason      string
+	By          int
 	At          time.Time
 }
+
+// UnattributedChange is GroupChange.By for a change whose cause the rule cannot name: no handle
+// of an entry is this value, a pull request's being above zero and a copy's below.
+const UnattributedChange = math.MinInt
 
 // InferredJump is one jump a step read from the record's exit order: the entry, the moment it
 // entered, the place it would have taken at the tail and the place it took, and each entry
@@ -497,16 +559,23 @@ const (
 )
 
 // CapacityEvent is one record of a capacity run, in the order the run made it at the moment of
-// the transition it records: its kind, its moment on the run's clock, the recorded moment of the
-// fact it copies (zero for a generated transition, which the contract writes as null), its
-// provenance, the repository and the copy it is of, and the payload of its kind.
+// the transition it records: its place among the run's records (Seq, from 0, which the run sets
+// as it makes it: the stream's sequence less one), its kind, its moment on the run's clock, the
+// recorded moment of the fact it copies (zero for a generated transition, which the contract
+// writes as null), its provenance, the repository and the copy it is of, the place of the record
+// whose transition made it (Cause, nil for a recorded input root and for a boundary record), the
+// immutable identity of the recorded fact it copies or of the declared input source it roots in
+// (Source, "" for a generated transition), and the payload of its kind.
 type CapacityEvent struct {
+	Seq        int
 	Kind       CapacityEventKind
 	At         time.Time
 	RecordedAt time.Time
 	Provenance string
 	Repo       string
 	Copy       string
+	Cause      *int
+	Source     string
 	Arrival    *ArrivalRecord
 	Snapshot   *SnapshotRecord
 	Stay       *StayRecord
@@ -527,7 +596,7 @@ type CapacityEvent struct {
 // PRRecord is one event of a copy's source pull request played on the copy's clock (pr_event): the
 // source pull request, the event's name and the activity type the record gives it ("" where it
 // gives none), the head the source stood on, the event source whose rule played it, and the
-// recorded run it copies.
+// recorded run it copies (0 for an event the run plays from no recorded run).
 type PRRecord struct {
 	SourcePR   string
 	Event      string
@@ -536,6 +605,14 @@ type PRRecord struct {
 	Rule       string
 	SourceRun  int64
 }
+
+// The rules of the run's own by which a copy's source's recorded facts move the copy (PRRecord.Rule):
+// a push of the source after its ready second gives the copy that head and removes it from the
+// queue, and the source's recorded dequeue of the copy's removal ordinal removes it.
+const (
+	copySourcePush    = "copy_source_push"
+	copySourceDequeue = "copy_source_dequeue"
+)
 
 // SettingsRecord is one change of a queue's settings (settings_changed): the base branch, the
 // identity of the version that comes into force, the settings in force before it and after it,
@@ -599,18 +676,22 @@ type Contribution struct {
 // (run_completed): its identity and its attempt's, the attempt's number, the group whose event
 // started it ("" for a copy's own event), the event, the workflow's path, the revision the run's
 // mode chose for it with that revision's status, the recorded run whose template it follows (0
-// for none), and, once completed, its outcome.
+// for none) with that run's attempt and the revision and revision status the record gives it,
+// which stay its source evidence and never the run's own, and, once completed, its outcome.
 type RunRecord struct {
-	Run            string
-	Attempt        string
-	Number         int
-	Group          string
-	Event          string
-	Workflow       string
-	Revision       string
-	RevisionStatus string
-	SourceRun      int64
-	Outcome        string
+	Run              string
+	Attempt          string
+	Number           int
+	Group            string
+	Event            string
+	Workflow         string
+	Revision         string
+	RevisionStatus   string
+	SourceRun        int64
+	SourceAttempt    int
+	TemplateRevision string
+	TemplateStatus   string
+	Outcome          string
 }
 
 // JobSource is the recorded source job a job instance's intrinsic duration came from: its run,
@@ -674,12 +755,13 @@ type WaitRecord struct {
 }
 
 // CheckRecord is one check report (check_reported): the group whose required checks it reports
-// to ("" for a run a copy's own event started), the context and the App it came from, the
-// workflow attempt and job instance that posted it with that instance's recorded source job, its
-// state and conclusion, and the policy that posted it: a job's own end, the early post of a job's
-// last step, or the end of a hold.
+// to ("" for a run a copy's own event started) with that group's head (GroupHead), the context and
+// the App it came from, the workflow attempt and job instance that posted it with that instance's
+// recorded source job, its state and conclusion, and the policy that posted it: a job's own end,
+// the early post of a job's last step, or the end of a hold.
 type CheckRecord struct {
 	Group      string
+	Head       string
 	Context    string
 	AppID      int64
 	Attempt    string
@@ -690,6 +772,11 @@ type CheckRecord struct {
 	Policy     string
 }
 
+// GroupHead is the identity of the head of a simulated group: the commit GitHub's merge queue
+// builds for the group, on the queue's branch, in a namespace of groups apart from every pull
+// request's and copy's head.
+func GroupHead(group string) string { return "group:" + group }
+
 // ArrivalRecord is a copy's ready arrival.
 type ArrivalRecord struct {
 	SourcePR      string
@@ -699,14 +786,30 @@ type ArrivalRecord struct {
 	ManifestEntry string
 }
 
-// SnapshotRecord is what stands at the run's start: the copies carried in, and the recorded stays
-// of pull requests outside the copies standing in a queue then.
+// SnapshotRecord is what stands at the run's start: the copies carried in, each with its source,
+// and the recorded stays of pull requests outside the copies standing in a queue then. The run
+// holds no group, no workflow attempt and no runner slot of its own before its first record; a
+// competing repository's recorded job running at the start takes its slot in its own job_started
+// record at the start.
 type SnapshotRecord struct {
-	Copies []string
-	Stays  []string
+	Copies []SnapshotCopy
+	Stays  []RetainedStay
+}
+
+// SnapshotCopy is one copy carried into a capacity run's start: its identity, the source pull
+// request it copies with the head it stands on and its source class, and its ready second.
+type SnapshotCopy struct {
+	Copy        string
+	SourcePR    string
+	SourceHead  string
+	SourceClass SourceClass
+	ReadyAt     time.Time
 }
 
 // StayRecord is one queue stay of a copy as it began (queue_entered) or ended (queue_stay_ended).
+// A stay begins with the priority the copy entered at (EntryPriority: the run enqueues each copy
+// at the tail of its queue, and a jump, its one other place, is a record of its own) under the
+// version of the queue's settings in force then, from SettingsFrom, named SettingsVersion.
 // An ended stay names how it ended (Reason: merged or removed), the removal's ordinal among the
 // copy's removals, the cause the run's transition gave it (RunCause), the source's own removal
 // of the same ordinal (its recorded cause, class and identity, none where the source has no such
@@ -719,7 +822,9 @@ type StayRecord struct {
 	SourcePR             string
 	SourceHead           string
 	SourceClass          SourceClass
+	Priority             string
 	SettingsFrom         time.Time
+	SettingsVersion      string
 	Reason               string
 	RemovalIndex         int
 	RunCause             raw.RemovalClass
@@ -777,20 +882,28 @@ type OutcomeRecord struct {
 	TerminalAt    time.Time
 }
 
+// EntryPriority is the priority of a copy's queue entry (StayRecord.Priority): each copy enters at
+// the tail of its queue, as a pull request enqueued without a jump does.
+const EntryPriority = "normal"
+
 // GroupRecord is one change of a group of a copy: its identity, the copy and stay it was built
 // for, its members in order, the group it replaces or the one that replaced it, why it was
 // replaced or removed, the settings frozen at its creation with the identity of their version, its
 // outcome and whether a timeout gave it, the copies it merged and the branch, and, for a group of
-// the record, the timing quality of its recorded start. A simulated group's creation and its
-// checks' completion also carry its required checks as the job model froze them (GroupChecks):
-// the course's version and digest, each check with its mapping and, at the completion, its
-// observed state, the check response timeout and the deadline it gives, and, at the completion,
-// the place of the check_reported record that resolved the group, -1 where its creation or its
-// deadline did.
+// the record, the timing quality of its recorded start. A simulated group's creation names its
+// head (GroupHead) and its base, the tip of the queue's branch it was built on: the last merge the
+// run made in the queue, or the recorded base commit at the window's start before any; its merge
+// names the merge it made, which is its head. A simulated group's creation and its checks'
+// completion also carry its required checks as the job model froze them (GroupChecks): the
+// course's version and digest, each check with its mapping and, at the completion, its observed
+// state, the check response timeout and the deadline it gives, and, at the completion, the place
+// of the check_reported record that resolved the group, -1 where its creation or its deadline did.
 type GroupRecord struct {
 	Group           string
 	Stay            string
 	Members         []string
+	Head            string
+	Base            string
 	Replaces        string
 	Replacement     string
 	Reason          string
@@ -799,6 +912,7 @@ type GroupRecord struct {
 	Outcome         string
 	TimedOut        bool
 	Merged          []string
+	Merge           string
 	TargetBranch    string
 	Timing          string
 	ChecksVersion   string
@@ -858,9 +972,10 @@ const (
 // CapacityReport is what a capacity run answers beside its issues: its mode and copy scenario,
 // whether it read jumps from the record and why not, the predecessor links its copies dropped,
 // each recorded stay outside its copies it kept in a queue, each copy whose ready second falls at
-// or after the run's end and so outside its span, its records in order, the counts of its conflict
-// questions and re-entries, its timeouts, the resolutions it took as stale, each input it lacked,
-// and the distributions it drew from.
+// or after the run's end and so outside its span, how many records it made (each went to the
+// run's readers as it made it, CapacityOptions.Events, and the report keeps none), the counts of
+// its conflict questions and re-entries, its timeouts, the resolutions it took as stale, each
+// input it lacked, and the distributions it drew from.
 type CapacityReport struct {
 	Mode                    CapacityMode
 	Scenario                CopyScenario
@@ -868,7 +983,7 @@ type CapacityReport struct {
 	DroppedPredecessorLinks int
 	RetainedStays           []RetainedStay
 	OutsideSpan             []string
-	Events                  []CapacityEvent
+	Records                 int
 	Conflicts               CopyConflictCounts
 	ReEntry                 ReEntryCounts
 	Timeouts                int

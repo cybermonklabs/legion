@@ -231,22 +231,31 @@ type placedRun struct {
 	accounting    capacity.Accounting
 }
 
-// place places each project job instance of report on the run's clock from its trace and accounts
-// the run's API use, which every gap of the run's own play, the inputs' gaps given among them,
-// leaves incomplete; a run given no request inputs places nothing.
-func (c *capacityRequests) place(report *sim.CapacityReport, gaps []string) (placedRun, error) {
+// place places each project job instance the run's reader read (played) on the run's clock from its
+// trace and accounts the run's API use, which every gap of the run's own play (runGaps), the
+// inputs' gaps given among them, leaves incomplete; a run given no request inputs places nothing.
+func (c *capacityRequests) place(played *jobs.Played, runGaps, gaps []string) (placedRun, error) {
 	if c == nil {
 		return placedRun{}, nil
 	}
-	contributions, err := c.templates.Place(c.run.mode, jobs.TracedInstances(report, c.keep))
+	contributions, err := c.templates.Place(c.run.mode, played.Traced())
 	if err != nil {
 		return placedRun{}, err
 	}
-	accounting, err := c.accounting(contributions, jobs.Cancels(report), append(slices.Clone(gaps), report.Incomplete...), jobs.PopulationOf(report, c.run.arrivals))
+	accounting, err := c.accounting(contributions, played.Cancels(), append(slices.Clone(gaps), runGaps...), played.Population(c.run.arrivals))
 	if err != nil {
 		return placedRun{}, err
 	}
 	return placedRun{contributions: contributions, accounting: accounting}, nil
+}
+
+// played is a reader of a run's records for its placement and accounting (jobs.Played), of the
+// repositories whose traces the request inputs place; nil for a run given no request inputs.
+func (c *capacityRequests) played() *jobs.Played {
+	if c == nil {
+		return nil
+	}
+	return jobs.NewPlayed(c.keep)
 }
 
 // at is the request inputs of the same templates for run, another load's.

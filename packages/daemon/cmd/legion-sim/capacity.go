@@ -657,18 +657,29 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 	}
 	for _, seed := range seeds {
 		for _, scenario := range scenarios {
-			report, err := inputs.runOnce(seed, scenario)
+			tally := newRunTally()
+			played := inputs.requests.played()
+			sinks := []sim.EventSink{tally}
+			if played != nil {
+				sinks = append(sinks, played)
+			}
+			var reader *compare.StreamReader
+			if reports != nil {
+				reader = compare.NewStreamReader(string(inputs.mode), inputs.w.From, inputs.w.End())
+				sinks = append(sinks, reader)
+			}
+			report, err := inputs.runOnce(seed, scenario, sinks...)
 			if err != nil {
 				return err
 			}
-			printCapacityRun(stdout, seed, scenario, report, inputs.gaps)
-			placed, err := inputs.requests.place(report, inputs.gaps)
+			printCapacityRun(stdout, seed, scenario, tally, report, inputs.gaps)
+			placed, err := inputs.requests.place(played, report.Incomplete, inputs.gaps)
 			if err != nil {
 				return err
 			}
 			inputs.requests.printRun(stdout, placed)
 			if reports != nil {
-				if err := reports.add(stdout, seed, scenario, report, placed); err != nil {
+				if err := reports.add(stdout, seed, scenario, reader, placed); err != nil {
 					return err
 				}
 			}
@@ -851,10 +862,11 @@ func selectionDocument(in capacity.Inputs, filters selection.SelectionInput, wor
 
 // runOnce is one capacity run of the inputs at seed under scenario, with a job model of its own:
 // recorded-schedule mode's playback of the recorded play, or a simulated mode's job model over the
-// templates, outcome fits, pools and bound event sources of the inputs.
-func (c capacityRunInputs) runOnce(seed uint64, scenario sim.CopyScenario) (*sim.CapacityReport, error) {
+// templates, outcome fits, pools and bound event sources of the inputs. Each of sinks takes the
+// run's records as the run makes them; the report keeps none.
+func (c capacityRunInputs) runOnce(seed uint64, scenario sim.CopyScenario, sinks ...sim.EventSink) (*sim.CapacityReport, error) {
 	opts := sim.Options{Admission: capacityAdmission, Merge: capacityMerge, Priority: capacityPriority, Seed: seed,
-		Capacity: &sim.CapacityOptions{Mode: c.mode, Arrivals: c.arrivals, Scenario: scenario, ReEntry: sim.FitReEntry(c.w), Coverage: c.coverage}}
+		Capacity: &sim.CapacityOptions{Mode: c.mode, Arrivals: c.arrivals, Scenario: scenario, ReEntry: sim.FitReEntry(c.w), Coverage: c.coverage, Events: sinks}}
 	var extra []string
 	if c.mode == sim.ModeRecordedSchedule {
 		opts.Capacity.Jobs = jobs.NewRecorded(c.play)
@@ -937,17 +949,23 @@ func (c capacityRunInputs) atRecordedLoad() capacityRunInputs {
 }
 
 // stream runs the inputs once at seed under scenario and reads the run as the comparison reads a
-// stream: its records, its traced requests and its accounting.
+// stream, as it makes its records: its records, its traced requests and its accounting.
 func (c capacityRunInputs) stream(seed uint64, scenario sim.CopyScenario) (compare.Stream, error) {
-	report, err := c.runOnce(seed, scenario)
+	reader := compare.NewStreamReader(string(c.mode), c.w.From, c.w.End())
+	sinks := []sim.EventSink{reader}
+	played := c.requests.played()
+	if played != nil {
+		sinks = append(sinks, played)
+	}
+	report, err := c.runOnce(seed, scenario, sinks...)
 	if err != nil {
 		return compare.Stream{}, err
 	}
-	placed, err := c.requests.place(report, c.gaps)
+	placed, err := c.requests.place(played, report.Incomplete, c.gaps)
 	if err != nil {
 		return compare.Stream{}, err
 	}
-	return compare.StreamOf(report, c.w.From, c.w.End(), placed.contributions, placed.accounting), nil
+	return reader.Stream(placed.contributions, placed.accounting), nil
 }
 
 // capacityReporter is `capacity run --report <file> --events-dir <dir>`: the comparison of each
@@ -990,11 +1008,11 @@ func newCapacityReporter(f capacityRunFlags, c capacityRunInputs) (*capacityRepo
 	}
 	r.compare = compare.Inputs{Capacity: c.in, Selection: historical}
 	r.compare.MissingInputs, r.compare.APINotRequested = c.missingInputs()
-	r.identity = capacity.RunInputs{AdmissionRule: capacityAdmission, ArrivalManifestDigest: c.digests.manifest, ArrivalMultiplicity: f.multiplicity,
-		CancellationPolicyDigest: c.digests.cancellation, CapacityInputDigest: c.digests.input, CohortEnd: c.manifest.CohortEnd, CohortFrom: c.manifest.CohortFrom,
-		EventSourceManifestDigest: c.digests.sources, MergeRule: capacityMerge, Mode: string(c.mode), PriorityRule: capacityPriority, RecordedWindowDigest: c.digests.window,
-		RunPurpose: string(c.purpose), RunnerPolicyDigest: c.digests.runner, SelectionInputDigest: c.digests.selectionInput, SimulationEnd: c.w.End(), SimulationFrom: c.w.From,
-		WorkloadRevision: f.workload}
+	r.identity = capacity.RunInputs{RuleIDs: capacity.RuleIDs{Admission: capacityAdmission, Merge: capacityMerge, Priority: capacityPriority},
+		ArrivalManifestDigest: c.digests.manifest, ArrivalMultiplicity: f.multiplicity, CancellationPolicyDigest: c.digests.cancellation,
+		RunnerInputDigest: c.digests.input, CohortEnd: c.manifest.CohortEnd, CohortFrom: c.manifest.CohortFrom, EventSourceManifestDigest: c.digests.sources,
+		Mode: string(c.mode), RecordedWindowDigest: c.digests.window, RunPurpose: string(c.purpose), RunnerPolicyDigest: c.digests.runner,
+		SelectionInputDigest: c.digests.selectionInput, SimulationEnd: c.w.End(), SimulationFrom: c.w.From, WorkloadRevision: f.workload}
 	var recorded *compare.Observations
 	if q := c.requests; q != nil {
 		templates, err := observationsOf(q.templates, f.requests.traceReference)
@@ -1062,12 +1080,12 @@ func observationsOf(set capacity.TraceSet, path string) (compare.Observations, e
 	return compare.Pair(set.Manifest, set.Bindings, reference)
 }
 
-// add compares the run of seed and scenario (report, with its placed requests) with the raw record,
-// in candidate mode beside its baseline, writes its report in the events directory and prints its
-// file and verdict.
-func (r *capacityReporter) add(stdout io.Writer, seed uint64, scenario sim.CopyScenario, report *sim.CapacityReport, placed placedRun) error {
+// add compares the run of seed and scenario (its records as reader read them, with its placed
+// requests) with the raw record, in candidate mode beside its baseline, writes its report in the
+// events directory and prints its file and verdict.
+func (r *capacityReporter) add(stdout io.Writer, seed uint64, scenario sim.CopyScenario, reader *compare.StreamReader, placed placedRun) error {
 	c := r.inputs
-	stream := compare.StreamOf(report, c.w.From, c.w.End(), placed.contributions, placed.accounting)
+	stream := reader.Stream(placed.contributions, placed.accounting)
 	in := r.compare
 	if r.baseline != nil {
 		baseline, err := r.baseline.stream(seed, scenario)
@@ -1095,7 +1113,7 @@ func (r *capacityReporter) add(stdout io.Writer, seed uint64, scenario sim.CopyS
 		return err
 	}
 	identity := r.identity
-	identity.Seed, identity.Scenario = strconv.FormatUint(seed, 10), string(scenario)
+	identity.Seed, identity.CopyConflictScenario = strconv.FormatUint(seed, 10), string(scenario)
 	id, err := capacity.RunIdentity(identity)
 	if err != nil {
 		return err
@@ -1134,33 +1152,46 @@ func (r *capacityReporter) finish(stdout io.Writer) error {
 	return nil
 }
 
+// runTally counts what one run's summary prints as the run makes its records (sim.EventSink): the
+// runs and job instances it started, the competing repositories' recorded jobs apart, and the
+// peak occupancy of each pool.
+type runTally struct {
+	runs, started, competing int
+	running, peak            map[string]int
+}
+
+func newRunTally() *runTally { return &runTally{running: map[string]int{}, peak: map[string]int{}} }
+
+// Begin counts nothing of the run's start.
+func (t *runTally) Begin(sim.CapacityStart) {}
+
+// Event counts one record.
+func (t *runTally) Event(ev sim.CapacityEvent) {
+	switch {
+	case ev.Kind == sim.EventWorkflowCreated:
+		t.runs++
+	case ev.Kind == sim.EventJobStarted && ev.Job != nil:
+		if ev.Job.Attempt == "" {
+			t.competing++
+		} else {
+			t.started++
+		}
+		pool := cmp.Or(ev.Job.Pool, "recorded runners")
+		t.running[pool]++
+		t.peak[pool] = max(t.peak[pool], t.running[pool])
+	case ev.Kind == sim.EventJobEnded && ev.Job != nil && ev.Job.SlotReleased:
+		t.running[cmp.Or(ev.Job.Pool, "recorded runners")]--
+	}
+}
+
 // printCapacityRun writes one run's summary: its seed and scenario, the runs and job instances it
 // started (the competing repositories' recorded jobs apart), the peak occupancy of each pool, and
 // its verdict, complete, or incomplete with the count of its reasons and each of the first of
 // them, the inputs' own gaps first.
-func printCapacityRun(stdout io.Writer, seed uint64, scenario sim.CopyScenario, report *sim.CapacityReport, gaps []string) {
-	runs, started, competing := 0, 0, 0
-	running, peak := map[string]int{}, map[string]int{}
-	for _, ev := range report.Events {
-		switch {
-		case ev.Kind == sim.EventWorkflowCreated:
-			runs++
-		case ev.Kind == sim.EventJobStarted && ev.Job != nil:
-			if ev.Job.Attempt == "" {
-				competing++
-			} else {
-				started++
-			}
-			pool := cmp.Or(ev.Job.Pool, "recorded runners")
-			running[pool]++
-			peak[pool] = max(peak[pool], running[pool])
-		case ev.Kind == sim.EventJobEnded && ev.Job != nil && ev.Job.SlotReleased:
-			running[cmp.Or(ev.Job.Pool, "recorded runners")]--
-		}
-	}
-	fmt.Fprintf(stdout, "run: seed %d, scenario %s\n  runs: %d\n  jobs: %d started, %d competing recorded jobs\n", seed, scenario, runs, started, competing)
-	for _, pool := range slices.Sorted(maps.Keys(peak)) {
-		fmt.Fprintf(stdout, "  peak occupancy: %s %d\n", pool, peak[pool])
+func printCapacityRun(stdout io.Writer, seed uint64, scenario sim.CopyScenario, tally *runTally, report *sim.CapacityReport, gaps []string) {
+	fmt.Fprintf(stdout, "run: seed %d, scenario %s\n  runs: %d\n  jobs: %d started, %d competing recorded jobs\n", seed, scenario, tally.runs, tally.started, tally.competing)
+	for _, pool := range slices.Sorted(maps.Keys(tally.peak)) {
+		fmt.Fprintf(stdout, "  peak occupancy: %s %d\n", pool, tally.peak[pool])
 	}
 	reasons := append(slices.Clone(gaps), report.Incomplete...)
 	if len(reasons) == 0 {

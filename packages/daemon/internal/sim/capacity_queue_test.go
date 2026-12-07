@@ -129,9 +129,31 @@ func capOptions(jobs *capJobs, model *sim.ConflictModel, arrivals ...sim.Capacit
 	}
 }
 
-// capRun runs w under opts, failing the test where the run refuses.
-func capRun(t *testing.T, w window.Window, opts sim.Options) sim.Result {
+// capResult is a capacity run's result with every record the run made, which the test keeps
+// whole through an event log of its own (sim.EventLog), as the run keeps none: its Capacity is the
+// run's report beside those records.
+type capResult struct {
+	sim.Result
+	Capacity *capReport
+}
+
+// capReport is a capacity run's report and its records in their order.
+type capReport struct {
+	*sim.CapacityReport
+	Events []sim.CapacityEvent
+	Start  sim.CapacityStart
+}
+
+// capRun runs w under opts, failing the test where the run refuses, with an event log of the
+// test's own among the run's readers.
+func capRun(t *testing.T, w window.Window, opts sim.Options) capResult {
 	t.Helper()
+	log := &sim.EventLog{}
+	if opts.Capacity != nil {
+		capacity := *opts.Capacity
+		capacity.Events = append(slices.Clone(capacity.Events), log)
+		opts.Capacity = &capacity
+	}
 	got, err := sim.Run(w, opts)
 	if err != nil {
 		t.Fatalf("the capacity run: %v", err)
@@ -139,7 +161,7 @@ func capRun(t *testing.T, w window.Window, opts sim.Options) sim.Result {
 	if got.Capacity == nil {
 		t.Fatal("the capacity run answered no capacity report")
 	}
-	return got
+	return capResult{Result: got, Capacity: &capReport{CapacityReport: got.Capacity, Events: log.Events, Start: log.Start}}
 }
 
 // capJobs is the job model of these runs: each group's jobs report a run after its creation,
@@ -195,10 +217,10 @@ func (j *capJobs) GroupCreated(group sim.JobGroup, clock sim.JobClock) sim.Group
 }
 
 // GroupAtFront changes nothing: no job of these groups waits for the queue's front.
-func (j *capJobs) GroupAtFront(string, sim.JobClock) {}
+func (j *capJobs) GroupAtFront(string, int, sim.JobClock) {}
 
 // GroupEnded keeps why the queue ended the group.
-func (j *capJobs) GroupEnded(group string, reason string, _ sim.JobClock) {
+func (j *capJobs) GroupEnded(group string, reason string, _ int, _ sim.JobClock) {
 	j.ended[group] = reason
 }
 
@@ -223,13 +245,14 @@ func (j *capJobs) Wake(clock sim.JobClock) {
 			j.outcomes[key] = passed
 		}
 		j.resolved = append(j.resolved, capResolved{group: due.group.ID, at: now, passed: passed})
-		clock.Resolve(due.group.ID, sim.GroupResolution{Passed: passed, TimedOut: j.timedOut[due.group.ID]})
+		// The group's jobs report at a moment its creation set, which causes the resolution.
+		clock.Resolve(due.group.ID, sim.GroupResolution{Passed: passed, TimedOut: j.timedOut[due.group.ID], Cause: new(due.group.Event)})
 	}
 	j.due = later
 }
 
 // capEvents is each record of the run of that kind, of the copy named or of any copy for "".
-func capEvents(got sim.Result, kind sim.CapacityEventKind, of string) []sim.CapacityEvent {
+func capEvents(got capResult, kind sim.CapacityEventKind, of string) []sim.CapacityEvent {
 	var out []sim.CapacityEvent
 	for _, ev := range got.Capacity.Events {
 		if ev.Kind == kind && (of == "" || ev.Copy == of) {
@@ -241,7 +264,7 @@ func capEvents(got sim.Result, kind sim.CapacityEventKind, of string) []sim.Capa
 
 // capStayRecord is the record of that kind of the stay named, failing the test where the run made
 // none.
-func capStayRecord(t *testing.T, got sim.Result, kind sim.CapacityEventKind, stay string) sim.CapacityEvent {
+func capStayRecord(t *testing.T, got capResult, kind sim.CapacityEventKind, stay string) sim.CapacityEvent {
 	t.Helper()
 	for _, ev := range got.Capacity.Events {
 		if ev.Kind == kind && ev.Stay != nil && ev.Stay.Stay == stay {
@@ -254,7 +277,7 @@ func capStayRecord(t *testing.T, got sim.Result, kind sim.CapacityEventKind, sta
 
 // capGroupRecord is the record of that kind of the group named, failing the test where the run
 // made none.
-func capGroupRecord(t *testing.T, got sim.Result, kind sim.CapacityEventKind, group string) sim.CapacityEvent {
+func capGroupRecord(t *testing.T, got capResult, kind sim.CapacityEventKind, group string) sim.CapacityEvent {
 	t.Helper()
 	for _, ev := range got.Capacity.Events {
 		if ev.Kind == kind && ev.Group != nil && ev.Group.Group == group {
@@ -266,7 +289,7 @@ func capGroupRecord(t *testing.T, got sim.Result, kind sim.CapacityEventKind, gr
 }
 
 // capShow is the run's records as a person reads them, one a line.
-func capShow(got sim.Result) string {
+func capShow(got capResult) string {
 	var b strings.Builder
 	for _, ev := range got.Capacity.Events {
 		fmt.Fprintf(&b, "%s %s %s", ev.At.UTC().Format("15:04:05.9"), ev.Kind, ev.Copy)
@@ -652,7 +675,7 @@ func TestAPairIsDecidedOnce(t *testing.T) {
 }
 
 // capDecisions is each question a run decided, by its identity, with its answer and reason.
-func capDecisions(got sim.Result) map[string]sim.ConflictRecord {
+func capDecisions(got capResult) map[string]sim.ConflictRecord {
 	out := map[string]sim.ConflictRecord{}
 	for _, ev := range capEvents(got, sim.EventConflictEvaluated, "") {
 		if !ev.Conflict.Reused {
@@ -663,9 +686,9 @@ func capDecisions(got sim.Result) map[string]sim.ConflictRecord {
 }
 
 // capScenarioRuns runs w under each copy conflict scenario, with a job model each run makes.
-func capScenarioRuns(t *testing.T, w func() window.Window, jobs func() *capJobs, arrivals ...sim.CapacityArrival) map[sim.CopyScenario]sim.Result {
+func capScenarioRuns(t *testing.T, w func() window.Window, jobs func() *capJobs, arrivals ...sim.CapacityArrival) map[sim.CopyScenario]capResult {
 	t.Helper()
-	runs := map[sim.CopyScenario]sim.Result{}
+	runs := map[sim.CopyScenario]capResult{}
 	for _, scenario := range []sim.CopyScenario{sim.CopyScenarioFitted, sim.CopyScenarioAllConflict, sim.CopyScenarioNoConflict} {
 		opts := capOptions(jobs(), capModel(5), arrivals...)
 		opts.Capacity.Scenario = scenario
@@ -1192,10 +1215,10 @@ func TestSimulatedModesStateJumpInferenceDisabled(t *testing.T) {
 // further copy, the job model of the first run, and the same copies played in recorded_schedule
 // mode.
 type capFixture struct {
-	run      sim.Result
-	more     sim.Result
+	run      capResult
+	more     capResult
 	jobs     *capJobs
-	recorded sim.Result
+	recorded capResult
 }
 
 // capDispositionWindow is the fixture's window: ACME-1's pull request #10 was removed for failed
@@ -1236,7 +1259,7 @@ func capDispositionRuns(t *testing.T) capFixture {
 // capTransition says whether a copy's stay ended at a transition of the queue that gives its
 // cause, at the same moment: a merge of its group, a failed resolution of its group's checks, or a
 // conflict decided of it.
-func capTransition(got sim.Result, ended sim.CapacityEvent) bool {
+func capTransition(got capResult, ended sim.CapacityEvent) bool {
 	held := func(kind sim.CapacityEventKind, match func(sim.CapacityEvent) bool) bool {
 		for _, ev := range got.Capacity.Events {
 			if ev.Kind == kind && ev.Copy == ended.Copy && ev.At.Equal(ended.At) && match(ev) {

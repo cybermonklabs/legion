@@ -269,10 +269,12 @@ type entry struct {
 	builds int
 	// foreign marks another project's entry, which no jump is read over. read is the entry as it
 	// entered, which a conflict question names, and replaced the group of it the queue last
-	// replaced, which the next group built for it replaces.
+	// replaced, which the next group built for it replaces. passedBy is the entry whose group's
+	// pass made this one pass: 0 for its own group's, and the head's of a group that sealed it.
 	foreign  bool
 	read     sim.QueueEntry
 	replaced string
+	passedBy int
 }
 
 // group is the group built for one entry: the entries ahead of it the group holds, when its run
@@ -455,7 +457,7 @@ func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
 	}
 	s.entries = slices.Insert(s.entries, place, e)
 	if e.jumped {
-		s.invalidate(place+1, 0, at)
+		s.invalidate(place+1, 0, e.pull, at)
 	}
 	s.arm(at)
 }
@@ -510,8 +512,9 @@ func (s *state) arm(at time.Time) {
 
 // invalidate takes back the groups from the place given on, those built on the pull request
 // containing where one is named, every one of them where none is (no pull request is numbered
-// 0). GitHub builds them again once the rebuild lag has run.
-func (s *state) invalidate(from, containing int, at time.Time) {
+// 0), each a change made by the entry by, which left or jumped. GitHub builds them again once the
+// rebuild lag has run.
+func (s *state) invalidate(from, containing, by int, at time.Time) {
 	hit := false
 	reason := "entry_ahead_left"
 	if containing == 0 {
@@ -524,7 +527,7 @@ func (s *state) invalidate(from, containing int, at time.Time) {
 		if containing != 0 && !slices.Contains(e.group.ahead, containing) {
 			continue
 		}
-		s.supersede(e, at, reason)
+		s.supersede(e, at, reason, by)
 		hit = true
 	}
 	if hit || containing == 0 {
@@ -533,13 +536,14 @@ func (s *state) invalidate(from, containing int, at time.Time) {
 	s.arm(at)
 }
 
-// supersede takes an entry's group back: GitHub builds it again, on the entries that stand
-// ahead of it then. Under capacity mode the step names the group replaced, with why, and the
-// group built for the entry next names it as the group it replaces.
-func (s *state) supersede(e *entry, at time.Time, reason string) {
+// supersede takes an entry's group back, a change the entry by made (sim.GroupChange.By): GitHub
+// builds it again, on the entries that stand ahead of it then. Under capacity mode the step names
+// the group replaced, with why, and the group built for the entry next names it as the group it
+// replaces.
+func (s *state) supersede(e *entry, at time.Time, reason string, by int) {
 	if e.group != nil && e.group.id != "" {
 		s.changes = append(s.changes, sim.GroupChange{
-			Kind: sim.EventGroupReplaced, Group: e.group.id, PullRequest: e.pull, Reason: reason, At: at,
+			Kind: sim.EventGroupReplaced, Group: e.group.id, PullRequest: e.pull, Reason: reason, By: by, At: at,
 		})
 		e.replaced = e.group.id
 	}
@@ -577,7 +581,7 @@ func (s *state) startGroups(in *inputs, at time.Time) {
 			if e.status == statusRunning {
 				running--
 			}
-			s.supersede(e, at, "chain_changed")
+			s.supersede(e, at, "chain_changed", sim.UnattributedChange)
 		}
 		if running >= in.limits.build {
 			return
@@ -726,7 +730,7 @@ func (s *state) capacityInputs(in *inputs, at time.Time) {
 		built.End, built.Failed = at, !resolved.Passed
 		e.status = statusFailed
 		if resolved.Passed {
-			e.status = statusPassed
+			e.status, e.passedBy = statusPassed, 0
 			if in.limits.headGreen {
 				s.seal(e)
 			}
@@ -832,7 +836,7 @@ func (s *state) finish(in *inputs, at time.Time) {
 	if done.group.fail {
 		done.status = statusFailed
 	} else {
-		done.status = statusPassed
+		done.status, done.passedBy = statusPassed, 0
 		if in.limits.headGreen {
 			s.seal(done)
 		}
@@ -843,11 +847,11 @@ func (s *state) finish(in *inputs, at time.Time) {
 
 // seal passes every entry the group holds: under the grouping strategy that reads the head of a
 // group alone, the last pull request of a group answers for the whole group, so the entries
-// ahead of it merge with it, those whose own group failed included.
+// ahead of it merge with it, those whose own group failed included, each passed by the head.
 func (s *state) seal(head *entry) {
 	for _, e := range s.entries {
 		if e != head && !e.other && slices.Contains(head.group.ahead, e.pull) {
-			e.status = statusPassed
+			e.status, e.passedBy = statusPassed, head.pull
 		}
 	}
 }
@@ -946,11 +950,11 @@ func (s *state) leave(in *inputs, e *entry, merged bool, cause string, at time.T
 	s.entries = slices.Delete(s.entries, place, place+1)
 	s.out = append(s.out, sim.MergeOutcome{PullRequest: e.pull, Merged: merged, Cause: cause})
 	if e.group != nil && e.group.id != "" {
-		kind := sim.EventGroupRemoved
+		change := sim.GroupChange{Kind: sim.EventGroupRemoved, Group: e.group.id, PullRequest: e.pull, Reason: cause, At: at}
 		if merged {
-			kind = sim.EventGroupMerged
+			change.Kind, change.By = sim.EventGroupMerged, e.passedBy
 		}
-		s.changes = append(s.changes, sim.GroupChange{Kind: kind, Group: e.group.id, PullRequest: e.pull, Reason: cause, At: at})
+		s.changes = append(s.changes, change)
 	}
 	if merged {
 		s.merged[e.pull] = true
@@ -961,7 +965,7 @@ func (s *state) leave(in *inputs, e *entry, merged bool, cause string, at time.T
 		}
 		return
 	}
-	s.invalidate(place, e.pull, at)
+	s.invalidate(place, e.pull, e.pull, at)
 }
 
 // recordedRun is one run the record holds: how long it took and whether it failed.

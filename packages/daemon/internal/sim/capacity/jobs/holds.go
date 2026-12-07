@@ -114,10 +114,10 @@ func verdictOf(in *instance) Outcome {
 	return Outcome{Conclusion: "success", Fit: "ci-ok.sh's verdict: every job it needs passed or was skipped"}
 }
 
-// holdBegin begins an instance's hold at its wait step's start. ci-ok's hold ends at once where
-// its group is the front or has left, and otherwise waits, with its age limit on the clock; the
-// large pull request's hold makes its first read.
-func (m *Model) holdBegin(in *instance) {
+// holdBegin begins an instance's hold at its wait step's start, caused by the record at cause (its
+// start). ci-ok's hold ends at once where its group is the front or has left, and otherwise waits,
+// with its age limit on the clock; the large pull request's hold makes its first read.
+func (m *Model) holdBegin(in *instance, cause int) {
 	if in.state != stateRunning || in.cancelClass != "" {
 		return
 	}
@@ -127,33 +127,35 @@ func (m *Model) holdBegin(in *instance) {
 	case ruleFront:
 		switch g := in.run.group; {
 		case g.ended:
-			m.holdEnd(in, holdGroupLeft, 0)
+			m.holdEnd(in, holdGroupLeft, 0, cause)
 		case g.front:
-			m.holdEnd(in, holdAtFront, 0)
+			m.holdEnd(in, holdAtFront, 0, cause)
 		default:
-			m.emitWait(in, holdBehindFront, true, 0)
-			m.push(&action{at: maxTime(g.job.Created.Add(holdAge), m.clock.Now()), kind: actHoldLimit, instance: in})
+			waited := m.emitWait(in, holdBehindFront, true, 0, cause)
+			m.push(&action{at: maxTime(g.job.Created.Add(holdAge), m.clock.Now()), kind: actHoldLimit, instance: in, cause: waited})
 		}
 	case ruleApproval:
-		m.poll(in)
+		m.poll(in, cause)
 	}
 }
 
-// endFrontHolds ends each waiting ci-ok hold of the group's jobs now, at the state given.
-func (m *Model) endFrontHolds(g *group, state string) {
+// endFrontHolds ends each waiting ci-ok hold of the group's jobs now, at the state given, caused by
+// the queue's change recorded at event.
+func (m *Model) endFrontHolds(g *group, state string, event int) {
 	for _, r := range g.runs {
 		for _, in := range r.instances {
 			if in.hold != nil && in.hold.rule == ruleFront && in.hold.waiting && in.state == stateRunning {
-				m.holdEnd(in, state, 0)
+				m.holdEnd(in, state, 0, event)
 			}
 		}
 	}
 }
 
-// poll is one read of the large pull request's hold: it ends the hold where the awaited verdict
-// has completed, concluding as it did; fails it at the third read in a row that finds every other
-// job of the approval call ended and no verdict; and otherwise reads again a poll later.
-func (m *Model) poll(in *instance) {
+// poll is one read of the large pull request's hold, caused by the record at cause (the hold's
+// begin, or the read before): it ends the hold where the awaited verdict has completed, concluding
+// as it did; fails it at the third read in a row that finds every other job of the approval call
+// ended and no verdict; and otherwise reads again a poll later.
+func (m *Model) poll(in *instance, cause int) {
 	h := in.hold
 	if in.state != stateRunning || !h.waiting {
 		return
@@ -163,20 +165,20 @@ func (m *Model) poll(in *instance) {
 	case h.awaited != nil && h.awaited.state == stateEnded:
 		in.outcome = Outcome{Conclusion: h.awaited.outcome.Conclusion,
 			Fit: fmt.Sprintf("large-pr-lanes.sh hold: the approval-time verdict %s concluded %s", h.awaited.id, h.awaited.outcome.Conclusion)}
-		m.holdEnd(in, holdVerdict, h.reads)
+		m.holdEnd(in, holdVerdict, h.reads, cause)
 		return
 	case m.callerEnded(in):
 		if h.endedReads++; h.endedReads >= approvalEndedReads {
 			in.outcome = Outcome{Conclusion: "failure",
 				Fit: fmt.Sprintf("large-pr-lanes.sh hold: %d reads in a row found every job of the %s call ended and no verdict", approvalEndedReads, approvalCaller)}
-			m.holdEnd(in, holdNoVerdict, h.reads)
+			m.holdEnd(in, holdNoVerdict, h.reads, cause)
 			return
 		}
 	default:
 		h.endedReads = 0
 	}
-	m.emitWait(in, holdVerdictPending, true, h.reads)
-	m.push(&action{at: m.clock.Now().Add(approvalPoll), kind: actPoll, instance: in})
+	read := m.emitWait(in, holdVerdictPending, true, h.reads, cause)
+	m.push(&action{at: m.clock.Now().Add(approvalPoll), kind: actPoll, instance: in, cause: read})
 }
 
 // callerEnded says whether every job of the approval call in the hold's run but its verdict has
@@ -194,10 +196,11 @@ func (m *Model) callerEnded(in *instance) bool {
 	return true
 }
 
-// holdLimit is a hold's bound: ci-ok's hold ends at its age limit, the verdict failing as it was;
-// the large pull request's job is cut off by its timeout-minutes, its hold with it, and concludes
-// cancelled, as a job its own timeout cuts off does.
-func (m *Model) holdLimit(in *instance) {
+// holdLimit is a hold's bound, caused by the record at cause that set it: ci-ok's hold ends at its
+// age limit, the verdict failing as it was; the large pull request's job is cut off by its
+// timeout-minutes, its hold with it, and concludes cancelled, as a job its own timeout cuts off
+// does.
+func (m *Model) holdLimit(in *instance, cause int) {
 	h := in.hold
 	if in.state != stateRunning {
 		return
@@ -205,12 +208,13 @@ func (m *Model) holdLimit(in *instance) {
 	switch h.rule {
 	case ruleFront:
 		if h.waiting {
-			m.holdEnd(in, holdAgeLimit, 0)
+			m.holdEnd(in, holdAgeLimit, 0, cause)
 		}
 	case ruleApproval:
+		in.endCause = cause
 		if h.waiting {
 			h.waiting = false
-			m.emitWait(in, holdJobTimeout, false, 0)
+			in.endCause = m.emitWait(in, holdJobTimeout, false, 0, cause)
 		}
 		in.outcome = Outcome{Conclusion: "cancelled", Fit: fmt.Sprintf("the job's timeout-minutes, %d, cut it off", int(approvalTimeout/time.Minute))}
 		// The timeout stops the job before any cancel requested of its run takes effect.
@@ -219,18 +223,20 @@ func (m *Model) holdLimit(in *instance) {
 	}
 }
 
-// holdEnd ends a hold now, at the state given, at the read given (0 for a change no read made):
-// the job runs the rest of its intrinsic work from its wait step on, and ends.
-func (m *Model) holdEnd(in *instance, state string, read int) {
+// holdEnd ends a hold now, at the state given, at the read given (0 for a change no read made),
+// caused by the record at cause: the job runs the rest of its intrinsic work from its wait step
+// on, and ends, by the hold's end.
+func (m *Model) holdEnd(in *instance, state string, read, cause int) {
 	in.hold.waiting = false
-	m.emitWait(in, state, false, read)
-	m.scheduleEnd(in, m.clock.Now().Add(in.work.Intrinsic-in.stepFrom(in.job.WaitStep)))
+	ended := m.emitWait(in, state, false, read, cause)
+	m.scheduleEnd(in, m.clock.Now().Add(in.work.Intrinsic-in.stepFrom(in.job.WaitStep)), ended)
 }
 
-// emitWait records a change of the instance's hold: the state that controls it now, whether it
-// waits on, and the read this change is, 0 for a change no read made.
-func (m *Model) emitWait(in *instance, state string, waiting bool, read int) {
-	m.clock.Emit(sim.CapacityEvent{Kind: sim.EventJobWaitChanged, Repo: in.run.repo, Copy: in.run.copy, Wait: &sim.WaitRecord{
+// emitWait records a change of the instance's hold, caused by the record at cause: the state that
+// controls it now, whether it waits on, and the read this change is, 0 for a change no read made.
+// It answers the record's place.
+func (m *Model) emitWait(in *instance, state string, waiting bool, read, cause int) int {
+	return m.clock.Emit(sim.CapacityEvent{Kind: sim.EventJobWaitChanged, Repo: in.run.repo, Copy: in.run.copy, Cause: new(cause), Wait: &sim.WaitRecord{
 		Instance: in.id, Reason: in.hold.reason, State: state, Waiting: waiting, Read: read,
 	}})
 }

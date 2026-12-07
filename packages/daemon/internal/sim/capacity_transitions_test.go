@@ -151,7 +151,7 @@ func crByCopy(runs map[string][]jobs.Run) func(sim.JobGroup) ([]jobs.Run, error)
 
 // crPlay runs w in simulated historical mode under the job model of cfg, with the world's
 // templates and fits, over the copies given.
-func crPlay(t *testing.T, w window.Window, world *crWorld, cfg jobs.Config, arrivals ...sim.CapacityArrival) (sim.Result, *jobs.Model) {
+func crPlay(t *testing.T, w window.Window, world *crWorld, cfg jobs.Config, arrivals ...sim.CapacityArrival) (capResult, *jobs.Model) {
 	t.Helper()
 	cfg.Mode, cfg.Durations, cfg.Outcomes = sim.ModeSimulatedHistorical, world.templates, world.outcomes
 	model, err := jobs.New(cfg)
@@ -178,7 +178,7 @@ func crAt(t *testing.T, clock string) time.Time {
 
 // crJobs is each record of kind of a job named name in the group named ("" for a run no group
 // started), in the run's order.
-func crJobs(got sim.Result, kind sim.CapacityEventKind, group, name string) []sim.CapacityEvent {
+func crJobs(got capResult, kind sim.CapacityEventKind, group, name string) []sim.CapacityEvent {
 	var out []sim.CapacityEvent
 	for _, ev := range got.Capacity.Events {
 		if ev.Kind == kind && ev.Job != nil && ev.Job.Group == group && ev.Job.Name == name {
@@ -190,7 +190,7 @@ func crJobs(got sim.Result, kind sim.CapacityEventKind, group, name string) []si
 
 // crJobAt holds that the job named in the group has exactly one record of kind, at the clock given,
 // and answers it.
-func crJobAt(t *testing.T, got sim.Result, kind sim.CapacityEventKind, group, name, clock string) sim.CapacityEvent {
+func crJobAt(t *testing.T, got capResult, kind sim.CapacityEventKind, group, name, clock string) sim.CapacityEvent {
 	t.Helper()
 	records := crJobs(got, kind, group, name)
 	if len(records) != 1 || !records[0].At.Equal(crAt(t, clock)) {
@@ -200,7 +200,7 @@ func crJobAt(t *testing.T, got sim.Result, kind sim.CapacityEventKind, group, na
 }
 
 // crOf is each record of kind whose payload is of the group named.
-func crOf(got sim.Result, kind sim.CapacityEventKind, group string) []sim.CapacityEvent {
+func crOf(got capResult, kind sim.CapacityEventKind, group string) []sim.CapacityEvent {
 	var out []sim.CapacityEvent
 	for _, ev := range got.Capacity.Events {
 		if ev.Kind == kind && (ev.Group != nil && ev.Group.Group == group || ev.Check != nil && ev.Check.Group == group) {
@@ -211,7 +211,7 @@ func crOf(got sim.Result, kind sim.CapacityEventKind, group string) []sim.Capaci
 }
 
 // crPlace is the place of the record among the run's records.
-func crPlace(got sim.Result, ev sim.CapacityEvent) int {
+func crPlace(got capResult, ev sim.CapacityEvent) int {
 	for i := range got.Capacity.Events {
 		if same := got.Capacity.Events[i]; same.Kind == ev.Kind && same.At.Equal(ev.At) && same.Job == ev.Job && same.Group == ev.Group &&
 			same.Check == ev.Check && same.Wait == ev.Wait && same.Conflict == ev.Conflict && same.Run == ev.Run {
@@ -222,7 +222,7 @@ func crPlace(got sim.Result, ev sim.CapacityEvent) int {
 }
 
 // crWaits is each job_wait_changed of the instance whose check name and group are given.
-func crWaits(got sim.Result, group, name string) []sim.CapacityEvent {
+func crWaits(got capResult, group, name string) []sim.CapacityEvent {
 	var instance string
 	for _, ev := range got.Capacity.Events {
 		if ev.Kind == sim.EventJobStarted && ev.Job.Group == group && ev.Job.Name == name {
@@ -248,7 +248,7 @@ func crMoments(records []sim.CapacityEvent) []string {
 }
 
 // crShow is the run's records as a person reads them, one a line, with the job model's.
-func crShow(got sim.Result) string {
+func crShow(got capResult) string {
 	var b strings.Builder
 	for i, ev := range got.Capacity.Events {
 		fmt.Fprintf(&b, "%d %s %s %s", i, ev.At.UTC().Format("15:04:05.9"), ev.Kind, ev.Copy)
@@ -285,7 +285,7 @@ func crShow(got sim.Result) string {
 
 // crOne holds that exactly one record of kind of the group stands, at the clock given, and
 // answers it.
-func crOne(t *testing.T, got sim.Result, kind sim.CapacityEventKind, group, clock string) sim.CapacityEvent {
+func crOne(t *testing.T, got capResult, kind sim.CapacityEventKind, group, clock string) sim.CapacityEvent {
 	t.Helper()
 	records := crOf(got, kind, group)
 	if len(records) != 1 || !records[0].At.Equal(crAt(t, clock)) {
@@ -815,7 +815,7 @@ func crPolicy(acts ...crAct) *capacity.CancellationPolicy {
 }
 
 // crCancels is each cancel request of kind of the attempt named.
-func crCancels(got sim.Result, kind sim.CapacityEventKind, attempt string) []sim.CapacityEvent {
+func crCancels(got capResult, kind sim.CapacityEventKind, attempt string) []sim.CapacityEvent {
 	var out []sim.CapacityEvent
 	for _, ev := range got.Capacity.Events {
 		if ev.Kind == kind && ev.Cancel != nil && ev.Cancel.Attempt == attempt {
@@ -827,7 +827,7 @@ func crCancels(got sim.Result, kind sim.CapacityEventKind, attempt string) []sim
 
 // crRunAt holds that the attempt named has exactly one run record of kind, at the clock given, and
 // answers it.
-func crRunAt(t *testing.T, got sim.Result, kind sim.CapacityEventKind, attempt, clock string) sim.CapacityEvent {
+func crRunAt(t *testing.T, got capResult, kind sim.CapacityEventKind, attempt, clock string) sim.CapacityEvent {
 	t.Helper()
 	var records []sim.CapacityEvent
 	for _, ev := range got.Capacity.Events {
@@ -843,7 +843,7 @@ func crRunAt(t *testing.T, got sim.Result, kind sim.CapacityEventKind, attempt, 
 
 // crAttemptJob holds that the job named of the attempt named has exactly one record of kind, at the
 // clock given, and answers it.
-func crAttemptJob(t *testing.T, got sim.Result, kind sim.CapacityEventKind, attempt, name, clock string) sim.CapacityEvent {
+func crAttemptJob(t *testing.T, got capResult, kind sim.CapacityEventKind, attempt, name, clock string) sim.CapacityEvent {
 	t.Helper()
 	var records []sim.CapacityEvent
 	for _, ev := range got.Capacity.Events {
@@ -858,7 +858,7 @@ func crAttemptJob(t *testing.T, got sim.Result, kind sim.CapacityEventKind, atte
 }
 
 // crBoundary is the run's one boundary snapshot, which stands at the window's end, 20:00.
-func crBoundary(t *testing.T, got sim.Result) *sim.BoundaryRecord {
+func crBoundary(t *testing.T, got capResult) *sim.BoundaryRecord {
 	t.Helper()
 	records := capEvents(got, sim.EventBoundarySnapshot, "")
 	if len(records) != 1 || !records[0].At.Equal(crAt(t, "20:00")) || records[0].Provenance != sim.ProvenanceBoundary {
@@ -930,7 +930,7 @@ func crSettingsWindow(t *testing.T, first window.QueueParams, later ...window.Qu
 }
 
 // crSettingsChanges is each settings_changed record of the run.
-func crSettingsChanges(got sim.Result) []sim.CapacityEvent {
+func crSettingsChanges(got capResult) []sim.CapacityEvent {
 	return capEvents(got, sim.EventSettingsChanged, "")
 }
 

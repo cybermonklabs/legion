@@ -79,16 +79,18 @@ func (m *Model) dispatch() {
 
 // occupant is one competing recorded job as the model runs it: its record, its pool, the moment it
 // asks for a slot (its recorded start, or the run's start for one running already there), the slot
-// it holds and the moment it took it, once it has one, and the moment its run's clock frees that
-// slot at, and whether it has.
+// it holds and the moment it took it, once it has one, the moment its run's clock frees that slot
+// at, whether it has, and the places of its readiness and start records.
 type occupant struct {
-	o       *Occupied
-	pool    *pool
-	asks    time.Time
-	slot    int
-	started time.Time
-	until   time.Time
-	ended   bool
+	o          *Occupied
+	pool       *pool
+	asks       time.Time
+	slot       int
+	started    time.Time
+	until      time.Time
+	ended      bool
+	readyPlace int
+	startPlace int
 }
 
 // id is the competing job's identity among a pool's jobs.
@@ -101,20 +103,21 @@ func (o *occupant) id() string {
 func (m *Model) occupantStart(o *occupant, slot int) {
 	o.slot, o.started = slot, m.clock.Now()
 	o.until = o.o.End.Add(o.started.Sub(o.asks))
-	m.emitOccupant(sim.EventJobStarted, o, time.Time{})
-	m.push(&action{at: o.until, kind: actOccupantEnd, occupant: o})
+	o.startPlace = m.emitOccupant(sim.EventJobStarted, o, time.Time{}, new(o.readyPlace))
+	m.push(&action{at: o.until, kind: actOccupantEnd, occupant: o, cause: o.startPlace})
 }
 
 // occupantEnd frees a competing job's slot at its end.
 func (m *Model) occupantEnd(o *occupant) {
 	o.ended = true
 	o.pool.release(o.slot)
-	m.emitOccupant(sim.EventJobEnded, o, m.clock.Now())
+	m.emitOccupant(sim.EventJobEnded, o, m.clock.Now(), new(o.startPlace))
 }
 
-// emitOccupant records a competing job's readiness, at its recorded start, and its start and end
-// on a slot: a recorded job, its own record its source.
-func (m *Model) emitOccupant(kind sim.CapacityEventKind, o *occupant, ended time.Time) {
+// emitOccupant records a competing job's readiness, at its recorded start, a recorded root, and
+// its start and end on a slot, each caused by the record before it (cause): a recorded job, its own
+// record its source. It answers the record's place.
+func (m *Model) emitOccupant(kind sim.CapacityEventKind, o *occupant, ended time.Time, cause *int) int {
 	record := &sim.JobRecord{
 		Instance: o.id(), Name: o.o.Name, Pool: o.pool.decl.PoolID, ReadyAt: o.o.Start, EndedAt: ended,
 		SlotReleased: kind == sim.EventJobEnded, Source: &sim.JobSource{RunID: o.o.RunID, RunAttempt: o.o.RunAttempt, JobID: o.o.JobID},
@@ -126,5 +129,6 @@ func (m *Model) emitOccupant(kind sim.CapacityEventKind, o *occupant, ended time
 	case sim.EventJobEnded:
 		record.Slot, record.StartedAt, recorded = o.pool.slotID(o.slot), o.started, o.o.End
 	}
-	m.clock.Emit(sim.CapacityEvent{Kind: kind, RecordedAt: recorded, Provenance: sim.ProvenanceRecorded, Repo: o.o.Repository, Job: record})
+	return m.clock.Emit(sim.CapacityEvent{Kind: kind, RecordedAt: recorded, Provenance: sim.ProvenanceRecorded, Repo: o.o.Repository, Cause: cause,
+		Source: o.o.Repository + "/jobs/" + strconv.FormatInt(o.o.JobID, 10), Job: record})
 }

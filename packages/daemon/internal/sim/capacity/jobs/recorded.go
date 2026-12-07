@@ -72,7 +72,8 @@ func (p *Recorded) add(rec capacity.RecordedRun) {
 		return &sim.RunRecord{Run: id, Attempt: id + "/" + strconv.Itoa(attempt), Number: attempt, Event: run.Event, Workflow: run.Path,
 			Revision: run.HeadSHA, RevisionStatus: "exact", SourceRun: run.ID, Outcome: outcome}
 	}
-	p.put(run.Created, sim.CapacityEvent{Kind: sim.EventWorkflowCreated, Repo: rec.Repository, Run: record(run.Attempt, "")})
+	p.put(run.Created, rec.Repository+"/runs/"+strconv.FormatInt(run.ID, 10), sim.CapacityEvent{Kind: sim.EventWorkflowCreated, Repo: rec.Repository,
+		Run: record(run.Attempt, "")})
 	attempts := []int{}
 	for _, job := range rec.Jobs {
 		if !slices.Contains(attempts, job.Attempt) {
@@ -114,12 +115,13 @@ func (p *Recorded) add(rec capacity.RecordedRun) {
 			}
 		}
 		attemptID := id + "/" + strconv.Itoa(attempt)
+		source := rec.Repository + "/runs/" + strconv.FormatInt(run.ID, 10) + "/attempts/" + strconv.Itoa(attempt)
 		if !started.IsZero() {
-			p.put(started, sim.CapacityEvent{Kind: sim.EventAttemptStarted, Repo: rec.Repository, Run: record(attempt, "")})
+			p.put(started, source, sim.CapacityEvent{Kind: sim.EventAttemptStarted, Repo: rec.Repository, Run: record(attempt, "")})
 		}
 		p.open[attemptID] = completed
 		if !completed.IsZero() {
-			p.put(completed, sim.CapacityEvent{Kind: sim.EventRunCompleted, Repo: rec.Repository, Run: record(attempt, outcome)})
+			p.put(completed, source, sim.CapacityEvent{Kind: sim.EventRunCompleted, Repo: rec.Repository, Run: record(attempt, outcome)})
 		}
 		for _, job := range rec.Jobs {
 			if job.Attempt == attempt {
@@ -132,6 +134,7 @@ func (p *Recorded) add(rec capacity.RecordedRun) {
 // addJob puts one recorded job's ready, start and end on the play.
 func (p *Recorded) addJob(rec capacity.RecordedRun, job raw.Job, attempt string) {
 	instance := "recorded:" + strconv.FormatInt(job.ID, 10)
+	source := rec.Repository + "/jobs/" + strconv.FormatInt(job.ID, 10)
 	base := sim.JobRecord{Instance: instance, Attempt: attempt, Workflow: rec.Run.Path, Key: job.Name, Name: job.Name,
 		DurationSource: "recorded", Source: &sim.JobSource{RunID: job.RunID, RunAttempt: job.Attempt, JobID: job.ID}}
 	if len(job.Labels) > 0 {
@@ -144,12 +147,12 @@ func (p *Recorded) addJob(rec capacity.RecordedRun, job raw.Job, attempt string)
 	if job.Created != nil {
 		base.ReadyAt = *job.Created
 		ready := base
-		p.put(*job.Created, sim.CapacityEvent{Kind: sim.EventJobReady, Repo: rec.Repository, Job: &ready})
+		p.put(*job.Created, source, sim.CapacityEvent{Kind: sim.EventJobReady, Repo: rec.Repository, Job: &ready})
 	}
 	if ran && job.Started != nil {
 		base.StartedAt = *job.Started
 		started := base
-		p.put(*job.Started, sim.CapacityEvent{Kind: sim.EventJobStarted, Repo: rec.Repository, Job: &started})
+		p.put(*job.Started, source, sim.CapacityEvent{Kind: sim.EventJobStarted, Repo: rec.Repository, Job: &started})
 	}
 	span := [2]time.Time{base.ReadyAt, {}}
 	if job.Created == nil && job.Started != nil {
@@ -160,7 +163,7 @@ func (p *Recorded) addJob(rec capacity.RecordedRun, job raw.Job, attempt string)
 		ended.EndedAt, ended.Outcome, ended.SlotReleased = *job.Completed, conclusionOf(job), ran
 		ended.OutcomeFit = "the recorded job's own conclusion"
 		span[1] = *job.Completed
-		p.put(*job.Completed, sim.CapacityEvent{Kind: sim.EventJobEnded, Repo: rec.Repository, Job: &ended})
+		p.put(*job.Completed, source, sim.CapacityEvent{Kind: sim.EventJobEnded, Repo: rec.Repository, Job: &ended})
 	}
 	p.jobs[instance] = span
 }
@@ -173,9 +176,10 @@ func conclusionOf(job raw.Job) string {
 	return *job.Conclusion
 }
 
-// put adds a record of the play at its recorded moment.
-func (p *Recorded) put(at time.Time, ev sim.CapacityEvent) {
-	ev.RecordedAt, ev.Provenance = at, sim.ProvenanceRecorded
+// put adds a record of the play at its recorded moment, a recorded root of the recorded run, attempt
+// or job source names.
+func (p *Recorded) put(at time.Time, source string, ev sim.CapacityEvent) {
+	ev.RecordedAt, ev.Provenance, ev.Source = at, sim.ProvenanceRecorded, source
 	p.events = append(p.events, recordedEvent{at: at, order: len(p.events), event: ev})
 }
 
@@ -193,10 +197,10 @@ func (p *Recorded) Wake(clock sim.JobClock) {
 func (p *Recorded) GroupCreated(sim.JobGroup, sim.JobClock) sim.GroupChecks { return sim.GroupChecks{} }
 
 // GroupAtFront changes nothing of the play.
-func (p *Recorded) GroupAtFront(string, sim.JobClock) {}
+func (p *Recorded) GroupAtFront(string, int, sim.JobClock) {}
 
 // GroupEnded changes nothing of the play.
-func (p *Recorded) GroupEnded(string, string, sim.JobClock) {}
+func (p *Recorded) GroupEnded(string, string, int, sim.JobClock) {}
 
 // Deadline changes nothing of the play, which sets none.
 func (p *Recorded) Deadline(string, sim.JobClock) {}

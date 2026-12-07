@@ -147,63 +147,83 @@ type StreamBudget struct {
 	ResetWindowPeaksWithoutModeled []capacity.Peak
 }
 
-// StreamOf is the stream of one capacity run over [from, end) as the comparison reads it: report's
-// copies, groups, workflow runs, job instances with their pools, waits and boundary contributions,
-// each request and response of contributions (the run's trace placement, capacity.TraceSet.Place)
-// at its placed instant, each background caller's events the accounting played
-// (capacity.Accounting.Played), each budget's combined use the accounting gives, with and without
-// its modeled callers, and the accounting's mode-report entries.
-func StreamOf(report *sim.CapacityReport, from, end time.Time, contributions []capacity.TraceContribution, accounting capacity.Accounting) Stream {
-	s := Stream{Mode: string(report.Mode), From: from, End: end}
-	jobs := map[[2]string]int{}
-	job := func(repo, instance string) *StreamJob {
-		key := [2]string{repo, instance}
-		i, held := jobs[key]
-		if !held {
-			i = len(s.Jobs)
-			jobs[key] = i
-			s.Jobs = append(s.Jobs, StreamJob{Repository: repo, Instance: instance})
-		}
-		return &s.Jobs[i]
+// StreamReader is the comparison's reader of one capacity run's records over [from, end), taken in
+// as the run makes them (sim.EventSink), so the comparison reads exactly the records the run's
+// event stream holds and holds no stream whole: the run's copies, groups, workflow runs, job
+// instances with their pools and waits, and boundary contributions.
+type StreamReader struct {
+	s    Stream
+	jobs map[[2]string]int
+}
+
+// NewStreamReader is a reader of a run of mode over [from, end).
+func NewStreamReader(mode string, from, end time.Time) *StreamReader {
+	return &StreamReader{s: Stream{Mode: mode, From: from, End: end}, jobs: map[[2]string]int{}}
+}
+
+// Begin reads nothing of the run's start.
+func (r *StreamReader) Begin(sim.CapacityStart) {}
+
+// job is the stream's job instance of repo, made the first time a record names it.
+func (r *StreamReader) job(repo, instance string) *StreamJob {
+	key := [2]string{repo, instance}
+	i, held := r.jobs[key]
+	if !held {
+		i = len(r.s.Jobs)
+		r.jobs[key] = i
+		r.s.Jobs = append(r.s.Jobs, StreamJob{Repository: repo, Instance: instance})
 	}
-	for _, ev := range report.Events {
-		switch {
-		case ev.Kind == sim.EventReadyArrival && ev.Arrival != nil:
-			_, number, _ := strings.Cut(ev.Arrival.SourcePR, "#")
-			pull, _ := strconv.Atoi(number)
-			s.Arrivals = append(s.Arrivals, StreamArrival{Copy: ev.Copy, Repository: ev.Repo, PullRequest: pull})
-		case ev.Kind == sim.EventGroupCreated && ev.Group != nil:
-			s.Groups = append(s.Groups, StreamGroup{Group: ev.Group.Group, Repository: ev.Repo, Copy: ev.Copy, At: ev.At, ChecksVersion: ev.Group.ChecksVersion,
-				ChecksDigest: ev.Group.ChecksDigest, Checks: ev.Group.Checks})
-		case ev.Kind == sim.EventWorkflowCreated && ev.Run != nil:
-			s.Runs = append(s.Runs, StreamRun{Repository: ev.Repo, Run: ev.Run.Run, Attempt: ev.Run.Attempt, Number: ev.Run.Number, Copy: ev.Copy,
-				Group: ev.Run.Group, Workflow: ev.Run.Workflow, Event: ev.Run.Event, At: ev.At, SourceRun: ev.Run.SourceRun})
-		case ev.Kind == sim.EventJobWaitChanged && ev.Wait != nil:
-			j := job(ev.Repo, ev.Wait.Instance)
-			j.Waits = append(j.Waits, StreamWait{Reason: ev.Wait.Reason, State: ev.Wait.State, Waiting: ev.Wait.Waiting, At: ev.At})
-		case ev.Kind == sim.EventBoundarySnapshot && ev.Boundary != nil:
-			s.Contributions = append(s.Contributions, ev.Boundary.Contributions...)
-		case ev.Job != nil && (ev.Kind == sim.EventJobReady || ev.Kind == sim.EventJobStarted || ev.Kind == sim.EventJobEnded):
-			j := job(ev.Repo, ev.Job.Instance)
-			if j.Source == nil {
-				j.Source = ev.Job.Source
-			}
-			j.Copy, j.Attempt, j.Recorded = cmp.Or(j.Copy, ev.Copy), cmp.Or(j.Attempt, ev.Job.Attempt), j.Recorded || ev.Provenance == sim.ProvenanceRecorded
-			j.Workflow, j.Key, j.Name, j.Pool = cmp.Or(j.Workflow, ev.Job.Workflow), cmp.Or(j.Key, ev.Job.Key), cmp.Or(j.Name, ev.Job.Name), cmp.Or(j.Pool, ev.Job.Pool)
-			if j.Matrix == nil {
-				j.Matrix = ev.Job.Matrix
-			}
-			at := ev.At
-			switch ev.Kind {
-			case sim.EventJobReady:
-				j.Ready = &at
-			case sim.EventJobStarted:
-				j.Started = &at
-			default:
-				j.Ended, j.Outcome, j.CancelClass = &at, ev.Job.Outcome, ev.Job.CancelClass
-			}
+	return &r.s.Jobs[i]
+}
+
+// Event takes in one record of the run.
+func (r *StreamReader) Event(ev sim.CapacityEvent) {
+	s := &r.s
+	switch {
+	case ev.Kind == sim.EventReadyArrival && ev.Arrival != nil:
+		_, number, _ := strings.Cut(ev.Arrival.SourcePR, "#")
+		pull, _ := strconv.Atoi(number)
+		s.Arrivals = append(s.Arrivals, StreamArrival{Copy: ev.Copy, Repository: ev.Repo, PullRequest: pull})
+	case ev.Kind == sim.EventGroupCreated && ev.Group != nil:
+		s.Groups = append(s.Groups, StreamGroup{Group: ev.Group.Group, Repository: ev.Repo, Copy: ev.Copy, At: ev.At, ChecksVersion: ev.Group.ChecksVersion,
+			ChecksDigest: ev.Group.ChecksDigest, Checks: ev.Group.Checks})
+	case ev.Kind == sim.EventWorkflowCreated && ev.Run != nil:
+		s.Runs = append(s.Runs, StreamRun{Repository: ev.Repo, Run: ev.Run.Run, Attempt: ev.Run.Attempt, Number: ev.Run.Number, Copy: ev.Copy,
+			Group: ev.Run.Group, Workflow: ev.Run.Workflow, Event: ev.Run.Event, At: ev.At, SourceRun: ev.Run.SourceRun})
+	case ev.Kind == sim.EventJobWaitChanged && ev.Wait != nil:
+		j := r.job(ev.Repo, ev.Wait.Instance)
+		j.Waits = append(j.Waits, StreamWait{Reason: ev.Wait.Reason, State: ev.Wait.State, Waiting: ev.Wait.Waiting, At: ev.At})
+	case ev.Kind == sim.EventBoundarySnapshot && ev.Boundary != nil:
+		s.Contributions = append(s.Contributions, ev.Boundary.Contributions...)
+	case ev.Job != nil && (ev.Kind == sim.EventJobReady || ev.Kind == sim.EventJobStarted || ev.Kind == sim.EventJobEnded):
+		j := r.job(ev.Repo, ev.Job.Instance)
+		if j.Source == nil {
+			j.Source = ev.Job.Source
+		}
+		j.Copy, j.Attempt, j.Recorded = cmp.Or(j.Copy, ev.Copy), cmp.Or(j.Attempt, ev.Job.Attempt), j.Recorded || ev.Provenance == sim.ProvenanceRecorded
+		j.Workflow, j.Key, j.Name, j.Pool = cmp.Or(j.Workflow, ev.Job.Workflow), cmp.Or(j.Key, ev.Job.Key), cmp.Or(j.Name, ev.Job.Name), cmp.Or(j.Pool, ev.Job.Pool)
+		if j.Matrix == nil {
+			j.Matrix = ev.Job.Matrix
+		}
+		at := ev.At
+		switch ev.Kind {
+		case sim.EventJobReady:
+			j.Ready = &at
+		case sim.EventJobStarted:
+			j.Started = &at
+		default:
+			j.Ended, j.Outcome, j.CancelClass = &at, ev.Job.Outcome, ev.Job.CancelClass
 		}
 	}
+}
+
+// Stream is the run's stream as the comparison reads it once the run has ended: its records as
+// the reader took them in, each request and response of contributions (the run's trace placement,
+// capacity.TraceSet.Place) at its placed instant, each background caller's events the accounting
+// played (capacity.Accounting.Played), each budget's combined use the accounting gives, with and
+// without its modeled callers, and the accounting's mode-report entries.
+func (r *StreamReader) Stream(contributions []capacity.TraceContribution, accounting capacity.Accounting) Stream {
+	s := r.s
 	for _, c := range contributions {
 		for _, p := range c.Requests {
 			s.Requests = append(s.Requests, StreamRequest{Instance: c.Instance, TraceID: p.TraceID, RequestSeq: p.RequestSeq, Event: EventRequest, At: p.At, Request: p.Request})
@@ -225,4 +245,14 @@ func StreamOf(report *sim.CapacityReport, from, end time.Time, contributions []c
 	}
 	s.Modeled = accounting.Modeled
 	return s
+}
+
+// StreamOf is the stream of a run of mode over [from, end) whose records are events, as a
+// StreamReader reads them, with its placed requests and its accounting (StreamReader.Stream).
+func StreamOf(mode string, events []sim.CapacityEvent, from, end time.Time, contributions []capacity.TraceContribution, accounting capacity.Accounting) Stream {
+	r := NewStreamReader(mode, from, end)
+	for _, ev := range events {
+		r.Event(ev)
+	}
+	return r.Stream(contributions, accounting)
 }

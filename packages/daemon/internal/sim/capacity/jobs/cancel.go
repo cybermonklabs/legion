@@ -122,9 +122,10 @@ func (m *Model) ruleFor(r *run, acts []string) (stopRule, bool, string) {
 }
 
 // cancelGroup cancels each unfinished run of a group the queue replaced or removed, at the queue's
-// change, by the act of the cancellation policy that stops it (ruleFor). A run whose cancel the
-// policy leaves unknown runs on to its own end, and the run is incomplete, naming the run and why.
-func (m *Model) cancelGroup(g *group, change sim.CapacityEventKind) {
+// change, recorded at event, by the act of the cancellation policy that stops it (ruleFor). A run
+// whose cancel the policy leaves unknown runs on to its own end, and the run is incomplete, naming
+// the run and why.
+func (m *Model) cancelGroup(g *group, change sim.CapacityEventKind, event int) {
 	reason, class := sim.CancelGroupReplaced, cancelReplacement
 	if change == sim.EventGroupRemoved {
 		reason, class = sim.CancelGroupRemoved, cancelRemoval
@@ -136,7 +137,7 @@ func (m *Model) cancelGroup(g *group, change sim.CapacityEventKind) {
 		rule, stops, why := m.ruleFor(r, transitionActs[change])
 		switch {
 		case stops:
-			m.cancelRun(r, reason, g.job.ID, rule, class)
+			m.cancelRun(r, reason, g.job.ID, rule, class, event)
 		case why != "":
 			m.clock.Incomplete(fmt.Sprintf("group %s: its run %s is not cancelled at its %s: %s, so it runs on to its own end", g.job.ID, r.attempt, reason, why))
 		}
@@ -144,18 +145,21 @@ func (m *Model) cancelGroup(g *group, change sim.CapacityEventKind) {
 }
 
 // cancelRun requests the cancel of r's attempt now (run_cancel_requested) for reason, by the act of
-// rule, and stops each of its jobs: a job that runs is asked to stop (job_cancel_requested) and
-// ends at the request plus its delay under the rule, its effective stop, where its own end does not
-// come first, holding its slot until then, and a hold it stands in ends; a job ready for a slot is
-// cancelled while queued, now, taking none; a job still waiting for its needs, which never became
-// ready, ends with it. No job of the run becomes ready after the request. A run pending in its
-// concurrency group completes cancelled at once, having started nothing.
-func (m *Model) cancelRun(r *run, reason, group string, rule stopRule, class string) {
+// rule, caused by the record at cause (the queue's change, or the newer run of its concurrency
+// group), and stops each of its jobs, each stop caused by the request: a job that runs is asked to
+// stop (job_cancel_requested) and ends at the request plus its delay under the rule, its
+// effective stop, where its own end does not come first, holding its slot until then, and a hold
+// it stands in ends; a job ready for a slot is cancelled while queued, now, taking none; a job
+// still waiting for its needs, which never became ready, ends with it. No job of the run becomes
+// ready after the request. A run pending in its concurrency group completes cancelled at once,
+// having started nothing.
+func (m *Model) cancelRun(r *run, reason, group string, rule stopRule, class string, cause int) {
 	now := m.clock.Now()
 	r.cancelled = true
-	m.clock.Emit(sim.CapacityEvent{Kind: sim.EventRunCancelRequested, Repo: r.repo, Copy: r.copy, Cancel: &sim.CancelRecord{
+	r.cancelAt = m.clock.Emit(sim.CapacityEvent{Kind: sim.EventRunCancelRequested, Repo: r.repo, Copy: r.copy, Cause: new(cause), Cancel: &sim.CancelRecord{
 		Attempt: r.attempt, Reason: reason, Group: group, Rule: rule.act, RequestAt: now,
 	}})
+	r.last = max(r.last, r.cancelAt)
 	fit := fmt.Sprintf("cancelled by %s at the run's %s", rule.act, reason)
 	if rule.fallback != "" {
 		fit += fmt.Sprintf(", standing in with its longest measured delay for %s, whose timing is unknown", rule.fallback)
@@ -171,25 +175,26 @@ func (m *Model) cancelRun(r *run, reason, group string, rule stopRule, class str
 			if len(rule.delays) > 0 {
 				stop = now.Add(rule.delay(m.clock, in.key))
 			}
-			m.clock.Emit(sim.CapacityEvent{Kind: sim.EventJobCancelRequested, Repo: r.repo, Copy: r.copy, Cancel: &sim.CancelRecord{
-				Attempt: r.attempt, Instance: in.id, Reason: reason, Group: group, Rule: rule.act, RequestAt: now, StopAt: stop,
-			}})
+			in.cancelPlace = m.clock.Emit(sim.CapacityEvent{Kind: sim.EventJobCancelRequested, Repo: r.repo, Copy: r.copy, Cause: new(r.cancelAt),
+				Cancel: &sim.CancelRecord{Attempt: r.attempt, Instance: in.id, Reason: reason, Group: group, Rule: rule.act, RequestAt: now, StopAt: stop}})
+			r.last = max(r.last, in.cancelPlace)
 			if h := in.hold; h != nil && h.waiting {
 				h.waiting = false
-				m.emitWait(in, cancelledWaitState, false, 0)
+				m.emitWait(in, cancelledWaitState, false, 0, in.cancelPlace)
 			}
 			if in.gen > 0 && !in.endAt.After(stop) {
 				// The job's own end comes first, and the cancel changes nothing of it.
 				continue
 			}
 			in.outcome, in.cancelClass = Outcome{Conclusion: "cancelled", Fit: fit}, class
-			m.scheduleEnd(in, stop)
+			m.scheduleEnd(in, stop, in.cancelPlace)
 		case stateReady:
-			m.clock.Emit(sim.CapacityEvent{Kind: sim.EventJobCancelRequested, Repo: r.repo, Copy: r.copy, Cancel: &sim.CancelRecord{
-				Attempt: r.attempt, Instance: in.id, Reason: reason, Group: group, Rule: rule.act, RequestAt: now,
-			}})
+			in.cancelPlace = m.clock.Emit(sim.CapacityEvent{Kind: sim.EventJobCancelRequested, Repo: r.repo, Copy: r.copy, Cause: new(r.cancelAt),
+				Cancel: &sim.CancelRecord{Attempt: r.attempt, Instance: in.id, Reason: reason, Group: group, Rule: rule.act, RequestAt: now}})
+			r.last = max(r.last, in.cancelPlace)
 			in.pool.drop(in)
 			in.outcome, in.cancelClass = Outcome{Conclusion: "cancelled", Fit: fit + ", while queued: it took no slot"}, class
+			in.endCause = in.cancelPlace
 			m.end(in)
 		case stateWaiting:
 			in.state, in.endAt = stateEnded, now
@@ -197,7 +202,7 @@ func (m *Model) cancelRun(r *run, reason, group string, rule stopRule, class str
 		}
 	}
 	m.completeIfDone(r)
-	m.push(&action{at: now, kind: actDispatch})
+	m.push(&action{at: now, kind: actDispatch, cause: r.cancelAt})
 }
 
 // concurrency is one concurrency group of a repository as GitHub runs it: the run in progress in
@@ -211,8 +216,8 @@ type concurrency struct {
 // progress is cancelled too where the new run's group cancels in progress, and the new run waits
 // pending until the run in progress ends; else the new run is the group's run in progress. Each
 // cancel is GitHub's concurrency act (capacity.ActConcurrency), requested at the new run's
-// creation and stopped by that act's measured delays; where the policy cannot stop it, the run in
-// progress runs on to its end, and the run is incomplete, naming it.
+// creation, which causes it, and stopped by that act's measured delays; where the policy cannot
+// stop it, the run in progress runs on to its end, and the run is incomplete, naming it.
 func (m *Model) enterConcurrency(r *run) {
 	group := r.plan.Concurrency
 	if group == nil || group.Group == "" {
@@ -235,13 +240,13 @@ func (m *Model) enterConcurrency(r *run) {
 	if pending := c.pending; pending != nil && !pending.cancelled {
 		// A pending run that a newer one replaces has started nothing, so its cancel stops no job
 		// and needs no request-to-stop delay.
-		m.cancelRun(pending, sim.CancelConcurrency, responsible, stopRule{act: capacity.ActConcurrency}, cancelConcurrency)
+		m.cancelRun(pending, sim.CancelConcurrency, responsible, stopRule{act: capacity.ActConcurrency}, cancelConcurrency, r.created)
 	}
 	if older := c.running; group.CancelInProgress && !older.cancelled {
 		rule, stops, why := m.ruleFor(older, []string{capacity.ActConcurrency})
 		switch {
 		case stops:
-			m.cancelRun(older, sim.CancelConcurrency, responsible, rule, cancelConcurrency)
+			m.cancelRun(older, sim.CancelConcurrency, responsible, rule, cancelConcurrency, r.created)
 		default:
 			m.clock.Incomplete(fmt.Sprintf("run %s is not cancelled by the newer run %s of its concurrency group %s: %s, so it runs on to its own end",
 				older.attempt, r.attempt, group.Group, cmp.Or(why, "the cancellation policy holds no concurrency act at its revision")))
@@ -251,8 +256,9 @@ func (m *Model) enterConcurrency(r *run) {
 }
 
 // leaveConcurrency frees a completed run's concurrency group, and starts the run pending behind it
-// now: its attempt starts, and its first jobs are ready.
-func (m *Model) leaveConcurrency(r *run) {
+// now, caused by the completion recorded at completed: its attempt starts, and its first jobs are
+// ready.
+func (m *Model) leaveConcurrency(r *run, completed int) {
 	c := m.concurrency[r.concurrency]
 	if c == nil || c.running != r {
 		return
@@ -263,7 +269,7 @@ func (m *Model) leaveConcurrency(r *run) {
 		return
 	}
 	c.running, c.pending, next.pending = next, nil, false
-	m.attemptStarted(next)
+	m.attemptStarted(next, completed)
 	for _, in := range next.instances {
 		m.readyIfDue(in)
 	}
