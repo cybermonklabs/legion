@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
@@ -13,10 +13,10 @@ import {
   changeWrite,
   decisionBlockId,
   keptDecisions,
-  readChangeAnchor,
 } from "./change-anchor";
 import type { CardChangeAct, CardKeepAct } from "./DecisionCard";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
+import { useChangeSend } from "./useChangeSend";
 
 /**
  * Keep and Change on a decision of the decisions read's entries (`issueDecisionsQuery`), as the
@@ -32,17 +32,12 @@ import { DECISION_ACT_WORDS } from "./decision-card-words";
  * them.
  *
  * Change is a comment of the issue anchored to the decision's words in the document its block
- * stands in (`changeCommentInput`), as `DecisionActions.tsx` writes it: the send reads the
- * document's text once, and counts which of the quote's places is the decision's own over its
- * reading (`readChangeAnchor`). With no reading - the read failed - the anchor names no place.
+ * stands in (`changeCommentInput`), sent as `DecisionActions.tsx` sends it (`useChangeSend`, which
+ * says how the send reads its anchor and how a Send that stands for a kept Change goes).
  * `undefined` for a decision whose headings are all it holds, which has no words to anchor on. It
  * is made from its request alone, so the store keeps it from the press, and it is the
  * decision's (`change:<decision address>`): a card drawn for the decision after a reload takes
- * up a Change the reload ended without Dispatch's verdict (`CardChangeAct.kept`). A Send that
- * stands for that kept Change (`replacing`) sends only while it is still the kept Change once the
- * send's read is done, and the kept one goes then, right before the new comment goes out, so the
- * tab holds a record of the Change all the while the read is out; one the reader retried or
- * discarded from Pending changes meanwhile sends nothing.
+ * up a Change the reload ended without Dispatch's verdict (`CardChangeAct.kept`).
  */
 export function useDecisionWrites({
   decision,
@@ -95,31 +90,16 @@ export function useDecisionWrites({
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
     ...changeWrite(issueKey, documentId, decision.ref),
   });
-  // Whether the send is reading the text of the document the decision's block stands in, which it
-  // does before the comment goes out: Send change and a kept Change's Discard are off while it
-  // does, as they are while the comment is out.
-  const [reading, setReading] = useState(false);
+  // Whether the send is reading its anchor, and the send itself (`useChangeSend`): Send change
+  // and a kept Change's Discard are off while it reads, as they are while the comment is out.
+  const { reading, sendChange } = useChangeSend({ decision, documentId, queryClient, quote, send });
   const { kept } = send;
-  // The kept Change the store shows at the newest render, which the send reads once its anchor
-  // read answers (`CardChangeAct.change`'s `replacing`).
-  const keptRef = useRef(kept);
-  keptRef.current = kept;
   return {
     change:
-      quote === undefined
+      quote === undefined || sendChange === undefined
         ? undefined
         : {
-            change: (body, sent, replacing) => {
-              setReading(true);
-              void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
-                setReading(false);
-                if (replacing !== undefined) {
-                  if (keptRef.current?.id !== replacing.id) return;
-                  replacing.discard();
-                }
-                send.mutate({ anchor, body }, { onSuccess: sent });
-              });
-            },
+            change: sendChange,
             error: send.error,
             // The words a kept Change carried, read back from the request it was kept as.
             kept:

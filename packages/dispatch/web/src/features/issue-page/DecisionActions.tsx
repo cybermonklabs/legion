@@ -39,15 +39,15 @@ import {
   changeWrite,
   decisionBlockId,
   keptDecisions,
-  readChangeAnchor,
 } from "../decision-card/change-anchor";
+import { useChangeSend } from "../decision-card/useChangeSend";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { type KeptSurfaceWrite, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -282,46 +282,15 @@ function DecisionControls({
     },
   });
   const { kept } = send;
-  // The kept Change the store shows at the newest render, which a Send reads once its anchor read
-  // answers (`sendChange`'s `replacing`).
-  const keptRef = useRef(kept);
-  keptRef.current = kept;
   // What a kept Change carried, read back from the request it was kept as; none where that
   // request is not a Change's. Its Send posts the words again under an anchor read anew.
   const keptInput = kept === undefined ? undefined : changeInputOf(kept.body);
-  // Whether a Send is reading the text of the document the decision's block stands in, which it
-  // does before its comment goes out (`sendChange`).
-  const [reading, setReading] = useState(false);
+  // Whether a Send is reading its anchor, and the Send itself, which the form and the kept line
+  // press (`useChangeSend`).
+  const { reading, sendChange } = useChangeSend({ decision, documentId, queryClient, quote, send });
   // Holds every Send, and a kept Change's Discard, while a Send's read, this surface's press or
   // any kept Change of this decision is out (`keptPending`).
   const pending = reading || send.isPending || send.keptPending;
-  /**
-   * Posts `body` as a Change; `sent` runs once it lands. Which of the quote's places in the
-   * document is the decision's own is counted at the send, over the document's reading, read once
-   * then (`readChangeAnchor`), so no render of a row pays for it (decision 92). With no reading -
-   * the read failed - the anchor names no place: Dispatch takes it where the quote stands once and
-   * refuses it where the quote stands more than once, which the form says with the draft kept.
-   * `undefined` for a decision with no words to anchor on (`quote`), which draws no Change.
-   * `replacing` is the kept Change the new one stands for. Once the anchor is read, the new one
-   * goes only while that write is still the kept Change the store shows, and the kept one goes
-   * then, in the same turn as the send and right before it, so the tab holds a record of the
-   * Change all the while the read is out. Where the reader retried or discarded that write from
-   * Pending changes while the read was out, nothing is sent: the reader's own act on it stands.
-   */
-  const sendChange =
-    quote === undefined
-      ? undefined
-      : (body: string, sent?: () => void, replacing?: KeptSurfaceWrite) => {
-          setReading(true);
-          void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
-            setReading(false);
-            if (replacing !== undefined) {
-              if (keptRef.current?.id !== replacing.id) return;
-              replacing.discard();
-            }
-            send.mutate({ anchor, body }, sent === undefined ? undefined : { onSuccess: sent });
-          });
-        };
   // Opens or closes the form. A form the reader closes takes the outcome of the Change it sent
   // with it, as a form drawn anew holds none; one still out keeps it, and says it once it ends.
   const change = (open: boolean) => {
@@ -474,7 +443,7 @@ function ChangeComposer({
   name: string;
   onDone: () => void;
   /** Posts `body` as a Change through the decision's one write, which reads its anchor first
-   *  (`DecisionControls`'s `sendChange`); `sent` runs once it lands. */
+   *  (`useChangeSend`); `sent` runs once it lands. */
   onSend: (body: string, sent: () => void) => void;
   /** Whether a Send of the decision is reading its anchor or a Change of the decision is out,
    *  which holds Send. */

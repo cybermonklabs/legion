@@ -195,11 +195,8 @@ export type CardKeptChange = KeptSurfaceWrite & { readonly body: string | undefi
 /** Change, as the caller makes it. */
 export interface CardChangeAct {
   /** Sends the change `body`. `sent` runs once the write lands. `replacing` is the kept Change
-   *  the new one stands for: once the anchor is read, the new one goes only while that write is
-   *  still the kept Change the store shows, and the kept one goes then, in the same turn as the
-   *  send and right before it, so the tab holds a record of the Change all the while. Where the
-   *  reader retried or discarded that write from Pending changes while the read was out, nothing
-   *  is sent. */
+   *  the new one stands for, which goes only as the new one is sent, and only while it is still
+   *  the kept Change (`useChangeSend`). */
   readonly change: (body: string, sent: () => void, replacing?: KeptSurfaceWrite) => void;
   readonly error: Error | null;
   /** A Change of this decision a reload kept (`CardKeptChange`); none while nothing is kept. */
