@@ -409,14 +409,20 @@ def biome(where):
 def install_jj(job, workflow=""):
     return reads(
         (".github/actions/install-jj/**", at(job, "./.github/actions/install-jj", workflow)),
+        (".github/actions/install-mise/**", "`.github/actions/install-jj/action.yml#./.github/actions/install-mise` "
+                                            "installs the mise that installs jj"),
         (f"{DAEMON}/docker/worker.Dockerfile", "`.github/actions/install-jj/action.yml#jj_tool` reads ARG JJ_TOOL, the tool spec mise installs"),
-        (".github/ci-tools.yaml", "`.github/actions/install-jj/action.yml#ci_tools_fetch` and `.github/actions/install-jj/action.yml#ci_tools_verify`: ci_tools_fetch "
-                                  "installs the archive of the mise row, or of mise-aarch64 on an arm64 runner, and "
-                                  "ci_tools_verify holds the jj binary to the digest of the jj row or of jj-aarch64, "
-                                  "whichever source served it"),
-        (".github/scripts/ci-tools.sh", "`.github/actions/install-jj/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
-                                        "source it: ci_tools_fetch installs mise, ci_tools_fetch_fallback reads the jj row's "
-                                        "second source and ci_tools_verify checks the binary"),
+        (".github/ci-tools.yaml", "`.github/actions/install-mise/action.yml#ci_tools_field`, `.github/actions/install-mise/action.yml#ci_tools_fetch` "
+                                  "and `.github/actions/install-jj/action.yml#ci_tools_verify`: install-mise reads the version and "
+                                  "the digest of the mise row, or of mise-aarch64 on an arm64 runner, for jdx/mise-action's "
+                                  "`version` and `sha256`, and its fallback fetches that row's two sources where the action left "
+                                  "no mise, while install-jj's ci_tools_verify holds the jj binary to the digest of the jj row or "
+                                  "of jj-aarch64, whichever source served it"),
+        (".github/scripts/ci-tools.sh", "`.github/actions/install-mise/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
+                                        "and `.github/actions/install-jj/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
+                                        "source it: install-mise's fallback fetches mise's binary with ci_tools_fetch, and in "
+                                        "install-jj ci_tools_fetch_fallback reads the jj row's second source and ci_tools_verify "
+                                        "checks the binary"),
     )
 
 

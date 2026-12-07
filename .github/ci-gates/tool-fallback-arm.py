@@ -5,16 +5,18 @@
 # the same actions over the same manifest through the same helper, so one filter selects both
 # jobs, and check-ci-filters.sh keys a claim by (job, step), so the two gates claim different
 # steps and do not collide.
-# It runs no go command either, and reads less than the job above: the actions, the version
-# Bun's pins, the manifest rows the actions and the rig both read, the helper that reads them,
-# the Dockerfile install-jj reads the jj tool spec from, and the rig and the fault proxy that
-# put the release hosts out of reach.
+# It runs no go command either, and reads less than the job above: the actions, install-mise
+# among them, which install-jj installs mise through, the version Bun's pins, the manifest rows
+# the actions and the rig both read, the helper that reads them, the Dockerfile install-jj reads
+# the jj tool spec from, and the rig and the fault proxy that put the release hosts out of reach.
 GATE = gate("tool_fallback", "tool-fallback-arm", reads=reads(
     (".github/actions/setup-bun/**", at("tool-fallback-arm", "./.github/actions/setup-bun")),
     (".github/actions/install-crane/**", at("tool-fallback-arm", "./.github/actions/install-crane")),
     (".github/actions/install-changie/**", at("tool-fallback-arm", "./.github/actions/install-changie")),
     (".github/actions/install-gotestsum/**", at("tool-fallback-arm", "./.github/actions/install-gotestsum")),
     (".github/actions/install-jj/**", at("tool-fallback-arm", "./.github/actions/install-jj")),
+    (".github/actions/install-mise/**", "`.github/actions/install-jj/action.yml#./.github/actions/install-mise` "
+                                        "installs mise for each install-jj of this job"),
     (".github/actions/install-elan/**", at("tool-fallback-arm", "./.github/actions/install-elan")),
     (f"{DAEMON}/docker/worker.Dockerfile", f"{at('tool-fallback-arm', './.github/actions/install-jj')}: the "
                                            "action reads ARG JJ_TOOL, the tool spec mise installs, and the jj "

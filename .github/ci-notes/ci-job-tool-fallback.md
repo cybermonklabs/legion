@@ -32,7 +32,7 @@ The budget, added up from the slowest run this job can have, the way the
 tool-fallback-arm job of .github/workflows/ci-job-tool-fallback-arm.yaml adds up its own:
 the job's set-up, the two checkouts, the runner's download of the actions and, on a merge group,
 the step that finds the base for the second checkout (1), the two
-steps that read the package and the manifest, and `stage`, which fetches about 323 MB over
+steps that read the package and the manifest, and `stage`, which fetches about 491 MB over
 the real sources while the network is whole and so keeps the pinned ladder (2), the
 jj-primary case, which runs before the fault (1), the fault and its probe, whose two
 requests are bounded at 15 s each (1), the one case that keeps the ladder, the head's own
@@ -46,9 +46,15 @@ ladder: the kept case's own fetch at 63 s, the probe's reserved control name, an
 honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of
 which took more than a second (1), the bytes the installs and the twenty cases move,
 over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs
-among them (3), and the readings, the `ladder-report` step, the stop-fault step and the
-report (1).
-That is 12, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
+and two reads of mise's 205 MB binary among them (4), the readings, the `ladder-report`
+step, the stop-fault step and the report (1), and the three install-jj steps that meet the
+fault with no mise in place — base-jj, the head's own and jj-second-source — each of which
+carries `jdx/mise-action`'s six attempts at github.com before .github/actions/install-mise's
+fallback reads mise's copy: the fault refuses each attempt at once, the action's back-off
+between them is at most 2 + 4 + 8 + 16 + 30 = 60 s (`download-retry.ts` at the action's pin),
+and the stand-in shortens none of it, since the action's curl carries no `--retry` for the
+stand-in's bound to cut, so 66 s at most each and 198 s for the three (4).
+That is 17, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
 limit carries ten minutes over the sum.
 The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
 The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
@@ -88,8 +94,17 @@ second, as the other shortened fetches of that item do.
 The gotestsum row adds a faulted install, a timed install with nowhere to go and two
 corrupted-payload cases. Its tarball is 2,622,918 bytes: `stage`, the faulted install
 and the two corrupted cases move about 10.5 MB in all. The arranged network failures
-use the shortened ladder. The extra work fits the same budget: 12 minutes plus 10
-minutes of headroom, for a 22-minute limit.
+use the shortened ladder. The extra work fitted the budget of that change, 12 minutes plus 10
+minutes of headroom.
+
+THE RAISE OF mise TO 2026.12.4 ADDS THE LAST ITEM AND A MINUTE OF BYTES. mise now comes
+through .github/actions/install-mise, whose `jdx/mise-action` downloads it with its own retries
+before the fallback reads the row, and the mise row's copy is the release's bare binary,
+205,213,040 bytes, where it was the 37,439,195-byte tarball. `stage` fetches it once over the
+real sources, so that item's 323 MB is now about 491 MB, and two installs read it whole: the
+head's own install-jj from the package and jj-second-source from the origin on loopback, about
+336 MB more than the tarball cost. The minute the bytes item gains is that, and the sum is 17
+minutes plus 10 of headroom, for a 27-minute limit.
 
 EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES `timeout-minutes: 11`,
 and the twenty-nine installs whose control accepts a failure are timed as well, against
@@ -177,26 +192,37 @@ install directory is one byte changed.
 That directory is where .github/actions/install-jj reads an installed jj from, so a
 changed binary there is the primary path's own mismatch: `mise install` finds the tool
 installed, the action holds the binary mise points at to the jj row, and refuses it.
-It runs before the fault because `mise install` resolves the tool's version list over
-api.github.com even when the install directory already holds it, and the fault that the `Start the fault in front of GitHub's release assets` step starts
-holds every host under github.com. Under the fault that resolve fails, the action takes
-its second source instead, and this case would read the fallback rather than the
-primary — which is what happened at 1725f7ce before this step moved.
-Here it needs no release asset either: the rig seeds mise's directory from the payload
+It was put before the fault because mise 2026.8.12's `mise install` resolved the tool's
+version list over api.github.com even when the install directory already held it, and the
+fault that the `Start the fault in front of GitHub's release assets` step starts holds every
+host under github.com. Under the fault that resolve failed, the action took its second source
+instead, and this case read the fallback rather than the primary — which is what happened at
+1725f7ce before this step moved.
+mise 2026.12.4 resolves it through mise-versions.jdx.dev, which the fault does not hold: with
+the seeded directory in place its `mise install` exits 0 as "already installed", having
+downloaded nothing, and makes two GETs of that host and none of api.github.com, with a token
+set or none (measured on 2026-12-07, which `.github/scripts/ci-tools-proof.sh#seed_mise_jj`
+records). What keeps the case before the fault now is the other tool it installs: install-jj
+installs mise first, through .github/actions/install-mise, and before the fault that is
+`jdx/mise-action`'s download of the release itself, so the case reads no copy of either tool
+and its reading stays the primary path's.
+Here it needs no release asset for jj either: the rig seeds mise's directory from the payload
 it staged, so a release-asset outage, which is what this whole job is about, leaves this
-case exactly as it is. api.github.com is not a release-asset host and does not go down
-with one.
+case's reading of jj exactly as it is.
 
 ## Why mise's install directory is taken away again
 
 What that case seeded goes, so nothing of it reaches the later installs of this job: the head's own
 install-jj meets an empty mise directory, as a fresh runner would.
-It is not what decides that install. Measured in CI at run 42507815176, `mise install`
-resolves the tool's version list over api.github.com even when its install directory
-already holds the tool, so under the fault that the `Start the fault in front of GitHub's release assets` step starts, that install fails whether this
-directory is here or not, and the action reads the copy either way. What a directory
-left here would leave behind is the one-byte-changed jj this case seeded, on a runner
-whose later steps run what this job installed.
+At mise 2026.12.4 this is what decides that install. mise resolves jj through
+mise-versions.jdx.dev, which the fault does not hold, so with this directory left here
+`mise install` would find the seeded jj installed, download nothing, and the head's install
+would refuse that one-byte-changed binary instead of reading the copy; mise 2026.8.12 resolved
+jj over api.github.com (CI run 42507815176), which the fault holds, and failed either way.
+It takes mise itself away too: `jdx/mise-action` puts mise in bin/ of this directory (its
+`mise_dir` default) and skips its download where a binary is there (`needsInstall` in its
+src/index.ts at the pin), so without this removal no later install-mise would fetch mise, and
+none under the fault would read mise's copy.
 
 ## The stand-in curl, what it shortens, and why it is installed at this position
 
@@ -226,7 +252,8 @@ the pinned ladder for them, and because $GITHUB_PATH reaches the steps after the
 that writes it and not that step itself.
 It cannot stay straight after `stage` either, which is where it ran before: the
 jj-primary case runs in that window, and its install-jj makes a real fetch of
-github.com through mise which succeeds. github.com is one of the hosts this rig
+github.com which succeeds, now `jdx/mise-action`'s download of mise, which runs the `curl`
+it finds on PATH. github.com is one of the hosts this rig
 faults, so a stand-in installed before that case shortened a fetch this job means to
 succeed and took the pinned ladder off it, while the fault that makes the shortening
 true was not up yet. In job 129841257239 that fetch is the first one the ladder-report
@@ -271,6 +298,15 @@ get.pulumi.com, which this fault does not hold, so that step carries a dead prox
 own instead.
 Once this change is on main the base is this tree. The fault and the dead ports
 still leave the nine installs with no reachable source.
+The merge base's jj control reads the head's install-mise once install-mise is on main: a
+`uses: ./…` inside a composite action resolves from the workspace, which is this job's head
+checkout, so the base's install-jj, whose first step is `uses: ./.github/actions/install-mise`,
+installs mise with the head's action. The control keeps its meaning: mise's install directory
+was taken away before it, `jdx/mise-action`'s download meets the fault, install-mise's fallback
+reads the mise row through ci_tools_fetch, whose primary meets the fault too, and the ghcr seam
+sends its second source to the dead port, so the control fails at mise's copy, after the
+action's own attempts, and never reaches jj. A base older than install-mise fetches mise in its
+own install-jj step and fails at the same copy.
 A control that leaned on the merge base having one source each would expire the day this
 change lands on main: the base would then be this tree, each primary would meet the
 fault, each second source would reach the real ghcr — whose blobs redirect to
@@ -365,10 +401,14 @@ The head's own installs, under the same fault and with no continue-on-error: eac
 succeed, and the nine whose primary the fault holds do it through the second source
 their row names, with no seam of any kind. The Pulumi CLI, whose primary this fault does
 not hold, is read by the case at the end of this list instead.
-install-jj meets an empty mise data directory here, since nothing warmed one before the
-fault: its `mise install` must reach the release asset mise fetches jj from, which the
-fault holds, so that install fails and the action reads the copy. This step is therefore
-the proof of jj's second source itself, rather than a warm directory answering for it.
+install-jj meets an empty mise data directory here, mise's own binary taken away with it,
+since nothing warmed one before the fault. It proves two second sources in turn. First mise's:
+`jdx/mise-action`'s download of mise meets the fault and fails after its own attempts, and
+.github/actions/install-mise's fallback reads the mise row through ci_tools_fetch, whose
+primary meets the fault too, so the package's copy of the binary serves mise. Then jj's: its
+`mise install` must reach the release asset mise fetches jj from, which the fault holds, so
+that install fails and the action reads the copy. This step is therefore the proof of both
+copies, rather than a warm directory answering for either.
 
 ## Why the faulted elan install must read the copy
 
@@ -423,8 +463,10 @@ untried — a digest mismatch is a supply-chain signal, never a reason to read e
 Case 6 of 20: the copy of the jj binary serves one byte changed, with mise unable to
 install the tool at all.
 Its data directory goes, so `mise install` must reach the faulted host and fails, which
-is what sends the action to the second source. Only jj is corrupted, so the action's own
-mise fetch still serves from the origin.
+is what sends the action to the second source. mise's own binary goes with that directory,
+so .github/actions/install-mise must fetch mise first: `jdx/mise-action`'s download meets the
+fault, and the fallback's ci_tools_fetch of the mise row, whose primary meets it too, reads the
+copy through the origin's ghcr route. Only jj is corrupted, so that copy of mise serves whole.
 Case 5, which ran before the fault, left ~/.local/bin/jj as it found it: install-jj
 verifies the binary where mise put it and copies only after that passes, so a refused
 jj never reaches that path.

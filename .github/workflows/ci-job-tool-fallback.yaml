@@ -15,10 +15,10 @@ jobs:
   tool-fallback:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
-    # 1 (set-up, both checkouts, a merge group's base step) + 2 + 1 + 1 + 2 + 1 + 3 + 1 = 12 min + 10 = 22 min; an install step's 2 x 326 s -> 11 min.
-    timeout-minutes: 22
+    # 1 (set-up, both checkouts, a merge group's base step) + 2 + 1 + 1 + 2 + 1 + 4 + 1 + 4 = 17 min + 10 = 27 min; an install step's 2 x 326 s -> 11 min.
+    timeout-minutes: 27
     env:
-      JOB_TIMEOUT_MINUTES: 22 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 27 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,6 +85,8 @@ jobs:
       - name: Read the jj-primary case
         run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --expect-source github-release
 
+      # It takes mise itself away too, from bin/ of that directory, so the next install-mise finds
+      # no mise and must fetch one, which under the fault is its copy.
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-mises-install-directory-is-taken-away-again
       - name: Take mise's install away again, so the faulted install must read the copy
         run: rm -rf "$HOME/.local/share/mise"
@@ -354,11 +356,12 @@ jobs:
       - name: Corrupt the jj copy for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt jj
 
+      # mise itself goes with it, from bin/ of that directory, so install-mise must fetch mise too.
       - name: Remove mise's data directory, so its install must reach the faulted host
         run: |
           set -euo pipefail
           rm -rf "$HOME/.local/share/mise"
-          echo "$HOME/.local/share/mise is gone, so mise must install jj rather than find it installed"
+          echo "$HOME/.local/share/mise is gone, mise's own binary with it, so install-mise must fetch mise and mise must install jj rather than find either installed"
 
       - id: jj-second-source
         continue-on-error: true

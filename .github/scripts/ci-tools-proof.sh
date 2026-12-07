@@ -173,14 +173,19 @@
 #       .github/actions/install-jj reads an installed jj from, and prints the path and the
 #       file's sha256. That directory is derived from the `ARG JJ_TOOL` spec rather than
 #       written here, so an ARG that moves to another fork moves the seed with it.
-#       Measured in this issue's pod: with
+#       Measured at mise 2026.12.4 on 2026-12-07, with empty mise directories and HOME: with
 #       `$MISE_DATA_DIR/installs/<the spec's own directory>/<version>/jj` in place as a file of
 #       mode 0755 and nothing else there, `mise install github:sjawhar/jj@<version>` exits 0
-#       having downloaded nothing — "installed but not activated" is its whole output — and
+#       having downloaded nothing — "already installed", and "installed but not activated" — and
 #       `mise x github:sjawhar/jj@<version> -- sh -c 'command -v jj'` prints that path.
-#       It is no offline install: measured in CI at run 42507815176, that `mise install`
-#       resolves the tool's version list over api.github.com even when the directory already
-#       holds the tool, so the case that seeds it runs before the fault rather than inside it.
+#       It is no offline install: that `mise install` still resolves the tool's release, with
+#       two GETs of mise-versions.jdx.dev (`/api/github/repos/sjawhar/jj/releases/<tag>` and
+#       `/data/github/sjawhar/jj/releases.json`) and no request to api.github.com, with a token
+#       set or none. That host is not one the fault holds; mise 2026.8.12 resolved the same list
+#       over api.github.com, which the fault does hold (CI run 42507815176), and that is why the
+#       case that seeds it was put before the fault. It stays there because install-jj installs
+#       mise first, through .github/actions/install-mise, and before the fault that download is
+#       jdx/mise-action's from the release itself, so the case reads no copy of either tool.
 #       The jj-primary case uses it because a live `mise install` inside the fault is the thing
 #       that made this job red during an outage: jj's release asset is on the host the fault
 #       holds, so a case about the bytes mise installed would spend the outage downloading
@@ -374,7 +379,13 @@ PROBE_BOUND=15
 # sleeping (dispatch://INFRA-2621), is 326 s (`install-jj` on slow runs), so this leaves 274 s
 # over the slowest healthy install there has been and at least 60 s under the fastest a held
 # step can be, and it reads no ladder's length. Since the ladders stopped sleeping, the slowest
-# timed install is far shorter: 42 s, the Bun second-source case, in job 130289341628.
+# timed install is far shorter: 42 s, the Bun second-source case, in job 130289341628. The timed
+# installs of install-jj that meet the fault with no mise in place (base-jj and jj-second-source)
+# carry more since mise comes through .github/actions/install-mise: jdx/mise-action's own six
+# attempts at github.com, whose back-off between them is at most 2 + 4 + 8 + 16 + 30 = 60 s
+# (`download-retry.ts` at the action's pin) and which no stand-in shortens, since the action's
+# curl carries no `--retry` for the stand-in's bound to cut, so each is about a minute and a half
+# at most, well under this bound.
 # It is the one wall-clock bound `report` and the control step judge an install by, and this line
 # is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which the
 # runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which
@@ -1450,13 +1461,14 @@ payload_path() {
 # seed_mise_jj <file>: that file as the jj binary inside mise's own install directory for the
 # tool packages/daemon/docker/worker.Dockerfile pins, which is where .github/actions/install-jj
 # reads an installed jj from.
-# Measured in this issue's pod: with that one file in place as mode 0755 and nothing else in the
+# Measured at mise 2026.12.4: with that one file in place as mode 0755 and nothing else in the
 # directory, `mise install github:sjawhar/jj@<version>` exits 0 having downloaded nothing —
-# "installed but not activated" is its whole output — and
+# "already installed", and "installed but not activated" — and
 # `mise x github:sjawhar/jj@<version> -- sh -c 'command -v jj'` prints that path.
-# It is no offline install: measured in CI at run 42507815176, that `mise install` resolves the
-# tool's version list over api.github.com even when the directory already holds the tool, which
-# is why the case that seeds it runs before the fault rather than inside it.
+# It is no offline install: that `mise install` still resolves the tool's release, from
+# mise-versions.jdx.dev and not from api.github.com, so the fault, which does not hold that host,
+# would not stop it; mise 2026.8.12 resolved it over api.github.com (CI run 42507815176), which is
+# why the case that seeds it was put before the fault. The header above says what keeps it there.
 # The jj-primary case is about the bytes mise installed and not about mise's fetch, and a live
 # `mise install` inside the fault is what made this job red during an outage: jj's release asset
 # is on the host the fault holds, so that install would spend the outage downloading through a

@@ -64,17 +64,23 @@
 # host whose mise pins NAME never takes another NAME. mise's stderr goes to $work/real-bin-path.err,
 # never into a link, whose target is what mise prints on stdout. It fails, naming both reasons,
 # where mise pins no NAME and no NAME on PATH is the program itself.
+# Both mise calls run with MISE_IGNORED_CONFIG_PATHS naming the checkout's root mise.toml, the
+# lint tools' pins, and on those two calls alone: they ask whether mise pins NAME, which that file
+# never does for these names (.github/scripts/check-bun-version.sh refuses a Bun line there), and
+# at mise 2026.12.4 `mise ls --current --missing` run anywhere inside a checkout whose root tools
+# are not installed lists those tools, which would fail this function on every such host
+# (measured, dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9).
 real_bin_path() {
   local dest=$1 name target said missing
   shift
   mkdir -p "$dest"
   for name in "$@"; do
-    if ! target=$(mise which "$name" 2>"$work/real-bin-path.err"); then
+    if ! target=$(MISE_IGNORED_CONFIG_PATHS="$root/mise.toml" mise which "$name" 2>"$work/real-bin-path.err"); then
       said=$(<"$work/real-bin-path.err")
       said=${said//$'\n'/; }
       [[ $said == *"mise ERROR $name is not a mise bin."* ]] ||
         fail "real_bin_path: mise which $name failed: ${said:-mise said nothing on stderr}"
-      missing=$(mise ls --current --missing 2>"$work/real-bin-path.err") ||
+      missing=$(MISE_IGNORED_CONFIG_PATHS="$root/mise.toml" mise ls --current --missing 2>"$work/real-bin-path.err") ||
         fail "real_bin_path: mise which $name failed ($said), and mise ls --current --missing, which names the pins mise has not installed, failed: $(<"$work/real-bin-path.err")"
       [ -z "$missing" ] ||
         fail "real_bin_path: mise which $name failed ($said), and mise pins tools it has not installed, any of which may be $name's (mise install installs them): ${missing//$'\n'/; }"

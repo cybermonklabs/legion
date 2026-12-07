@@ -2,8 +2,8 @@
 # .github/ci-tools.yaml names when the first one does not serve the bytes. It runs no go
 # command, so the gate is its reads alone: the base script that finds a merge group's base, the
 # manifest, the fetch helper, the filler and the gate beside it, the rig and the fault proxy it
-# drives, the ten actions it installs through, and the two files a row's version is pinned in
-# that a step of it reads.
+# drives, the eleven actions it installs through (install-jj installs mise through
+# install-mise), and the two files a row's version is pinned in that a step of it reads.
 GATE = gate("tool_fallback", "tool-fallback", reads=reads(
     (EDITED_MIGRATIONS_BASE, f"{at('tool-fallback', TOOL_BASE_STEP)} runs it on a merge group for the base "
                              "the negative control's second tree is checked out at"),
@@ -43,6 +43,8 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
     (".github/actions/install-changie/**", at("tool-fallback", "./.github/actions/install-changie")),
     (".github/actions/install-gotestsum/**", at("tool-fallback", "./.github/actions/install-gotestsum")),
     (".github/actions/install-jj/**", at("tool-fallback", "./.github/actions/install-jj")),
+    (".github/actions/install-mise/**", "`.github/actions/install-jj/action.yml#./.github/actions/install-mise` "
+                                        "installs mise for each install-jj of this job"),
     (".github/actions/setup-bun/**", at("tool-fallback", "./.github/actions/setup-bun")),
     (".github/actions/install-elan/**", at("tool-fallback", "./.github/actions/install-elan")),
     (".github/actions/install-uv/**", at("tool-fallback", "./.github/actions/install-uv")),
@@ -53,7 +55,7 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
     (f"{DAEMON}/docker/worker.Dockerfile", f"{at('tool-fallback', TOOL_JJ_SEED_STEP)}: the rig reads ARG JJ_TOOL "
                                            "to name mise's own install directory for that tool, and "
                                            ".github/actions/install-jj reads that same ARG, while the mise row "
-                                           "that action installs mise from is pinned to this file's "
+                                           ".github/actions/install-mise installs mise from is pinned to this file's "
                                            "ARG MISE_VERSION and ARG MISE_SHA256 by .github/scripts/check-ci-tools.sh"),
     (".bun-version", f"{at('tool-fallback', TOOL_BUN_BYTE_STEP)} reads the pinned version out of it, and "
                      ".github/actions/setup-bun installs the Bun it pins"),
