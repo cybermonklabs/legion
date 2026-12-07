@@ -2,65 +2,116 @@
 
 ## audit-check.sh
 
-Builds the maintenance and advisory-registry runtime inputs once, then runs the real-process
-driver against the head and each declared causal control.
-This supporting release exposes only `build`, `maintenance`, `locks` and `schema`.
+Builds the audit, maintenance and advisory-registry runtime inputs once.
+The shared runner uses the same real-process driver for the head and its causal controls.
+Its modes are `build`, `writer`, `judged`, `maintenance`, `locks` and `schema`.
+
+Run the full build and real-process scenarios in `broker-multiprocess` CI, not an issue pod.
+Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server.
+`DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
+All path arguments are absolute.
 
 ```bash
+BASELINE_SHA=$(git merge-base origin/main HEAD)
 bash packages/envoy/scripts/audit-check.sh build \
-  --source-root "$PWD" --head "$(git rev-parse HEAD)" --out "$TMPDIR/audit-build"
+  --source-root "$PWD" --head "$(git rev-parse HEAD)" \
+  --integration-base "$BASELINE_SHA" --out "$TMPDIR/audit-build"
+bash packages/envoy/scripts/audit-check.sh writer \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/writer"
+bash packages/envoy/scripts/audit-check.sh judged \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/judged"
 bash packages/envoy/scripts/audit-check.sh maintenance \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
   --previous-broker "$TMPDIR/audit-build/previous/broker"
 ```
 
-Run from a checkout that holds `BASELINE_SHA` and set `BROKER_TEST_DATABASE_URL` to PostgreSQL 18.
-`DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
-All path arguments are absolute.
-The full build, cross-release rows, two-command proof, long build and control runs belong in
-`broker-multiprocess` CI, not an issue pod.
-`build --broker-only` builds the broker and agent-secrets without a driver or controls.
+`build --broker-only` builds only the broker and agent-secrets, without a driver or controls.
+`--integration-base SHA` explicitly archives and builds the integration base.
+An unrelated mode does not build a baseline merely because `BASELINE_SHA` is set.
+The build extracts both previous-release binaries from `testdata/audit-previous-broker-image`.
+Their image digest is independent of the integration-base commit.
+Every binary manifest records its source identity, SHA-256, supplied flags and embedded Go build information.
+The build also compiles the canonical source-invariant test once.
+That test scans each control's actual retained source, not the unmodified checkout.
 
-`maintenance` proves preserved migration history and bigint/timestamp order, a real concurrent
-build active beyond 300 seconds while the previous serving broker serves within its unchanged
-startup bound, interruption/INVALID-index repair, real grant-log work-pool saturation and
-connection hooks, two explicit runners with idle context-aware retries, and uncertain-unlock
-backend disposal.
-The disposal target is a compiled test executable of the actual command source.
-It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
-cannot hide a backend incorrectly returned to a pool.
-Every mutant gets its own compiled target from its retained source, never the head driver's Store.
-The previous serving broker is the one production runs during the roll: `build` extracts it from
-the image `testdata/audit-previous-broker-image` pins, records the image and digest in
-`previous/manifest.json`, and the scenario takes it as `--previous-broker`.
-Without it, `old-boot-during-index` is UNKNOWN, never a pass.
+`writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
+It covers all 18 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
+It checks decision atomicity with a deferred COMMIT failure.
+Both session and airlock COMMIT-failure cases observe no released value and the minted token's actual upstream give-back.
+Real proxy calls check the log-only AirlockCall path, including `upstream_status` and conditional-cache fields.
+The outside-writer, pool-owned-decision and ignored-release-COMMIT mutants must fail their declared properties.
 
-`locks` drives each release's actual flow for all eight legacy advisory classes and proves
-`TryHold` is nonblocking on real PostgreSQL.
-The storetest-template row runs that release's real bootstrap on `postgres` under a fresh login.
-`schema` runs the merge-base broker's health, enrollment, request and renewal on the head schema.
-Both use the one `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
-CI selects `BASELINE_SHA` from the merge-group base or `git merge-base origin/main HEAD`.
-This lock/schema identity is separate from the shared audit harness's pinned previous-serving
-image, whose exact digest remains in `testdata/audit-previous-broker-image`.
+Before judging the head, `writer` captures the integration-base and pinned-production producers with the same head catalog and driver.
+The default captures remain under the scenario's `captures/base` and `captures/previous` directories.
+Each corpus records the actual broker hash, source commit or image digest, SQL and explicit identity/time substitutions.
+Partial captures are normalized too.
+Normalization preserves absent versus null fields, primitive types, array order and SQL timestamp spelling.
+The comparison retains differences between the two releases and refuses a head self-comparison.
+Existing real captures can be supplied with `--compat-base FILE` and `--compat-previous FILE`.
+Neither capture can replace the other.
 
-The build records each binary's digest, flags and actual source root.
-The generic runner passes head `.broker.source_root` or the control's `.binary.source_root`
-as `AUDIT_SOURCE_ROOT`; controls read their own retained source, not the driver's checkout.
+To generate captures separately, use the built binaries and the head's catalog:
+
+```bash
+bash packages/envoy/scripts/audit-check.sh writer \
+  --binaries "$TMPDIR/audit-build/base/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --writer-catalog "$PWD/packages/envoy/internal/cipher/store/audit_writer_test.go" \
+  --capture-baseline "$TMPDIR/audit-evidence/captures/base" --out "$TMPDIR/audit-evidence/capture-base"
+bash packages/envoy/scripts/audit-check.sh writer \
+  --binaries "$TMPDIR/audit-build/previous" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --writer-catalog "$PWD/packages/envoy/internal/cipher/store/audit_writer_test.go" \
+  --capture-baseline "$TMPDIR/audit-evidence/captures/previous" --out "$TMPDIR/audit-evidence/capture-previous"
+```
+
+Capture-only mode runs producers without the head's source, atomicity or reader assertions.
+It cannot pass with missing catalog observations, a fatal error or a skip.
+It does not run causal controls or claim the old binary has the expansion.
+
+`judged` uses the real CLI and broker judge with a deterministic model endpoint.
+It observes absent, false, true and `"unknown"` applied values through SQL and the unchanged `lib/judged.sh` readers.
+The shared PostgreSQL relay loses the targeted COMMIT answer and, separately, the landed-read answer.
+A confirmed landed approval leaves its true decision row without a duplicate LogJudged row.
+The published typed judge/request boundary compiles with the driver.
+Renaming `applied` must fail `judged-consumers`.
+Serializing false as a string must fail `judged-applied-types`.
+`judge-check.sh` sources the same SQL/jq library.
+
+`maintenance` proves preserved migration history, bigint/timestamp order, interruption and INVALID-index repair.
+It holds a concurrent build beyond 300 seconds while the pinned previous broker serves within its existing startup bound.
+It also checks work-pool capacity and authentication, idle context-aware runner retries, exclusion and uncertain-unlock backend disposal.
+The disposal target holds the real command's result writer before deferred `Store.Close`.
+Outer cleanup therefore cannot hide a backend incorrectly returned to a pool.
+Without the pinned previous broker, `old-boot-during-index` is UNKNOWN.
+
+`locks` drives both releases' actual flows for all eight legacy advisory classes and proves `TryHold` is nonblocking.
+The storetest-template case runs each release's real bootstrap on `postgres` under a fresh login.
+`schema` checks the merge-base broker's health, enrollment, request and renewal on the head schema.
+Both preserve the `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
+Only these modes require `BASELINE_SHA` at scenario execution.
+
+The control manifest holds both code mutants and seeded faults.
+Patch entries have `kind=patch` and name the retained mutated source and binary.
+Seed entries have `kind=seed` and use the unchanged head binary's source identity and hash.
+Each `testdata/audit-seeds/<label>.seed` declares its check, `# seed:` id and every `# must fail:`/`# must pass:` property.
+The shared child runner passes that id as test-only `AUDIT_SEED`.
+It clears `AUDIT_SEED` for ordinary head and patch runs.
+`TestEveryRequiredAuditControlIsDeclared` keeps a literal bidirectional inventory of both file types.
+Add each delivered seed's filename, check, fail/pass lists and seed id to `requiredAuditControls` with its scenario implementation.
+No wildcard acceptance or future placeholder row is allowed.
+
 Head runs every required property of its mode.
-A control runs the same driver for its literal `must_fail` and `must_pass` properties, so an
-unrelated control does not repeat the 305-second observation.
-Each required named test must emit its own terminal event and every required property must
-have evidence; missing input, a skip or a package-only pass is unjudged.
-An unrelated failure or an unfinished scenario cannot count as a caught control.
-The uploaded evidence contains identities, counts, statuses and non-Output test2json events,
-not raw process logs, requests or credentials.
+A control runs its declared fail/pass properties through the same driver.
+A completed causal assertion failure still records `scenario-complete`.
+A fatal setup error, panic, skip, unrelated failure or missing observation cannot count as a caught control.
+The retained evidence contains normalized producer rows, safe identities, counts, statuses and non-Output test2json events.
+It contains no raw process logs, requests or credentials.
 
-Exit codes: 0 means all required observations passed and causal controls were caught;
-1 means failure; 2 means usage; 3 means unjudged work.
-`audit-check.test.sh` tests the shared parsers against the original real test2json captures
-without a broker, database or build.
+Exit codes: 0 means all required observations passed and causal controls were caught.
+1 means failure, 2 means usage, and 3 means unjudged work.
+`audit-check.test.sh` tests the shared parsers without a broker, database or build.
 
 ## e2e-local.sh
 

@@ -14,17 +14,20 @@ echo "lock/schema compatibility baseline: $baseline (not the pinned audit previo
 # The broker_multiprocess filter's gate: what job broker-multiprocess reads.
 GATE = gate("broker_multiprocess", "broker-multiprocess", runs=[
     script_run(f"{ENVOY}/scripts/audit-check.sh",
-               'if ! (cd "$module" && go build -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/head/broker" ./cmd/cipherd &&',
+               'if ! (cd "$module" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/head/broker" ./cmd/cipherd &&',
                f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
                ENVOY, ["./cmd/cipherd"], mode="build", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
-    script_run(f"{ENVOY}/scripts/audit-check.sh", 'go build -trimpath -o "$out/head/agent-secrets" ./cmd/cipher); then return 1; fi',
+    script_run(f"{ENVOY}/scripts/audit-check.sh", 'go build -p=1 -trimpath -o "$out/head/agent-secrets" ./cmd/cipher); then return 1; fi',
                f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
                ENVOY, ["./cmd/cipher"], mode="build", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
-    script_run(f"{ENVOY}/scripts/audit-check.sh", 'if ! (cd "$module" && go test -c -tags multiprocess -o "$driver" ./cmd/cipherd); then return 1; fi',
+    script_run(f"{ENVOY}/scripts/audit-check.sh", 'if ! (cd "$module" && go test -p=1 -c -tags multiprocess -o "$driver" ./cmd/cipherd &&',
                f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
                ENVOY, ["./cmd/cipherd"], tags="multiprocess", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
+    script_run(f"{ENVOY}/scripts/audit-check.sh", 'go test -p=1 -c -o "$out/driver/audit-source.test" ./internal/cipher/store); then return 1; fi',
+               f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
+               ENVOY, ["./internal/cipher/store"], env={"CGO_ENABLED": "0", "GOWORK": "off"}),
     script_run(f"{ENVOY}/scripts/audit-check.sh",
-               '! (cd "$tree/packages/envoy" && go build -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/controls/$label/broker" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then',
+               '! (cd "$tree/packages/envoy" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/controls/$label/broker" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then',
                f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
                ENVOY, ["./cmd/cipherd"], mode="build", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
 ], exact=[
@@ -36,8 +39,12 @@ GATE = gate("broker_multiprocess", "broker-multiprocess", runs=[
     (TAGGED_TESTS, f"{at('broker-multiprocess', BROKER_MP_STEP)} takes its -run from it"),
     (f"{ENVOY}/scripts/audit-check.sh", at("broker-multiprocess", "Build the audit runtime inputs")),
     (f"{ENVOY}/scripts/audit-check.test.sh", at("broker-multiprocess", "Test the audit harness parsers")),
+    (f"{ENVOY}/scripts/lib/judged.sh", "judged runtime cases execute the existing SQL and jq readers"),
+    (f"{ENVOY}/scripts/lib/pg-url.sh", "judged runtime readers connect with pg_url_run"),
+    (f"{ENVOY}/internal/cipher/store/audit_writer_test.go", "all three writer builds use the head's independent producer catalog"),
     (f"{ENVOY}/scripts/testdata/audit-check/**", "the shared parser regression reads the real test2json captures"),
     (f"{ENVOY}/scripts/testdata/audit-mutants/**", "the shared core builds and judges each maintenance/R8 causal control"),
+    (f"{ENVOY}/scripts/testdata/audit-seeds/**", "the shared manifest runs each declared seeded fault against the unchanged head binary"),
     (f"{ENVOY}/scripts/testdata/audit-previous-broker-image", "the shared build preserves this previous-image identity separately from BASELINE_SHA"),
 ) + service_settings_reads("broker-multiprocess") + setup_go("broker-multiprocess", f"{ENVOY}/go.mod")
   + install_gotestsum("broker-multiprocess") + go_test_events("broker-multiprocess"))

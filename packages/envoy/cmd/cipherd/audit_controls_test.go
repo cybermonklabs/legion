@@ -1,26 +1,39 @@
 package main
 
-//ci:reads packages/envoy/scripts/testdata/audit-mutants/*.patch TestEveryRequiredAuditControlIsDeclared compares the supporting release's literal complete inventory with every actual patch header
+//ci:reads packages/envoy/scripts/testdata/audit-mutants/*.patch TestEveryRequiredAuditControlIsDeclared checks the closed patch inventory and headers
+//ci:reads packages/envoy/scripts/testdata/audit-seeds/*.seed TestEveryRequiredAuditControlIsDeclared checks the closed seeded-control inventory and headers
 
 import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// This supporting release delivers maintenance and R8, not the expansion's
-// undelivered scenarios. Its inventory has no placeholder or seeded no-op rows.
-var requiredMaintenanceControls = map[string]struct{ check, fail string }{
-	"maintenance-hold-old-boot-lock.patch":       {"c-maintenance-prerequisite", "old-boot-during-index"},
-	"maintenance-work-pool-hook.patch":           {"c-maintenance-prerequisite", "work-pool-capacity-auth"},
-	"maintenance-work-pool-fallback.patch":       {"c-maintenance-prerequisite", "work-pool-capacity-auth"},
-	"maintenance-proceed-without-class.patch":    {"c-maintenance-prerequisite", "migration-runner-exclusion"},
-	"maintenance-blocking-runner-hold.patch":     {"c-maintenance-prerequisite", "migration-runner-idle"},
-	"maintenance-return-uncertain-backend.patch": {"c-maintenance-prerequisite", "migration-runner-backend-disposal"},
-	"registry-change-serving-key.patch":          {"c-ci-multiprocess", "cross-release-lock-exclusion"},
-	"registry-blocking-try-hold.patch":           {"c-ci-multiprocess", "advisory-try-hold-bounded"},
+type auditControlDeclaration struct {
+	check      string
+	fail, pass []string
+	seed       string
+}
+
+// This is the closed inventory of delivered controls. No undeclared patch or
+// placeholder row can satisfy a runtime check.
+var requiredAuditControls = map[string]auditControlDeclaration{
+	"maintenance-hold-old-boot-lock.patch":       {check: "c-maintenance-prerequisite", fail: []string{"old-boot-during-index"}},
+	"maintenance-work-pool-hook.patch":           {check: "c-maintenance-prerequisite", fail: []string{"work-pool-capacity-auth"}},
+	"maintenance-work-pool-fallback.patch":       {check: "c-maintenance-prerequisite", fail: []string{"work-pool-capacity-auth"}},
+	"maintenance-proceed-without-class.patch":    {check: "c-maintenance-prerequisite", fail: []string{"migration-runner-exclusion"}},
+	"maintenance-blocking-runner-hold.patch":     {check: "c-maintenance-prerequisite", fail: []string{"migration-runner-idle"}},
+	"maintenance-return-uncertain-backend.patch": {check: "c-maintenance-prerequisite", fail: []string{"migration-runner-backend-disposal"}},
+	"registry-change-serving-key.patch":          {check: "c-ci-multiprocess", fail: []string{"cross-release-lock-exclusion"}},
+	"registry-blocking-try-hold.patch":           {check: "c-ci-multiprocess", fail: []string{"advisory-try-hold-bounded"}},
+	"writer-enrollment-insert.patch":             {check: "c-one-writer", fail: []string{"source-one-writer"}, pass: []string{"decision-atomic", "release-no-value-session", "release-no-value-airlock"}},
+	"writer-decision-pool.patch":                 {check: "c-one-writer", fail: []string{"decision-atomic"}, pass: []string{"source-one-writer", "release-no-value-session", "release-no-value-airlock"}},
+	"writer-ignore-release-commit.patch":         {check: "c-one-writer", fail: []string{"release-no-value-session", "release-no-value-airlock"}, pass: []string{"source-one-writer", "decision-atomic"}},
+	"judged-applied-key.patch":                   {check: "c-judged-type", fail: []string{"judged-consumers"}},
+	"judged-false-string.patch":                  {check: "c-judged-type", fail: []string{"judged-applied-types"}},
 }
 
 func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
@@ -29,10 +42,15 @@ func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seeds, err := filepath.Glob(filepath.Join("..", "..", "scripts", "testdata", "audit-seeds", "*.seed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, seeds...)
 	seen := map[string]bool{}
 	for _, path := range files {
 		name := filepath.Base(path)
-		want, ok := requiredMaintenanceControls[name]
+		want, ok := requiredAuditControls[name]
 		if !ok {
 			t.Errorf("unexpected control %s", name)
 			continue
@@ -42,7 +60,7 @@ func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
 			t.Fatal(err)
 		}
 		scanner := bufio.NewScanner(file)
-		var checks, fail, pass []string
+		var checks, fail, pass, seed []string
 		diff := false
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -53,6 +71,8 @@ func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
 				fail = append(fail, strings.TrimPrefix(line, "# must fail: "))
 			case strings.HasPrefix(line, "# must pass: "):
 				pass = append(pass, strings.TrimPrefix(line, "# must pass: "))
+			case strings.HasPrefix(line, "# seed: "):
+				seed = append(seed, strings.TrimPrefix(line, "# seed: "))
 			case strings.HasPrefix(line, "--- a/packages/envoy/"):
 				diff = true
 			}
@@ -61,12 +81,14 @@ func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
 			t.Error(err)
 		}
 		file.Close()
-		if len(checks) != 1 || checks[0] != want.check || len(fail) != 1 || fail[0] != want.fail || len(pass) != 0 || !diff {
-			t.Errorf("%s: check=%v must_fail=%v must_pass=%v real_diff=%t; want %s/%s", name, checks, fail, pass, diff, want.check, want.fail)
+		kindMatches := strings.HasSuffix(name, ".patch") && want.seed == "" && len(seed) == 0 && diff ||
+			strings.HasSuffix(name, ".seed") && want.seed != "" && slices.Equal(seed, []string{want.seed}) && !diff
+		if len(checks) != 1 || checks[0] != want.check || !slices.Equal(fail, want.fail) || !slices.Equal(pass, want.pass) || !kindMatches {
+			t.Errorf("%s: check=%v must_fail=%v must_pass=%v seed=%v real_diff=%t; want %s/%v/%v/%s", name, checks, fail, pass, seed, diff, want.check, want.fail, want.pass, want.seed)
 		}
 		seen[name] = true
 	}
-	for name := range requiredMaintenanceControls {
+	for name := range requiredAuditControls {
 		if !seen[name] {
 			t.Errorf("missing required causal control %s", name)
 		}

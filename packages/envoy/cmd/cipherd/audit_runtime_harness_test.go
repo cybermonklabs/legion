@@ -4,6 +4,7 @@ package main
 
 //ci:reads packages/envoy/scripts/audit-check.sh runAuditScenario runs the shared build, manifest and property/control runner
 //ci:reads packages/envoy/scripts/testdata/audit-mutants/*.patch runAuditScenario's build mode builds each control from its own retained source
+//ci:reads packages/envoy/scripts/testdata/audit-seeds/*.seed runAuditScenario's build mode declares each seeded fault against the head binary
 //ci:reads packages/envoy/scripts/testdata/audit-previous-broker-image runAuditScenario's build mode retains the pinned previous-image identity, separate from BASELINE_SHA
 //ci:builds packages/envoy ./cmd/cipherd ./cmd/cipher CGO_ENABLED=0 runAuditScenario runs the shared audit-check.sh build when CI gave no prebuilt binaries
 
@@ -23,6 +24,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
 const (
@@ -145,7 +148,7 @@ func runAuditScenario(t *testing.T, mode string) {
 	binaries, driver, controls, previous := os.Getenv(auditBinariesEnv), os.Getenv(auditDriverEnv), os.Getenv(auditControlsEnv), os.Getenv(auditPreviousEnv)
 	switch {
 	case binaries == "" && driver == "":
-		built := runAuditBuild(t, script, filepath.Dir(filepath.Dir(filepath.Dir(scripts))))
+		built := runAuditBuild(t, script, filepath.Dir(filepath.Dir(filepath.Dir(scripts))), mode)
 		binaries, driver, controls, previous = built[auditBinariesEnv], built[auditDriverEnv], built[auditControlsEnv], built[auditPreviousEnv]
 	case binaries == "" || driver == "":
 		t.Fatalf("%s and %s must be given together", auditBinariesEnv, auditDriverEnv)
@@ -166,36 +169,68 @@ func runAuditScenario(t *testing.T, mode string) {
 	if previous != "" {
 		args = append(args, "--previous-broker", previous)
 	}
+	if mode == "writer" {
+		for _, input := range [][2]string{
+			{"AUDIT_WRITER_CATALOG", "--writer-catalog"},
+			{"AUDIT_COMPAT_BASE", "--compat-base"},
+			{"AUDIT_COMPAT_PREVIOUS", "--compat-previous"},
+			{"AUDIT_CAPTURE_BASELINE", "--capture-baseline"},
+		} {
+			if value := os.Getenv(input[0]); value != "" {
+				args = append(args, input[1], value)
+			}
+		}
+	}
 	out, code := runAuditScript(t, args)
 	if code != 0 {
 		t.Fatalf("audit-check.sh %s exited %d; want all head properties passed and each causal control caught:\n%s", mode, code, out)
 	}
 }
-func runAuditBuild(t *testing.T, script, root string) map[string]string {
+
+var auditBuilds sync.Map
+
+type auditBuild struct {
+	sync.Once
+	inputs map[string]string
+}
+
+func runAuditBuild(t *testing.T, script, root, mode string) map[string]string {
 	t.Helper()
-	out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
-	if err != nil {
-		t.Fatal(err)
+	baseline := ""
+	if mode == "writer" {
+		baseline = testbaseline.Commit(t)
 	}
-	head := strings.TrimSpace(string(out))
-	text, code := runAuditScript(t, []string{script, "build", "--source-root", root, "--head", head, "--out", t.TempDir()})
-	if code != 0 {
-		t.Fatalf("audit-check.sh build exited %d:\n%s", code, text)
-	}
-	built := map[string]string{}
-	scanner := bufio.NewScanner(strings.NewReader(text))
-	for scanner.Scan() {
-		if name, value, ok := strings.Cut(scanner.Text(), "="); ok && strings.HasPrefix(name, "AUDIT_") {
-			built[name] = value
+	entry, _ := auditBuilds.LoadOrStore(root+":"+baseline, &auditBuild{})
+	build := entry.(*auditBuild)
+	build.Do(func() {
+		out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatal(err)
 		}
+		head := strings.TrimSpace(string(out))
+		args := []string{script, "build", "--source-root", root, "--head", head, "--out", cmdtest.TempDir(t, "audit-build-")}
+		if baseline != "" {
+			args = append(args, "--integration-base", baseline)
+		}
+		text, code := runAuditScript(t, args)
+		if code != 0 {
+			t.Fatalf("audit-check.sh build exited %d:\n%s", code, text)
+		}
+		build.inputs = map[string]string{}
+		scanner := bufio.NewScanner(strings.NewReader(text))
+		for scanner.Scan() {
+			if name, value, ok := strings.Cut(scanner.Text(), "="); ok && strings.HasPrefix(name, "AUDIT_") {
+				build.inputs[name] = value
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if build.inputs[auditBinariesEnv] == "" || build.inputs[auditDriverEnv] == "" {
+		t.Fatal("audit build produced no complete binaries/driver inputs")
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if built[auditBinariesEnv] == "" || built[auditDriverEnv] == "" {
-		t.Fatalf("build printed no binaries/driver:\n%s", text)
-	}
-	return built
+	return build.inputs
 }
 func runAuditScript(t *testing.T, args []string) (string, int) {
 	t.Helper()

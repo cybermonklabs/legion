@@ -7,17 +7,23 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
 	cat <<'EOF'
 usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-only]
-       audit-check.sh maintenance|locks|schema --binaries DIR --driver FILE --control-manifest FILE --out DIR
-                      [--previous-broker FILE]
+                           [--integration-base SHA]
+       audit-check.sh maintenance|locks|schema|judged|writer --binaries DIR --driver FILE --out DIR
+                      [--control-manifest FILE] [--previous-broker FILE]
+                      [--writer-catalog FILE] [--compat-base FILE] [--compat-previous FILE]
+                      [--capture-baseline DIR]
 
 All paths must be absolute. build emits AUDIT_BINARIES, AUDIT_DRIVER,
 AUDIT_PREVIOUS_BROKER and AUDIT_CONTROLS. BASELINE_SHA independently names the
 merge-base lock/schema baseline; it never replaces the pinned previous image.
-DEV_BROKER_POSTGRES_URL overrides BROKER_TEST_DATABASE_URL. --previous-broker is the binary
-build extracted from the pinned production image (AUDIT_PREVIOUS_BROKER); without it, a
-property that needs the previous serving broker is UNKNOWN.
+DEV_BROKER_POSTGRES_URL overrides BROKER_TEST_DATABASE_URL. --previous-broker names
+the broker extracted from the pinned production image. A property that needs a
+missing previous serving broker is UNKNOWN.
+writer captures the integration base and pinned previous image when captures are
+not supplied. build --integration-base selects the integration-base source explicitly.
+Capture-only writer runs the real producers without head-only assertions or controls.
 Exit 0: head properties and causal controls passed; 1: failure; 2: usage; 3: unjudged.
-Full builds, two-runner scenarios, controls and >300-second proof run in CI, not an issue pod.
+Full builds, real-process scenarios and controls run in CI, not an issue pod.
 EOF
 }
 
@@ -63,35 +69,46 @@ control_verdict() { # <evidence> <label> <test verdict> <declaration JSON>
 absolute() { [[ "$2" == /* ]] || { printf 'audit-check: %s must be absolute\n' "$1" >&2; return 2; }; }
 need() { command -v "$1" >/dev/null 2>&1 || { printf 'audit-check: needs %s on PATH\n' "$1" >&2; return 2; }; }
 
-binary_record() { # <path> <source root> <head> <flags JSON>
-	local hash
-	hash="$(sha256sum "$1")" || return 1
-	jq -n --arg path "$1" --arg hash "${hash%% *}" --arg root "$2" --arg head "$3" --argjson flags "$4" \
-		'{path:$path,sha256:$hash,flags:$flags,source_root:$root,head:$head}'
+binary_record() { # <path> <source root> <source commit or image digest> <flags JSON>
+	local hash build_info
+	hash="$(sha256sum "$1")" && build_info="$(go version -m "$1")" || return 1
+	jq -n --arg path "$1" --arg hash "${hash%% *}" --arg root "$2" --arg head "$3" --argjson flags "$4" --arg build_info "$build_info" \
+		'{path:$path,sha256:$hash,flags:$flags,source_root:$root,head:$head,build_info:$build_info}'
 }
+
+binary_matches() { # <binary record JSON>
+	local path hash actual
+	path="$(jq -er .path <<<"$1")" && hash="$(jq -er .sha256 <<<"$1")" || return 1
+	[[ "$path" == /* && -x "$path" ]] || return 1
+	actual="$(sha256sum "$path")" || return 1
+	[[ "${actual%% *}" == "$hash" ]]
+}
+
 patch_headers() {
-	jq -Rn '[inputs | select(startswith("# check: ") or startswith("# must fail: ") or startswith("# must pass: "))] |
+	jq -Rn '[inputs | select(startswith("# check: ") or startswith("# must fail: ") or startswith("# must pass: ") or startswith("# seed: "))] |
 		{check: ([.[] | select(startswith("# check: ")) | ltrimstr("# check: ")] | if length == 1 then .[0] else "" end),
 		 must_fail: [.[] | select(startswith("# must fail: ")) | ltrimstr("# must fail: ")],
-		 must_pass: [.[] | select(startswith("# must pass: ")) | ltrimstr("# must pass: ")]}' <"$1"
+		 must_pass: [.[] | select(startswith("# must pass: ")) | ltrimstr("# must pass: ")],
+		 seed: ([.[] | select(startswith("# seed: ")) | ltrimstr("# seed: ")] | if length == 1 then .[0] else "" end)}' <"$1"
 }
 
 build_mode() (
-	local source_root="" head="" out="" broker_only=false
+	local source_root="" head="" out="" integration_base="" broker_only=false
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
-		--source-root | --head | --out)
+		--source-root | --head | --out | --integration-base)
 			[[ $# -ge 2 ]] || return 2
-			case "$1" in --source-root) source_root="$2" ;; --head) head="$2" ;; --out) out="$2" ;; esac
+			case "$1" in --source-root) source_root="$2" ;; --head) head="$2" ;; --out) out="$2" ;; --integration-base) integration_base="$2" ;; esac
 			shift 2 ;;
 		--broker-only) broker_only=true; shift ;;
 		*) usage >&2; return 2 ;;
 		esac
 	done
 	[[ -n "$source_root" && -n "$head" && -n "$out" && "$head" != *[!a-zA-Z0-9._-]* ]] || { usage >&2; return 2; }
+	[[ "$broker_only" == false || -z "$integration_base" ]] || { usage >&2; return 2; }
 	absolute --source-root "$source_root" && absolute --out "$out" || return 2
 	need go && need jq && need sha256sum && need tar && need patch || return 2
-	local module="$source_root/packages/envoy" start=$SECONDS work
+	local module="$source_root/packages/envoy" start=$SECONDS work flags
 	[[ -f "$module/go.mod" ]] || { echo 'audit-check: source root has no packages/envoy/go.mod' >&2; return 2; }
 	mkdir -p "$out/head" "$out/driver" "$out/previous" "$out/controls" || return 1
 	out="$(cd "$out" && pwd -P)"
@@ -99,59 +116,90 @@ build_mode() (
 	module="$source_root/packages/envoy"
 	work="$(mktemp -d "${TMPDIR:-/tmp}/audit-build.XXXXXX")" || return 1
 	trap 'rm -rf "$work"' EXIT
-	export CGO_ENABLED=0 GOWORK=off
-	local cache="${GOCACHE:-$(go env GOCACHE)}"
-	export GOCACHE="$cache"
-	local flags
-	flags="$(jq -cn --arg stamp "-X main.buildCommit=$head" '["CGO_ENABLED=0","GOWORK=off","-trimpath","-ldflags",$stamp]')"
-	if ! (cd "$module" && go build -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/head/broker" ./cmd/cipherd &&
-		go build -trimpath -o "$out/head/agent-secrets" ./cmd/cipher); then return 1; fi
+	export CGO_ENABLED=0 GOWORK=off GOMAXPROCS=1
+	flags="$(jq -cn --arg stamp "-X main.buildCommit=$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","-p=1","-trimpath","-ldflags",$stamp]')"
+	if ! (cd "$module" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/head/broker" ./cmd/cipherd &&
+		go build -p=1 -trimpath -o "$out/head/agent-secrets" ./cmd/cipher); then return 1; fi
 	binary_record "$out/head/broker" "$source_root" "$head" "$flags" >"$work/broker.json" || return 1
-	binary_record "$out/head/agent-secrets" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","-trimpath"]' >"$work/client.json" || return 1
+	binary_record "$out/head/agent-secrets" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","-p=1","-trimpath"]' >"$work/client.json" || return 1
 	jq -n --arg head "$head" --slurpfile broker "$work/broker.json" --slurpfile client "$work/client.json" \
 		'{head:$head,broker:$broker[0],agent_secrets:$client[0]}' >"$out/head/manifest.json" || return 1
-	local driver="" previous="" controls="" patch_file label tree declaration record platform image container
+	local driver="" previous="" controls="" patch_file label tree declaration record platform image container patch_hash
 	if [[ "$broker_only" == false ]]; then
 		driver="$out/driver/cipherd.test"
-		if ! (cd "$module" && go test -c -tags multiprocess -o "$driver" ./cmd/cipherd); then return 1; fi
-		binary_record "$driver" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","go test -c","-tags","multiprocess"]' >"$out/driver/manifest.json" || return 1
+		if ! (cd "$module" && go test -p=1 -c -tags multiprocess -o "$driver" ./cmd/cipherd &&
+			go test -p=1 -c -o "$out/driver/audit-source.test" ./internal/cipher/store); then return 1; fi
+		binary_record "$driver" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","go test -p=1 -c","-tags","multiprocess"]' >"$out/driver/manifest.json" || return 1
+		binary_record "$out/driver/audit-source.test" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","go test -p=1 -c","./internal/cipher/store"]' >"$out/driver/source-check.json" || return 1
 		controls="$out/controls/manifest.json"
 		printf '[]\n' >"$controls"
 		shopt -s nullglob
 		for patch_file in "$module"/scripts/testdata/audit-mutants/*.patch; do
 			label="$(basename "$patch_file" .patch)"
+			if [[ ! "$label" =~ ^[a-zA-Z0-9._-]+$ || "$label" == . || "$label" == .. ]]; then printf 'audit-check: invalid control label: %s\n' "$patch_file" >&2; return 1; fi
+			# A reused --out must not nest this build's tree inside a stale source or keep a stale binary.
 			rm -rf -- "$out/controls/$label" && mkdir -p "$out/controls/$label" || return 1
 			declaration="$(patch_headers "$patch_file")" || return 1
-			if ! jq -e '.check != "" and (.must_fail | length > 0)' <<<"$declaration" >/dev/null; then printf 'audit-check: invalid control header: %s\n' "$patch_file" >&2; return 1; fi
+			if ! jq -e '.check != "" and (.must_fail | length > 0) and .seed == ""' <<<"$declaration" >/dev/null; then printf 'audit-check: invalid control header: %s\n' "$patch_file" >&2; return 1; fi
 			tree="$work/$label"
 			mkdir -p "$tree/packages/envoy" || return 1
 			if ! tar -C "$module" --exclude='./internal/cipher/proxyrules/lean/.lake' -cf - . | tar -C "$tree/packages/envoy" -xf -; then return 1; fi
 			if ! patch -p1 --batch --forward -d "$tree" -i "$patch_file" >"$out/controls/$label/build.log" 2>&1 ||
-				! (cd "$tree/packages/envoy" && go build -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/controls/$label/broker" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then
+				! (cd "$tree/packages/envoy" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/controls/$label/broker" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then
 				printf 'audit-check: control %s did not build (not a caught control)\n' "$label" >&2; return 1
 			fi
 			mv "$tree" "$out/controls/$label/source" || return 1
 			record="$(binary_record "$out/controls/$label/broker" "$out/controls/$label/source" "$head" "$flags")" || return 1
+			patch_hash="$(sha256sum "$patch_file")" || return 1
+			record="$(jq --arg patch_sha256 "${patch_hash%% *}" '. + {patch_sha256:$patch_sha256}' <<<"$record")" || return 1
 			jq --argjson binary "$record" --argjson declaration "$declaration" --arg label "$label" --arg patch "$patch_file" \
-				'. + [($declaration + {label:$label,patch:$patch,binary:$binary})]' "$controls" >"$work/controls.json" || return 1
+				'. + [($declaration + {kind:"patch",label:$label,patch:$patch,binary:$binary})]' "$controls" >"$work/controls.json" || return 1
 			mv "$work/controls.json" "$controls" || return 1
 		done
+		local seed_file
+		for seed_file in "$module"/scripts/testdata/audit-seeds/*.seed; do
+			label="$(basename "$seed_file" .seed)"
+			declaration="$(patch_headers "$seed_file")" || return 1
+			if ! jq -e '.check != "" and (.must_fail | length > 0) and (.seed | test("^[a-z0-9][a-z0-9._-]*$"))' <<<"$declaration" >/dev/null; then printf 'audit-check: invalid seed header: %s\n' "$seed_file" >&2; return 1; fi
+			jq --slurpfile binary "$work/broker.json" --argjson declaration "$declaration" --arg label "$label" --arg declaration_file "$seed_file" \
+				'. + [($declaration + {kind:"seed",label:$label,declaration_file:$declaration_file,binary:$binary[0]})]' "$controls" >"$work/controls.json" || return 1
+			mv "$work/controls.json" "$controls" || return 1
+		done
+		jq -e 'group_by(.label) | all(.[]; length == 1)' "$controls" >/dev/null || { echo 'audit-check: duplicate control label' >&2; return 1; }
 		image="$(<"$module/scripts/testdata/audit-previous-broker-image")"
 		platform="$(go env GOOS)/$(go env GOARCH)"
 		local unavailable='no container runtime'
 		if command -v docker >/dev/null 2>&1; then
 			unavailable='container runtime or image extraction failed'
 			if docker pull --platform "$platform" "$image" >"$out/previous/extract.log" 2>&1 && container="$(docker create --platform "$platform" "$image")"; then
-				if docker cp "$container:/usr/local/bin/envoy-broker" "$out/previous/broker" >>"$out/previous/extract.log" 2>&1; then previous="$out/previous/broker"; fi
+				if docker cp "$container:/usr/local/bin/envoy-broker" "$out/previous/broker" >>"$out/previous/extract.log" 2>&1 &&
+					docker cp "$container:/usr/local/bin/agent-secrets" "$out/previous/agent-secrets" >>"$out/previous/extract.log" 2>&1; then previous="$out/previous/broker"; fi
 				docker rm -v "$container" >>"$out/previous/extract.log" 2>&1 || return 1
 			fi
 		fi
 		if [[ -n "$previous" ]]; then
-			record="$(binary_record "$previous" "$image" "$head" '[]')" || return 1
-			jq -n --argjson binary "$record" --arg image "$image" --arg platform "$platform" '{available:true,image:$image,platform:$platform,binary:$binary}' >"$out/previous/manifest.json"
+			chmod u+x "$previous" "$out/previous/agent-secrets" || return 1
+			record="$(binary_record "$previous" "$out/previous" "$image" '[]')" || return 1
+			binary_record "$out/previous/agent-secrets" "$out/previous" "$image" '[]' >"$work/previous-client.json" || return 1
+			jq -n --argjson binary "$record" --slurpfile client "$work/previous-client.json" --arg image "$image" --arg platform "$platform" \
+				'{available:true,head:$image,image:$image,platform:$platform,binary:$binary,broker:$binary,agent_secrets:$client[0]}' >"$out/previous/manifest.json"
 		else
 			jq -n --arg reason "$unavailable" --arg image "$image" --arg platform "$platform" '{available:false,reason:$reason,image:$image,platform:$platform}' >"$out/previous/manifest.json"
 		fi || return 1
+		local base_binaries=""
+		if [[ -n "$integration_base" ]]; then
+			need git || return 2
+			integration_base="$(git -C "$source_root" rev-parse --verify "$integration_base^{commit}")" || return 1
+			mkdir -p "$out/base/source" || return 1
+			if ! git -C "$source_root" archive "$integration_base" packages/envoy | tar -x -C "$out/base/source"; then return 1; fi
+			if ! build_mode --source-root "$out/base/source" --head "$integration_base" --broker-only --out "$out/base" >"$out/base/build.env"; then return 1; fi
+			base_binaries="$out/base/head"
+		fi
+		jq --slurpfile source_check "$out/driver/source-check.json" --arg catalog "$module/internal/cipher/store/audit_writer_test.go" \
+			--arg base "$base_binaries" --arg previous "$out/previous" \
+			'. + {source_check:$source_check[0],writer:{catalog:$catalog,base_binaries:$base,previous_binaries:$previous}}' \
+			"$out/head/manifest.json" >"$work/head.json" || return 1
+		mv "$work/head.json" "$out/head/manifest.json" || return 1
 	fi
 	jq -n --arg head "$head" --arg root "$source_root" --argjson seconds "$((SECONDS-start))" '{head:$head,source_root:$root,seconds:$seconds}' >"$out/build.json" || return 1
 	printf 'AUDIT_BINARIES=%s\nAUDIT_DRIVER=%s\nAUDIT_PREVIOUS_BROKER=%s\nAUDIT_CONTROLS=%s\n' "$out/head" "$driver" "$previous" "$controls"
@@ -160,13 +208,17 @@ build_mode() (
 # All scenario and control runs use this same event/property runner. A control
 # requests only its declared causal/must-pass properties, avoiding repeated 305s
 # old-boot runs for unrelated mutants. Head must judge every property of its mode.
-run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties> <previous broker or "">
-	local broker="$1" client="$2" driver="$3" label="$4" out="$5" source="$6" test="$7" properties="$8" previous="$9" work status=0 start=$SECONDS
+run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties> <previous broker or ""> <source identity> [seed id]
+	local broker="$1" client="$2" driver="$3" label="$4" out="$5" source="$6" test="$7" properties="$8" previous="$9" source_id="${10}" seed="${11:-}" work status=0 start=$SECONDS
 	mkdir -p "$out" || return 1
 	work="$(mktemp -d "${TMPDIR:-/tmp}/audit-child.XXXXXX")" || return 1
 	(cd "$SCRIPT_DIR/../cmd/cipherd" && AUDIT_CHILD=1 AUDIT_BROKER="$broker" AUDIT_AGENT_SECRETS="$client" \
 		AUDIT_EVIDENCE_FILE="$out/evidence.jsonl" AUDIT_LABEL="$label" AUDIT_SCRIPTS="$SCRIPT_DIR" \
 		AUDIT_SOURCE_ROOT="$source" AUDIT_PROPERTIES="$properties" AUDIT_PREVIOUS_BROKER="$previous" \
+		AUDIT_SEED="$seed" \
+		AUDIT_WRITER_CATALOG="${catalog:-}" AUDIT_COMPAT_BASE="${compat_base:-}" AUDIT_COMPAT_PREVIOUS="${compat_previous:-}" \
+		AUDIT_SOURCE_CHECK="${source_check:-}" AUDIT_SOURCE_ID="$source_id" AUDIT_CAPTURE_BASELINE="${capture:-}" \
+		AUDIT_CAPTURE_COMMAND="audit-check.sh writer --binaries $(dirname "$broker") --driver $driver --writer-catalog ${catalog:-} --capture-baseline ${capture:-}" \
 		go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd "$driver" \
 		-test.v=test2json -test.run "^$test\$" -test.timeout 15m) >"$work/events.jsonl" 2>"$work/stderr" || status=$?
 	jq -c 'select(.Action != "output")' "$work/events.jsonl" >"$out/events.jsonl" || status=3
@@ -175,32 +227,89 @@ run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <proper
 	rm -rf "$work"
 }
 
+# The same unchanged writer child captures both real releases. A missing producer observation
+# leaves an incomplete corpus and cannot become compatibility evidence.
+capture_writer() { # <binary directory> <driver> <capture output>
+	local binaries="$1" driver="$2" capture="$3" manifest broker client source identity
+	manifest="$binaries/manifest.json"
+	[[ "$binaries" == /* && -s "$manifest" ]] || { echo 'UNKNOWN: real capture build manifest missing'; return 3; }
+	broker="$(jq -er .broker.path "$manifest")" && client="$(jq -er .agent_secrets.path "$manifest")" &&
+		source="$(jq -er .broker.source_root "$manifest")" && identity="$(jq -er .head "$manifest")" || return 3
+	binary_matches "$(jq -c .broker "$manifest")" && binary_matches "$(jq -c .agent_secrets "$manifest")" || return 3
+	run_child "$broker" "$client" "$driver" capture "$capture/run" "$source" TestAuditRuntimeWriter writer-catalog,writer-compatibility "" "$identity" || return 3
+	[[ "$CHILD_VERDICT" == pass ]] && jq -e '.complete == true and (.cases | length > 0)' "$capture/corpus.json" >/dev/null || return 3
+	[[ "$(property_status "$capture/run/evidence.jsonl" capture writer-catalog)" == PASS &&
+		"$(property_status "$capture/run/evidence.jsonl" capture writer-compatibility)" == PASS ]] || return 3
+	jq -se 'any(.[]; .case == "scenario-complete" and .status == "PASS")' "$capture/run/evidence.jsonl" >/dev/null
+}
+
 scenario_mode() {
 	local mode="$1"; shift
 	local binaries="" driver="" controls="" out="" previous="" check test properties
+	local catalog="" compat_base="" compat_previous="" capture="" source_check=""
 	case "$mode" in
 	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,old-boot-during-index,invalid-index-retry,work-pool-capacity-auth,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal ;;
 	locks) check=c-ci-multiprocess; test=TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass; properties=cross-release-lock-exclusion,advisory-try-hold-bounded ;;
 	schema) check=c-ci-multiprocess-schema; test=TestTheMergeBaseBrokerServesOnTheHeadSchema; properties=merge-base-serves-head-schema ;;
+	judged) check=c-judged-type; test=TestAuditRuntimeJudged; properties=judged-consumers,judged-applied-types ;;
+	writer) check=c-one-writer; test=TestAuditRuntimeWriter; properties=writer-catalog,writer-compatibility,source-one-writer,decision-atomic,release-no-value-session,release-no-value-airlock,airlock-call-line,airlock-call-no-row ;;
 	*) return 2 ;;
 	esac
 	while [[ $# -gt 0 ]]; do
 		[[ $# -ge 2 ]] || { usage >&2; return 2; }
-		case "$1" in --binaries) binaries="$2" ;; --driver) driver="$2" ;; --control-manifest) controls="$2" ;; --out) out="$2" ;; --previous-broker) previous="$2" ;; *) usage >&2; return 2 ;; esac
+		case "$1" in
+		--binaries) binaries="$2" ;; --driver) driver="$2" ;; --control-manifest) controls="$2" ;; --out) out="$2" ;; --previous-broker) previous="$2" ;;
+		--writer-catalog) catalog="$2" ;; --compat-base) compat_base="$2" ;; --compat-previous) compat_previous="$2" ;; --capture-baseline) capture="$2" ;;
+		*) usage >&2; return 2 ;;
+		esac
 		shift 2
 	done
 	absolute --binaries "$binaries" && absolute --driver "$driver" && absolute --out "$out" || return 2
 	[[ -z "$controls" ]] || absolute --control-manifest "$controls" || return 2
 	[[ -z "$previous" ]] || absolute --previous-broker "$previous" || return 2
-	need go && need jq || return 2
+	local input
+	for input in "$catalog" "$compat_base" "$compat_previous" "$capture"; do
+		[[ -z "$input" ]] || absolute writer-input "$input" || return 2
+	done
+	if [[ "$mode" != writer && -n "$catalog$compat_base$compat_previous$capture" ]]; then usage >&2; return 2; fi
+	need go && need jq && need sha256sum || return 2
 	mkdir -p "$out" || return 1
 	out="$(cd "$out" && pwd -P)"
 	if [[ -n "${DEV_BROKER_POSTGRES_URL:-}" ]]; then export BROKER_TEST_DATABASE_URL="$DEV_BROKER_POSTGRES_URL"; fi
 	local property head broker client source verdict status failure=0 unknown=0 head_ok=true
-	if [[ ! -s "$binaries/manifest.json" || ! -x "$driver" || -z "${BROKER_TEST_DATABASE_URL:-}" || -z "${BASELINE_SHA:-}" ]]; then echo 'UNKNOWN: manifest, driver, database or BASELINE_SHA missing'; return 3; fi
+	if [[ ! -s "$binaries/manifest.json" || ! -x "$driver" || -z "${BROKER_TEST_DATABASE_URL:-}" ]]; then echo 'UNKNOWN: manifest, driver or database missing'; return 3; fi
+	if [[ "$mode" == locks || "$mode" == schema ]] && [[ -z "${BASELINE_SHA:-}" ]]; then echo 'UNKNOWN: BASELINE_SHA is required for lock/schema comparisons'; return 3; fi
 	head="$(jq -er .head "$binaries/manifest.json")" && broker="$(jq -er .broker.path "$binaries/manifest.json")" && client="$(jq -er .agent_secrets.path "$binaries/manifest.json")" && source="$(jq -er .broker.source_root "$binaries/manifest.json")" || return 3
-	if [[ ! -x "$broker" || ! -x "$client" || ! -d "$source/packages/envoy" ]]; then echo 'UNKNOWN: tested binary/source missing'; return 3; fi
-	run_child "$broker" "$client" "$driver" head "$out/head" "$source" "$test" "$properties" "$previous" || return 3
+	if ! binary_matches "$(jq -c .broker "$binaries/manifest.json")" || ! binary_matches "$(jq -c .agent_secrets "$binaries/manifest.json")" ||
+		! binary_matches "$(cat "$(dirname "$driver")/manifest.json")"; then echo 'UNKNOWN: tested binary differs from its manifest'; return 3; fi
+	if [[ "$(jq -er .path "$(dirname "$driver")/manifest.json")" != "$driver" ]]; then echo 'UNKNOWN: driver path differs from its manifest'; return 3; fi
+	if [[ -z "$capture" && ! -d "$source/packages/envoy" ]]; then echo 'UNKNOWN: tested source missing'; return 3; fi
+	if [[ "$mode" == writer ]]; then
+		source_check="$(jq -r '.source_check.path // ""' "$binaries/manifest.json")"
+		if [[ -z "$catalog" ]]; then
+			catalog="$(jq -r '.writer.catalog // ""' "$binaries/manifest.json")"
+			if [[ -z "$catalog" ]]; then catalog="$(jq -r '.source_root + "/packages/envoy/internal/cipher/store/audit_writer_test.go"' "$(dirname "$driver")/manifest.json")"; fi
+		fi
+		[[ "$catalog" == /* && -f "$catalog" ]] || { echo 'UNKNOWN: head producer catalog missing'; return 3; }
+		if [[ -n "$capture" ]]; then
+			properties=writer-catalog,writer-compatibility
+		else
+			binary_matches "$(jq -c .source_check "$binaries/manifest.json")" || { echo 'UNKNOWN: prebuilt source invariant missing or changed'; return 3; }
+			if [[ -z "$compat_base" ]]; then
+				capture="$out/captures/base"
+				capture_writer "$(jq -r '.writer.base_binaries // ""' "$binaries/manifest.json")" "$driver" "$capture" || return 3
+				compat_base="$capture/corpus.json"
+				capture=""
+			fi
+			if [[ -z "$compat_previous" ]]; then
+				capture="$out/captures/previous"
+				capture_writer "$(jq -r '.writer.previous_binaries // ""' "$binaries/manifest.json")" "$driver" "$capture" || return 3
+				compat_previous="$capture/corpus.json"
+				capture=""
+			fi
+		fi
+	fi
+	run_child "$broker" "$client" "$driver" head "$out/head" "$source" "$test" "$properties" "$previous" "$head" || return 3
 	verdict="$CHILD_VERDICT"
 	local -a required
 	IFS=, read -r -a required <<<"$properties"
@@ -210,6 +319,11 @@ scenario_mode() {
 		printf '%s: head %s (test=%s)\n' "$status" "$property" "$verdict"
 		case "$status" in FAIL) failure=1; head_ok=false ;; UNKNOWN) unknown=1; head_ok=false ;; esac
 	done
+	if [[ -n "$capture" ]]; then
+		[[ "$failure" == 0 ]] || return 1
+		[[ "$unknown" == 0 ]] || return 3
+		return 0
+	fi
 	if [[ -z "$controls" ]] || ! jq -e 'type == "array"' "$controls" >/dev/null 2>&1; then echo 'UNKNOWN: required control manifest missing'; unknown=1
 	else
 		local control label control_broker caught expectation control_status selected count=0
@@ -219,8 +333,14 @@ scenario_mode() {
 			control_broker="$(jq -r .binary.path <<<"$control")"
 			source="$(jq -r .binary.source_root <<<"$control")"
 			selected="$(jq -r '(.must_fail + .must_pass | unique) | join(",")' <<<"$control")"
-			if [[ ! "$label" =~ ^[a-zA-Z0-9._-]+$ || "$control_broker" != /* || ! -x "$control_broker" || ! -d "$source/packages/envoy" || "$head_ok" != true ]]; then printf 'UNKNOWN: control %s (head unjudged or target missing)\n' "$label"; unknown=1; continue; fi
-			run_child "$control_broker" "$client" "$driver" "control:$label" "$out/controls/$label" "$source" "$test" "$selected" "$previous" || { unknown=1; continue; }
+			if [[ ! "$label" =~ ^[a-zA-Z0-9._-]+$ || ! -d "$source/packages/envoy" || "$head_ok" != true ]] || ! binary_matches "$(jq -c .binary <<<"$control")"; then printf 'UNKNOWN: control %s (head unjudged or target missing)\n' "$label"; unknown=1; continue; fi
+			local source_id="$head" seed=""
+			case "$(jq -r .kind <<<"$control")" in
+			patch) source_id="$head+patch:$label" ;;
+			seed) seed="$(jq -er .seed <<<"$control")" || { unknown=1; continue; } ;;
+			*) printf 'UNKNOWN: control %s has no supported kind\n' "$label"; unknown=1; continue ;;
+			esac
+			run_child "$control_broker" "$client" "$driver" "control:$label" "$out/controls/$label" "$source" "$test" "$selected" "$previous" "$source_id" "$seed" || { unknown=1; continue; }
 			status="$(control_verdict "$out/controls/$label/evidence.jsonl" "control:$label" "$CHILD_VERDICT" "$control")" || status=UNKNOWN
 			caught=false
 			case "$status" in PASS) caught=true ;; FAIL) failure=1 ;; *) unknown=1 ;; esac
@@ -235,14 +355,15 @@ scenario_mode() {
 		done < <(jq -c --arg check "$check" '.[] | select(.check == $check)' "$controls")
 		if [[ "$count" == 0 && "$mode" != schema ]]; then printf 'UNKNOWN: no %s control in manifest\n' "$check"; unknown=1; fi
 	fi
-	printf '\nresult %s\nexpected: every head property PASS; causal controls caught\nobserved: head test=%s; evidence=%s/head/evidence.jsonl\ncontrol: %s\nhead: %s\nBASELINE_SHA: %s\n' "$check" "$verdict" "$out" "$controls" "$head" "$BASELINE_SHA"
-	jq -n --arg head "$head" --arg baseline "$BASELINE_SHA" --argjson failure "$failure" --argjson unknown "$unknown" '{head:$head,baseline:$baseline,failure:$failure,unknown:$unknown}' >"$out/result.json"
+	printf '\nresult %s\nexpected: every head property PASS; causal controls caught\nobserved: head test=%s; evidence=%s/head/evidence.jsonl\ncontrol: %s\nhead: %s\nBASELINE_SHA: %s\n' "$check" "$verdict" "$out" "$controls" "$head" "${BASELINE_SHA:-}"
+	jq -n --arg head "$head" --arg baseline "${BASELINE_SHA:-}" --argjson failure "$failure" --argjson unknown "$unknown" '{head:$head,baseline:$baseline,failure:$failure,unknown:$unknown}' >"$out/result.json"
 	[[ "$failure" == 0 ]] || return 1
 	[[ "$unknown" == 0 ]] || return 3
 }
+
 main() {
 	[[ $# -gt 0 ]] || { usage >&2; return 2; }
 	local mode="$1"; shift
-	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
+	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|judged|writer) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
 }
 main "$@"

@@ -7,7 +7,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/audit-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-for name in test_verdict property_status control_verdict; do
+for name in test_verdict property_status control_verdict patch_headers; do
 	definition="$(sed -n "/^$name() {/,/^}/p" "$script_dir/audit-check.sh")"
 	[[ -n "$definition" ]] || { printf 'FAIL: missing function %s\n' "$name"; exit 1; }
 	eval "$definition"
@@ -39,6 +39,17 @@ check 'a missing observation is not a catch' test "$(control_verdict "$work/evid
 check 'an unrelated failure is not a catch' test "$(control_verdict "$work/evidence.jsonl" control:fixture fail '{"must_fail":["independent"],"must_pass":[]}')" = UNKNOWN
 jq -c 'select(.case != "scenario-complete")' "$work/evidence.jsonl" >"$work/unfinished.jsonl"
 check 'a later fatal error cannot turn an earlier assertion into a catch' test "$(control_verdict "$work/unfinished.jsonl" control:fixture fail "$declaration")" = UNKNOWN
+jq -c 'if .property == "independent" then .property="second-cause" | .status="FAIL" else . end' "$work/evidence.jsonl" >"$work/two-causes.jsonl"
+check 'both declared causal failures are required' test "$(control_verdict "$work/two-causes.jsonl" control:fixture fail '{"must_fail":["causal","second-cause"],"must_pass":[]}')" = PASS
+check 'one missing causal failure cannot catch a two-property control' test "$(control_verdict "$work/evidence.jsonl" control:fixture fail '{"must_fail":["causal","second-cause"],"must_pass":[]}')" = UNKNOWN
+cat >"$work/control.seed" <<'EOF'
+# check: c-fixture
+# must fail: first
+# must fail: second
+# must pass: independent
+# seed: fixture-fault
+EOF
+check 'seed headers preserve multiple fail and pass declarations' jq -e '.check == "c-fixture" and .seed == "fixture-fault" and .must_fail == ["first","second"] and .must_pass == ["independent"]' <<<"$(patch_headers "$work/control.seed")"
 status=0
 bash "$script_dir/audit-check.sh" nonexistent >"$work/usage" 2>&1 || status=$?
 check 'an undelivered mode is a usage error' test "$status" = 2
