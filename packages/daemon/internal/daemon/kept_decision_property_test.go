@@ -966,24 +966,24 @@ type keptRun struct {
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
-	var mu sync.Mutex
 	var all keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
-	// Each seed's run has a database, runtime and state directory of its own (newKeptRun), so the
-	// seeds run in parallel, with each other and with the other kept-decision seed tests; the group
-	// returns once every seed has, before the totals below.
+	// The seeds run one after another, in the slot of the package's -parallel this test holds
+	// (daemonTestParallelism). As parallel subtests they gave that slot back while the group waited
+	// for them and then queued for the package's slots behind every other parallel test, so the
+	// test's time counted that wait as well as their work: in one merge-group run of daemon-go's
+	// race leg (run 47775524126), 459.5 s against 117.9 s of seed work. Each seed's run still has a
+	// database, runtime and state directory of its own (newKeptRun), and the group returns once
+	// every seed has, before the totals below.
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
-				t.Parallel()
 				run := newKeptRun(t, seed, steps)
 				run.drive()
 				run.quiesce()
 				run.held()
 				run.report()
-				mu.Lock()
-				defer mu.Unlock()
 				all.add(run.counts)
 				seeds++
 				if run.counts.failedClaim > 0 {
