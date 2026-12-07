@@ -12,7 +12,7 @@
 # run of both parts it hands each part's run the driver its plan check built (DRIVER).
 # merger-queued-conflict.sh calls it in a subshell of its own too, over its checkout, hands that
 # run the driver its plan check built (DRIVER), and reads the subshell's status and the driver's
-# proof.log afterwards, to count each scenario's runs and judge each one's control.
+# proof.log afterwards, to count each run the driver planned of each scenario.
 # busy-relaunch-delivery.sh's negative control also calls it in a subshell of its own, whose root
 # is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
 # goes on to read the run's proof.log.

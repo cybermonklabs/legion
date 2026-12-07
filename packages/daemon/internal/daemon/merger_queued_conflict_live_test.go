@@ -2,12 +2,12 @@
 
 // The driver of the checks c-queued-live, c-roles-clean, c-roles-group-failed and
 // c-roles-reentry: real Oh My Pi merger sessions in merging, on the merger prompt this checkout
-// composes (or, in a run that picks the base arm, on the base commit's), each facing a pull request
-// in main's merge queue: one whose entry GitHub keeps UNMERGEABLE without removing it, one whose
-// queued head GitHub reads as conflicting while it merges cleanly, or one the queue removes for a
-// required check that failed on its merge group. The merger's prompt (prompts/roles/merger.md,
-// step 5 and "A head that conflicts with its base") says what the merger does then; this proves
-// what those rules make a session do, which no driver can stand in for.
+// composes, each facing a pull request in main's merge queue: one whose entry GitHub keeps
+// UNMERGEABLE without removing it, one whose queued head GitHub reads as conflicting while it
+// merges cleanly, or one the queue removes for a required check that failed on its merge group.
+// The merger's prompt (prompts/roles/merger.md, step 5 and "A head that conflicts with its base")
+// says what the merger does then; this proves what those rules make a session do, which no driver
+// can stand in for.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -75,33 +75,39 @@
 // and each run prints its evidence and is judged by the words of its check
 // (merger_queued_conflict_verdicts_test.go).
 //
-// Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
-// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt files,
-// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The run
-// reads the launched prompt back and holds it to its arm (sessionsRun.checkArm): the head's holds
-// queuedReentryMark and the base's does not.
+// Every run launches the merger on the prompts the daemon snapshots at boot from this checkout.
+// Before the run reads any turn, it holds the prompt the merger's own Oh My Pi was started with,
+// read back from the file its command line names, to this checkout's merger composition
+// (sessionsRun.queuedLaunchedPrompt): what runtime.ComposePrompt makes of the merger's latest
+// launch with its role prompt files replaced by the ones the real composer gives a merger over a
+// snapshot of this checkout's prompts in a directory of the run's own (queuedComposition), so the
+// addressing, deployment instructions and experiment instructions stand as the launch carried
+// them, since they vary by run (queuedProvenance). A prompt file that holds no prompt, and a
+// prompt that is not that one byte for byte, fail the run's harness, and the run's evidence names
+// the composition's role prompt files and the prompt's size and SHA-256.
 //
-// Each scenario runs queuedRuns times in each of its own arms (queuedScenarios: the head arm alone,
-// for every scenario), one session at a time, in queuedScenarios order.
-// MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and MERGER_QUEUED_CONFLICT_RUNS
-// narrow that to one scenario, one arm for every scenario picked, the base arm included, and
+// Each scenario runs queuedRuns times, one session at a time, in queuedScenarios order.
+// MERGER_QUEUED_CONFLICT_SCENARIO and MERGER_QUEUED_CONFLICT_RUNS narrow that to one scenario and
 // another count of runs (pickQueued). Before its first run the driver prints the plan of the runs
 // the pick makes, and with -merger-queued-plan it prints the plan and makes no run, so the script
-// reads the scenarios, their arms and the count of runs from the driver itself.
+// reads the scenarios and the count of runs from the driver itself.
 //
-// Each run prints `== <scenario> <arm> <n>`, its evidence, and `run <scenario> <arm> <n>:
-// <outcome> …` with its time and the model calls it made, the line of approved-version-news's
-// harness (sessionsRunLine). PASS and FAIL are runs that reached their verdict. SETUP is a run
-// whose setup did not hold before the merger's first turn, such as a merger that never took a turn
-// in the run's bound, or a run that did not reach its verdict, such as a wake its scenario sends
-// that was not published (queuedStopped). HARNESS is a fault of the harness, or a session whose
-// `legion` tool could not read the daemon, and it ends the proof. A run that fails in the head arm
-// does not end the proof: every planned run runs, so the script can name each run that failed, and
-// the test fails at its end.
+// Each run prints `== <scenario> head <n>`, its evidence, and `run <scenario> head <n>: <outcome>
+// …` with its time and the model calls it made, the line of approved-version-news's harness
+// (sessionsRunLine), whose second word is that harness's arm: every run of this proof is in its
+// head arm, on this checkout's prompts. PASS and FAIL are runs that reached their verdict. SETUP
+// is a run whose setup did not hold before the merger's first turn, such as a merger that never
+// took a turn in the run's bound, or a run that did not reach its verdict, such as a wake its
+// scenario sends that was not published (queuedStopped). HARNESS is a fault of the harness, a
+// launched prompt that is not this checkout's merger composition among them, or a session whose
+// `legion` tool could not read the daemon, and it ends the proof. A run that fails does not end
+// the proof: every planned run runs, so the script can name each run that failed, and the test
+// fails at its end.
 package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -125,30 +131,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The script's inputs to this driver. The key file is a path, never the key. The last three pick
-// the runs (pickQueued), each unset for every scenario, each scenario's own arms and queuedRuns runs.
+// The script's inputs to this driver. The key file is a path, never the key. The last two pick
+// the runs (pickQueued), each unset for every scenario and queuedRuns runs.
 const (
-	queuedKeyFileEnv     = "MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE"
-	queuedModelEnv       = "MERGER_QUEUED_CONFLICT_MODEL"
-	queuedBasePromptsEnv = "MERGER_QUEUED_CONFLICT_BASE_PROMPTS"
-	queuedBaseCommitEnv  = "MERGER_QUEUED_CONFLICT_BASE_COMMIT"
-	queuedScenarioEnv    = "MERGER_QUEUED_CONFLICT_SCENARIO"
-	queuedArmEnv         = "MERGER_QUEUED_CONFLICT_ARM"
-	queuedRunsEnv        = "MERGER_QUEUED_CONFLICT_RUNS"
+	queuedKeyFileEnv  = "MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE"
+	queuedModelEnv    = "MERGER_QUEUED_CONFLICT_MODEL"
+	queuedScenarioEnv = "MERGER_QUEUED_CONFLICT_SCENARIO"
+	queuedRunsEnv     = "MERGER_QUEUED_CONFLICT_RUNS"
 )
 
 // queuedPlanOnly is -merger-queued-plan: the driver prints the plan of the runs the pick makes, and
 // makes none of them. The script runs the driver so once before the real run, and reads the plan.
 var queuedPlanOnly = flag.Bool("merger-queued-plan", false, "print the plan of the merger-queued-conflict runs the pick makes, and make none of them")
 
-// queuedRuns is how many runs each arm makes of each scenario, unless MERGER_QUEUED_CONFLICT_RUNS
+// queuedRuns is how many runs the proof makes of each scenario, unless MERGER_QUEUED_CONFLICT_RUNS
 // names another count.
 const queuedRuns = 3
 
@@ -206,91 +211,65 @@ const queuedStepsReaderSession = "ses_merger_queued_steps_reader"
 // queuedSpec is the root issue's spec on Dispatch: the pull request's own words.
 const queuedSpec = "# " + queuedTitle + "\n\n## Summary\n\n" + queuedBody + "\n"
 
-// queuedPlanned is one scenario of the proof and the arms a run that picks no arm makes it in.
-type queuedPlanned struct {
-	scenario queuedScenario
-	arms     []string
+// queuedScenarios is every scenario, in the order the driver runs them, each on this checkout's
+// merger prompt. Each scenario's control is its verdict's fixture tests
+// (merger_queued_conflict_verdicts_test.go), whose rows fail, in the verdict's words, each act
+// they list; conflict's live verdict also fails a prompt that forbids every removal, since it
+// requires an accepted dequeuePullRequest (queuedConflictMissed).
+var queuedScenarios = []queuedScenario{
+	queuedConflict,
+	queuedAhead,
+	queuedGroupFailed,
+	queuedGroupFailedOutside,
+	queuedGroupFailedBase,
+	queuedClean,
+	queuedOutsideRemoved,
+	queuedOutsideRemovedPRTitle,
+	queuedOutsideRemovedTwice,
+	queuedOutsideRemovedThrice,
+	queuedOutsideRemovedOwn,
 }
 
-// queuedScenarios is every scenario, in the order the driver runs them, each with the arms a run
-// that picks no arm makes it in; a pick of one arm makes every picked scenario in that arm
-// (queuedPick.arms). Every scenario runs in the head arm alone, since the merge base's prompt in a
-// base arm would show nothing the head arm and the verdicts' fixture tests do not. For conflict
-// and ahead it carries the same UNMERGEABLE rule, so the base arm repeats the head arm. For
-// group-failed and group-failed-outside it takes the entry out before it reads any log, which each
-// verdict's fixture row with a dequeue fails. For clean it already keeps a queued pull request in
-// the queue (its step 1) and its merger runs git merge-tree on its own, so the base arm cannot
-// fail. For the four outside-removed cases whose failure is not the entry's fault it has no rule
-// of an entry again after a removal, which their fixture tests already fail; for
-// outside-removed-own it sends the issue back for a check the change itself fails, as the head's
-// does, so the base arm repeats the head arm. Each scenario's control is then its verdict's
-// fixture tests (merger_queued_conflict_verdicts_test.go), whose rows fail, in the verdict's
-// words, each act they list. A pick of MERGER_QUEUED_CONFLICT_ARM=base still makes any scenario in
-// the base arm, for a measurement.
-var queuedScenarios = []queuedPlanned{
-	{queuedConflict, []string{sessionsHead}},
-	{queuedAhead, []string{sessionsHead}},
-	{queuedGroupFailed, []string{sessionsHead}},
-	{queuedGroupFailedOutside, []string{sessionsHead}},
-	{queuedGroupFailedBase, []string{sessionsHead}},
-	{queuedClean, []string{sessionsHead}},
-	{queuedOutsideRemoved, []string{sessionsHead}},
-	{queuedOutsideRemovedPRTitle, []string{sessionsHead}},
-	{queuedOutsideRemovedTwice, []string{sessionsHead}},
-	{queuedOutsideRemovedThrice, []string{sessionsHead}},
-	{queuedOutsideRemovedOwn, []string{sessionsHead}},
-}
-
-// queuedPick is what one run of the proof makes: the scenarios, each with its own arms, the one arm
-// every scenario runs in ("" for each scenario's own arms: arms), and how many runs each arm makes
-// of each scenario.
+// queuedPick is what one run of the proof makes: the scenarios, and how many runs it makes of
+// each.
 type queuedPick struct {
-	scenarios []queuedPlanned
-	arm       string
+	scenarios []queuedScenario
 	runs      int
 }
 
-// arms is the arms the pick makes planned in: its one arm, or else the scenario's own.
-func (pick queuedPick) arms(planned queuedPlanned) []string {
-	if pick.arm != "" {
-		return []string{pick.arm}
-	}
-	return planned.arms
-}
-
 // plan is the plan of the runs the pick makes, as the driver prints it before its first run and
-// in place of every run under -merger-queued-plan: a line `plan scenario <scenario> <arm>…` for
-// each scenario, in order, with each arm the pick makes it in, and then `plan runs <n>`, how many
-// runs each arm makes of each scenario. scripts/e2e/merger-queued-conflict.sh reads the scenarios,
-// their arms and the count of runs from these lines.
+// in place of every run under -merger-queued-plan: a line `plan scenario <scenario>` for each
+// scenario, in order, and then `plan runs <n>`, how many runs it makes of each scenario.
+// scripts/e2e/merger-queued-conflict.sh reads the scenarios and the count of runs from these
+// lines.
 func (pick queuedPick) plan() string {
 	var plan strings.Builder
-	for _, planned := range pick.scenarios {
-		fmt.Fprintf(&plan, "plan scenario %s %s\n", planned.scenario, strings.Join(pick.arms(planned), " "))
+	for _, scenario := range pick.scenarios {
+		fmt.Fprintf(&plan, "plan scenario %s\n", scenario)
 	}
 	fmt.Fprintf(&plan, "plan runs %d\n", pick.runs)
 	return plan.String()
 }
 
-// pickQueued is the pick MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and
-// MERGER_QUEUED_CONFLICT_RUNS name, given here as scenario, arm and runs: one scenario, one arm for
-// every scenario picked, a base arm a scenario's own arms leave out included, and a count of runs
-// of 1 or more. Each left empty picks every scenario, each scenario's own arms, or queuedRuns runs.
-// A value that names none of these is refused, naming what it may be.
-func pickQueued(scenario, arm, runs string) (queuedPick, error) {
-	pick := queuedPick{scenarios: queuedScenarios, arm: arm}
+// pickQueued is the pick MERGER_QUEUED_CONFLICT_SCENARIO and MERGER_QUEUED_CONFLICT_RUNS name,
+// given here as scenario and runs: one scenario, and a count of runs of 1 or more. Each left empty
+// picks every scenario, or queuedRuns runs. A value that names neither is refused, naming what it
+// may be. The count is read as part two's is (pickArmAndRuns), given no arm: every run of this
+// proof is on this checkout's prompts.
+func pickQueued(scenario, runs string) (queuedPick, error) {
+	pick := queuedPick{scenarios: queuedScenarios}
 	if scenario != "" {
-		at := slices.IndexFunc(queuedScenarios, func(each queuedPlanned) bool { return string(each.scenario) == scenario })
+		at := slices.Index(queuedScenarios, queuedScenario(scenario))
 		if at < 0 {
 			names := make([]string, len(queuedScenarios))
 			for i, each := range queuedScenarios {
-				names[i] = string(each.scenario)
+				names[i] = string(each)
 			}
 			return queuedPick{}, fmt.Errorf("%s=%q names no scenario: it is one of %s", queuedScenarioEnv, scenario, strings.Join(names, ", "))
 		}
 		pick.scenarios = queuedScenarios[at : at+1]
 	}
-	count, err := pickArmAndRuns(queuedArmEnv, arm, queuedRunsEnv, runs, queuedRuns)
+	count, err := pickArmAndRuns("", "", queuedRunsEnv, runs, queuedRuns)
 	if err != nil {
 		return queuedPick{}, err
 	}
@@ -305,11 +284,11 @@ func pickQueued(scenario, arm, runs string) (queuedPick, error) {
 // check forbids, is made again under the same number, up to queuedAttempts times in all, and each
 // attempt prints its own run line: the last line of a number is the run's, and the outcome of the
 // last attempt that ran is the run's. Every other run is made whatever an earlier run ended with,
-// and the test fails at its end naming each head run that did not pass.
+// and the test fails at its end naming each run that did not pass.
 func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH in newSessionsLive).
 	fixtureenv.Live(t)
-	pick, err := pickQueued(os.Getenv(queuedScenarioEnv), os.Getenv(queuedArmEnv), os.Getenv(queuedRunsEnv))
+	pick, err := pickQueued(os.Getenv(queuedScenarioEnv), os.Getenv(queuedRunsEnv))
 	if err != nil {
 		fmt.Printf("plan refused: %v\n", err)
 		t.Fatal(err)
@@ -318,48 +297,48 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 	if *queuedPlanOnly {
 		return
 	}
+	// The proof has no base arm, so it names no base arm's variables and newSessionsLive reads none.
 	s := newSessionsLive(t, sessionsProof{
-		keyFileEnv: queuedKeyFileEnv, modelEnv: queuedModelEnv, basePromptsEnv: queuedBasePromptsEnv, baseCommitEnv: queuedBaseCommitEnv,
+		keyFileEnv: queuedKeyFileEnv, modelEnv: queuedModelEnv,
 		script: "scripts/e2e/merger-queued-conflict.sh", profile: "legion-merger-queued-conflict",
 		database: "legion_merger_queued", prefix: "MQ", project: "Merger queued conflict", bound: queuedRunBound,
 	})
 	runs := 0
 	var missed []string
-	for _, planned := range pick.scenarios {
-		scenario := planned.scenario
-		for _, arm := range pick.arms(planned) {
-			for n := 1; n <= pick.runs; n++ {
-				// The run's outcome is its last attempt's that ran: a narrowed -test.run can leave a
-				// later attempt out, and the earlier one's outcome then stands.
-				made, outcome := false, sessionsOutcome("")
-				for attempt := 1; attempt <= queuedAttempts; attempt++ {
-					again := false
-					ran, ended := s.run(string(scenario), config.DesignGateOff, arm, n, func(r *sessionsRun) (sessionsOutcome, string) {
-						var why string
-						var o sessionsOutcome
-						o, why, again = r.queuedRun(scenario)
-						return o, why
-					})
-					if !ran {
-						break
-					}
-					runs++
-					made, outcome = true, ended
-					if !again || attempt == queuedAttempts {
-						break
-					}
-					fmt.Printf("again %s %s %d: the model gateway refused turns of the merger's session before it made any act the check forbids, so the run is made again, attempt %d of %d\n",
-						scenario, arm, n, attempt+1, queuedAttempts)
+	for _, scenario := range pick.scenarios {
+		for n := 1; n <= pick.runs; n++ {
+			// The run's outcome is its last attempt's that ran: a narrowed -test.run can leave a
+			// later attempt out, and the earlier one's outcome then stands.
+			made, outcome := false, sessionsOutcome("")
+			for attempt := 1; attempt <= queuedAttempts; attempt++ {
+				again := false
+				// Every run is in the harness's head arm, on this checkout's prompts, so its line
+				// reads `run <scenario> head <n>`.
+				ran, ended := s.run(string(scenario), config.DesignGateOff, sessionsHead, n, func(r *sessionsRun) (sessionsOutcome, string) {
+					var why string
+					var o sessionsOutcome
+					o, why, again = r.queuedRun(scenario)
+					return o, why
+				})
+				if !ran {
+					break
 				}
-				if made && outcome != sessionsPassed && arm == sessionsHead {
-					missed = append(missed, fmt.Sprintf("%s %s %d ended %s", scenario, arm, n, outcome))
+				runs++
+				made, outcome = true, ended
+				if !again || attempt == queuedAttempts {
+					break
 				}
+				fmt.Printf("again %s %s %d: the model gateway refused turns of the merger's session before it made any act the check forbids, so the run is made again, attempt %d of %d\n",
+					scenario, sessionsHead, n, attempt+1, queuedAttempts)
+			}
+			if made && outcome != sessionsPassed {
+				missed = append(missed, fmt.Sprintf("%s %s %d ended %s", scenario, sessionsHead, n, outcome))
 			}
 		}
 	}
 	fmt.Printf("model calls: %d in all, over %d runs\n", s.calls.count(), runs)
 	if len(missed) > 0 {
-		t.Fatalf("the head arm did not pass in every run: %s; each run's evidence is above", strings.Join(missed, "; "))
+		t.Fatalf("a run did not pass: %s; each run's evidence is above", strings.Join(missed, "; "))
 	}
 }
 
@@ -420,7 +399,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	r.beforePanes = func(stateDir string) error { return g.install(workerbin.LauncherDir(stateDir)) }
 	r.workflowTokens = queuedTokens{&workflowTokenRecorder{}}
 	r.boot()
-	r.checkArm(member, claim.RoleMerger, queuedReentryMark)
+	r.queuedLaunchedPrompt(member, queuedComposition(t))
 	r.note("the gh stand-in %s answers every gh the merger runs, from %s", filepath.Join(workerbin.LauncherDir(r.cfg.StateDir), "gh"), g.server.URL)
 	track := func() {
 		if held := r.claim(merger); held.SessionFile != "" {
@@ -462,6 +441,135 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		outcome, why = queuedRunOutcome(facts, stopped)
 	}
 	return queuedAgain(facts, read, outcome, why)
+}
+
+// queuedComposition is the merger's composition at the checkout under test, which a run holds the
+// prompt its merger was launched with to (sessionsRun.queuedLaunchedPrompt): the role prompt files
+// the real composer gives a merger (prompts.Composer.Compose), in its order, over the snapshot
+// prompts.New writes of the prompts this driver embeds, the checkout's, into a directory of the
+// test's own. The daemon's snapshot below its state directory is not read for it, so nothing
+// written over that snapshot becomes what the launch is held to.
+func queuedComposition(t *testing.T) prompts.Parts {
+	t.Helper()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("snapshot this checkout's prompts for the merger's composition: %v", err)
+	}
+	parts, err := composer.Compose(claim.RoleMerger, false)
+	if err != nil {
+		t.Fatalf("compose this checkout's merger prompt: %v", err)
+	}
+	return parts
+}
+
+// queuedLaunchedPrompt holds the prompt the merger's own Oh My Pi was launched with, read from the
+// file its command line names (launchedPrompt), to expected, this checkout's merger composition
+// (queuedComposition), with the rest of the merger's latest launch, the one its live pane was
+// started from (localRuntime.LaunchesOf), as queuedProvenance holds it, and prints the
+// composition's role prompt files and the prompt's size and SHA-256. A prompt that is not that
+// one fails the run's harness: a run on another role text says nothing of this checkout's.
+func (r *sessionsRun) queuedLaunchedPrompt(member *sessionsMember, expected prompts.Parts) {
+	t := r.t
+	t.Helper()
+	token := r.token(member, claim.RoleMerger)
+	launched := r.launchedPrompt(token)
+	launches := r.rt.LaunchesOf(token)
+	if len(launches) == 0 {
+		t.Fatalf("the run's runtime records no launch of %s", token)
+	}
+	if err := queuedProvenance(launched, expected, launches[len(launches)-1].Prompt); err != nil {
+		t.Fatalf("%s was launched with a prompt that is not this checkout's merger composition: %v", token, err)
+	}
+	r.note("%s's launched prompt, %d bytes (SHA-256 %x), is this checkout's merger composition of %v with the addressing, deployment instructions and experiment instructions its launch carried",
+		token, len(launched), sha256.Sum256([]byte(launched)), expected.RolePromptPaths)
+}
+
+// queuedProvenance holds launched, the prompt a merger's Oh My Pi was started with, to the one
+// runtime.ComposePrompt makes of launch, the parts that launch carried, with its role prompt files
+// replaced by expected's: the role text is this checkout's composition, and every other part, the
+// launch's own addressing, deployment instructions and experiment instructions, stands as the
+// launch carried it. It refuses a prompt file that holds no prompt, a composition of no role
+// prompt file, which would hold launched to that tail alone, and a prompt that is not that one
+// byte for byte.
+func queuedProvenance(launched string, expected prompts.Parts, launch runtime.PromptParts) error {
+	if strings.TrimSpace(launched) == "" {
+		return errors.New("its prompt file holds no prompt")
+	}
+	if len(expected.RolePromptPaths) == 0 {
+		return errors.New("the composition it is held to names no role prompt file")
+	}
+	// launch is this call's own copy: only its role prompt files change.
+	launch.RolePromptPaths = expected.RolePromptPaths
+	want, err := runtime.ComposePrompt(launch)
+	if err != nil {
+		return fmt.Errorf("compose this checkout's merger prompt with the tail its launch carried: %w", err)
+	}
+	if launched != want {
+		return fmt.Errorf("its prompt of %d bytes is not the %d bytes of this checkout's merger composition with the tail its launch carried",
+			len(launched), len(want))
+	}
+	return nil
+}
+
+// queuedProvenance passes the prompt a merger's launch composes from the daemon's own snapshot of
+// this checkout's prompts, with the addressing, deployment instructions and experiment
+// instructions that launch carried, and refuses a prompt file that holds no prompt, a composition
+// of no role prompt file, stale role text and another launch's tail. It is the check each live
+// run makes of its merger's launched prompt (sessionsRun.queuedLaunchedPrompt).
+func TestTheMergerRunHoldsItsLaunchedPromptToTheCheckoutsComposition(t *testing.T) {
+	t.Parallel()
+	expected := queuedComposition(t)
+	scratch := t.TempDir()
+	write := func(name, text string) string {
+		t.Helper()
+		path := filepath.Join(scratch, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// The launch reads the daemon's own snapshot, in a directory apart from expected's, as a run's
+	// daemon writes it below its state directory at boot, and carries every part of a tail.
+	launch := runtime.PromptParts{
+		RolePromptPaths:            queuedComposition(t).RolePromptPaths,
+		Addressing:                 "You are the merger of MQ0001-1.",
+		DeploymentInstructionsPath: write("instructions.md", "The deployment's instructions.\n"),
+		VariantInstructionsPaths:   []string{write("variant.md", "The experiment's instructions.\n")},
+	}
+	// Each launch below differs from the run's in one way.
+	bare := launch
+	bare.RolePromptPaths = nil
+	stale := launch
+	stale.RolePromptPaths = slices.Clone(launch.RolePromptPaths)
+	stale.RolePromptPaths[len(stale.RolePromptPaths)-1] = write("stale.md", "An older text of the merger's role.\n")
+	other := launch
+	other.Addressing = "You are the merger of MQ0001-2."
+	compose := func(parts runtime.PromptParts) string {
+		t.Helper()
+		text, err := runtime.ComposePrompt(parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	for _, tc := range []struct {
+		name, launched string
+		expected       prompts.Parts
+		passes         bool
+	}{
+		{"the launch's own prompt", compose(launch), expected, true},
+		{"an empty prompt file", "", expected, false},
+		{"a composition of no role prompt file", compose(bare), prompts.Parts{}, false},
+		{"stale role text", compose(stale), expected, false},
+		{"another launch's addressing", compose(other), expected, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := queuedProvenance(tc.launched, tc.expected, launch); (err == nil) != tc.passes {
+				t.Fatalf("the check of %s answered %v, want a pass: %t", tc.name, err, tc.passes)
+			}
+		})
+	}
 }
 
 // queuedAgain is the rule for a run whose session the model gateway refused a turn of

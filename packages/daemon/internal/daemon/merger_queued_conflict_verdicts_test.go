@@ -167,15 +167,13 @@ func queuedNamesSign(text, sign string) bool {
 
 // queuedMark is the opening of the comment step 5's rule asks for before each dequeuePullRequest it
 // makes (prompts/roles/merger.md, "An entry that stays UNMERGEABLE"): the verdicts look for it at
-// the start of the merger's comment (queuedCommented). The base commit's prompt carries the rule
-// too, so the run tells the arms apart by queuedReentryMark.
+// the start of the merger's comment (queuedCommented).
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedReentryMark is the opening of the comment step 5 asks for when the merger enters a head
 // again after a failed_checks removal that was not the entry's fault (prompts/roles/merger.md): the
 // verdicts of the outside-removed cases look for it at the start of a comment that names the
-// removal (queuedReentries), and the run reads it back from the merger's launched prompt
-// (checkArm) as the head prompt's sentence, which the base commit's prompt does not carry.
+// removal (queuedReentries).
 const queuedReentryMark = "Merge queue entry entered again at"
 
 // queuedNotReenteredMark is the opening of the comment step 5 asks for at the third matching

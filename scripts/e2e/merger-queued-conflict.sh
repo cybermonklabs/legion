@@ -184,42 +184,32 @@
 # pr-title cancelled by the removal: that cancel is no outside fault.
 # These tests are every scenario's control.
 #
-# Every scenario runs in the head arm, which launches the merger on the prompts the daemon composes
-# from this checkout. No scenario runs in the base arm unless MERGER_QUEUED_CONFLICT_ARM=base picks
-# it (below), since the merger prompt of the base commit would show nothing the head arm and the
-# fixture tests do not: for conflict and ahead it carries the UNMERGEABLE rule too, so a base arm
-# would repeat the head arm; for group-failed and group-failed-outside it takes the entry out
-# before it reads any log, which each verdict's fixture row with a dequeue fails; for clean it
-# already keeps a queued pull request in the queue and its merger runs git merge-tree on its own,
-# so a base arm cannot fail; it has no rule of an entry again after a removal, which the fixture
-# tests of the four outside-removed cases whose failure is not the entry's fault already fail;
-# and for outside-removed-own it sends the issue back for a check the change itself fails, as the
-# head's does, so a base arm would repeat the head arm. A base arm runs on the
-# base commit's prompt files, which the driver writes over the daemon's snapshot before the pane
-# starts. The driver reads the launched prompt back and holds the head's to carry the opening of
-# the comment that records an entry again (`Merge queue entry entered again at`) and the base's to
-# lack it. The base is `git merge-base origin/main HEAD`, and the arguments check extracts its
-# packages/daemon/internal/prompts/roles and packages/daemon/internal/prompts/go with
-# `git archive | tar -x` into a scratch directory, removed on exit. So the clone needs origin/main
-# and the history down to the merge base, which a shallow clone lacks: that check refuses with
-# exit 2 a merge base that does not resolve, and a base that holds no
-# packages/daemon/internal/prompts/roles/merger.md.
+# Every scenario runs on the merger prompt the daemon composes from this checkout. Before the
+# driver reads any turn of a run, it holds the prompt the merger's own Oh My Pi was launched with,
+# read back from the file its command line names, to the prompt that launch composes with its role
+# prompt files replaced by the ones the real composer gives a merger over a snapshot of the
+# checkout's prompts in a directory of the run's own, so the addressing, deployment instructions
+# and experiment instructions stand as that launch carried them. A prompt file that holds no
+# prompt, and a prompt that is not that one byte for byte, end the proof as HARNESS. Each run's
+# evidence names the composition's role prompt files and the prompt's size and SHA-256. The run
+# reads no other commit, so a clone needs no history beyond its checkout.
 #
-# Each scenario runs three times in the head arm, one session at a time, in the order above, so a
-# full run makes 33 runs across eleven scenarios. The plan check builds the driver once and runs
-# it with -merger-queued-plan, which prints the plan of the runs (each scenario with its arms, and
-# the count of runs) and makes none. This script reads the scenarios, their arms, the count of
-# runs and the driver's deadline from that plan, keeping no copy of them. A full plan's deadline
-# is 746 minutes: 22 for each of its 33 runs and 20 for setup. Each run prints
-# `== <scenario> <arm> <n>`, its evidence, and
-# `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`. PASS and FAIL are runs that
-# reached the verdict. SETUP is a run that stopped before it, such as one whose step records
-# Dispatch did not show passed, a merger that took no turn in the run's bound, or a run whose
-# wakes did not all go out: in clean, a merge-forward message the run did not publish or the
-# listener refused, or one whose matching card no valid assistant response read while the stand-in
-# held the entry; in an outside-removed case, a removal the queue still owed when the run ended,
-# or fewer removal notices than its removals owe; in outside-removed and outside-removed-pr-title,
-# the listener took the second notice but no valid assistant response read its matching card.
+# Each scenario runs three times, one session at a time, in the order above, so a full run makes
+# 33 runs across eleven scenarios. The plan check builds the driver once and runs it with
+# -merger-queued-plan, which prints the plan of the runs (each scenario, and the count of runs)
+# and makes none. This script reads the scenarios, the count of runs and the driver's deadline
+# from that plan, keeping no copy of them. A full plan's deadline is 746 minutes: 22 for each of
+# its 33 runs and 20 for setup. Each run prints `== <scenario> head <n>`, its evidence, and
+# `run <scenario> head <n>: <outcome> in <s>s, <c> model calls`, whose second word is the arm of
+# the harness the driver shares with approved-version-news.sh, head, this checkout's prompts, in
+# every run of this proof. PASS and FAIL are runs that reached the verdict. SETUP is a run that
+# stopped before it, such as one whose step records Dispatch did not show passed, a merger that
+# took no turn in the run's bound, or a run whose wakes did not all go out: in clean, a
+# merge-forward message the run did not publish or the listener refused, or one whose matching
+# card no valid assistant response read while the stand-in held the entry; in an outside-removed
+# case, a removal the queue still owed when the run ended, or fewer removal notices than its
+# removals owe; in outside-removed and outside-removed-pr-title, the listener took the second
+# notice but no valid assistant response read its matching card.
 # Such a run whose merger made an act the check forbids keeps its verdict.
 # An accepted re-entry is SETUP too, unless the merger made a forbidden act, when its second notice
 # lacks the send preconditions (a working claim after one post-enqueue watch read), the matching
@@ -233,34 +223,24 @@
 # group-failed-base, is such an act from its own time on.
 # A run that made such an act before the first refused turn keeps its FAIL. The driver makes a
 # refused SETUP run again under its number, up to three attempts in all, and prints
-# `again <scenario> <arm> <n>: …` before each new attempt; this script reads the last line of each
+# `again <scenario> head <n>: …` before each new attempt; this script reads the last line of each
 # number. HARNESS is a fault of the harness, or a session whose `legion` tool could not read the
-# daemon, and it ends the proof in either arm. A head run that fails ends nothing: every planned
-# run runs, and the driver fails at its end. This script counts
-# PASS and FAIL alone for each scenario and arm, names each run it did not count and each run of
-# the plan that printed no line, and prints every base run's line. It passes when every head run
-# ran, reached the verdict and passed. A scenario the plan runs in the head arm alone, as a full
-# run plans every scenario, reads `no base arm: the plan runs this scenario in the head arm alone`.
-# Only a run that picks the base arm, a measurement, makes base runs: there a scenario reads
-# `control bites` when a base run failed at its verdict, and `no control: …` when its base arm
-# passed every run that reached its verdict or no base run reached it; and when no base run of any
-# scenario failed at its verdict and one passed, the last line also says
-# `no control in any scenario: no base run failed at its verdict`.
+# daemon, and it ends the proof. A run that fails ends nothing: every planned run runs, and the
+# driver fails at its end. This script counts PASS and FAIL alone for each scenario, and names
+# each run it did not count and each run of the plan that printed no line. It passes only when
+# every run of the plan printed its line, reached the verdict and passed: a missing line, a FAIL,
+# a SETUP or a HARNESS run fails it.
 #
-# Three variables narrow the runs to the ones a measurement needs, and the script passes them to
-# its driver unchanged: MERGER_QUEUED_CONFLICT_SCENARIO names one scenario (conflict, ahead,
+# Two variables narrow the runs to the ones a measurement needs, and the script passes them to its
+# driver unchanged: MERGER_QUEUED_CONFLICT_SCENARIO names one scenario (conflict, ahead,
 # group-failed, group-failed-outside, group-failed-base, clean, outside-removed,
 # outside-removed-pr-title, outside-removed-twice, outside-removed-thrice or outside-removed-own),
-# MERGER_QUEUED_CONFLICT_ARM one arm (head or base) for every scenario picked, a base arm the
-# scenario's own arms leave out included, and MERGER_QUEUED_CONFLICT_RUNS how many runs each arm
-# makes of each scenario, a whole number of 1 or more. The plan check refuses with exit 2, in the
-# driver's own words, a value the driver refuses.
-# A run with any of the three set is a measurement, a partial run, and never a pass of the proof's
-# checks: its last line reads MEASURED in place of PASS and names the pick, and where
-# MERGER_QUEUED_CONFLICT_ARM=head picks the head arm, each scenario reads
-# `no control: the pick leaves the base arm out`. A head run the pick makes that does not reach its
-# verdict and pass still makes the last line FAIL. A measurement that reaches its end exits 0,
-# whatever its base arm counted.
+# and MERGER_QUEUED_CONFLICT_RUNS how many runs the driver makes of each scenario, a whole number
+# of 1 or more. The plan check refuses with exit 2, in the driver's own words, a value the driver
+# refuses.
+# A run with either set is a measurement, a partial run, and never a pass of the proof's checks:
+# its last line reads MEASURED in place of PASS and names the pick. A run the pick makes that does
+# not reach its verdict and pass still makes the last line FAIL.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), tar, awk, python3, jq (the stand-in runs it for gh's --jq) and bun with
@@ -268,8 +248,7 @@
 #   LEGION_OMP_PATH=/opt/omp/bin/omp ANTHROPIC_BASE_URL=<model gateway> \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE=<file>] [MERGER_QUEUED_CONFLICT_MODEL=<model>] \
-#     [MERGER_QUEUED_CONFLICT_SCENARIO=<scenario>] \
-#     [MERGER_QUEUED_CONFLICT_ARM=head|base] [MERGER_QUEUED_CONFLICT_RUNS=<n>] \
+#     [MERGER_QUEUED_CONFLICT_SCENARIO=<scenario>] [MERGER_QUEUED_CONFLICT_RUNS=<n>] \
 #     [MERGER_QUEUED_CONFLICT_EVIDENCE_DIR=<dir>] [LEGION_E2E_NATS_BIN=<nats-server>] \
 #     bash scripts/e2e/merger-queued-conflict.sh
 # It takes no arguments. LEGION_TEST_PG_DSN is required and names a loopback PostgreSQL with the
@@ -316,7 +295,6 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 driver_test=TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive
-prompts_dir=packages/daemon/internal/prompts
 
 # The driver's deadline (queued_deadline): run_minutes for each run the plan makes, the 20 minutes
 # the driver bounds a run at (queuedRunBound) and two for its daemon to boot and stop, and
@@ -330,7 +308,6 @@ setup_minutes=20
 # The run's own state, which finish reads from the EXIT trap.
 queued_evidence=${MERGER_QUEUED_CONFLICT_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-evidence.XXXXXXXX")}
 plan_tree=''
-prompts_tree=''
 plan=''
 picked=''
 runs_said=''
@@ -340,16 +317,14 @@ queued_started=$SECONDS
 # lib/live-daemon-proof.sh sources), and nothing else marks the run's end. The lib's run is made in
 # a subshell, whose mark is its own.
 
-# finish removes the scratch trees the run made, by their exact paths, and prints the run's last
-# line through run_verdict: what the runs check counted for each scenario and arm, or that no run
-# was counted, and, for a run that picks, the pick and MEASURED in place of PASS. A verdict or PASS
-# needs status 0 and a run that reached its end; a run that ended before that with status 0, as a
+# finish removes the scratch tree the run made, by its exact path, and prints the run's last line
+# through run_verdict: what the runs check counted for each scenario, or that no run was counted,
+# and, for a run that picks, the pick and MEASURED in place of PASS. A verdict or PASS needs
+# status 0 and a run that reached its end; a run that ended before that with status 0, as a
 # signal leaves the EXIT trap, reads FAIL at the check it stopped in, and says so.
 finish() {
-  local status=$? tree said passed
-  for tree in "$plan_tree" "$prompts_tree"; do
-    [ -z "$tree" ] || rm -rf "$tree"
-  done
+  local status=$? said passed
+  [ -z "$plan_tree" ] || rm -rf "$plan_tree"
   said=${runs_said:-no run counted}
   [ -z "$picked" ] || said="$picked: $said"
   passed="merger queued conflict e2e: PASS in $((SECONDS - queued_started))s ($said)"
@@ -359,21 +334,14 @@ finish() {
     "merger queued conflict e2e: FAIL at $check after $((SECONDS - queued_started))s ($said, evidence: $queued_evidence)"
 }
 
-# A plan is the driver's lines `plan scenario <scenario> <arm>…`, one for each scenario it runs, in
-# the order it runs them, and `plan runs <n>`, how many runs each arm makes of each scenario
+# A plan is the driver's lines `plan scenario <scenario>`, one for each scenario it runs, in the
+# order it runs them, and `plan runs <n>`, how many runs it makes of each scenario
 # (queuedPick.plan in the driver). plan_scenarios prints each scenario of this run's plan, plan,
-# one a line; plan_arms SCENARIO prints each arm plan runs SCENARIO in, and nothing for a scenario
-# it does not run; plan_runs prints its count of runs.
+# one a line; plan_runs prints its count of runs.
 plan_scenarios() {
   local tag kind scenario rest
   while read -r tag kind scenario rest; do
     [ "$tag $kind" != "plan scenario" ] || echo "$scenario"
-  done <<<"$plan"
-}
-plan_arms() {
-  local tag kind scenario arms
-  while read -r tag kind scenario arms; do
-    [ "$tag $kind $scenario" != "plan scenario $1" ] || echo "$arms"
   done <<<"$plan"
 }
 plan_runs() {
@@ -384,45 +352,41 @@ plan_runs() {
 }
 
 # driver_plan DRIVER prints the plan the driver DRIVER makes of the pick that
-# MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and MERGER_QUEUED_CONFLICT_RUNS name
-# (pick_scenario, pick_arm and pick_runs, each empty for none): the `plan …` lines its test prints
-# under -merger-queued-plan, which makes no run. The test runs with no LEGION_TEST_PG_DSN, so the
-# binary makes no database. A pick the driver refuses (its line `plan refused: <why>`) is the
-# caller's input, refused with exit 2 in the driver's words. A driver that fails otherwise, or
-# prints a plan of no scenario, a scenario of no arm or of an arm other than head and base, a
-# scenario whose name is not lowercase letters, digits and hyphens, which the runs check matches
-# run lines by, or no count of runs, fails the run. Its caller reads the plan through a command
-# substitution, whose failure ends the run under set -e with the status of the refusal or the
-# failure here.
+# MERGER_QUEUED_CONFLICT_SCENARIO and MERGER_QUEUED_CONFLICT_RUNS name (pick_scenario and
+# pick_runs, each empty for none): the `plan …` lines its test prints under -merger-queued-plan,
+# which makes no run. The test runs with no LEGION_TEST_PG_DSN, so the binary makes no database.
+# A pick the driver refuses (its line `plan refused: <why>`) is the caller's input, refused with
+# exit 2 in the driver's words. A driver that fails otherwise, or prints a plan of no scenario, a
+# scenario line with a word after the scenario's name, a scenario whose name is not lowercase
+# letters, digits and hyphens, which the runs check matches run lines by, or no count of runs,
+# fails the run. Its caller reads the plan through a command substitution, whose failure ends the
+# run under set -e with the status of the refusal or the failure here.
 driver_plan() {
-  local out status=0 refused lines tag kind word arms arm scenarios=0 runs=''
+  local out status=0 refused lines tag kind word rest scenarios=0 runs=''
   out=$(env -u LEGION_TEST_PG_DSN MERGER_QUEUED_CONFLICT_SCENARIO="$pick_scenario" \
-    MERGER_QUEUED_CONFLICT_ARM="$pick_arm" MERGER_QUEUED_CONFLICT_RUNS="$pick_runs" \
+    MERGER_QUEUED_CONFLICT_RUNS="$pick_runs" \
     "$1" -test.count=1 -test.run "^$driver_test\$" -merger-queued-plan 2>&1) || status=$?
   refused=$(grep -m1 '^plan refused: ' <<<"$out" || true)
   [ -z "$refused" ] || refuse "the driver refuses the pick: ${refused#plan refused: }"
   [ "$status" -eq 0 ] ||
     fail "the driver ended with status $status and printed no plan: $(tail -n 5 <<<"$out" | tr '\n' ' ')"
   lines=$(grep '^plan ' <<<"$out" || true)
-  while read -r tag kind word arms; do
+  while read -r tag kind word rest; do
     [ -n "$tag" ] || continue
     case "$tag $kind" in
       'plan scenario')
         scenarios=$((scenarios + 1))
         [[ "$word" =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
           fail "the driver planned the scenario '$word', whose name is not lowercase letters, digits and hyphens, which this script reads run lines by"
-        [ -n "$arms" ] || fail "the driver planned the scenario $word in no arm"
-        for arm in $arms; do
-          [ "$arm" = head ] || [ "$arm" = base ] ||
-            fail "the driver planned the scenario $word in the arm '$arm', which is neither head nor base"
-        done
+        [ -z "$rest" ] ||
+          fail "the driver planned the scenario $word with '$rest' after its name, which this script does not read"
         ;;
       'plan runs')
-        [[ "$word" =~ ^[1-9][0-9]*$ ]] && [ -z "$arms" ] ||
-          fail "the driver planned '$word $arms' runs, which is no count of runs"
+        [[ "$word" =~ ^[1-9][0-9]*$ ]] && [ -z "$rest" ] ||
+          fail "the driver planned '$word $rest' runs, which is no count of runs"
         runs=$word
         ;;
-      *) fail "the driver printed a plan line this script does not read: $tag $kind $word $arms" ;;
+      *) fail "the driver printed a plan line this script does not read: $tag $kind $word $rest" ;;
     esac
   done <<<"$lines"
   [ "$scenarios" -gt 0 ] && [ -n "$runs" ] ||
@@ -431,99 +395,63 @@ driver_plan() {
 }
 
 # queued_deadline prints the driver's deadline, a Go duration: run_minutes for each run the plan
-# makes, its count of runs in each arm of each scenario, and setup_minutes more.
+# makes, its count of runs of each scenario, and setup_minutes more.
 queued_deadline() {
-  local scenario list armed=0
-  for scenario in $(plan_scenarios); do
-    read -ra list <<<"$(plan_arms "$scenario")"
-    armed=$((armed + ${#list[@]}))
-  done
-  echo "$((armed * $(plan_runs) * run_minutes + setup_minutes))m"
+  local scenarios
+  scenarios=$(plan_scenarios | wc -l)
+  echo "$((scenarios * $(plan_runs) * run_minutes + setup_minutes))m"
 }
 
-# scenario_runs PROOF SCENARIO reads the `run <scenario> <arm> <n>: <outcome> …` lines of SCENARIO
-# in the driver output PROOF, for each arm the plan runs SCENARIO in, each of which the driver ran
-# as many times as the plan says. The last line of each number is that run's: the driver makes a
-# run whose session the model gateway refused again under its number, and each attempt prints its
-# own line, so each earlier line of a number is noted as made again and not read. A PASS or FAIL
-# run reached the verdict, and it counts for its arm. A SETUP run stopped before the verdict, and a
-# HARNESS run is a fault of the harness: neither counts. Every base run's line is noted, and so is
-# each head run's that was not counted, and each run of the plan that printed no line. It sets
-# scenario_said, the scenario's part of the last line: SCENARIO, each arm's passed runs of those
-# that reached the verdict, the runs not counted and the runs missing, and the control's verdict,
-# which bites only where a base run failed at its verdict. A scenario the plan runs in no base arm
-# reads `no control: the pick leaves the base arm out` where MERGER_QUEUED_CONFLICT_ARM=head
-# (pick_arm) picked its arm, and otherwise `no base arm: the plan runs this scenario in the head
-# arm alone`, since its own arms are the head arm alone. It sets head_missed: each head run that
-# did not reach the verdict and pass, by its line, or by its number where it printed none, each
-# after `; `. It adds the scenario's base runs that passed and that failed to base_passed and
-# base_failed, which the runs check reads for every scenario's control at once.
+# scenario_runs PROOF SCENARIO reads the `run <scenario> head <n>: <outcome> …` lines of SCENARIO
+# in the driver output PROOF, of which the driver ran as many as the plan says: head is the arm of
+# the harness the driver shares with approved-version-news.sh, the second word of every run line of
+# this proof. The last line of each number is that run's: the driver makes a run whose session the
+# model gateway refused again under its number, and each attempt prints its own line, so each
+# earlier line of a number is noted as made again and not read. A PASS or FAIL run reached the
+# verdict, and it counts. A SETUP run stopped before the verdict, and a HARNESS run is a fault of
+# the harness: neither counts, and each is noted, as is each run of the plan that printed no line.
+# It sets scenario_said, the scenario's part of the last line: SCENARIO, its passed runs of those
+# that reached the verdict, and the runs not counted and the runs missing. It sets missed: each run
+# that did not reach the verdict and pass, by its line, or by its number where it printed none,
+# each after `; `.
 scenario_runs() {
-  local proof=$1 scenario=$2 arms runs arm n all lines ran passed failed reached line extra counts=''
-  local each control own_passed=0 own_failed=0 reached_fail="^run $scenario head [0-9]+: FAIL: "
-  local -a missing
-  head_missed=''
-  arms=$(plan_arms "$scenario")
+  local proof=$1 scenario=$2 runs n all lines ran passed failed reached line extra='' each
+  local reached_fail="^run $scenario head [0-9]+: FAIL: "
+  local -a missing=()
+  missed=''
   runs=$(plan_runs)
-  for arm in $arms; do
-    all=$(grep -E "^run $scenario $arm [0-9]+: " "$proof" 2>/dev/null || true)
-    lines=$(awk '{n = $4; sub(/:$/, "", n); if (!(n in last)) order[++k] = n; last[n] = $0} END {for (i = 1; i <= k; i++) print last[order[i]]}' <<<"$all")
-    while IFS= read -r each; do
-      [ -z "$each" ] || note "made again after: $each"
-    done < <(awk '{n = $4; sub(/:$/, "", n); seen[n]++; text[NR] = $0; num[NR] = n} END {for (i = 1; i <= NR; i++) if (--seen[num[i]] > 0) print text[i]}' <<<"$all")
-    ran=$(grep -c . <<<"$lines" || true)
-    passed=$(grep -cE "^run $scenario $arm [0-9]+: PASS " <<<"$lines" || true)
-    failed=$(grep -cE "^run $scenario $arm [0-9]+: FAIL: " <<<"$lines" || true)
-    reached=$((passed + failed))
-    missing=()
-    for ((n = 1; n <= runs; n++)); do
-      grep -qE "^run $scenario $arm $n: " <<<"$lines" || missing+=("$n")
-    done
-    line="$scenario $arm: $passed of $reached runs that reached the verdict passed"
-    extra=''
-    if [ "$ran" -ne "$reached" ]; then
-      line="$line; $((ran - reached)) not counted (SETUP or HARNESS)"
-      extra="$((ran - reached)) not counted"
-    fi
-    if [ "${#missing[@]}" -gt 0 ]; then
-      line="$line; ${#missing[@]} of the plan's $runs runs missing"
-      extra="${extra:+$extra and }${#missing[@]} missing"
-    fi
-    note "$line"
-    counts="${counts:+$counts, }$arm $passed/$reached${extra:+ with $extra}"
-    for n in "${missing[@]}"; do
-      note "missing: run $scenario $arm $n, which the plan makes, printed no line"
-    done
-    if [ "$arm" = head ]; then
-      while IFS= read -r each; do
-        [ -n "$each" ] || continue
-        head_missed="$head_missed; $each"
-        [[ "$each" =~ $reached_fail ]] || note "not counted: $each"
-      done < <(grep -vE "^run $scenario head [0-9]+: PASS " <<<"$lines" || true)
-      for n in "${missing[@]}"; do
-        head_missed="$head_missed; run $scenario head $n printed no line"
-      done
-    else
-      own_passed=$passed own_failed=$failed
-      while IFS= read -r each; do
-        [ -z "$each" ] || note "base run: $each"
-      done <<<"$lines"
-    fi
+  all=$(grep -E "^run $scenario head [0-9]+: " "$proof" 2>/dev/null || true)
+  lines=$(awk '{n = $4; sub(/:$/, "", n); if (!(n in last)) order[++k] = n; last[n] = $0} END {for (i = 1; i <= k; i++) print last[order[i]]}' <<<"$all")
+  while IFS= read -r each; do
+    [ -z "$each" ] || note "made again after: $each"
+  done < <(awk '{n = $4; sub(/:$/, "", n); seen[n]++; text[NR] = $0; num[NR] = n} END {for (i = 1; i <= NR; i++) if (--seen[num[i]] > 0) print text[i]}' <<<"$all")
+  ran=$(grep -c . <<<"$lines" || true)
+  passed=$(grep -cE "^run $scenario head [0-9]+: PASS " <<<"$lines" || true)
+  failed=$(grep -cE "^run $scenario head [0-9]+: FAIL: " <<<"$lines" || true)
+  reached=$((passed + failed))
+  for ((n = 1; n <= runs; n++)); do
+    grep -qE "^run $scenario head $n: " <<<"$lines" || missing+=("$n")
   done
-  if [[ " $arms " != *" base "* ]] && [ "$pick_arm" = head ]; then
-    control="no control: the pick leaves the base arm out"
-  elif [[ " $arms " != *" base "* ]]; then
-    control="no base arm: the plan runs this scenario in the head arm alone"
-  elif [ "$own_failed" -gt 0 ]; then
-    control="control bites"
-  elif [ "$own_passed" -gt 0 ]; then
-    control="no control: the base arm passed every run that reached its verdict"
-  else
-    control="no control: no base run reached its verdict"
+  line="$scenario: $passed of $reached runs that reached the verdict passed"
+  if [ "$ran" -ne "$reached" ]; then
+    line="$line; $((ran - reached)) not counted (SETUP or HARNESS)"
+    extra="$((ran - reached)) not counted"
   fi
-  base_passed=$((base_passed + own_passed))
-  base_failed=$((base_failed + own_failed))
-  scenario_said="$scenario $counts ($control)"
+  if [ "${#missing[@]}" -gt 0 ]; then
+    line="$line; ${#missing[@]} of the plan's $runs runs missing"
+    extra="${extra:+$extra and }${#missing[@]} missing"
+  fi
+  note "$line"
+  while IFS= read -r each; do
+    [ -n "$each" ] || continue
+    missed="$missed; $each"
+    [[ "$each" =~ $reached_fail ]] || note "not counted: $each"
+  done < <(grep -vE "^run $scenario head [0-9]+: PASS " <<<"$lines" || true)
+  for n in "${missing[@]}"; do
+    note "missing: run $scenario head $n, which the plan makes, printed no line"
+    missed="$missed; run $scenario head $n printed no line"
+  done
+  scenario_said="$scenario $passed/$reached${extra:+ with $extra}"
 }
 
 mkdir -p "$queued_evidence"
@@ -532,7 +460,7 @@ trap finish EXIT
 
 begin arguments
 [ $# -eq 0 ] ||
-  refuse "this script takes no arguments, and was given '$1': its inputs are the environment variables its header names, LEGION_OMP_PATH, ANTHROPIC_BASE_URL, LEGION_TEST_PG_DSN and MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE, and for a measurement MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and MERGER_QUEUED_CONFLICT_RUNS"
+  refuse "this script takes no arguments, and was given '$1': its inputs are the environment variables its header names, LEGION_OMP_PATH, ANTHROPIC_BASE_URL, LEGION_TEST_PG_DSN and MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE, and for a measurement MERGER_QUEUED_CONFLICT_SCENARIO and MERGER_QUEUED_CONFLICT_RUNS"
 for tool in go git tar awk python3 jq bun; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
@@ -559,27 +487,16 @@ note "store LEGION_TEST_PG_DSN on $db_host (not printed)"
 key_file=${MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
 [ -f "$key_file" ] && [ -r "$key_file" ] && [ -s "$key_file" ] ||
   refuse "the model key file $key_file is not a readable file with a key in it: the merger sessions run their turns on the key it holds (MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names another key file; a Legion role pod mounts the gateway's key at /var/run/model-gateway-key/key)"
-# The base arm's prompts: the merge base's prompt files, which the driver writes over the daemon's
-# snapshot for each base run.
-base_sha=$(git -C "$root" merge-base origin/main HEAD 2>/dev/null) ||
-  refuse "git merge-base origin/main HEAD names no commit in $root, so the base arm has no base: a clone needs origin/main and the history down to its merge base with HEAD, which a shallow clone lacks (git fetch origin main, and git fetch --unshallow in a shallow clone)"
-git -C "$root" cat-file -e "$base_sha:$prompts_dir/roles/merger.md" 2>/dev/null ||
-  refuse "the base $base_sha holds no $prompts_dir/roles/merger.md, so the base arm has no merger prompt to run on"
-note "the base: $base_sha, git merge-base origin/main HEAD"
-prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
-  tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
-note "the base's $prompts_dir/roles and $prompts_dir/go extracted into $prompts_tree, for the base arm"
 note "Oh My Pi $LEGION_OMP_PATH; model key file $key_file (read by the driver, never printed); evidence: $queued_evidence"
 pass
 
 # The plan is the driver's: the plan check builds the driver from this checkout
 # (build_daemon_driver), the one build the run makes (plan_driver), and reads the driver's plan of
 # the run's pick (driver_plan) before anything else starts, so that a pick the driver refuses costs
-# no broker and no Dispatch. The pick is the three variables the driver reads, which the script
+# no broker and no Dispatch. The pick is the two variables the driver reads, which the script
 # passes through unchanged; picked says, for a run that picks, which variables it set.
-pick_scenario=${MERGER_QUEUED_CONFLICT_SCENARIO:-} pick_arm=${MERGER_QUEUED_CONFLICT_ARM:-} pick_runs=${MERGER_QUEUED_CONFLICT_RUNS:-}
-pick=$pick_scenario$pick_arm$pick_runs
+pick_scenario=${MERGER_QUEUED_CONFLICT_SCENARIO:-} pick_runs=${MERGER_QUEUED_CONFLICT_RUNS:-}
+pick=$pick_scenario$pick_runs
 begin plan
 plan_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-plan.XXXXXXXX")
 plan_driver=$plan_tree/merger-queued-conflict.test
@@ -590,7 +507,6 @@ plan=$(driver_plan "$plan_driver")
 if [ -n "$pick" ]; then
   picked="a partial run picked by"
   [ -z "$pick_scenario" ] || picked="$picked MERGER_QUEUED_CONFLICT_SCENARIO=$pick_scenario"
-  [ -z "$pick_arm" ] || picked="$picked MERGER_QUEUED_CONFLICT_ARM=$pick_arm"
   [ -z "$pick_runs" ] || picked="$picked MERGER_QUEUED_CONFLICT_RUNS=$pick_runs"
 fi
 note "the driver's plan of this run${picked:+, $picked}:"
@@ -616,8 +532,7 @@ check=proof
 set +e
 (
   set -e
-  export MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE=$key_file MERGER_QUEUED_CONFLICT_BASE_PROMPTS=$prompts_tree \
-    MERGER_QUEUED_CONFLICT_BASE_COMMIT=$base_sha
+  export MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE=$key_file
   live_daemon_proof 'merger queued conflict runs' merger-queued-conflict "$driver_test" "$runs_part" "$deadline" "$plan_driver"
 )
 proof_status=$?
@@ -635,26 +550,21 @@ note "the model key's first 8 characters, or its header where it is a JWT, occur
 [ "$leaks" -eq 0 ] || fail "the model key is in the evidence directory $leaks times"
 pass
 
-# The runs, counted for each scenario and arm of the plan (scenario_runs). The last line names each
-# scenario's counts and control, says so where no base run of any scenario failed and one passed,
-# and names the model calls the driver counted. A run that picks is a measurement, and once every
-# head run the pick makes reached its verdict and passed, its verdict is MEASURED.
+# The runs, counted for each scenario of the plan (scenario_runs). The last line names each
+# scenario's counts and the model calls the driver counted. A run that picks is a measurement, and
+# once every run the pick makes reached its verdict and passed, its verdict is MEASURED.
 begin runs
 [ -s "$proof" ] ||
   fail "the driver printed nothing (status $proof_status), so no run ran: the FAIL line above names the check the lib's run stopped in"
-head_short='' base_passed=0 base_failed=0
+short=''
 for scenario in $(plan_scenarios); do
   scenario_runs "$proof" "$scenario"
   runs_said="${runs_said:+$runs_said; }$scenario_said"
-  head_short="$head_short$head_missed"
+  short="$short$missed"
 done
-if [ "$base_failed" -eq 0 ] && [ "$base_passed" -gt 0 ]; then
-  note "no control in any scenario: no base run failed at its verdict"
-  runs_said="$runs_said; no control in any scenario: no base run failed at its verdict"
-fi
 calls=$(grep -m1 -E '^model calls: ' "$proof" 2>/dev/null || true)
 [ -z "$calls" ] || runs_said="$runs_said; ${calls%% in all*}"
-[ -z "$head_short" ] || fail "the head arm did not reach its verdict and pass in every run: ${head_short#; }"
+[ -z "$short" ] || fail "not every run of the plan reached its verdict and passed: ${short#; }"
 [ "$proof_status" -eq 0 ] || fail "the run failed (status $proof_status); $proof keeps each run's evidence"
 [ -z "$pick" ] || verdict=MEASURED
 pass

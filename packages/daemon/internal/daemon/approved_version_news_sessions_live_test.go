@@ -233,9 +233,10 @@ const (
 )
 
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
-// `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
-// Another proof of real sessions shares it too (merger_queued_conflict_live_test.go): what names
-// one proof's runs (sessionsProof) is given to newSessionsLive, and the rest it fills in.
+// `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts of a
+// proof with a base arm. Another proof of real sessions shares it too
+// (merger_queued_conflict_live_test.go), and has no base arm: what names one proof's runs
+// (sessionsProof) is given to newSessionsLive, and the rest it fills in.
 type sessionsLive struct {
 	sessionsProof
 	t        *testing.T
@@ -254,7 +255,7 @@ type sessionsLive struct {
 	model   string
 	calls   *sessionsModelProxy
 	// base is the directory the base commit's prompt files were extracted into, and baseCommit
-	// the commit, as a note names it.
+	// the commit, as a note names it; both are empty for a proof with no base arm.
 	base, baseCommit string
 	// evidence is the directory each run's transcripts are copied into.
 	evidence string
@@ -262,8 +263,10 @@ type sessionsLive struct {
 
 // sessionsProof is what names one proof's runs, which its test gives newSessionsLive. keyFileEnv,
 // modelEnv, basePromptsEnv and baseCommitEnv are the variables its script sets: the model key file,
-// the model, the base commit's prompt files and that commit. script is that script, which the
-// test's skip and refusals name. profile is the Oh My Pi profile every pane runs.
+// the model, the base commit's prompt files and that commit. A proof with no base arm leaves
+// basePromptsEnv and baseCommitEnv empty, and newSessionsLive then reads and requires neither.
+// script is that script, which the test's skip and refusals name. profile is the Oh My Pi profile
+// every pane runs.
 type sessionsProof struct {
 	keyFileEnv, modelEnv, basePromptsEnv, baseCommitEnv string
 	script                                              string
@@ -327,8 +330,9 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 // newSessionsLive starts what every run shares: natsd and the listener on it, Dispatch on that
 // broker, the `legion` and the two plugins built from this checkout in a profile of the run's
 // own, routed to the real model through the counting proxy. proof is what names the proof's runs,
-// and the variables it names are read here. Unset, the key file skips the test: only the script
-// names one.
+// and the variables it names are read here: the base arm's two only where the proof names them,
+// and a proof that names one of the two without the other fails. Unset, the key file skips the
+// test: only the script names one.
 func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	t.Helper()
 	keyFile := os.Getenv(proof.keyFileEnv)
@@ -336,9 +340,15 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 		t.Skipf("%s is unset, so there is no model key for a session; %s names it", proof.keyFileEnv, proof.script)
 	}
 	s := &sessionsLive{sessionsProof: proof, t: t, client: &http.Client{Timeout: 30 * time.Second}}
-	for name, into := range map[string]*string{
-		liveOmpPathEnv: &s.omp, s.basePromptsEnv: &s.base, s.baseCommitEnv: &s.baseCommit,
-	} {
+	if (s.basePromptsEnv == "") != (s.baseCommitEnv == "") {
+		t.Fatalf("the proof of %s names its base arm's prompts by %q and its base commit by %q: a proof with a base arm names both, and one with none names neither",
+			s.script, s.basePromptsEnv, s.baseCommitEnv)
+	}
+	required := map[string]*string{liveOmpPathEnv: &s.omp}
+	if s.basePromptsEnv != "" {
+		required[s.basePromptsEnv], required[s.baseCommitEnv] = &s.base, &s.baseCommit
+	}
+	for name, into := range required {
 		if *into = os.Getenv(name); *into == "" {
 			t.Fatalf("%s is unset; %s sets it beside %s", name, s.script, s.keyFileEnv)
 		}
@@ -392,9 +402,13 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	s.writeProfile(work)
+	base := "no base arm"
+	if s.baseCommit != "" {
+		base = "the base arm's prompts from " + s.baseCommit
+	}
 	fmt.Printf("   Oh My Pi %s at %s, model anthropic/%s through a counting proxy in front of the gateway, "+
-		"Envoy listener %s and Dispatch %s on natsd %s, `dispatch` from %s; the base arm's prompts from %s\n",
-		strings.TrimSpace(string(version)), s.omp, s.model, s.listener, s.dispatch.base, s.natsURL, bin, s.baseCommit)
+		"Envoy listener %s and Dispatch %s on natsd %s, `dispatch` from %s; %s\n",
+		strings.TrimSpace(string(version)), s.omp, s.model, s.listener, s.dispatch.base, s.natsURL, bin, base)
 	return s
 }
 
@@ -546,9 +560,13 @@ func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n i
 }
 
 // newRun readies a run's configuration, database, Dispatch project and runtime. The step seeds its
-// trees and boots the daemon itself (boot).
+// trees and boots the daemon itself (boot). A run in the base arm of a proof that names no base
+// prompts fails the harness here, before any write over a snapshot (writeBasePrompts).
 func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.DesignGate) *sessionsRun {
 	t.Helper()
+	if arm == sessionsBase && s.base == "" {
+		t.Fatalf("run %s is in the base arm, and the proof of %s names no base prompts", name, s.script)
+	}
 	cfg := workflowConfig(t, s.natsURL)
 	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project.

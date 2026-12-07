@@ -50,8 +50,8 @@
 # left-session-claims.sh's negative control, which reads LEGION_TEST_PG_DSN with this guard before
 # it takes the base commit's tree, through the copy lib/live-daemon-proof.sh sources, as the
 # tenth does. The fifteenth is merger-queued-conflict.sh's arguments check, which reads
-# LEGION_TEST_PG_DSN with this guard before it builds or extracts anything, through that same
-# copy, as the eleventh does. Thirteen of the fifteen call sites call this function.
+# LEGION_TEST_PG_DSN with this guard before it builds anything, through that same copy, as the
+# eleventh does. Thirteen of the fifteen call sites call this function.
 # envoy-session-delivery.sh and dispatch-session-settings.sh read their DSN with run_database_url
 # alone, through run_database_url_env, which begins with this guard's own check. Every proof that
 # writes a server its caller's DSN names reads that DSN with this guard before it starts anything.

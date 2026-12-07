@@ -250,7 +250,7 @@ func queuedIdentity(date string) []string {
 // alone, each with the second receive-pack made it (queuedPushes).
 func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string, scenario queuedScenario, owner, name, branch string, number int) queuedFixture {
 	t.Helper()
-	if !slices.ContainsFunc(queuedScenarios, func(planned queuedPlanned) bool { return planned.scenario == scenario }) {
+	if !slices.Contains(queuedScenarios, scenario) {
 		t.Fatalf("no queued scenario is called %q", scenario)
 	}
 	if number < 2 {
