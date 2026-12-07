@@ -288,7 +288,7 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 			}
 			if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: start},
 				[]record.PlanTask{{Issue: key, Generation: 1, Task: "default", BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}},
-				record.NameAgents(nil, steps, nil)); err != nil {
+				record.NameAgents(nil, nil, nil, steps)); err != nil {
 				return err
 			}
 			var err error

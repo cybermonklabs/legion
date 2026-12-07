@@ -484,7 +484,7 @@ func seedDefaultPlan(ctx context.Context, tx pgx.Tx, records Store, issue Issue)
 		GivenAt: time.Now().UTC().Truncate(time.Microsecond)}
 	task := PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: TaskWaiting}
-	if err := records.PutPlan(ctx, tx, version, []PlanTask{task}, NameAgents(nil, steps, nil)); err != nil {
+	if err := records.PutPlan(ctx, tx, version, []PlanTask{task}, NameAgents(nil, nil, nil, steps)); err != nil {
 		return nil, err
 	}
 	return records.Plan(ctx, tx, issue.Key, issue.Generation)

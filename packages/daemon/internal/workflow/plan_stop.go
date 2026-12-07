@@ -110,7 +110,15 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err != nil || role == "" {
 		return nil, err
 	}
-	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: said})
+	// The stop reaches the claim that works the step, which may be a numbered agent's rather than the
+	// role's own (the claim of the open run the role works). A row names it only where it is not the
+	// role's own token (record.SuperviseClaimNamed); the executor reads a row that names none as that
+	// token (record.SuperviseRequest.ClaimOf).
+	named, err := e.workerNamed(ctx, tx, issue, role)
+	if err != nil {
+		return nil, err
+	}
+	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named, Generation: issue.Generation, Reason: said})
 }
 
 // StoppedStepRole is the role whose process the stop of task, a task of issue's run, stopped

@@ -11,15 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The silence repair reads whether a worker is owed a turn off its role's row now, the row of the
-// step of the run whose start raised the role's highest entry (roleRowNow, record.RoleRowNow over
-// the issue's entry runs): a completion recorded on any other row of the role is no completion of
-// the entry the worker serves. The tester works the three steps of task a; its run at step 2
-// raised entry 3, above its runs at step 1 (entry 1) and at step 3 (entry 2, the step the task
-// stands at). Where the rows of steps 1 and 3 hold a completion and step 2's none, the worker is
-// owed its turn; where step 2's holds one and the other two none, it is owed none. So the row read
-// is step 2's in both: neither the row of the step the task stands at nor the later step. A role
-// with no row and no run is read the empty row, and is owed its turn.
+// A role's row now is the row of the step of the run whose start raised the role's highest entry
+// (roleRowNow, record.RoleRowNow over the issue's entry runs), and a worker weighed on that row
+// (PhaseWorkerOwedTurn) is owed a turn by its completion alone: a completion recorded on any other
+// row of the role is no completion of the entry the worker serves. The tester works the three
+// steps of task a; its run at step 2 raised entry 3, above its runs at step 1 (entry 1) and at
+// step 3 (entry 2, the step the task stands at). Where the rows of steps 1 and 3 hold a completion
+// and step 2's none, the worker is owed its turn; where step 2's holds one and the other two none,
+// it is owed none. So the row read is step 2's in both: neither the row of the step the task
+// stands at nor the later step. A role with no row and no run is read the empty row, and is owed
+// its turn.
 func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 	t.Parallel()
 	done := time.Date(2026, 11, 22, 7, 0, 0, 0, time.UTC)
@@ -81,19 +82,23 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 				return nil
 			})
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				owed, err := PhaseWorkerOwedTurn(t.Context(), record.NewStore(), tx, root, claim.RoleTester)
-				if err != nil {
-					t.Fatalf("PhaseWorkerOwedTurn(tester): %v", err)
-				}
-				if owed != tc.owed {
-					t.Fatalf("PhaseWorkerOwedTurn(tester) = owed %t; want %t, as the row of step 2, the step of the run that raised entry 3, reads", owed, tc.owed)
-				}
-				owed, err = PhaseWorkerOwedTurn(t.Context(), record.NewStore(), tx, root, claim.RoleReviewer)
-				if err != nil {
-					t.Fatalf("PhaseWorkerOwedTurn(reviewer): %v", err)
-				}
-				if !owed {
-					t.Fatalf("PhaseWorkerOwedTurn(reviewer) = owed %t; want the empty row of %s's reviewer, owed its turn", owed, root.Key)
+				ctx, records := t.Context(), record.NewStore()
+				for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+					row, err := roleRowNow(ctx, records, tx, root, role)
+					if err != nil {
+						t.Fatalf("roleRowNow(%s): %v", role, err)
+					}
+					owed, err := PhaseWorkerOwedTurn(ctx, records, tx, root, row)
+					if err != nil {
+						t.Fatalf("PhaseWorkerOwedTurn(%s): %v", role, err)
+					}
+					switch {
+					case role == claim.RoleTester && owed != tc.owed:
+						t.Fatalf("PhaseWorkerOwedTurn(tester) on its row now %+v = owed %t; want %t, as the row of step 2, the step of the run that raised entry 3, reads",
+							row, owed, tc.owed)
+					case role == claim.RoleReviewer && !owed:
+						t.Fatalf("PhaseWorkerOwedTurn(reviewer) on its row now %+v = owed %t; want the empty row of %s's reviewer, owed its turn", row, owed, root.Key)
+					}
 				}
 				return nil
 			})
