@@ -15,6 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// planRecordKindVersion is the version of 20261117023932_outbox_kinds_with_the_plan_record, whose
+// header carries the way back of the release that rates each plan, which this file runs.
+const planRecordKindVersion = 20261117023932
+
 // planRatingsRelease names the release whose way back the header of planRecordKindVersion
 // (20261117023932_outbox_kinds_with_the_plan_record) carries, as a failure to read that block
 // names it. This file reads the header alone.
@@ -295,15 +299,6 @@ func TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	}
 	if len(left) != len(wantLeft) {
 		t.Errorf("the outbox holds %d rows after the way back, want the %d rows %v", len(left), len(wantLeft), wantLeft)
-	}
-	// The way back restores no kind check: the rollback keeps this release's, which must take every
-	// kind the release before writes, its list (20261117000528's) whole, or that release's first
-	// write of a kind left out fails its transaction.
-	for _, kind := range stepRecordReleaseKinds {
-		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-209', '{}', 0, now(), '')`, kind); err != nil {
-			t.Errorf("the release before queues a %s row after the way back: %v", kind, err)
-		}
 	}
 }
 

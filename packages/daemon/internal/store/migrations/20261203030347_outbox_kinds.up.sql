@@ -5,12 +5,10 @@
 -- pull requests that each added a kind changed the same lines and conflicted, and a migration of a
 -- lower version that ran later, since Migrate applies every unrecorded migration in version order,
 -- put back its older list, which refused each kind added after it. The table holds one row for each
--- kind, so a later migration that adds a kind inserts its one row (insert into outbox_kinds (kind)
--- values ('<kind>') on conflict do nothing) and rewrites nothing: two such migrations change no
--- line in common and run in either order. A test of internal/store/migrations refuses each
--- migration, of any version, whose statements write outbox_kind_check, but this one and the
--- thirty-three that wrote it before it, up to 20261202072600_task_copies, so none that lands later,
--- however low its version, puts back a list.
+-- kind, so a later migration that added a kind inserted its one row and rewrote no list, as
+-- 20261204085751_cap_prompt did. 20261207062440_drop_outbox_kinds drops the table and the foreign
+-- key: from it on, the outbox's kinds are the Go constants of record.OutboxKind alone, and a new
+-- kind needs no migration.
 --
 -- The table's rows are the forty-one kinds of the check 20261202072600_task_copies wrote, in its
 -- order, which is every kind a row the outbox holds can carry, so the foreign key, which checks

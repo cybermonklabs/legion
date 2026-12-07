@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The store keeps no list of the outbox's kinds: store migration `20261207062440_drop_outbox_kinds`
+  drops the foreign key `outbox_kind_fkey` and the table `outbox_kinds` it refers to, and keeps
+  every queued row. The constants of `record.OutboxKind` are the one list of the kinds, so a new
+  kind needs no migration. A rollback to a release before this one runs the migration's way back,
+  the last paragraph of its header, before the ways back of `20261204085751_cap_prompt` and
+  `20261203030347_outbox_kinds`: it creates the table again with the forty-two kinds it held and
+  adds the foreign key again.
+time: 2026-12-07T06:24:40Z
+custom:
+    Issue: INFRA-4116
