@@ -26,9 +26,10 @@
 -- in place, while every other version of the document keeps its own.
 --
 -- A key's revision is the sum of the weight of its rows, and 0 where it has none, so this
--- migration writes no row: every key starts at 0, a write made before it is in the first tag's
--- body and moves nothing that tag reads, and a key that is deleted and taken again (an issue key a
--- new issue reuses) keeps rising from where it stood, since no row is deleted but by a fold.
+-- migration writes no row: every key starts at 0, a write made before its table's triggers exist
+-- is in the first tag's body and moves nothing that tag reads, and a key that is deleted and taken
+-- again (an issue key a new issue reuses) keeps rising from where it stood, since no row is deleted
+-- but by a fold.
 -- There is no foreign key, for the reason comment_watermarks has none (20261106020619): a
 -- revision left behind for a deleted key costs a row and is read by nobody.
 --
@@ -51,14 +52,14 @@
 -- with storage parameters that make autovacuum follow each thousand dead rows of the table,
 -- whatever its size, rather than a fraction of it, and take no cost delay.
 --
--- The triggers are plain row triggers, after the write. Sixteen of the twenty-one carry a WHEN
--- clause, so that a write that changes no input of a map runs no function. The five that carry none
--- are the inserts and deletes of artifact_versions, asks and project_access and the deletes of
--- artifacts and comments: each runs its function for every row it is handed, and a bump whose key
--- the row leaves null (an ask's missing document) returns at once. They are not deferred: a bump
--- waits on nothing, so there is nothing to gain from holding it to commit, and a reader sees a
--- write and its revision together or neither. A trigger moves the keys its own row's old and new
--- values name.
+-- The twenty-one triggers, which the nine migrations after this one create (below), are plain row
+-- triggers, after the write. Sixteen of them carry a WHEN clause, so that a write that changes no
+-- input of a map runs no function. The five that carry none are the inserts and deletes of
+-- artifact_versions, asks and project_access and the deletes of artifacts and comments: each runs
+-- its function for every row it is handed, and a bump whose key the row leaves null (an ask's
+-- missing document) returns at once. They are not deferred: a bump waits on nothing, so there is
+-- nothing to gain from holding it to commit, and a reader sees a write and its revision together
+-- or neither. A trigger moves the keys its own row's old and new values name.
 -- Where it must read another row to find a key it reads by an index, and only a column that is
 -- written once or in the transaction of the write it watches: the graph_nodes trigger reads an
 -- artifact's row by ref_key (artifacts_ref_key_key) and an ask's, comment's or message's row by
@@ -74,11 +75,11 @@
 -- read as store.CastableUUID reads it, and a value that is no uuid names no document and adds no
 -- key: the write goes on.
 --
--- No trigger here is on messages. A message's delete moves the owner its issue names, and its move
--- between issues the owner of each side, through messages_search_items_queue(), the function of
--- 20261201082432's trigger on messages, whose body this migration replaces: that one function now
--- queues the message's search item and moves the owner revisions of the question map (its comment
--- below says how, and why it is not a trigger of its own).
+-- No trigger of the question map is on messages. A message's delete moves the owner its issue
+-- names, and its move between issues the owner of each side, through messages_search_items_queue(),
+-- the function of 20261201082432's trigger on messages, whose body this migration replaces: that
+-- one function now queues the message's search item and moves the owner revisions of the question
+-- map (its comment below says how, and why it is not a trigger of its own).
 --
 -- The first text of this migration, which the replaces line above names, created two triggers on
 -- messages for those bumps instead (messages_question_revisions_changed and
@@ -88,25 +89,37 @@
 -- never ran that text. A database that did keeps its two triggers, their function and the old
 -- body of messages_search_items_queue(): the replaces line accepts its schema_migrations row, so
 -- this text never runs there, and its two triggers move the same revisions this body moves. No
--- later migration drops them, because `drop trigger` takes ACCESS EXCLUSIVE on messages.
+-- later migration drops them, because `drop trigger` takes ACCESS EXCLUSIVE on messages. That text
+-- also created the twenty-one triggers of the nine other tables, in its own transaction; such a
+-- database holds them, and the nine migrations after this one replace each with the same
+-- definition (`create or replace trigger`), so it boots.
 --
--- The migration creates four tables, their indexes, thirteen functions (the four bumps and nine
--- trigger functions) and twenty-one triggers on nine tables (artifact_versions, artifacts, asks,
--- comments, document_blocks, graph_nodes, graph_tuples, project_access and projects), and
--- replaces the body of one function, messages_search_items_queue(). Its statements are a set,
--- creates of new tables, indexes on them, creates of functions in plpgsql (the replace among
--- them) and creates of triggers, which the pre-deploy census exempts from its table-size limit
--- (pgmigrate tableSizeExemption): no statement reads a stored row, so the time it holds its locks
--- does not grow with artifact_versions, graph_tuples, document_blocks or graph_nodes, which carry
--- its triggers. `create trigger` takes SHARE ROW EXCLUSIVE on its table: a read is not held, every
--- write of that table waits for the commit, and the migration waits for the writes already in
--- flight. The triggers are created in the alphabetical order of their tables, so that the
--- migration takes its locks in one order, and the functions and tables come first, because they
--- lock no existing table (`create or replace function` writes the catalog alone), so the window is
--- the twenty-one create trigger statements on nine tables alone. The lock wait is set below the
--- deadlock check as 20261101182522's is (its header says why): a live writer that writes two of
--- these tables in the other order closes a cycle with this transaction, and this transaction gives
--- up first, applying nothing, and the runner applies it again.
+-- The migration creates four tables, their indexes and thirteen functions (the four bumps and nine
+-- trigger functions), creates no trigger, and replaces the body of one function,
+-- messages_search_items_queue(). Its statements are a set, creates of new tables, indexes on them
+-- and creates of functions in plpgsql (the replace among them), which the pre-deploy census exempts
+-- from its table-size limit (pgmigrate tableSizeExemption): no statement reads a stored row, and
+-- none locks an existing table (`create or replace function` writes the catalog alone), so the
+-- migration waits on no writer.
+--
+-- Each table's triggers are created by a migration of its own, right after this one and in the
+-- alphabetical order of the tables: 20261203165019 artifact_versions, 20261203165020 artifacts,
+-- 20261203165021 asks, 20261203165022 comments, 20261203165023 document_blocks, 20261203165024
+-- graph_nodes, 20261203165025 graph_tuples, 20261203165026 project_access and 20261203165027
+-- projects. `create trigger` takes SHARE ROW EXCLUSIVE on its table, which waits for the writes of
+-- that table already in flight and holds every later one to the commit, and the runner commits
+-- each migration in a transaction of its own, so no migration transaction holds one of these
+-- tables' locks while it waits for another's. One transaction that created the triggers of two of
+-- them would: the server writes graph_nodes before comments and document_blocks, and
+-- artifact_versions and graph_nodes in both orders, and the release before serves while the
+-- migrations run, so a transaction that held one table's lock while it waited for a writer of
+-- another, which waited in turn for that lock, closed a cycle with that writer. The first text,
+-- which created all twenty-one in one transaction, gave up on such a cycle at its lock wait, and
+-- could give up at every attempt while those writes went on.
+--
+-- The lock wait is set below the deadlock check as 20261101182522's is (its header says why): the
+-- migration locks no existing table, and a wait it meets all the same ends its attempt, applying
+-- nothing, and the runner applies it again.
 set local lock_timeout = '500ms';
 
 create table question_document_revisions (
@@ -524,84 +537,3 @@ begin
   perform question_project_bump(new.key);
   return null;
 end $$;
-
--- The triggers, in the alphabetical order of their tables. Each table's insert and delete share a
--- trigger where neither needs a WHEN clause naming the row it is handed, and a table whose insert
--- and delete each test their own row has one trigger for each.
-create trigger artifact_versions_question_revisions_written after insert or delete on artifact_versions
-  for each row execute function artifact_versions_question_revisions();
-create trigger artifact_versions_question_revisions_changed after update of artifact_id, number, markdown on artifact_versions
-  for each row when (old.artifact_id is distinct from new.artifact_id or old.number is distinct from new.number or old.markdown is distinct from new.markdown)
-  execute function artifact_versions_question_revisions();
-
-create trigger artifacts_question_revisions_inserted after insert on artifacts
-  for each row when (new.is_primary)
-  execute function artifacts_question_revisions();
-create trigger artifacts_question_revisions_changed after update on artifacts
-  for each row when (old.project_key is distinct from new.project_key or old.slug is distinct from new.slug or old.ref_key is distinct from new.ref_key
-    or old.issue_key is distinct from new.issue_key or old.is_primary is distinct from new.is_primary)
-  execute function artifacts_question_revisions();
-create trigger artifacts_question_revisions_deleted after delete on artifacts
-  for each row execute function artifacts_question_revisions();
-
-create trigger asks_question_revisions_written after insert or delete on asks
-  for each row execute function asks_question_revisions();
-create trigger asks_question_revisions_changed after update of block_artifact_id, block_id, issue_key, artifact_id, anchor, state, question on asks
-  for each row when (old.block_artifact_id is distinct from new.block_artifact_id or old.block_id is distinct from new.block_id
-    or old.issue_key is distinct from new.issue_key or old.artifact_id is distinct from new.artifact_id
-    or (old.anchor ->> 'artifact_id') is distinct from (new.anchor ->> 'artifact_id')
-    or old.state is distinct from new.state or old.question is distinct from new.question)
-  execute function asks_question_revisions();
-
-create trigger comments_question_revisions_changed after update on comments
-  for each row when (old.reply_to is distinct from new.reply_to or old.ask_id is distinct from new.ask_id
-    or old.artifact_id is distinct from new.artifact_id or (old.anchor ->> 'artifact_id') is distinct from (new.anchor ->> 'artifact_id')
-    or old.issue_key is distinct from new.issue_key)
-  execute function comments_question_revisions();
-create trigger comments_question_revisions_deleted after delete on comments
-  for each row execute function comments_question_revisions();
-
-create trigger document_blocks_question_revisions_inserted after insert on document_blocks
-  for each row when (new.node_address is not null)
-  execute function document_blocks_question_revisions();
-create trigger document_blocks_question_revisions_changed after update on document_blocks
-  for each row when ((old.artifact_id is distinct from new.artifact_id or old.block_id is distinct from new.block_id
-      or old.node_kind is distinct from new.node_kind or old.node_address is distinct from new.node_address)
-    and (old.node_address is not null or new.node_address is not null))
-  execute function document_blocks_question_revisions();
-create trigger document_blocks_question_revisions_deleted after delete on document_blocks
-  for each row when (old.node_address is not null)
-  execute function document_blocks_question_revisions();
-
-create trigger graph_nodes_question_revisions_inserted after insert on graph_nodes
-  for each row when (new.visibility = 'author' and new.kind = any (array['artifact', 'ask', 'comment', 'message']))
-  execute function graph_nodes_question_revisions();
-create trigger graph_nodes_question_revisions_changed after update on graph_nodes
-  for each row when ((old.visibility is distinct from new.visibility
-      or (old.made_by is distinct from new.made_by and (old.visibility = 'author' or new.visibility = 'author')))
-    and (old.kind = any (array['artifact', 'ask', 'comment', 'message']) or new.kind = any (array['artifact', 'ask', 'comment', 'message'])))
-  execute function graph_nodes_question_revisions();
-create trigger graph_nodes_question_revisions_deleted after delete on graph_nodes
-  for each row when (old.visibility = 'author' and old.kind = any (array['artifact', 'ask', 'comment', 'message']))
-  execute function graph_nodes_question_revisions();
-
-create trigger graph_tuples_question_revisions_inserted after insert on graph_tuples
-  for each row when (new.kind = 'copied_from' and new.to_kind = 'ask')
-  execute function graph_tuples_question_revisions();
-create trigger graph_tuples_question_revisions_changed after update on graph_tuples
-  for each row when ((old.kind = 'copied_from' and old.to_kind = 'ask') or (new.kind = 'copied_from' and new.to_kind = 'ask'))
-  execute function graph_tuples_question_revisions();
-create trigger graph_tuples_question_revisions_deleted after delete on graph_tuples
-  for each row when (old.kind = 'copied_from' and old.to_kind = 'ask')
-  execute function graph_tuples_question_revisions();
-
-create trigger project_access_question_revisions_written after insert or delete on project_access
-  for each row execute function project_access_question_revisions();
-create trigger project_access_question_revisions_changed after update on project_access
-  for each row when (old.project_key is distinct from new.project_key or old.principal_kind is distinct from new.principal_kind
-    or old.principal is distinct from new.principal)
-  execute function project_access_question_revisions();
-
-create trigger projects_question_revisions_changed after update on projects
-  for each row when (old.owner is distinct from new.owner or old.visibility is distinct from new.visibility)
-  execute function projects_question_revisions();
