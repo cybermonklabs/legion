@@ -112,6 +112,7 @@ import {
   seedParties,
   seedThreads,
   showNextControl,
+  TESTER,
   THREADS,
   type ThreadRecord,
   type ThreadsSeed,
@@ -2133,6 +2134,50 @@ function readKey(sent: ApiRequest): string {
   return `${sent.method} ${url.pathname}${query === "" ? "" : `?${query}`}`;
 }
 
+/** Whether `sent` is a read of the states of the sessions a page draws. */
+function isStatesRead(sent: ApiRequest): boolean {
+  return new URL(sent.path, "http://dispatch").pathname === "/api/v1/agents/states";
+}
+
+/**
+ * The states reads of a cold load, as R6 of the spec lets a page send them (the keyboard row of
+ * `issue-page-v.e2e.ts` reads them the same way), each set of ids once, in the order first sent:
+ * each names only sessions of `drawn`, those the page draws a value the registry answers for,
+ * and no role; each set holds the one before it; the last holds every one of `drawn`; and the
+ * load reads no full agents list.
+ */
+function expectStatesReads(gets: readonly ApiRequest[], drawn: readonly string[], what: string) {
+  const urls = gets.map((sent) => new URL(sent.path, "http://dispatch"));
+  expect(
+    urls.filter((url) => url.pathname === "/api/v1/agents").map((url) => url.search),
+    `${what} reads the full agents list`
+  ).toEqual([]);
+  const sets: string[][] = [];
+  for (const url of urls.filter((one) => one.pathname === "/api/v1/agents/states")) {
+    expect(url.searchParams.getAll("role"), `${what}: a states read names a role`).toEqual([]);
+    const ids = url.searchParams.getAll("id");
+    const same = (set: readonly string[]) =>
+      set.length === ids.length && set.every((id) => ids.includes(id));
+    if (!sets.some(same)) sets.push(ids);
+  }
+  expect(sets.length, `${what} reads no states of the sessions it draws`).toBeGreaterThan(0);
+  sets.forEach((ids, index) => {
+    const at = `${what}: states read ${index + 1} (${ids.join(", ")})`;
+    expect(
+      ids.filter((id) => !drawn.includes(id)),
+      `${at} names a session the page does not draw`
+    ).toEqual([]);
+    expect(
+      (sets[index - 1] ?? []).filter((id) => !ids.includes(id)),
+      `${at} leaves out an id of the read before it`
+    ).toEqual([]);
+  });
+  expect(
+    drawn.filter((id) => !(sets.at(-1) ?? []).includes(id)),
+    `${what}: the last states read leaves out a session the page draws`
+  ).toEqual([]);
+}
+
 // SLOW(>=2s): the whole seed, then a cold load of /plan and one of /threads, each read until it
 // settles, and two rows opened, each read until its read mark is answered.
 test("opening Threads sends six reads and none for each row", async ({ browser }) => {
@@ -2156,7 +2201,13 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     await loadThreads(cold, key);
     await expectRowsDrawn(cold, "a cold load of /threads");
     await expectLoadSettled(reads);
-    const gets = reads.requests.filter((sent) => sent.method === "GET");
+    const all = reads.requests.filter((sent) => sent.method === "GET");
+    // The page may read the states of the sessions it draws a registry value for (R6 of the
+    // spec), judged apart; every other read is held to the exact comparison below. The Legion
+    // daemon is drawn by its words and its project's key, never by the registry, so its session
+    // is not one of them.
+    expectStatesReads(all, [PLANNER.id, TESTER.id, REVIEWER.id], "a cold load of /threads");
+    const gets = all.filter((sent) => !isStatesRead(sent));
     for (const [name, matches] of Object.entries(SIX_READS)) {
       expect(
         gets.filter((sent) => matches(new URL(sent.path, "http://dispatch"), key)).length,

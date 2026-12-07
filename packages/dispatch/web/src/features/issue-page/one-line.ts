@@ -393,13 +393,14 @@ export function referenceStandIns({
  * post in `deleted`, which names its actor (`rowReferenceNames`). The rule is made anew at every
  * poll of the agent registry, though it names those actors alike almost every time, so the rule
  * read before is kept while `cited` and `deleted` stand and the new rule names every actor in
- * them as the kept one does.
+ * them as the kept one does. That comparison names no session for the page's states read
+ * (`cached`): only a line that draws a citation or a deleted line names its author for it.
  */
 function useNamedActorsAuthor(
   cited: LineNames["cited"],
   deleted: LineNames["deleted"]
 ): AgentText["author"] {
-  const { author } = useAgentText(cited, deleted);
+  const { author, cached } = useAgentText(cited, deleted);
   // Each post's author and each deleted post's actor as `author` names them, the names their
   // citations and deleted lines draw, and null for one that names nobody, whose line names none
   // (`citedPostName`, `deletedLineText`): read again only where one of the three changes.
@@ -407,11 +408,11 @@ function useNamedActorsAuthor(
     () =>
       JSON.stringify([
         ...[...cited.values()].map((post) =>
-          post.author === undefined ? null : author(post.author)
+          post.author === undefined ? null : cached.author(post.author)
         ),
-        ...[...deleted.values()].map(({ by }) => (by === null ? null : author(by))),
+        ...[...deleted.values()].map(({ by }) => (by === null ? null : cached.author(by))),
       ]),
-    [author, cited, deleted]
+    [cached, cited, deleted]
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while `cited`, `deleted` and `actors` stand, since `actors` is everything `author` is read for here
   return useMemo(() => author, [actors, cited, deleted]);
