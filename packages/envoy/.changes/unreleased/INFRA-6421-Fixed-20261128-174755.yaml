@@ -25,8 +25,10 @@ body: |-
   naming the outage, never a refusal. Dispatch's broker-token check answers
   `503 BROKER_UNAVAILABLE` with the broker's `Retry-After`, Dispatch's credential pages relay the
   broker's `503` with it, `/api/v2`'s credential routes answer that `503` as
-  `503 ISSUER_UNAVAILABLE` with the broker's `Retry-After`, and the listener answers a
-  `Retry-After` no shorter than the broker's. The broker also refuses to start
+  `503 ISSUER_UNAVAILABLE` with the broker's `Retry-After`, the listener answers a `Retry-After` no
+  shorter than the broker's, and
+  the edge listener's repository refresh skips a project until the wait has passed, while its
+  `503 repositories_unknown` to a registration carries the wait. The broker also refuses to start
   with a cluster audience setting (`BROKER_K8S_OIDC_AUDIENCE`, `BROKER_EXCHANGE_K8S_AUDIENCE`,
   `BROKER_NATS_K8S_AUDIENCE` or `BROKER_POD_REGISTRATION_AUDIENCE`) equal to
   `BROKER_K8S_OIDC_ISSUER`, a trailing `/` on either aside, naming both settings, since the

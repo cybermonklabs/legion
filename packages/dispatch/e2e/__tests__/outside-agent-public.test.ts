@@ -51,8 +51,10 @@ interface PublicScenario {
    *  the leg's first refused trade, as the edge closes an agent token's socket within a minute of
    *  the removal while a broker token's trade is refused only within 325 s. */
   readonly holdClosesAtOpen?: boolean;
-  /** The probe's answers by command, where they differ from an edge that refuses as it should. */
+  /** The probe's answers by command, where they differ from an edge that refuses as it should;
+   *  `githubInterest` answers an interest in a GitHub topic. */
   readonly foreignSend?: Record<string, unknown>;
+  readonly githubInterest?: Record<string, unknown>;
   readonly approve?: Record<string, unknown>;
   readonly livePublish?: Record<string, unknown>;
   /** The rows the workflow's browser (OUTSIDE_T5_COMMAND) writes, in order, each
@@ -90,7 +92,7 @@ switch (command) {
     print({ status: 200, code: null, detail: null, kind: "agent", owner: "outside-e2e@example.com", project: null, project_scope: "person", scopes: ["person"] });
     break;
   case "interest":
-    print(refusal(args[0].startsWith("notifications.github.") ? "github_not_served" : "topic_not_in_project"));
+    print(args[0].startsWith("notifications.github.") ? (scenario.githubInterest ?? refusal("github_not_served")) : refusal("topic_not_in_project"));
     break;
   case "publish":
     print(args[0].startsWith("agentstream.") ? (scenario.livePublish ?? refusal("topic_not_published")) : refusal("topic_not_published"));
@@ -268,6 +270,7 @@ describe.skipIf(skipWithout("bash", "bun"))(
               trades: [true, false, true],
               holdCode: 4403,
               foreignSend: { status: 200, code: null, detail: null },
+              githubInterest: { status: 200, code: null, detail: null },
               approve: { status: 403, code: "FORBIDDEN", detail: "refused" },
               livePublish: { status: 200, code: null, detail: null },
             }),
@@ -303,16 +306,19 @@ describe.skipIf(skipWithout("bash", "bun"))(
         );
         expect(passed.get("T5-agent")?.got).toContain("the socket closed 4403");
         expect(passed.get("T5-agent")?.got).toMatch(/last_answered_at=\d+ /);
-        // No row prints the agent token.
         expect(pass.stdout).not.toContain("dsp_standInAgentToken");
 
         // The control of those PASSes: the edge accepts a send to the session outside the project,
-        // refuses the approve for another reason than its scope, takes a publish of the session's
-        // live view, and answers a trade after the first refusal.
+        // takes an interest in a GitHub topic, refuses the approve for another reason than its
+        // scope, takes a publish of the session's live view, and answers a trade after the first
+        // refusal.
         expect({ verdicts: verdictsOf(crossing.stdout), stdout: crossing.stdout }).toMatchObject({
-          verdicts: { P6: "FAIL", P7: "FAIL", P10: "FAIL", "T5-agent": "FAIL" },
+          verdicts: { P5: "FAIL", P6: "FAIL", P7: "FAIL", P10: "FAIL", "T5-agent": "FAIL" },
         });
         const crossed = rowsOf(crossing.stdout);
+        expect(crossed.get("P5")?.got).toContain(
+          "interest notifications.github.example-owner.example-repo.> answered 200"
+        );
         expect(crossed.get("P6")?.got).toContain("foreign_send=accepted sub=refused");
         expect(crossed.get("P7")?.got).toContain(
           "approve answered 403 FORBIDDEN, not OAUTH_SCOPE_REQUIRED"
@@ -339,8 +345,8 @@ describe.skipIf(skipWithout("bash", "bun"))(
         expect(rowsOf(unread.stdout).get("T5-agent")?.got).toContain("got no readable answer");
         // The agent token's socket closes within a minute of the removal, before a broker token's
         // trade is refused: a 4403 before the refusal is the close the row reads, and the tailnet
-        // leg holds its time to the removal's. The edge's 4401, a broker token's expiry, is no
-        // close of an agent token's socket, so it says nothing of the removal.
+        // leg holds its time to the removal's. A 4401, which the edge closes no agent token's
+        // socket with, is no close of the removal, so it says nothing of it.
         expect({
           agent: rowsOf(closedBefore.stdout).get("T5-agent"),
           stdout: closedBefore.stdout,

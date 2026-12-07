@@ -9,9 +9,9 @@
 # auth service, the shared listener, Dispatch, nats-server behind the auth service, and the edge
 # listener forwarding to the shared listener, each the process production runs, built from this
 # checkout (lib/callout-stack.sh's header says what --edge sets). Every project of the run is
-# public: on this branch the auth service's grants of Dispatch and the listeners hold neither the
-# bucket envoy_private_projects nor a private.<P>. subject (cybermonklabs/legion#6234 adds them),
-# so Dispatch can neither write a limited member there nor publish a private project's events. A
+# public: the auth service's grants of Dispatch and the listeners hold neither the bucket
+# envoy_private_projects nor a private.<P>. subject, so Dispatch can neither write a limited
+# member there nor publish a private project's events. A
 # limited member sees only the projects whose access list names them, and the edge holds each
 # session to the projects Dispatch's whoami answers its token, so limited members show what a
 # token sees and what it does not. In Dispatch the script makes, as the stack's administrator:
@@ -602,8 +602,14 @@ deliveries() {
 }
 # shown LABEL TEXT: whether the stand-in host LABEL shows a message holding TEXT.
 shown() { deliveries "$1" | jq -se --arg t "$2" 'any(.[]; contains($t))' >/dev/null; }
-# shown_count LABEL TEXT: how many messages the stand-in host LABEL shows that hold TEXT.
-shown_count() { deliveries "$1" | jq -s --arg t "$2" '[.[] | select(contains($t))] | length'; }
+# refused_notice: the jq test of a shown message that is the host plugin's own notice that the
+# listener refused a topic of its session (envoy-client's refusedTopicsNoticeText, reason
+# topic_not_in_project), which carries no message of the bus. Every message this run puts on the
+# bus holds "edge-e2e"; the notice names the refused topics, an issue key among them, but never that.
+refused_notice='contains("notice: Envoy topics refused") and contains("reason: topic_not_in_project") and (contains("edge-e2e") | not)'
+# shown_count LABEL TEXT: how many messages of the bus that the stand-in host LABEL shows hold TEXT.
+# The plugin's notice of a refused topic (refused_notice) is none, though it can hold TEXT.
+shown_count() { deliveries "$1" | jq -s --arg t "$2" "[.[] | select(contains(\$t) and (($refused_notice) | not))] | length"; }
 # tool_result: the last answer's result, or its error, in one line for a row's evidence.
 tool_result() { jq -c '.result // {error: .error}' <<<"$reply" 2>/dev/null | head -c 600; }
 
@@ -1129,7 +1135,8 @@ past_bound() {
   [ -n "$2" ] && [ "$comment_sent_at" -gt $(($2 + 60000)) ] || return 0
   stored_past_bound[$1]=$((${stored_past_bound[$1]:-0} + 1))
 }
-# frames LABEL ISSUE: how many messages naming ISSUE the stand-in host LABEL shows.
+# read_frames LABEL ISSUE: records how many messages of the bus naming ISSUE the stand-in host
+# LABEL shows (shown_count), when that count first grew, and when it last did.
 declare -A frames_of last_of first_of
 read_frames() {
   local label=$1 issue=$2 count key=$1/$2
@@ -1239,10 +1246,9 @@ fi
 
 # --- refused-other-project's verdict: P's comments flowed meanwhile ---
 # The one message T-R's host may show is its plugin's own notice that the listener refused P's
-# topic (envoy-client's refusedTopicsNoticeText, reason topic_not_in_project), which carries no
-# message of the bus; every message of this run holds "edge-e2e".
+# topic (refused_notice).
 if deliveries other >"$evidence/answers/other-deliveries.jsonl" 2>/dev/null; then
-  other_shown=$(jq -s '[.[] | select((contains("notice: Envoy topics refused") and contains("reason: topic_not_in_project") and (contains("edge-e2e") | not)) | not)] | length' \
+  other_shown=$(jq -s "[.[] | select(($refused_notice) | not)] | length" \
     "$evidence/answers/other-deliveries.jsonl")
 else
   other_shown="an unread number of"

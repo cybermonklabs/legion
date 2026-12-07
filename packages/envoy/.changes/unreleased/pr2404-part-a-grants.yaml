@@ -14,10 +14,11 @@ body: |-
   the bucket's stream info, create and update and a direct get and a write of `seen.*`, the same
   for every machine (`natsgrant.LastSeen`), since a record will be read across machines. Neither
   bucket is in `bus.ListenerBuckets`, so the grant holds none of the stream message get, consumer
-  or flow-control calls that `natsgrant.KVWrite` grants for those. A grant cannot narrow what
-  every listener user of the fleet can still do to a bucket whose key it may write: purge it with
-  a rollup header, change its stream's configuration through the update the raises need, and read
-  every reply through `_INBOX.>`. The infra README's "Permission sets" says so.
+  or flow-control calls that `natsgrant.KVWrite` grants for those. The edge listener's grant
+  (`natsgrant.Edge`) holds neither bucket. A grant cannot narrow what every listener user of the
+  fleet can still do to a bucket whose key it may write: purge it with a rollup header, change its
+  stream's configuration through the update the raises need, and read every reply through
+  `_INBOX.>`. The infra README's "Permission sets" says so.
   Upgrading a single-VM hub (`gcp:NatsHub`) that has a `listener`, `machineId`, `listenerMachineId`
   or `dispatchMachineId` user to this release replaces its VM once, and a single-VM hub with none
   of them keeps its VM; a clustered hub (`gcp:ClusteredNatsHub`) reloads its users instead.

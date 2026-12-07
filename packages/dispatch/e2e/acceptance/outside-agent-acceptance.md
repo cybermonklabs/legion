@@ -76,6 +76,12 @@ OUTSIDE_TAILNET_TSV=tailnet.tsv \
   bash packages/dispatch/e2e/acceptance/outside-agent-tailnet.sh EXAMPLE
 ```
 
+`OUTSIDE_PEER_AGENT_TOKEN_FILE` may name its file relative to the directory the leg is run from, as
+above. The leg reads the path from there and hands the peer, which runs in a directory of its own,
+the file's absolute path, as it does the box's `AGENT_SECRETS_*_FILE` and `AGENT_SECRETS_*_DIR`
+settings and `OUTSIDE_PEER_PLUGIN_DIR`; a path that names no file this account can read leaves P4
+and P6 UNKNOWN, naming the path.
+
 `pins.txt` holds exactly one `name file key` line for each of `broker`, `dispatch` and
 `edge-listener` (a second line of one name reads UNKNOWN, since only one image could be held): the
 deployment's configuration file, a path in `OUTSIDE_PINS_REPO`, and the key whose value is that
@@ -532,11 +538,12 @@ ends (the control), and at the child's end, with its exit status, for one that e
 bound.
 
 It runs the public leg against stand-ins of the plugin, the device login and the probe: P5, P6, P7
-and P10 pass on the edge's own refusals and fail on an accepted send or another refusal code, and
-T5's agent part passes on refused trades and a 4403 close, before the refusal or after it, fails on
-a trade answered after the refusal, and reads UNKNOWN for a later trade with no readable answer, a
-removal before any socket opened, and a 1006 or 4401 close. With no `OUTSIDE_AGENT_TOKEN_FILE`, P4,
-P5, P6, P10 and T5's agent part read UNKNOWN naming it, and P3 and P7 still pass.
+and P10 pass on the edge's own refusals and fail on an accepted interest, send or publish or another
+refusal code, and T5's agent part passes on refused trades and a 4403 close, before the refusal or
+after it, fails on a trade answered after the refusal, and reads UNKNOWN for a later trade with no
+readable answer, a removal before any socket opened, and a 1006 or 4401 close. With no
+`OUTSIDE_AGENT_TOKEN_FILE`, P4, P5, P6, P10 and T5's agent part read UNKNOWN naming it, and P3 and
+P7 still pass.
 
 The stand-in Dispatch's port is its own: under a squat that takes over any port a listener of the
 test process closes, a prepared run's origin still serves that run's stand-in, and the squat

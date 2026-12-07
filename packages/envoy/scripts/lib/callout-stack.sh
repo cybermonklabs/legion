@@ -19,7 +19,7 @@
 # each addition below is empty and each step does nothing, so the run is the stack it always was.
 #
 # --edge, beside --callout, adds the edge listener an outside person's agent reaches Envoy
-# through with a Dispatch agent token (dispatch://INFRA-8301): a second listener, this build's
+# through with a Dispatch agent token: a second listener, this build's
 # own, in edge mode on a port of its own (callout_start_edge), started from the settings an edge
 # takes and nothing else: ENVOY_EDGE_UPSTREAM_URL, the listener above, which it forwards each
 # session route to; ENVOY_EDGE_UPSTREAM_TOKEN_FILE, the token the issuer writes for the edge's

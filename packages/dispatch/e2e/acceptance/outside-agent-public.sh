@@ -5,8 +5,8 @@
 # private network, through the three edge origins alone. A workflow on a runner on the public
 # internet runs it after its own browser has signed the test person in. outside-agent-acceptance.md,
 # beside this file, says what each row reads, how the tailnet leg starts this one, and the gate both
-# legs make. (Row P8, the broker token's expiry at the edge, went with the broker-token edge: the
-# edge listener admits a Dispatch agent token alone, dispatch://INFRA-8301.)
+# legs make. There is no row P8: the edge listener admits a Dispatch agent token alone, and no
+# broker token, whose expiry at the edge P8 would read.
 #
 # It is written for bash 3.2 (as macOS ships it) and later, and sources outside-agent-lib.sh from
 # beside it, what both legs share. It drives what the outside person installs and runs: Oh My Pi

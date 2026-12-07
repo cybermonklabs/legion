@@ -1408,10 +1408,9 @@ fi
 
 # --- T5, judged from the public leg's three T5 rows against the removal's two clocks. The removal
 # was made at some time between removal_from and removal_to. A part must have stopped no earlier
-# than removal_from, and within its bound of it to pass: a trade and the passkey 325 s, as before
-# the edge took the agent token, the relay socket 60 s (the edge asks Dispatch about the agent
-# token every 20 s, and a token's lost project stops delivery within a minute, as the docs page
-# says), the cookie 30 s. A part that
+# than removal_from, and within its bound of it to pass: a trade and the passkey 325 s, the relay
+# socket 60 s (the edge asks Dispatch about the agent token every 20 s, and a token's lost project
+# stops delivery within a minute, as the docs page says), the cookie 30 s. A part that
 # stopped more than its bound after removal_to fails. One that stopped before removal_from
 # stopped for some other reason, and one between those bounds may or may not be within its bound
 # of the removal: each reads UNKNOWN. The socket part counts only for a socket opened before

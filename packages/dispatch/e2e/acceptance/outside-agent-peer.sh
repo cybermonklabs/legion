@@ -25,8 +25,9 @@
 # by its own clock.
 peer_prompt="You are the peer session of an automated check. Follow these instructions exactly and take no other action. Wait for Envoy messages. When a message 'outside-e2e ping <N> at <T>' arrives from a session, call envoy_send to send that session exactly 'outside-e2e pong <N>', and then call envoy_send again to send it exactly 'outside-e2e hello <N>'. When a message 'outside-e2e reply <N> at <T>' arrives from a session, call envoy_send to send that session exactly 'outside-e2e done <N>'. Then wait again."
 
-# peer_setup: reads the peer's inputs and sets peer_kind, peer_seen, peer_tmux, peer_sessions and,
-# for an Oh My Pi peer, its HOME (peer_home_make) and environment (peer_vars), or peer_problem.
+# peer_setup: reads the peer's inputs and sets peer_kind, peer_seen, peer_tmux, peer_sessions,
+# peer_token_file (peer_token_resolve) and, for an Oh My Pi peer, its HOME (peer_home_make) and
+# environment (peer_vars), or peer_problem.
 peer_setup() {
   peer_kind=${OUTSIDE_PEER:-omp}
   peer_seen="$work/peer-seen.txt"
@@ -34,10 +35,11 @@ peer_setup() {
   peer_tmux="$work/peer-tmux.sock"
   peer_sessions="$work/peer-sessions"
   peer_problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_AGENT_TOKEN_FILE)
+  [ -n "$peer_problem" ] || peer_token_resolve
   [ -n "$peer_problem" ] || peer_problem=$(tool_problem bun)
   case $peer_kind in
     omp)
-      peer_plugin=${OUTSIDE_PEER_PLUGIN_DIR:-$here/../../../pi-envoy}
+      peer_plugin=$(peer_path "${OUTSIDE_PEER_PLUGIN_DIR:-$here/../../../pi-envoy}")
       [ -n "$peer_problem" ] || peer_problem=$(tool_problem omp tmux)
       [ -n "$peer_problem" ] || [ -f "$peer_plugin/dist/envoy.js" ] ||
         peer_problem="OUTSIDE_PEER_PLUGIN_DIR names $peer_plugin, which holds no built envoy extension (dist/envoy.js)"
@@ -50,6 +52,29 @@ peer_setup() {
     probe) ;;
     *) peer_problem="OUTSIDE_PEER must be omp or probe, not $peer_kind" ;;
   esac
+}
+
+# peer_path PATH: PATH as the absolute path that names the same file from any directory, read
+# against the directory this leg runs in, as the leg's own reads of it are. The Oh My Pi peer runs
+# in a directory of its own (peer_start), where a relative path names another file or none. An
+# empty PATH stays empty.
+peer_path() {
+  case $1 in
+    '' | /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$PWD" "$1" ;;
+  esac
+}
+
+# peer_token_resolve: peer_token_file, the file OUTSIDE_PEER_AGENT_TOKEN_FILE names, by its absolute
+# path (peer_path), which the peer and every probe of this leg read the agent token from; or
+# peer_problem, when the path names no file this account can read.
+peer_token_resolve() {
+  if [ -f "$OUTSIDE_PEER_AGENT_TOKEN_FILE" ] && [ -r "$OUTSIDE_PEER_AGENT_TOKEN_FILE" ]; then
+    peer_token_file=$(peer_path "$OUTSIDE_PEER_AGENT_TOKEN_FILE")
+  else
+    peer_token_file=''
+    peer_problem="OUTSIDE_PEER_AGENT_TOKEN_FILE names $OUTSIDE_PEER_AGENT_TOKEN_FILE, which is no file this account can read"
+  fi
 }
 
 # peer_home_make: the Oh My Pi peer's HOME, a scratch directory holding only the model's
@@ -91,8 +116,10 @@ peer_home_make() {
 # the file of the agent token it presents there (ENVOY_TOKEN_FILE), the project its token names,
 # and the broker client's identity settings of this box (every AGENT_SECRETS_* but the projects,
 # GCE_METADATA_HOST and XDG_RUNTIME_DIR), with the directory the client reads a person's sign-in
-# from pinned to this box's own, since the peer's HOME is another. OUTSIDE_PEER_ENV names any
-# other variable the model needs, such as a provider's key, passed as it is.
+# from pinned to this box's own, since the peer's HOME is another. Each file and directory among
+# them, the token's and each AGENT_SECRETS_*_FILE and AGENT_SECRETS_*_DIR, is passed by its
+# absolute path (peer_path), since the peer runs in a directory of its own. OUTSIDE_PEER_ENV names
+# any other variable the model needs, such as a provider's key, passed as it is.
 peer_env_make() {
   local name
   peer_vars=(
@@ -103,13 +130,14 @@ peer_env_make() {
     "OMP_SKIP_SETUP=1"
     "ENVOY_URL=${OUTSIDE_LISTENER_URL:-}"
     "ENVOY_INBOUND=listener"
-    "ENVOY_TOKEN_FILE=${OUTSIDE_PEER_AGENT_TOKEN_FILE:-}"
-    "AGENT_SECRETS_SIGNIN_DIR=${AGENT_SECRETS_SIGNIN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/signins}"
+    "ENVOY_TOKEN_FILE=$peer_token_file"
+    "AGENT_SECRETS_SIGNIN_DIR=$(peer_path "${AGENT_SECRETS_SIGNIN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/signins}")"
     "AGENT_SECRETS_PROJECTS=$project"
   )
   while IFS= read -r name; do
     case $name in
       AGENT_SECRETS_PROJECTS | AGENT_SECRETS_SIGNIN_DIR) ;;
+      AGENT_SECRETS_*_FILE | AGENT_SECRETS_*_DIR) peer_vars+=("$name=$(peer_path "${!name}")") ;;
       AGENT_SECRETS_* | GCE_METADATA_HOST | XDG_RUNTIME_DIR) peer_vars+=("$name=${!name}") ;;
     esac
   done <<EOF
@@ -185,7 +213,7 @@ peer_start() {
       [ -n "$ready" ] || break
       peer=$(json_field at_dir "$(env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" \
         OUTSIDE_PROBE_SESSION="outside-e2e-peer-finder-$nonce" OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" \
-        OUTSIDE_AGENT_TOKEN_FILE="$OUTSIDE_PEER_AGENT_TOKEN_FILE" \
+        OUTSIDE_AGENT_TOKEN_FILE="$peer_token_file" \
         OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" bun "$here/outside-agent-probe.ts" sessions "$peer_dir" \
         2>>"$work/probe.log" </dev/null)")
       [ -z "$peer" ] || [ "$peer" = null ] || break
@@ -205,7 +233,7 @@ peer_start() {
     say "starting the scripted peer $peer at $OUTSIDE_LISTENER_URL"
     env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" OUTSIDE_PROBE_SESSION="$peer" \
       OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" \
-      OUTSIDE_AGENT_TOKEN_FILE="$OUTSIDE_PEER_AGENT_TOKEN_FILE" \
+      OUTSIDE_AGENT_TOKEN_FILE="$peer_token_file" \
       bun "$here/outside-agent-probe.ts" peer >"$work/peer.log" 2>&1 </dev/null &
     background="$background $!"
     deadline=$(($(now) + 60))
