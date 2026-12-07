@@ -95,6 +95,7 @@ export function SplitButton({
   action,
   actionBusy,
   actionHeld = false,
+  actionMark,
   actionRefusal = null,
   actionRefusalShownBy,
   groups,
@@ -111,6 +112,10 @@ export function SplitButton({
    *  form's submit, while a press of a refused action still calls `onActionRefusedPress`
    *  (`RefusableButton`'s `held`). */
   actionHeld?: boolean;
+  /** Attributes the action button alone carries, beside `wordsMark`: the host's name for the
+   *  press in the browser's timings (`data-dd-action-name`, `data-timing-submit`), which no menu
+   *  item takes. */
+  actionMark?: Readonly<Record<string, string>>;
   /** Why the action cannot be pressed, or null while it can (`RefusableButton`'s `refusal`). */
   actionRefusal?: string | null;
   /** The id of the line on screen that already says `actionRefusal` (`AskAnswerArea`). */
@@ -212,6 +217,7 @@ export function SplitButton({
         title={tooltips ? (actionRefusal ?? undefined) : undefined}
         type="submit"
         {...wordsMark}
+        {...actionMark}
       >
         {actionBusy ?? action}
       </button>

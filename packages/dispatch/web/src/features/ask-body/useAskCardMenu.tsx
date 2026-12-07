@@ -4,6 +4,7 @@ import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
+import { TIMING_ACTION } from "../../lib/timing-contract";
 import type { MentionFieldHandle } from "../conversation/MentionField";
 import type { AskCardActions } from "../inbox/ask-card-keys";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
@@ -257,6 +258,11 @@ export function useAskCardMenu({
         ? ASK_FORM_WORDS.answer
         : undefined;
   const actionRefusal = sendsQuestionBack ? clarificationRefusal : answerRefusal;
+  // The answer's press is the one the browser's timings name (`usePressCapture`); Ask back's is
+  // a question back, which they do not time.
+  const actionMark = askingBack
+    ? undefined
+    : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   const splitButton = ({
     onRefusedPress,
     reasonId,
@@ -269,6 +275,7 @@ export function useAskCardMenu({
         action={actionLabel}
         actionBusy={actionBusy}
         actionHeld={refusing}
+        actionMark={actionMark}
         actionRefusal={actionRefusal}
         actionRefusalShownBy={reasonId}
         groups={menuGroups}
