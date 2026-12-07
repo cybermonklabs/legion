@@ -228,6 +228,12 @@ type overrides struct {
 	// zero is the production catchUpRetryDelay. A whole-daemon test whose Dispatch stand-in refuses
 	// the catch-up's reads shortens it, so each of its boots does not wait out two seconds a read.
 	catchUpRetry time.Duration
+	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
+	// issue's event log the catch-up of check states reads (workflowRuntime.catchUpRootTimeout);
+	// zero is the production bootTimeout. A whole-daemon test whose Dispatch stand-in holds such a
+	// read until its deadline passes, as a page Dispatch does not serve in time, shortens it, so
+	// each hold costs its boot seconds rather than bootTimeout's 30 s.
+	catchUpRootTimeout time.Duration
 	// appCalls are the bounds of the start's App calls (appCallBounds): their attempt, the retry
 	// between attempts that failed transiently, the rate-limit policy, and the clock every wait of
 	// theirs reads and waits on; nil is productionAppCalls. A test of the boot's App calls shortens
@@ -670,7 +676,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep = o.outboxSweep
-		workflow.catchUpRetryDelay = o.catchUpRetry
+		workflow.catchUpRetryDelay, workflow.catchUpRootTimeout = o.catchUpRetry, o.catchUpRootTimeout
 		workflow.controllerTicks = o.controllerTicks
 		// The reads of the agents' totals before each fact run on their own clock, and a test's
 		// seams see them and each confirmation of a task. Nothing applies a fact before this line.
