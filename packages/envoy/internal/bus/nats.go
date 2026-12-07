@@ -29,9 +29,9 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock and WithReconnectWait. Dial's name and
-// environment are its parameters, so WithName and WithEnvironment are not DialOptions, and neither
-// are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
+// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
+// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -58,6 +58,7 @@ type connectOpts struct {
 	beforeRequestWait           func(loss <-chan struct{})
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
+	signalledRecordRead         func(found error)
 	watchWentOn                 func()
 	afterPublishTransport       func(topic string, jetStream bool)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
@@ -66,6 +67,7 @@ type connectOpts struct {
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
 	consumerNames               consumernames.Mode
+	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
@@ -102,16 +104,16 @@ type connectOpts struct {
 
 // connectionSettings is what every connection of a client applies after envoy's own options
 // (connectTrying): the NATS credential names (credential, nil for none), the pings of
-// WithSilentCutDetection, the redial waits of WithPromptReconnect, the write deadline of
-// WithWriteDeadline, the inbox prefix of WithInboxPrefix and the reconnect wait of
-// WithReconnectWait, each when the client asked for it.
+// WithSilentCutDetection, the redial waits of WithPromptReconnect (handed to WithRedialWait's
+// take when one is set), the write deadline of WithWriteDeadline, the inbox prefix of
+// WithInboxPrefix and the reconnect wait of WithReconnectWait, each when the client asked for it.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
-		settings = append(settings, promptRedial)
+		settings = append(settings, promptRedial(o.redialWait))
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -366,6 +368,17 @@ func WithSilentCutPingInterval(interval time.Duration) DialOption {
 // replicas is nothing to the hub. The jitter keeps two replicas from dialling in the same instant.
 func WithPromptReconnect() DialOption {
 	return func(o *connectOpts) { o.promptReconnect = true }
+}
+
+// WithRedialWait gives take each wait drawn by WithPromptReconnect on every connection, along
+// with the pass it was drawn for. The connection waits for the duration take returns instead.
+// Without WithPromptReconnect it changes nothing, and a nil take keeps the drawn waits. The
+// order of the two options does not matter.
+//
+// Like WithReconnectWait, this is exported for tests of programs that dial through this package.
+// No deployment sets it. Tests check the drawn waits handed to take, not how long a redial took.
+func WithRedialWait(take func(pass int, wait time.Duration) time.Duration) DialOption {
+	return func(o *connectOpts) { o.redialWait = take }
 }
 
 // WithWriteDeadline has every connection the client makes, the first and each one it dials to
@@ -682,6 +695,17 @@ type Client struct {
 	// session of the connection than the one the send began in.
 	beforeCoreSendFlush func()
 	afterCoreSendFlush  func()
+	// signalledRecordRead, when not nil, runs after each read of the record of refused publishes
+	// that a refusal's signal woke in a send waiting on it (refusedByRecord), with what that read
+	// found: the refusal it took, or nil when the refusal was another send's. refusedByRecord holds
+	// no lock of its own when it calls it, but a reconnect hook's watch (watchRefused) calls
+	// refusedByRecord with rewatchMu held (rewatch), so a signalledRecordRead that waits for its
+	// test stops that run of the reconnect hooks.
+	// It is nil outside tests: a test sets it, through the option export_test.go defines for it, to
+	// know a waiting send read the record after a refusal was recorded and what it took there, so
+	// it can tell a send the refusal's signal answered from one answered only once its own wait ran
+	// out, and a refusal the send left alone from one it has not read yet.
+	signalledRecordRead func(found error)
 	// requestExpiry, when not nil, gives each Request the channel its timeout fires on, in place of
 	// a timer at the request's deadline, or nil to keep that timer, and a func the request calls
 	// once it has settled a flush that returned before its timeout fired, or nil (window.request).
@@ -948,7 +972,7 @@ type Client struct {
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock and WithReconnectWait.
+// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -1157,6 +1181,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		beforeRequestWait:           opts.beforeRequestWait,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
+		signalledRecordRead:         opts.signalledRecordRead,
 		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,

@@ -641,9 +641,11 @@ every third-party package they inline, written from Bun's metafile by
   run it are named in its header, and the jobs that extract the checked tar into their own CI
   checkout in `release-push.sh`'s `extract-built` paragraph. Pull-request CI runs it, so a skill
   file that is executable, a symlink or named with a space, or a bundle `BUNDLE_ENTRYPOINTS` no
-  longer names, fails there instead of failing every release on main. The private-name check of
-  the build runs in a job of its own after the pack (`verify-build.sh`'s header names both), since
-  it reads the deployment's term list, which no job that runs dependency code holds.
+  longer names, fails there instead of failing every release on main. Pull-request CI runs the
+  private-name check of the build public-only in `ci-job-claude-envoy.yaml`'s `claude-envoy` job,
+  over the tarball that job packs; the release runs it with the deployment's term list in
+  `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
+  dependency code holds that list (`verify-build.sh`'s header names both).
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two

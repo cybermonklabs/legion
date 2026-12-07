@@ -58,6 +58,7 @@ import {
   type RequestBody,
   repoParams,
   routeUrl,
+  storedRepoParams,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 
@@ -1358,8 +1359,9 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/architecture-sources", { key: project });
   }
 
-  /** Adds `repo` (`owner/name`) as a source of the project, or changes the branch of the source
-   *  it already is. */
+  /** Adds `repo` as a source of the project, or changes the branch of the source it already is.
+   *  `repo` is `owner/name` as a person typed it, which the server stores in its own form
+   *  (`repoParams`). */
   async putArchitectureSource(
     project: string,
     repo: string,
@@ -1374,16 +1376,18 @@ export class DispatchApiClient {
     );
   }
 
-  /** Imports one source's model now; the row's `last_error` says whether the import failed. */
+  /** Imports one source's model now; the row's `last_error` says whether the import failed.
+   *  `repo` is the source's stored name, as the server answers it (`storedRepoParams`). */
   async syncArchitectureSource(project: string, repo: string, bounds: WriteBounds) {
     return this.post(
       "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
-      { key: project, ...repoParams(repo) },
+      { key: project, ...storedRepoParams(repo) },
       undefined,
       bounds
     );
   }
 
+  /** `repo` is the source's stored name, as the server answers it (`storedRepoParams`). */
   async deleteArchitectureSource(
     project: string,
     repo: string,
@@ -1391,7 +1395,7 @@ export class DispatchApiClient {
   ): Promise<void> {
     await this.remove(
       "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-      { key: project, ...repoParams(repo) },
+      { key: project, ...storedRepoParams(repo) },
       bounds
     );
   }
