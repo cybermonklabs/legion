@@ -250,8 +250,9 @@ export type DecisionEntryRow = NonNullable<
 export const textSum = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 /** An ask as an entry of the Decisions read (`api/decision_entries.go`): the ask's own node, which
- *  the entry links to, its question as its text, its wording and its answer state. By default an
- *  open question of medium urgency that offers no option and lies in no document's block. */
+ *  the entry links to, that node's state (`live`, as every ask the seed makes stands), its question
+ *  as its text, its wording and its answer state. By default an open question of medium urgency
+ *  that offers no option and lies in no document's block. */
 export function askDecisionEntry(ask: {
   readonly issueKey: string;
   readonly id: string;
@@ -278,6 +279,7 @@ export function askDecisionEntry(ask: {
     ref: `dispatch://${ask.issueKey}/ask/${ask.id}`,
     document: ask.block?.document ?? null,
     kind: "person",
+    state: "live" as const,
     text: ask.question.markdown,
     text_tree: ask.question.tree,
     text_sha256: textSum(ask.question.markdown),

@@ -544,6 +544,7 @@ const decisionsAnswer = (ids: IdMap) => {
           block: "CORE-1/choices-md#d1",
         },
         kind: "agent",
+        state: "live" as const,
         text: decision.markdown,
         text_tree: decision.tree,
         text_sha256: textSum(decision.markdown),
