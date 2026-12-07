@@ -598,10 +598,7 @@ function DecisionActs({
           was not sent offers Retry under its own key, since nothing of it went out, held while
           any write of the decision is out; one Dispatch has not confirmed may have been posted,
           so its Send is a new comment, as the form's is (`useChangeSend`), and the form opens to
-          show how that send goes, with the kept words in its field (`writeKeptWords`). The form
-          closes once the Change lands, as after its own Send, and where nothing is sent a form
-          the Send opened closes, each while the field still holds those words. Its Discard holds
-          as its Send does. */}
+          show how that send goes. Its Discard holds as its Send does. */}
       {change?.kept === undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
           {change.kept.refusal instanceof SendInterruptedError ? (

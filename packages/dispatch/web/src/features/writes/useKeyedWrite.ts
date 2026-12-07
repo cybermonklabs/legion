@@ -176,9 +176,11 @@ export interface KeptSurfaceWrite {
   /** Makes this kept write again through `Writes.retry(id)` (under its own key while
    *  `retriesUnderItsKey` holds). */
   readonly retry: () => void;
-  /** Drops this kept write through `Writes.discard(id)` and answers what that answers: `true`
-   *  where it dropped the refused write, `false` where the store holds it no more or it is out
-   *  again. */
+  /** Drops this kept write through `Writes.discard(id)` while the store still holds it as the
+   *  stopped write this surface showed: the row `id`, still ended without Dispatch's verdict
+   *  (`isStoppedRow`) under this `refusal`. Answers `true` where it dropped it, and `false`,
+   *  dropping nothing, where the store holds it no more or it was made again since, whether that
+   *  attempt is still out, Dispatch refused it or it ended stopped under a new refusal. */
   readonly discard: () => boolean;
 }
 
@@ -865,6 +867,8 @@ export function useSubjectWrites<TData>({
       alert: id === alertedKeptId,
       body: keptRequest.body,
       discard: () => {
+        const row = writes.rows().find((candidate) => candidate.id === id);
+        if (row === undefined || !isStoppedRow(row) || row.refusal !== refusal) return false;
         setAlertedKeptId(undefined);
         return writes.discard(id);
       },

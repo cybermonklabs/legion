@@ -1213,6 +1213,61 @@ test("unknown outcome: a kept Change retried from Pending changes while its Send
   }
 });
 
+// A kept Change the reader sends again from Pending changes while its line's Send reads the
+// document, and that Dispatch refuses there, stays in Pending changes with Dispatch's refusal: the
+// line's Send then sends nothing once the read answers, since the reader's own act on that write
+// stands, and the refusal is not dropped unread.
+test("unknown outcome: a kept Change retried from Pending changes and refused while its Send reads the document keeps its refusal and sends nothing", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf();
+
+    // Page 2, after the reload: the kept Change's Send pressed while the spec's text read is held,
+    // then Retry pressed on the Pending changes row of that write, which Dispatch refuses.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
+        .parentElement as HTMLElement;
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      const reads = documentText.mock.calls.length;
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
+      posted.mockRejectedValue(
+        new ApiError(422, { code: "COMMENT_INVALID", error: "the comment cannot be posted" })
+      );
+      const corner = screen.getByTestId("pending-writes");
+      await user.click(within(corner).getByRole("button", { name: "Retry" }));
+      const refusal = "Not saved: Change One tree, five presets — the comment cannot be posted";
+      expect((await within(corner).findByRole("alert")).textContent).toBe(refusal);
+      expect(posted.mock.calls[1]?.[2].key).toBe(key);
+
+      await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
+      expect(
+        posted.mock.calls.map((call) => call[2].key),
+        "the kept Change's Send posted a new Change beside the reader's refused Retry"
+      ).toEqual([key, key]);
+      const shown = screen.getByTestId("pending-writes");
+      expect(within(shown).getAllByRole("listitem")).toHaveLength(1);
+      expect(
+        within(shown).getByRole("alert").textContent,
+        "the kept Change's Send dropped the refusal of the reader's Retry unread"
+      ).toBe(refusal);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
 // The form's Send reads the document before its comment goes out, and a kept Change's Send holds
 // while it does, as every Send of the decision holds while any of them is out: the reader cannot
 // post the kept Change beside the form's, and only the form's words go out.

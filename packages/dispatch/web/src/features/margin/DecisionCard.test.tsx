@@ -876,6 +876,47 @@ test("a kept Change's Send on the card that Dispatch refuses keeps its words in 
   }
 });
 
+// The same Send pressed while the card's form holds words the reader typed leaves those words in
+// the field, and a refusal puts the kept words above them, a blank line between, with the refusal
+// said in the form: neither text is lost, and the reader edits the one field.
+test("a kept Change's Send on the card that Dispatch refuses puts its words above the words typed in the form", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
+    documentAnswer()
+  );
+  const card = item({});
+  try {
+    const { key, kept } = await keptCardChange(card);
+
+    // Page 2, after the reload: the form open with words typed, then the kept Change's Send,
+    // which Dispatch refuses.
+    const { client, writes } = reloadWith(key, kept);
+    const second = drawnCard(client, card);
+    try {
+      const user = userEvent.setup();
+      const send = await screen.findByRole("button", { name: "Send change" });
+      await user.click(screen.getByRole("button", { name: "Change" }));
+      await user.type(screen.getByLabelText("Your change", { exact: false }), "Keep two tables.");
+      posted.mockRejectedValue(
+        new ApiError(422, { code: "COMMENT_INVALID", error: "the comment cannot be posted" })
+      );
+      await user.click(send);
+      const alert = await screen.findByRole("alert");
+      const form = screen.getByRole("form");
+      expect(form).toContainElement(alert);
+      expect(alert.textContent).toBe("the comment cannot be posted");
+      expect(within(form).getByLabelText("Your change", { exact: false })).toHaveValue(
+        "Keep one table.\n\nKeep two tables."
+      );
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    documentText.mockRestore();
+  }
+});
+
 // A Change the reader cancels while its send is out is not lost with the form: where Dispatch
 // refuses it, the form opens again with the reader's words and the refusal, to send them again.
 test("a Change cancelled on the card while its send is out opens again with its words when Dispatch refuses it", async () => {

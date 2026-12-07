@@ -32,12 +32,12 @@ export interface ChangeSend {
  * `reading` holds while that read is out. `sendChange` is `undefined` for a decision with no
  * words to anchor on (`quote`), which draws no Change.
  *
- * `press.replacing` is the kept Change the new one stands for (`send.kept`). Once the anchor is
- * read, the store drops that kept write (`KeptSurfaceWrite.discard`), in the same turn as the send
- * and right before it, so the tab holds a record of the Change all the while the read is out, and
- * the new one goes only where the store answers that it dropped it. So of two Sends of one kept
- * Change, pressed on two surfaces during one read, one goes; and where the reader retried or
- * discarded that write from Pending changes while the read was out, none goes: that act on it
+ * `press.replacing` is the kept Change the new one stands for (`KeyedWriteResult.kept`). Once the
+ * anchor is read, the store drops that kept write (`KeptSurfaceWrite.discard`), in the same turn
+ * as the send and right before it, so the tab holds a record of the Change all the while the read
+ * is out, and the new one goes only where the store answers that it dropped it. So of two Sends of
+ * one kept Change, pressed on two surfaces during one read, one goes; and where the reader retried
+ * or discarded that write from Pending changes while the read was out, none goes: that act on it
  * stands, and the surface is told (`dropped`).
  */
 export function useChangeSend({

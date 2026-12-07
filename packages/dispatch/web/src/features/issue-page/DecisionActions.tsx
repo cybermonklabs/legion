@@ -386,9 +386,6 @@ function DecisionControls({
               className={lineButton}
               disabled={pending}
               onClick={() => {
-                // An open form takes the kept words in its field while they are out
-                // (`writeKeptWords`), and closes once they land if it still holds them; a closed
-                // form stays closed until the send ends.
                 const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
                 if (takeBack !== undefined) drafts?.delete(decision.ref);
                 sendChange(
