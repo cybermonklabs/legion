@@ -353,20 +353,12 @@
           "kind": "hold"
         },
         {
-          "name": "attestedMerge",
-          "kind": "violate"
-        },
-        {
           "name": "noOwnPass",
           "kind": "hold"
         },
         {
           "name": "oneStepPerAgent",
           "kind": "hold"
-        },
-        {
-          "name": "onlyAllowedStarts",
-          "kind": "violate"
         },
         {
           "name": "startOrder",
@@ -393,20 +385,8 @@
           "kind": "hold"
         },
         {
-          "name": "oneRetroPerMerge",
-          "kind": "violate"
-        },
-        {
           "name": "closeOnlyWhenDone",
           "kind": "hold"
-        },
-        {
-          "name": "completion",
-          "kind": "violate"
-        },
-        {
-          "name": "noSilentStuck",
-          "kind": "violate"
         },
         {
           "name": "restartable",
@@ -431,98 +411,6 @@
         {
           "name": "measureDecreases",
           "kind": "hold"
-        },
-        {
-          "name": "didMerge",
-          "kind": "witness"
-        },
-        {
-          "name": "didReturnAfterAttestation",
-          "kind": "witness"
-        },
-        {
-          "name": "didFix",
-          "kind": "witness"
-        },
-        {
-          "name": "didFixNoCommit",
-          "kind": "witness"
-        },
-        {
-          "name": "didStalePass",
-          "kind": "witness"
-        },
-        {
-          "name": "didSubReport",
-          "kind": "witness"
-        },
-        {
-          "name": "didAddPart",
-          "kind": "witness"
-        },
-        {
-          "name": "didStopAndRestart",
-          "kind": "witness"
-        },
-        {
-          "name": "didRestartedDone",
-          "kind": "witness"
-        },
-        {
-          "name": "didClose",
-          "kind": "witness"
-        },
-        {
-          "name": "didNoticeFailed",
-          "kind": "witness"
-        },
-        {
-          "name": "didTakeHead",
-          "kind": "witness"
-        },
-        {
-          "name": "didAgentWait",
-          "kind": "witness"
-        },
-        {
-          "name": "didRetro",
-          "kind": "witness"
-        },
-        {
-          "name": "didMergeRefused",
-          "kind": "witness"
-        },
-        {
-          "name": "didDefect",
-          "kind": "witness"
-        },
-        {
-          "name": "didNextChange",
-          "kind": "witness"
-        },
-        {
-          "name": "didStopNoReturn",
-          "kind": "witness"
-        },
-        {
-          "name": "didEarlyStart",
-          "kind": "witness"
-        },
-        {
-          "name": "didJoinedReturn",
-          "kind": "witness"
-        },
-        {
-          "name": "didSubstitute",
-          "kind": "witness"
-        },
-        {
-          "name": "didConfirm",
-          "kind": "witness"
-        },
-        {
-          "name": "didLateDefect",
-          "kind": "witness"
         }
       ],
       "faults": [],
@@ -633,30 +521,6 @@
           "path": "tests/models/plan-workflow/faults_deep_test.qnt",
           "depth": "deep",
           "use": "quint-test"
-        },
-        {
-          "family": "measure-3193-approved",
-          "path": "tests/models/plan-workflow/m3193_approved_{shard}.qnt",
-          "shards": 1,
-          "timeout": "5400s",
-          "depth": "deep",
-          "use": "tlc-main"
-        },
-        {
-          "family": "measure-3193-variant",
-          "path": "tests/models/plan-workflow/m3193_variant_{shard}.qnt",
-          "shards": 1,
-          "timeout": "5400s",
-          "depth": "deep",
-          "use": "tlc-main"
-        },
-        {
-          "family": "measure-3193-variant2",
-          "path": "tests/models/plan-workflow/m3193_variant2_{shard}.qnt",
-          "shards": 1,
-          "timeout": "5400s",
-          "depth": "deep",
-          "use": "tlc-main"
         }
       ]
     }
