@@ -50,8 +50,9 @@ type waited struct {
 
 // binary holds the state shared by every Envoy and daemon testwait package linked into this test
 // binary. The longest completed wait is named in a collateral failure; a first spent wait with no
-// completed wait does not make a false causal claim. stacksPrinted says a give-up of the binary
-// has printed the goroutine stacks, which a spent wait prints only where none has.
+// completed wait does not make a false causal claim. A deadline bound that ended while its test
+// ran is a completed wait from its end on (endedBounds). stacksPrinted says a give-up of the
+// binary has printed the goroutine stacks, which a spent wait prints only where none has.
 var binary struct {
 	sync.Mutex
 	longest       *waited
@@ -66,10 +67,26 @@ func ResetForTest() {
 	binary.Unlock()
 }
 
+// longer is whichever of a and b waited longer, a where they waited as long; nil is neither.
+func longer(a, b *waited) *waited {
+	if a == nil || (b != nil && b.duration > a.duration) {
+		return b
+	}
+	return a
+}
+
+// record makes c the binary's longest completed wait where it waited longer than the one recorded.
+func record(c *waited) {
+	binary.Lock()
+	binary.longest = longer(binary.longest, c)
+	binary.Unlock()
+}
+
 // Diagnostics is the stack text that follows the failure of wait in t. A wait that reached its end
 // records itself and prints a dump. A wait that began after its own end did not wait: its line says
 // it is collateral, how long it waited, how far after its caller's end it began, and names the
-// longest completed testwait wait recorded so far; it records nothing. Where no give-up of the
+// longest completed testwait wait recorded so far, a deadline bound of a test still running that
+// has ended among them (endedBounds); it records nothing of its own. Where no give-up of the
 // binary has printed the goroutine stacks yet, it prints them after that line, so a binary whose
 // deadline a wait outside testwait used up still prints them once; otherwise it prints the line
 // alone, as the earlier dump shows what the binary was doing. How long a wait waited runs from
@@ -92,9 +109,7 @@ func diagnostics(t testing.TB, wait Wait) (string, bool) {
 	}
 	if !wait.Spent {
 		binary.Lock()
-		if binary.longest == nil || duration > binary.longest.duration {
-			binary.longest = &waited{test: t.Name(), what: oneLine.Replace(wait.What), duration: duration}
-		}
+		binary.longest = longer(binary.longest, &waited{test: t.Name(), what: oneLine.Replace(wait.What), duration: duration})
 		binary.stacksPrinted = true
 		binary.Unlock()
 		// runtime.Stack writes the calling goroutine's trace first, so the waiting one leads.
@@ -102,7 +117,10 @@ func diagnostics(t testing.TB, wait Wait) (string, bool) {
 	}
 
 	late := wait.Began.Sub(wait.End)
+	// A deadline bound of a test still running that ended by now waited before this wait began.
+	ended := endedBounds(time.Now())
 	binary.Lock()
+	binary.longest = longer(binary.longest, ended)
 	cause := binary.longest
 	first := !binary.stacksPrinted
 	binary.stacksPrinted = true

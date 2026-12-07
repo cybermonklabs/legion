@@ -41,11 +41,16 @@ func (b observedBound) String() string {
 		b.End.Sub(b.started).Round(time.Millisecond), b.Function, b.site, clockOf(b.started), clockOf(b.End))
 }
 
+// ownWait is what the wait that took b waited for, as a give-up names it.
+func (b observedBound) ownWait() string { return "a wait of its own until the end of " + b.String() }
+
 // watcher is one test's bounds. Its cleanup runs in the test goroutine, so a span's failure stack
 // is read during FailNow's cleanup before its wait's frames have unwound. No timer goroutine reads
-// testing.T.Failed: testing deliberately writes its done field without a lock after cleanup.
+// testing.T.Failed: testing deliberately writes its done field without a lock after cleanup. name
+// is its test's, for a give-up of another test to name a bound of this one (endedBounds).
 type watcher struct {
 	mu       sync.Mutex
+	name     string
 	bounds   []observedBound
 	explicit bool
 	ended    bool
@@ -55,10 +60,12 @@ var watchers sync.Map
 
 // Watch records a bound handed to a wait. A passing test has no stack read: only its cleanup, when
 // failed, selects the latest bound that ended. A span taken after t.Error is skipped, so an earlier
-// assertion cannot label a later held negative check as the cause.
+// assertion cannot label a later held negative check as the cause. A deadline bound that ends while
+// its test runs is a completed wait from its end on, which a spent give-up of another test names
+// (endedBounds) and its test's cleanup records, whether the test failed or not.
 func Watch(t testing.TB, bound Bound) {
 	key := watcherKey(t)
-	value, loaded := watchers.LoadOrStore(key, &watcher{})
+	value, loaded := watchers.LoadOrStore(key, &watcher{name: t.Name()})
 	w := value.(*watcher)
 	if !loaded {
 		t.Cleanup(func() { w.finish(t, key) })
@@ -81,6 +88,37 @@ func Watch(t testing.TB, bound Bound) {
 	})
 }
 
+// endedBounds is the longest completed wait among the deadline bounds that ended by now in tests
+// still running, or nil: such a bound used up what the test binary's deadline left before a wait
+// of another test began, though its own test has yet to fail or end.
+func endedBounds(now time.Time) *waited {
+	var longest *waited
+	watchers.Range(func(_, value any) bool {
+		w := value.(*watcher)
+		w.mu.Lock()
+		if !w.ended {
+			longest = longer(longest, w.endedBound(now))
+		}
+		w.mu.Unlock()
+		return true
+	})
+	return longest
+}
+
+// endedBound is the longest completed wait among w's deadline bounds that ended by now, or nil. A
+// span ends by itself, not at the binary's deadline, and a bound spent when taken waited nothing.
+// Its caller holds w.mu.
+func (w *watcher) endedBound(now time.Time) *waited {
+	var longest *waited
+	for _, b := range w.bounds {
+		if b.Span || !b.started.Before(b.End) || now.Before(b.End) {
+			continue
+		}
+		longest = longer(longest, &waited{test: w.name, what: b.ownWait(), duration: b.End.Sub(b.started)})
+	}
+	return longest
+}
+
 // MarkExplicit tells t's watch that an Until, Receive or Remaining failure will print its own
 // diagnostics, so its cleanup must not add a second dump.
 func MarkExplicit(t testing.TB) {
@@ -98,7 +136,9 @@ func (w *watcher) finish(t testing.TB, key any) {
 	w.ended = true
 	candidate, ok := w.latest(now)
 	explicit := w.explicit
+	ended := w.endedBound(now)
 	w.mu.Unlock()
+	record(ended)
 	// testing writes done without its lock after every cleanup. Watch holds w.mu while it asks
 	// Failed and returns once ended is set, so no Watch call can ask Failed beside that write.
 	failed := t.Failed()
@@ -112,7 +152,7 @@ func (w *watcher) finish(t testing.TB, key any) {
 		of = "after " + candidate.String()
 	}
 	wait := Wait{
-		What:           "a wait of its own until the end of " + candidate.String(),
+		What:           candidate.ownWait(),
 		Began:          candidate.started,
 		End:            candidate.End,
 		EndDescription: candidate.EndDescription,
@@ -121,15 +161,15 @@ func (w *watcher) finish(t testing.TB, key any) {
 	}
 	text, read := diagnostics(t, wait)
 	// now is the moment the header says the stacks were read; the test ends as this line prints.
-	ended := time.Now()
+	end := time.Now()
 	if !read {
 		// A spent bound's give-up prints no stacks where an earlier give-up of the binary did.
 		Print(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s; its stacks were not read, as an earlier give-up of the test binary printed them\n",
-			t.Name(), clockOf(ended)))
+			t.Name(), clockOf(end)))
 		return
 	}
 	Print(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s, %s after those stacks were read\n",
-		t.Name(), clockOf(ended), ended.Sub(now).Round(time.Millisecond)))
+		t.Name(), clockOf(end), end.Sub(now).Round(time.Millisecond)))
 }
 
 // latest is the latest bound that ended and can explain this failure. A span is excluded where the
