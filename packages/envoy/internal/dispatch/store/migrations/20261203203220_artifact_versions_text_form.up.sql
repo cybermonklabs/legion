@@ -15,12 +15,10 @@
 -- Each insert of a document version writes its form row in the statement that inserts the version
 -- row (versions.Insert). A table of its own, rather than columns of artifact_versions, because an
 -- alter table of artifact_versions takes ACCESS EXCLUSIVE on it, which waits behind every reader
--- of the previous release and holds back every read after it: the census samples of
--- cybermonklabs/legion#6918 found artifact_versions with no holder in 50 of 3,000 samples and in 73
--- of 44,228. There is no foreign key to artifact_versions, since a foreign key takes SHARE ROW
--- EXCLUSIVE on the table it references; the statement that deletes a document's versions deletes
--- their form rows with them (versions.DeleteVersionsOf). The previous release never names this
--- table.
+-- of the previous release and holds back every read after it. There is no foreign key to
+-- artifact_versions, since a foreign key takes SHARE ROW EXCLUSIVE on the table it references; the
+-- statement that deletes a document's versions deletes their form rows with them
+-- (versions.DeleteVersionsOf). The previous release never names this table.
 --
 -- The statement creates an empty table and takes no lock on any existing relation.
 create table artifact_version_forms (

@@ -638,6 +638,8 @@ type InsertParams struct {
 	// From what follows `from`. "" writes `values (...)`.
 	From string
 	// Returning is the select list the statement answers of the inserted version row, "" for none.
+	// Where it is "", the version row's insert returns its id alone, which the form row's insert
+	// reads; else it returns the whole row, which Returning is written over.
 	Returning string
 	// Args are the caller's arguments, $1 to $n.
 	Args []any
@@ -657,11 +659,12 @@ const (
 // Insert builds the SQL statement and argument slice for inserting one whole-text document
 // version row into artifact_versions with its form row in artifact_version_forms, in one
 // statement: the caller's With, then a query that inserts the version row with the caller's
-// columns and its markdown ($n+1) and returns it, then the insert of its form row, which records
-// the schema version ($n+2) and no delta. Where the caller gave Returning, the statement answers
-// that select list of the inserted version row; else the form row's insert is the statement
-// itself. It refuses a SchemaVersion below 1 so an unparsed or nil tree's DocumentSince (0) is
-// never stored.
+// columns and its markdown ($n+1), then the insert of its form row, which reads the version row's
+// id and records the schema version ($n+2) and no delta. Where the caller gave no Returning, the
+// version row's query returns its id alone and the form row's insert is the statement itself,
+// which answers no row; where it gave Returning, the version row's query returns the whole row
+// and the statement answers that select list of it. It refuses a SchemaVersion below 1 so an
+// unparsed or nil tree's DocumentSince (0) is never stored.
 func Insert(p InsertParams) (string, []any, error) {
 	if p.SchemaVersion < 1 {
 		return "", nil, fmt.Errorf("%w: got %d", ErrInvalidSchemaVersion, p.SchemaVersion)
@@ -692,14 +695,13 @@ func Insert(p InsertParams) (string, []any, error) {
 		statement.WriteString(" from ")
 		statement.WriteString(p.From)
 	}
-	statement.WriteString("\nreturning *\n)")
 	form := "insert into public.artifact_version_forms (version_id, schema_version)\nselect id, " + schemaVersion + " from " + insertedVersion
 	if p.Returning == "" {
-		statement.WriteString("\n")
+		statement.WriteString("\nreturning id\n)\n")
 		statement.WriteString(form)
 		return statement.String(), args, nil
 	}
-	statement.WriteString(", " + insertedVersionForm + " as (\n")
+	statement.WriteString("\nreturning *\n), " + insertedVersionForm + " as (\n")
 	statement.WriteString(form)
 	statement.WriteString("\n)\nselect ")
 	statement.WriteString(p.Returning)

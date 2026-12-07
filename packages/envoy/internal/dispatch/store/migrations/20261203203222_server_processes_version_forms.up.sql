@@ -11,12 +11,10 @@
 --
 -- Every page of Dispatch reads server_processes, so ALTER TABLE server_processes waits for ACCESS
 -- EXCLUSIVE behind the previous release's readers, and the migration runner gives up after three
--- attempts: cybermonklabs/legion#7532 measured that failure and keeps its registrations in tables
--- of their own, and the census of cybermonklabs/legion#6918 refuses such a migration. So the fact
--- is a table of its own, not a column of server_processes. The table has no foreign key to
--- server_processes: adding one takes SHARE ROW EXCLUSIVE on server_processes, which waits on the
--- heartbeats. Where an earlier build deletes a server_processes row, that process's row here
--- stays, and readers ignore it, since each reads from live server_processes rows.
+-- attempts. So the fact is a table of its own, not a column of server_processes. The table has no
+-- foreign key to server_processes: adding one takes SHARE ROW EXCLUSIVE on server_processes, which
+-- waits on the heartbeats. Where an earlier build deletes a server_processes row, that process's
+-- row here stays, and readers ignore it, since each reads from live server_processes rows.
 --
 -- The release before this one never names the table: its registration writes no row here, so its
 -- process reads as an earlier build. The statement creates an empty table and takes no lock on

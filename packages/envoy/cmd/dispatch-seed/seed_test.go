@@ -481,32 +481,27 @@ var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
 
 // requireBeforeTheVersionForm holds database to the schema before the version form, at when: its
 // schema_migrations records none of the version form's migrations (storetest.VersionFormMigrations),
-// it holds none of the version form's columns on artifact_versions, none of the tables the version
-// form's migrations create (artifact_version_forms, server_process_version_forms), none of the
-// functions they create, and none of the trigger functions they replace has its replaced body yet:
-// one that reads text_form or artifact_version_forms, or keeps old.search, as
-// artifact_versions_search does once replaced.
+// it holds none of the tables the version form's migrations create (artifact_version_forms,
+// server_process_version_forms), none of the functions they create, and none of the trigger
+// functions they replace has its replaced body yet: one that reads text_form or
+// artifact_version_forms, or keeps old.search, as artifact_versions_search does once replaced.
 func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
 	t.Helper()
-	var recorded, columns, tables, functions, replaced int
+	var recorded, tables, functions, replaced int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from schema_migrations where version = any($1)),
-		       (select count(*) from information_schema.columns
-		         where table_schema = 'public'
-		           and table_name = 'artifact_versions'
-		           and column_name in ('text_form', 'delta_base', 'delta', 'text_sha256', 'text_length', 'schema_version')),
 		       (select count(*) from information_schema.tables
 		         where table_schema = 'public' and table_name in ('artifact_version_forms', 'server_process_version_forms')),
 		       (select count(*) from pg_proc where proname in ('artifact_version_text', 'artifact_version_search')),
 		       (select count(*) from pg_proc
 		         where proname in ('artifact_version_text_sha256', 'artifact_versions_search', 'artifact_versions_issues_search')
 		           and (prosrc like '%text_form%' or prosrc like '%artifact_version_forms%' or prosrc like '%old.search%'))`,
-		storetest.VersionFormMigrations).Scan(&recorded, &columns, &tables, &functions, &replaced); err != nil {
+		storetest.VersionFormMigrations).Scan(&recorded, &tables, &functions, &replaced); err != nil {
 		t.Fatalf("%s: read the schema: %v", when, err)
 	}
-	if recorded != 0 || columns != 0 || tables != 0 || functions != 0 || replaced != 0 {
-		t.Fatalf("%s: schema_migrations records %d of the version form's migrations %v, and the database holds %d of the version form's columns, %d of its tables, %d of its functions and %d trigger function(s) as its migrations replace them; want none",
-			when, recorded, storetest.VersionFormMigrations, columns, tables, functions, replaced)
+	if recorded != 0 || tables != 0 || functions != 0 || replaced != 0 {
+		t.Fatalf("%s: schema_migrations records %d of the version form's migrations %v, and the database holds %d of the version form's tables, %d of its functions and %d trigger function(s) as its migrations replace them; want none",
+			when, recorded, storetest.VersionFormMigrations, tables, functions, replaced)
 	}
 }
 
