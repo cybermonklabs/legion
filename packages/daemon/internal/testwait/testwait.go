@@ -164,9 +164,9 @@ func marginOf(timeout time.Duration) time.Duration {
 	return min(marginCap, timeout/marginShare)
 }
 
-// clock is the time Receive, poll and asked read and the timer they wait on: waitClock, the real
-// one but in this package's own tests, which hand them one they move, so the moment a wait gives
-// up is read as an event rather than measured.
+// clock is the time Receive, poll, asked and gaveUp read and the timer they wait on: waitClock, the
+// real one but in this package's own tests, which hand them one they move, so the moment a wait
+// gives up is read as an event rather than measured.
 type clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
@@ -193,7 +193,6 @@ func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) 
 // is written as \n.
 func Receive[T any](t *testing.T, what string, ch <-chan T) T {
 	t.Helper()
-	started := time.Now()
 	start := waitClock.Now()
 	deadline, bounded := deadlineOf(t)
 	timeout := timeoutFlag()
@@ -211,7 +210,7 @@ func Receive[T any](t *testing.T, what string, ch <-chan T) T {
 		t.Name(), what, ended.Sub(start).Round(time.Millisecond), ended.UTC().Format(time.RFC3339Nano), marginOf(timeout),
 		deadline.UTC().Format(time.RFC3339Nano), timeout))
 	_, _ = os.Stderr.WriteString(text + "\n")
-	fail(t, text, shared.Wait{What: what, Began: started, End: end, Spent: spent, EndDescription: "the test binary's deadline less " + marginOf(timeout).String()})
+	fail(t, text, shared.Wait{What: what, Began: start, End: end, GaveUp: ended, Spent: spent, EndDescription: "the test binary's deadline less " + marginOf(timeout).String()})
 	return value
 }
 
@@ -314,17 +313,17 @@ func RequireGaveUp(t testing.TB, output, what string, timeout time.Duration) {
 // by an earlier wait that never held or by the run itself.
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
-	started := time.Now()
+	started := waitClock.Now()
 	end, bounded := giveUpAt(t)
-	spent := bounded && !waitClock.Now().Before(end)
+	spent := bounded && !started.Before(end)
 	if !asked(end, bounded, holds) {
 		gaveUp(t, what, started, end, spent, reading)
 	}
 }
 
-// waitClock is the time Receive, poll and asked read and the timer they wait on: the real one.
-// Only this package's own tests replace it (TestEventuallyHasNoCapOfItsOwn, and the children of
-// TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure and TestReceiveFailsNamingWhenItGaveUp),
+// waitClock is the time Receive, poll, asked and gaveUp read and the timer they wait on: the real
+// one. Only this package's own tests replace it (TestEventuallyHasNoCapOfItsOwn, and the children
+// of TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure and TestReceiveFailsNamingWhenItGaveUp),
 // with a clock that moves only as a wait waits, so a wait's span is read without that span of
 // real time. No test of this package runs in parallel.
 var waitClock clock = realClock{}
@@ -397,9 +396,11 @@ func announce(name, what string, reading func() string) string {
 
 // gaveUp ends a wait in t that ended at the test binary's deadline less margin: it writes the
 // failure's text at once, then fails t with it through the shared tail (fail), which, once t has
-// failed, prints the wait's diagnostics after that line.
+// failed, prints the wait's diagnostics after that line. started is when the wait began on
+// waitClock, and spent whether end had passed there by then; the diagnostics take the moment it
+// gave up from waitClock too, now, so the spans they print are that clock's.
 func gaveUp(t testing.TB, what string, started, end time.Time, spent bool, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, reading)
-	fail(t, text, shared.Wait{What: what, Began: started, End: end, Spent: spent, EndDescription: "the test binary's deadline less " + margin.String()})
+	fail(t, text, shared.Wait{What: what, Began: started, End: end, GaveUp: waitClock.Now(), Spent: spent, EndDescription: "the test binary's deadline less " + margin.String()})
 }

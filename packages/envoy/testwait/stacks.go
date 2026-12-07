@@ -21,12 +21,17 @@ const stackBound = 64 << 10
 // oneLine keeps diagnostic text to one line.
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
-// Wait is one wait that ended. Began and End are the caller's values, and EndDescription says what
-// its end means (the test deadline less a caller's spare, for example).
+// Wait is one wait that ended. Began, End and GaveUp are the caller's values, read on the clock its
+// wait reads, and EndDescription says what its end means (the test deadline less a caller's spare,
+// for example).
 type Wait struct {
 	What           string
 	Began, End     time.Time
 	EndDescription string
+	// GaveUp is the caller's clock as the wait gave up, the clock Began was read on, so a clock a
+	// test steps gives the span the wait waited as it gives the span it began late. Zero reads
+	// time.Now() in its place, for a caller whose Began is the wall clock's.
+	GaveUp time.Time
 	// Spent says the caller's clock had already passed End when the wait began.
 	Spent bool
 	// When says when the stacks were read. Empty means the wait gave up itself.
@@ -59,12 +64,16 @@ func ResetForTest() {
 // records itself and prints a dump. A wait that began after its own end did not wait: its line says
 // it is collateral, how long it waited, how far after its caller's end it began, and names the
 // longest completed testwait wait recorded so far. It prints no dump: a later real wait prints the
-// relevant one, and a first spent wait has no evidence that it caused the deadline to pass.
+// relevant one, and a first spent wait has no evidence that it caused the deadline to pass. How long
+// a wait waited runs from Began to GaveUp, or to time.Now() where GaveUp is zero.
 func Diagnostics(t testing.TB, wait Wait) string {
-	now := time.Now()
+	gaveUp := wait.GaveUp
+	if gaveUp.IsZero() {
+		gaveUp = time.Now()
+	}
+	duration := gaveUp.Sub(wait.Began)
 	wait.What = oneLine.Replace(wait.What)
 	if !wait.Spent {
-		duration := now.Sub(wait.Began)
 		binary.Lock()
 		if binary.longest == nil || duration > binary.longest.duration {
 			binary.longest = &waited{test: t.Name(), what: wait.What, duration: duration}
@@ -78,7 +87,6 @@ func Diagnostics(t testing.TB, wait Wait) string {
 	}
 
 	late := wait.Began.Sub(wait.End)
-	duration := now.Sub(wait.Began)
 	binary.Lock()
 	cause := binary.longest
 	binary.Unlock()

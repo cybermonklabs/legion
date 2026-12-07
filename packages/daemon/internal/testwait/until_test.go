@@ -184,7 +184,7 @@ func (c *steppedClock) After(d time.Duration) <-chan time.Time {
 	return fired
 }
 
-// onClock makes c the clock poll and asked read (waitClock) until t ends.
+// onClock makes c the clock the waits and their give-ups read (waitClock) until t ends.
 func onClock(t *testing.T, c clock) {
 	t.Cleanup(func() { waitClock = realClock{} })
 	waitClock = c

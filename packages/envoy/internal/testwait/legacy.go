@@ -42,10 +42,10 @@ const PastTheRun = 24 * time.Hour
 // Callers not yet moved still use this; it goes with its last caller.
 func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read func() (T, bool)) T {
 	t.Helper()
-	started := time.Now()
+	started := currentClock().Now()
 	var value T
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !currentClock().Now().Before(end)
+	spent := bounded && !started.Before(end)
 	for {
 		var holds bool
 		if value, holds = read(); holds {

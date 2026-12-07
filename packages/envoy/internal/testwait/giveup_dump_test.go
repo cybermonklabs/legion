@@ -130,3 +130,68 @@ func holdsTheFactBack(started chan<- struct{}, release <-chan struct{}) {
 	close(started)
 	<-release
 }
+
+// A wait that gives up reads the spans its collateral line names on the clock it reads its end on.
+// The child's waits read a clock it moves (stepClock): its first wait gives up at the margin, an
+// hour after it began there; the child then moves the clock 5 s past the margin, and its second
+// wait, begun there, moves it 2 s more at its one reading and gives up. So that wait's line says it
+// began 5 s after its end and waited 2 s, and names the first as having waited its hour. A wait
+// that read its start or its give-up on the wall clock, which in the child stands minutes before the
+// margin, named a negative span there ("it began -8m59.988s after the test binary's deadline less
+// 30s") and the wall clock's few milliseconds for each wait.
+func TestACollateralGiveUpReadsItsSpansOnItsWaitsClock(t *testing.T) {
+	child := exec.Command(os.Args[0], "-test.run=^TestACollateralGiveUpChild$", "-test.timeout="+childTimeout(t).String(), "-test.v")
+	child.Env = append(os.Environ(), childEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	child.Stdout, child.Stderr = &stdout, &stderr
+	if err := child.Run(); err == nil {
+		t.Fatalf("the child was meant to fail; it passed:\n%s\nits stderr:\n%s", &stdout, &stderr)
+	}
+	if strings.Contains(stdout.String()+stderr.String(), "panic: test timed out") {
+		t.Fatalf("the child's wait ran into the binary's deadline rather than giving up before it:\n%s\nits stderr:\n%s", &stdout, &stderr)
+	}
+	requireNoRace(t, stdout.String(), stderr.String())
+	if !strings.Contains(stdout.String(), "forcing fired: the clock is 5s past the margin as the second wait begins") {
+		t.Errorf("the child logged no line that its forcing fired; its output:\n%s", &stdout)
+	}
+	output := strings.Split(stdout.String(), "\n")
+	at := slices.IndexFunc(output, func(line string) bool { return strings.Contains(line, "this give-up is collateral: ") })
+	if at < 0 {
+		t.Fatalf("the child printed no collateral line; its output:\n%s", &stdout)
+	}
+	got := strings.TrimSpace(output[at])
+	t.Logf("the child's collateral line: %s", got)
+	name := "TestACollateralGiveUpChild/"
+	want := "testwait: " + name + "collateral: this give-up is collateral: it began 5s after the test binary's deadline less 30s and waited 2s; " +
+		"the longest completed testwait give-up recorded so far waited 1h0m0s: " + name + "first, waiting for a reading the margin ends"
+	if got != want {
+		t.Errorf("the collateral line names spans of another clock than the step clock its waits read:\n got: %s\nwant: %s", got, want)
+	}
+}
+
+// TestACollateralGiveUpChild is the child of TestACollateralGiveUpReadsItsSpansOnItsWaitsClock.
+// Its waits read a stepClock an hour before the margin. Its first wait's one reading moves the
+// clock to the margin, where that wait gives up; the child then moves the clock 5 s past the
+// margin, and its second wait, begun there, moves it 2 s more at its one reading and gives up. It
+// runs only when the parent re-executes this binary.
+func TestACollateralGiveUpChild(t *testing.T) {
+	if os.Getenv(childEnv) == "" {
+		t.Skip(childEnv + " is not set: this test is the child of TestACollateralGiveUpReadsItsSpansOnItsWaitsClock")
+	}
+	end := childGiveUpAt(t)
+	stepped := useStepClock(t, end.Add(-time.Hour))
+	t.Run("first", func(t *testing.T) {
+		Until(t, "a reading the margin ends", func() (int, bool) {
+			stepped.set(end)
+			return 0, false
+		})
+	})
+	stepped.set(end.Add(5 * time.Second))
+	t.Log("forcing fired: the clock is 5s past the margin as the second wait begins")
+	t.Run("collateral", func(t *testing.T) {
+		Until(t, "a reading past the margin", func() (int, bool) {
+			stepped.set(end.Add(7 * time.Second))
+			return 0, false
+		})
+	})
+}

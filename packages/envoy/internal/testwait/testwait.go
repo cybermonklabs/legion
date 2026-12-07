@@ -195,9 +195,9 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 // makes the reading hold, with no end.
 func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan struct{})) T {
 	t.Helper()
-	started := time.Now()
+	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !currentClock().Now().Before(end)
+	spent := bounded && !started.Before(end)
 	var expired <-chan time.Time
 	over := false
 	for {
@@ -227,9 +227,9 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 // Receive waits for one receive from ch (a value, or the close of ch, which gives the zero value).
 func Receive[T any](t testing.TB, what string, ch <-chan T) T {
 	t.Helper()
-	started := time.Now()
+	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !currentClock().Now().Before(end)
+	spent := bounded && !started.Before(end)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	value, ok := received(ch, expired)
@@ -323,9 +323,9 @@ func (s *Stream[T]) passed(index int) {
 // goroutine with no lock held, so it may fail the test itself.
 func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T {
 	t.Helper()
-	started := time.Now()
+	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !currentClock().Now().Before(end)
+	spent := bounded && !started.Before(end)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	var last T
@@ -403,9 +403,9 @@ func Context(t testing.TB) context.Context {
 func Span(t testing.TB, d time.Duration, why string) {
 	t.Helper()
 	requireWhy(t, "Span", why, whyNoProofReaches)
-	started := time.Now()
+	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !currentClock().Now().Before(end)
+	spent := bounded && !started.Before(end)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	span := time.NewTimer(d)
@@ -425,9 +425,9 @@ func Span(t testing.TB, d time.Duration, why string) {
 func Quiet[T any](t testing.TB, what string, ch <-chan T, d time.Duration, why string) {
 	t.Helper()
 	requireWhy(t, "Quiet", why, whyNoProofReaches)
-	started := time.Now()
+	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !currentClock().Now().Before(end)
+	spent := bounded && !started.Before(end)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	span := time.NewTimer(d)
@@ -498,9 +498,9 @@ func requireWhy(t testing.TB, function, why, says string) {
 // passed and holds still reports false, gaveUp fails t, with reading's text when the wait has one.
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
-	started := time.Now()
+	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !currentClock().Now().Before(end)
+	spent := bounded && !started.Before(end)
 	if !asked(end, bounded, holds) {
 		gaveUp(t, what, started, end, spent, reading)
 	}
@@ -649,11 +649,12 @@ func announce(name, what, when string, reading func() string) string {
 
 // gaveUp ends a wait in t that the margin ended: it announces the failure, then fails t with the
 // same text through the shared tail (fail), which, once t has failed, prints the wait's
-// diagnostics after that line. started is when the wait began, end the moment it gave up at
-// (GiveUpAt), and spent whether that moment had passed on the waits' clock as it began. reading is
+// diagnostics after that line. started is when the wait began on the waits' clock, end the moment
+// it gave up at (GiveUpAt), and spent whether started was not before end; the diagnostics take the
+// moment it gave up from the same clock, now, so the spans they print are that clock's. reading is
 // the wait's last reading, or nil for a wait that has none.
 func gaveUp(t testing.TB, what string, started, end time.Time, spent bool, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, beforeTheDeadline, reading)
-	fail(t, text, shared.Wait{What: what, Began: started, End: end, Spent: spent, EndDescription: "the test binary's deadline less " + margin.String()})
+	fail(t, text, shared.Wait{What: what, Began: started, End: end, GaveUp: currentClock().Now(), Spent: spent, EndDescription: "the test binary's deadline less " + margin.String()})
 }
