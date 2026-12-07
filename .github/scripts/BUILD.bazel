@@ -609,8 +609,9 @@ harness_test(
     ],
 )
 
-# Job test: ci-ok's verdict. The last cases read ci-ok's always-run jobs off ci.yaml through
-# ci-ok-classes.sh.
+# Job test: ci-ok's verdict. The skip-run cases and the last cases read ci-ok's always-run and
+# same-head jobs off ci.yaml through ci-ok-classes.sh; a skip run's read of another run's jobs goes
+# to the stand-in gh of testdata/ci-pull-request-runs, which serves that run's captured jobs.
 harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
@@ -621,6 +622,10 @@ harness_test(
         "gh-read.sh",
         "runner-shutdown.sh",
         "test-lib.sh",
+        "testdata/ci-pull-request-runs/gh",
+        "testdata/ci-pull-request-runs/jobs-ready.json",
+        "testdata/ci-pull-request-runs/pull-404.json",
+        "testdata/ci-pull-request-runs/pull-404.stderr",
         "//:.github/workflows/ci.yaml",
     ],
 )
@@ -719,6 +724,40 @@ harness_test(
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
+    ],
+)
+
+# Job test: the cancel of a pull request's older heads, which changelog-fragments' step "Cancel the
+# runs of this pull request's older heads" runs, and the same-head read, which changes' step "Read
+# whether another run at this head does or did its work" runs: ci-pull-request-runs.sh, one case
+# for each row of INFRA-7844's R3 state tables, against the stand-in gh of
+# testdata/ci-pull-request-runs and the captured answers it serves.
+harness_test(
+    name = "ci_pull_request_runs_test",
+    src = "ci-pull-request-runs.test.sh",
+    data = [
+        "ci-pull-request-runs.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+        "testdata/ci-pull-request-runs/cancel-202.http",
+        "testdata/ci-pull-request-runs/cancel-403.http",
+        "testdata/ci-pull-request-runs/cancel-409.http",
+        "testdata/ci-pull-request-runs/cancel-500.http",
+        "testdata/ci-pull-request-runs/compare-ahead.json",
+        "testdata/ci-pull-request-runs/compare-behind.json",
+        "testdata/ci-pull-request-runs/compare-diverged.json",
+        "testdata/ci-pull-request-runs/event-fork.json",
+        "testdata/ci-pull-request-runs/event-reopened.json",
+        "testdata/ci-pull-request-runs/event-synchronize.json",
+        "testdata/ci-pull-request-runs/gh",
+        "testdata/ci-pull-request-runs/jobs-cancelled.json",
+        "testdata/ci-pull-request-runs/jobs-draft.json",
+        "testdata/ci-pull-request-runs/jobs-ready.json",
+        "testdata/ci-pull-request-runs/jobs-skip.json",
+        "testdata/ci-pull-request-runs/pull-404.json",
+        "testdata/ci-pull-request-runs/pull-404.stderr",
+        "testdata/ci-pull-request-runs/pull-7307.json",
+        "testdata/ci-pull-request-runs/runs-in_progress.json",
     ],
 )
 

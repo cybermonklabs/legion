@@ -49,8 +49,9 @@ on:
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+  queue: ${{ github.event_name == 'pull_request' && 'max' || 'single' }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty
 permissions: {}
@@ -90,6 +91,7 @@ jobs:
       contents: read
       packages: write # mirror-ci-images.sh's crane copy and mirror-ci-tools.sh's push into ghcr.io
       id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
+      actions: read # the same-head step lists this pull request's runs at its head and their jobs
     outputs:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
@@ -97,6 +99,8 @@ jobs:
       shard: ${{ steps.plan.outputs.shard }}
       browser: ${{ steps.plan.outputs.browser }}
       lint: ${{ steps.plan.outputs.lint }}
+      # why: .github/ci-notes/ci.md#the-same-head-read-and-the-skip-run
+      same_head_run: ${{ steps.same-head.outputs.same_head_run }}
     steps:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       - name: Read whether this run's ref is exactly refs/heads/main
@@ -112,11 +116,24 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ inputs.two-builds-previous && '0' || '1' }}
+      # A skip run, whose head another run of this pull request does or did the work of, runs none
+      # of the steps below and no work job; a failure here writes no output, so the run does its work.
+      # why: .github/ci-notes/ci.md#the-same-head-read-and-the-skip-run
+      - name: Read whether another run at this head does or did its work
+        id: same-head
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 3 # this step's timeout-minutes, for gh-read.sh's wait
+        run: .github/scripts/ci-pull-request-runs.sh same-head
       # The one base policy runs before Bazel. Only the normalized registry check mode depends
       # on the event/ref; its dedicated configuration declares it without changing other keys.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the base every base-reading check uses
         id: base
+        if: ${{ !steps.same-head.outputs.same_head_run }}
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
@@ -128,24 +145,25 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; then mode=merged-range; fi
           echo "registry_mode=$mode" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#what-the-changes-job-copies-and-why-the-order-is-the-point
-      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      - if: ${{ !steps.same-head.outputs.same_head_run && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: ./.github/actions/install-crane
-      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      - if: ${{ !steps.same-head.outputs.same_head_run && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Copy every image the package does not hold
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: ${{ !steps.same-head.outputs.same_head_run && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         run: .github/scripts/mirror-ci-images.sh
       - name: Fill the copy of every tool asset the package does not hold
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: ${{ !steps.same-head.outputs.same_head_run && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh
       - name: Set up Bazel
         id: bazel
+        if: ${{ !steps.same-head.outputs.same_head_run }}
         uses: ./.github/actions/setup-bazel
         with:
           job: changes
@@ -153,6 +171,7 @@ jobs:
       # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
       - name: Plan the required targets for this run into shard, browser and lint jobs
         id: plan
+        if: ${{ !steps.same-head.outputs.same_head_run }}
         timeout-minutes: 15
         env:
           CI_BASE_SHA: ${{ steps.base.outputs.sha }}
@@ -170,6 +189,7 @@ jobs:
             echo "$job=$(jq -c --arg job "$job" '[.[$job][] | {entry, architecture, runs_on}]' "$RUNNER_TEMP/shard-plan.json")" >> "$GITHUB_OUTPUT"
           done
       - name: Keep the shard plan
+        if: ${{ !steps.same-head.outputs.same_head_run }}
         timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -180,16 +200,16 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Collect the planner invocation
-        if: always()
+        if: ${{ always() && !steps.same-head.outputs.same_head_run }}
         env:
           CACHE_JOB: changes
           CACHE_INVOCATION: plan-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
       - name: Stop the cache reader and collect its request record
-        if: always()
+        if: ${{ always() && !steps.same-head.outputs.same_head_run }}
         run: bash .github/actions/setup-bazel/remote-cache.sh finish "$RUNNER_TEMP/bazel-results"
       - name: Keep the job's invocation results
-        if: always()
+        if: ${{ always() && !steps.same-head.outputs.same_head_run }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-results-changes-${{ github.run_attempt }}
@@ -198,7 +218,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
       - name: Keep the job's invocation cache
-        if: always()
+        if: ${{ always() && !steps.same-head.outputs.same_head_run }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-cache-changes-${{ github.run_attempt }}
@@ -211,7 +231,7 @@ jobs:
   shard:
     name: shard (${{ matrix.entry.entry }})
     needs: changes
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !github.event.pull_request.draft && !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ${{ matrix.entry.runs_on }}
     # The reader role's session lasts one hour, so the job ends within that hour.
     timeout-minutes: 60
@@ -352,7 +372,7 @@ jobs:
   browser:
     name: browser (${{ matrix.entry.entry }})
     needs: changes
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !github.event.pull_request.draft && !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ${{ matrix.entry.runs_on }}
     # The reader role's session lasts one hour, so the job ends within that hour.
     timeout-minutes: 60
@@ -435,7 +455,7 @@ jobs:
   lint:
     name: lint
     needs: changes
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !github.event.pull_request.draft && !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ${{ matrix.entry.runs_on }}
     # The lint configuration's targets, which the lint job's Bazel steps ran in 10.3 minutes at
     # most on green pull-request runs, the Runner.Worker case, the uploads, and the quality report,
@@ -568,7 +588,7 @@ jobs:
   browser-report:
     name: browser-report
     needs: [changes, shard, browser]
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-browser-report-job
@@ -683,12 +703,12 @@ jobs:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
 
-  # Runs on every non-draft run, also when `changes` failed.
+  # Runs on every non-draft run but a skip run, also when `changes` failed.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     name: priority-conflicts
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -799,12 +819,23 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
+      actions: write # the cancel step force-cancels this pull request's runs of older heads
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # The job's continue-on-error hides a failed cancel from its conclusion; the step's own shows it.
+      # why: .github/ci-notes/ci.md#the-cancel-of-a-pull-requests-older-heads
+      - name: Cancel the runs of this pull request's older heads
+        id: cancel-older-heads
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 3 # this step's timeout-minutes, for gh-read.sh's wait
+        run: .github/scripts/ci-pull-request-runs.sh cancel
       - name: Warn about added changelog fragments
+        if: ${{ !cancelled() }}
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
@@ -852,7 +883,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: read # the hold step reads this run's creation time
+      actions: read # the hold step reads this run's creation time, and the verdict step a skip run's other run's jobs
       checks: write # the verdict step reads this run's check runs, and the reconcile step PATCHes ci-ok
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source
@@ -892,6 +923,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
+          SAME_HEAD: ${{ steps.classes.outputs.same_head }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/ci-ok.sh
@@ -913,7 +945,7 @@ jobs:
 
       # why: .github/ci-notes/ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !needs.changes.outputs.same_head_run && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait

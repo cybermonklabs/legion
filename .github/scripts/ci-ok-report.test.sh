@@ -200,6 +200,7 @@ verdict() {
   set +e
   PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
     HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
+    SAME_HEAD="$(jq -c .same_head <<<"$classes")" \
     "$script_dir/ci-ok.sh" > "$work/verdict.out" 2>&1
   verdict_status=$?
   set -e
@@ -499,11 +500,22 @@ run_report '{}' merge_group failure
 check "fails" "$(is "$status" 1)"
 check "posts nothing" "$(is "$(posted)" 0)"
 
+# all_rows_held <summary>: true when the verdict's summary has a plain row, a job ci-ok holds, for
+# each of ci.yaml's five same-head jobs.
+all_rows_held() {
+  local job
+  for job in shard browser lint browser-report priority-conflicts; do
+    grep -q "^$job: [a-z_]*\$" <<<"$1" || { echo false; return 0; }
+  done
+  echo true
+}
 echo "case: the real ci.yaml's jobs"
 jobs typecheck=in_progress
 run_report '{"result": "success", "outputs": {}}' merge_group failure "$script_dir/../workflows/ci.yaml"
 check "reads it and posts" "$(is "$(posted)" 1)"
 check "failing on the job that decided the run" "$(is "$(field .conclusion)" failure)"
+check "judging each same-head job of it as a job ci-ok holds, a merge group being no skip run" \
+  "$(all_rows_held "$(field .output.summary)")"
 
 echo "case: a workflow ci-ok-classes.sh cannot read fails the report, naming the file"
 jobs typecheck=in_progress
@@ -518,8 +530,9 @@ classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
 check "names every job no output gates, changes among them" \
   "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint","typecheck","envoy-client","docs","shard"]')"
 check "leaves the exempt job out" "$(is "$(jq -c '.always_run | index("ci-ok")' <<<"$classes")" null)"
-check "and names no job it leaves unclassified" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
-check "and reads no other class" "$(is "$(jq -c 'keys' <<<"$classes")" '["always_run","unclassified"]')"
+check "and names no job it leaves unclassified, or holds back on a skip run" \
+  "$(is "$(jq -c '[.unclassified, .same_head]' <<<"$classes")" '[{},[]]')"
+check "and reads no other class" "$(is "$(jq -c 'keys' <<<"$classes")" '["always_run","same_head","unclassified"]')"
 
 echo "case: a job whose if: tests an output of changes is unclassified, whatever the test"
 # No output of changes selects a job: changes plans every target into the shard, browser and lint
@@ -542,12 +555,89 @@ check "each job that tests an output is unclassified, its outputs named" \
 check "and a job that reads changes' result alone runs on every run" \
   "$(is "$(jq -c .always_run <<<"$classes")" '["plain"]')"
 
+echo "case: a job whose if: holds the skip term as a conjunct of the whole condition is held back on a skip run alone"
+# The skip term, `!needs.changes.outputs.same_head_run`, is the one test of an output of changes a
+# job's if: may hold (.github/ci-notes/ci.md#the-same-head-read-and-the-skip-run): as a conjunct of
+# the whole condition it holds the job back on a skip run alone, so the job is in the same-head
+# class, which ci-ok holds to success on every other run. Every other test of same_head_run, and
+# the term beside another output's test, is unclassified: one that holds on a skip run (`!= 'true'`,
+# the term behind a `||` or inside parentheses) would start the job there, and another output
+# selects no job. Negative controls: a copy of the program that counts the skip term as a test of
+# an output (the job unclassified, as rule 16 would refuse it), and one that reads same_head_run as
+# no output wherever it stands (the other forms accepted).
+cat > "$work/same-head-classes.yaml" <<'YAML'
+jobs:
+  held:
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+  alone:
+    if: ${{ !needs.changes.outputs.same_head_run }}
+  quoted:
+    if: ${{ github.head_ref != 'a || b' && !needs.changes.outputs.same_head_run }}
+  not-true:
+    if: needs.changes.outputs.same_head_run != 'true'
+  either:
+    if: ${{ github.event_name == 'merge_group' || !needs.changes.outputs.same_head_run }}
+  inside:
+    if: ${{ (github.event_name == 'pull_request' && !needs.changes.outputs.same_head_run) }}
+  beside:
+    if: ${{ !needs.changes.outputs.same_head_run && needs.changes.outputs.shard != '[]' }}
+  longer:
+    if: ${{ !needs.changes.outputs.same_head_runs }}
+YAML
+same_head_classes_hold() { # <ci-ok-classes.sh>: true when it reads each job of the fixture as the case says
+  local read
+  read=$("$1" "$work/same-head-classes.yaml") || { echo false; return 0; }
+  is "$(jq -c '[.always_run, .same_head, .unclassified]' <<<"$read")" \
+    '[[],["held","alone","quoted"],{"not-true":["same_head_run"],"either":["same_head_run"],"inside":["same_head_run"],"beside":["shard"],"longer":["same_head_runs"]}]'
+}
+# held_on_copy <on the program> <on the copy>: the case holds on the program and fails on the copy.
+held_on_copy() { [ "$1" = true ] && [ "$2" = false ] && echo true || echo false; }
+classes=$("$script_dir/ci-ok-classes.sh" "$work/same-head-classes.yaml")
+check "each job whose if: holds the term as a conjunct, and tests no other output, is in same_head" \
+  "$(is "$(jq -c .same_head <<<"$classes")" '["held","alone","quoted"]')"
+check "and runs on no other class's account" "$(is "$(jq -c .always_run <<<"$classes")" '[]')"
+check "every other test of same_head_run, and the term beside another output's test, is unclassified" \
+  "$(is "$(jq -c .unclassified <<<"$classes")" '{"not-true":["same_head_run"],"either":["same_head_run"],"inside":["same_head_run"],"beside":["shard"],"longer":["same_head_runs"]}')"
+same_head_held=$(same_head_classes_hold "$script_dir/ci-ok-classes.sh")
+# classes_copy <name> <python re.sub pattern> <replacement>: a copy of ci-ok-classes.sh and its
+# program under $work/<name>, the program changed by one substitution; echoes the copy's
+# ci-ok-classes.sh, or fails when the pattern matches nothing.
+classes_copy() {
+  mkdir -p "$work/$1"
+  cp "$script_dir/ci-ok-classes.sh" "$work/$1/ci-ok-classes.sh"
+  python3 - "$script_dir/ci-ok-classes.jq" "$work/$1/ci-ok-classes.jq" "$2" "$3" <<'PY' || return 1
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+changed, n = re.subn(sys.argv[3], sys.argv[4], text)
+if n == 0:
+    sys.exit(f"classes_copy: {sys.argv[1]} holds nothing that matches {sys.argv[3]!r}")
+open(sys.argv[2], "w", encoding="utf-8").write(changed)
+PY
+  echo "$work/$1/ci-ok-classes.sh"
+}
+if copy=$(classes_copy classes-no-skip-term 'def holds_skip_term: [^\n]*;' 'def holds_skip_term: false;'); then
+  check "negative control: a program that counts the skip term as a test of an output fails the case" \
+    "$(held_on_copy "$same_head_held" "$(same_head_classes_hold "$copy")")"
+else
+  check "classes_copy found holds_skip_term in the program" false
+fi
+if copy=$(classes_copy classes-any-same-head '\| unique;\n\nexempt' '| map(select(. != "same_head_run")) | unique;\n\nexempt'); then
+  check "negative control: a program that reads same_head_run as no output wherever it stands fails the case" \
+    "$(held_on_copy "$same_head_held" "$(same_head_classes_hold "$copy")")"
+else
+  check "classes_copy found the end of tested_outputs in the program" false
+fi
+
 echo "case: the real ci.yaml's jobs, each in exactly one class"
 real_workflow="$script_dir/../workflows/ci.yaml"
 classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
-check "holds every job but the exempt ones to success" \
-  "$(is "$(jq -c '.always_run | sort' <<<"$classes")" \
+check "puts no job in both the always-run and the same-head class" \
+  "$(is "$(jq -c '[.always_run[] as $job | .same_head[] | select(. == $job)]' <<<"$classes")" '[]')"
+check "holds every job but the exempt ones to success, on every run but a skip run" \
+  "$(is "$(jq -c '.always_run + .same_head | sort' <<<"$classes")" \
     "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
 
 echo "case: post-check-run.sh called with no marker"
@@ -831,13 +921,13 @@ classes_at=$(step_index "Read ci-ok's classes off each job's condition")
 check "the step before the verdict reads ci-ok's classes off ci.yaml's jobs" \
   "$(is "$classes_at $(jq -r --argjson i "${classes_at:-0}" '.steps[$i] | "\(.id) \(.run)"' <<<"$ci_ok_job")" \
     "$((verdict_at - 1)) classes .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> \"\$GITHUB_OUTPUT\"")"
-check "and the verdict takes the always-run jobs from it, and the event" \
-  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.ALWAYS_RUN) \(.EVENT)"' <<<"$ci_ok_job")" \
-    "\${{ steps.classes.outputs.always_run }} \${{ github.event_name }}")"
+check "and the verdict takes the always-run and same-head jobs from it, and the event" \
+  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.ALWAYS_RUN) \(.SAME_HEAD) \(.EVENT)"' <<<"$ci_ok_job")" \
+    "\${{ steps.classes.outputs.always_run }} \${{ steps.classes.outputs.same_head }} \${{ github.event_name }}")"
 check "and ci.yaml's env writes no list of them" \
   "$(is "$(yq -o=json '.env | keys' "$script_dir/../workflows/ci.yaml" | jq -c 'map(select(. == "CI_OK_SELECTED_BY" or . == "CI_OK_PULL_REQUEST_ONLY" or . == "CI_OK_ALWAYS_RUN"))')" '[]')"
-check "and --outputs writes the two lists as step outputs, one line each" \
-  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'always_run unclassified ')"
+check "and --outputs writes the three lists as step outputs, one line each" \
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'always_run same_head unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
 # and a minute for the job to end, inside the queue's 180-minute check timeout.

@@ -113,8 +113,9 @@
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, as Actions sets them.
 #   CI_OK_WORKFLOW     optional: the router's file, .github/workflows/ci.yaml beside this script
 #                      by default (the copy of the commit the run checked out). ci-ok-classes.sh
-#                      reads the jobs ci-ok holds to success off it, and they are handed to
-#                      ci-ok.sh.
+#                      reads the jobs ci-ok holds to success off it (always_run and same_head:
+#                      a merge group is no skip run, so ci-ok holds both to success there), and
+#                      they are handed to ci-ok.sh.
 #
 # Run from anywhere: JOB=... JOB_STATUS=... CHANGES=... EVENT=... HEAD_SHA=... \
 #   BASE_SHA=... BASE_REF=... .github/scripts/ci-ok-report.sh
@@ -233,6 +234,8 @@ if ! classes=$("$script_dir/ci-ok-classes.sh" "$workflow"); then
   exit 1
 fi
 always_run=$(jq -c .always_run <<<"$classes")
+same_head=$(jq -c .same_head <<<"$classes")
+judged=$(jq -c --argjson same "$same_head" '. + $same' <<<"$always_run")
 
 # A job's own check runs: its own name, a matrix's `<job> (<entry>)` and a called workflow's
 # `<job> / <its job>`.
@@ -255,10 +258,10 @@ if jobs=$(gh_read gh api --paginate \
   "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=30" \
   --jq '.jobs[] | {name, status, conclusion}'); then
   needs=$(jq -n --argjson jobs "$(jq -s . <<<"$jobs")" --argjson changes "$CHANGES" \
-    --argjson always "$always_run" "$program")
+    --argjson always "$judged" "$program")
 else
   echo "::warning::GitHub refused this run's job list at every attempt gh-read.sh made, and this merge-group run is already decided: every other job is read as unread, because this run's verdict is failing whatever those jobs go on to do and a group with no ci-ok at all holds the queue for 180 minutes"
-  needs=$(jq -n --argjson changes "$CHANGES" --argjson always "$always_run" \
+  needs=$(jq -n --argjson changes "$CHANGES" --argjson always "$judged" \
     '{changes: $changes}
      + ([$always[] | select(. != "changes") | {key: ., value: {result: "unread"}}] | from_entries)')
 fi
@@ -268,7 +271,7 @@ needs=$(jq --arg job "$JOB" --arg status "$JOB_STATUS" '.[$job].result = $status
 summary=$(mktemp)
 trap 'rm -f "$summary"' EXIT
 status=0
-verdict=$(NEEDS=$needs EVENT=$EVENT ALWAYS_RUN=$always_run "$script_dir/ci-ok.sh" 2>&1) || status=$?
+verdict=$(NEEDS=$needs EVENT=$EVENT ALWAYS_RUN=$always_run SAME_HEAD=$same_head "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict"
 if [ "$status" -eq 0 ]; then
   conclusion=success

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # ci-ok's class of a router's jobs, read off each job's own `if:` by ci-ok-classes.jq (its header
-# says how), printed as one JSON object: always_run, the jobs ci-ok holds to success on every run,
-# and unclassified, the jobs whose `if:` tests an output of `changes`, which selects no job. With
-# --outputs, the same two as step outputs, one `name=<JSON>` line each, for
-# `>> "$GITHUB_OUTPUT"`.
+# says how), printed as one JSON object: always_run, the jobs ci-ok holds to success on every run;
+# same_head, the jobs the skip term holds back on a skip run alone, which ci-ok holds to success on
+# every other run; and unclassified, the jobs whose `if:` tests an output of `changes` in any other
+# way, which selects no job. With --outputs, the same three as step outputs, one `name=<JSON>` line
+# each, for `>> "$GITHUB_OUTPUT"`.
 #
 # The ci-ok job runs it before its verdict, and ci-ok-report.sh before the verdict it posts; both
-# hand always_run to ci-ok.sh. No list of the jobs is written in ci.yaml but ci-ok's needs: and
-# CI_OK_EXEMPT: a job's `if:` is the one place that says when it runs.
+# hand always_run and same_head to ci-ok.sh. No list of the jobs is written in ci.yaml but ci-ok's
+# needs: and CI_OK_EXEMPT: a job's `if:` is the one place that says when it runs.
 #
 # Exits non-zero, printing nothing on standard output, when the file cannot be read as YAML or
 # CI_OK_EXEMPT is not a JSON array.

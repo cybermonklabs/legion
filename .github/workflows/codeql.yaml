@@ -51,9 +51,9 @@ on:
     # Weekly, off the hour: a cron on the hour queues behind everyone else's.
     - cron: '17 4 * * 2'
 
-# A newer push to a pull request cancels its older analysis, waiting or running, as ci.yaml's
-# group does and for the same reason: the older head's alerts answer for code the pull request no
-# longer has. On push and on the schedule the key is the ref, refs/heads/main, with the default
+# A newer push to a pull request cancels its older analysis, waiting or running: the older head's
+# alerts answer for code the pull request no longer has. On push and on the schedule the key is
+# the ref, refs/heads/main, with the default
 # queue and no cancellation: the running analysis finishes, one run waits, and a newer push
 # replaces the waiting one, so main's alerts end at its newest commit.
 concurrency:
