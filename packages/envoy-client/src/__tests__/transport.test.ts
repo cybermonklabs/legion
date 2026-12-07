@@ -15,7 +15,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
-import { consumerDelivery } from "../../test/subscribe-answer";
+import { consumerDelivery, DEFERRED_REGISTRATIONS } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { createConsumerDelivery, type RelayReply } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
@@ -23,6 +23,7 @@ import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
 import {
   type InboundOutageKind,
+  type InboundUnavailable,
   inboundUnavailable,
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
@@ -39,6 +40,7 @@ import {
   createEnvoyClient,
   type DeliveryAnswer,
   EnvoyApiError,
+  type EnvoyClient,
   EnvoySendUnconfirmedError,
   isBusUnanswered,
   type KeyTakenResult,
@@ -1795,6 +1797,35 @@ describe("EnvoyClient", () => {
     expect(isBusUnanswered(new Error(outage))).toBe(false);
   });
 
+  /** A registration of ses_sender through `client`, as a host registers with a relay that asks for
+   *  a consumer, whose failure is told to `outage`. */
+  function registerSender(client: EnvoyClient, outage: InboundUnavailable) {
+    return registerWithRelay({
+      relay: {
+        setFollowed: () => undefined,
+        unfollow: () => undefined,
+        registration: () => DELIVERY_REQUEST,
+      },
+      ownAgentSubject: "notifications.agent.ses_sender",
+      followed: () => [],
+      outage,
+      send: (topics, delivery) =>
+        client.subscribe({
+          sessionID: "ses_sender",
+          directory: "/work",
+          topics,
+          port: 0,
+          title: "",
+          driving: false,
+          delivery,
+          plugin: PLUGIN,
+        }),
+      answered: () => undefined,
+      drop: () => undefined,
+      log: () => undefined,
+    });
+  }
+
   // Finding 7 of the read-ahead at 73c124fe (dispatch://INFRA-3589, R26): the listener answers a
   // registration whose known-session record did not land with its bus-outage 503, and its route
   // may take 4.5 s, so the client's retry can then time out. The retry may have landed, and a
@@ -1835,31 +1866,7 @@ describe("EnvoyClient", () => {
         at: (ms: number) => {
           clock = ms;
         },
-        register: () =>
-          registerWithRelay({
-            relay: {
-              setFollowed: () => undefined,
-              unfollow: () => undefined,
-              registration: () => DELIVERY_REQUEST,
-            },
-            ownAgentSubject: "notifications.agent.ses_sender",
-            followed: () => [],
-            outage,
-            send: (topics, delivery) =>
-              client.subscribe({
-                sessionID: "ses_sender",
-                directory: "/work",
-                topics,
-                port: 0,
-                title: "",
-                driving: false,
-                delivery,
-                plugin: PLUGIN,
-              }),
-            answered: () => undefined,
-            drop: () => undefined,
-            log: () => undefined,
-          }),
+        register: () => registerSender(client, outage),
       };
     }
 
@@ -1973,33 +1980,9 @@ describe("EnvoyClient", () => {
   // three names. The outage report tells it as a registration put off, in the listener's own
   // words and with that wait.
   describe("a registration the listener puts off", () => {
-    for (const deferral of [
-      {
-        status: 429,
-        reason: "agent_token_rate_limited",
-        error:
-          "too many requests with this agent token; try again after the wait Retry-After names",
-        retryAfter: 2,
-        calls: 1,
-      },
-      {
-        status: 503,
-        reason: "agent_tokens_at_bound",
-        error:
-          "the edge is counting the requests of as many agent tokens as it holds; try again after the wait Retry-After names",
-        retryAfter: 7,
-        calls: 2,
-      },
-      {
-        status: 503,
-        reason: "first_registration_in_flight",
-        error:
-          "this session's first registration with this agent token has not been answered yet; register again once it has",
-        retryAfter: 1,
-        calls: 2,
-      },
-    ] as const) {
-      test(`a registration refused ${deferral.status} ${deferral.reason} fails with that refusal after ${deferral.calls} attempt(s), told as put off`, async () => {
+    for (const deferral of DEFERRED_REGISTRATIONS) {
+      const attempts = deferral.status === 429 ? 1 : 2;
+      test(`a registration refused ${deferral.status} ${deferral.reason} fails with that refusal after ${attempts} attempt(s), told as put off`, async () => {
         let calls = 0;
         const client = createEnvoyClient({
           baseUrl: "http://listener",
@@ -2018,33 +2001,10 @@ describe("EnvoyClient", () => {
           kinds.push(kind);
         });
 
-        const failure = await registerWithRelay({
-          relay: {
-            setFollowed: () => undefined,
-            unfollow: () => undefined,
-            registration: () => DELIVERY_REQUEST,
-          },
-          ownAgentSubject: "notifications.agent.ses_sender",
-          followed: () => [],
-          outage,
-          send: (topics, delivery) =>
-            client.subscribe({
-              sessionID: "ses_sender",
-              directory: "/work",
-              topics,
-              port: 0,
-              title: "",
-              driving: false,
-              delivery,
-              plugin: PLUGIN,
-            }),
-          answered: () => undefined,
-          drop: () => undefined,
-          log: () => undefined,
-        }).catch((thrown: unknown) => thrown);
+        const failure = await registerSender(client, outage).catch((thrown: unknown) => thrown);
 
         const message = `${deferral.error} (reason: ${deferral.reason})`;
-        expect(calls).toBe(deferral.calls);
+        expect(calls).toBe(attempts);
         expect(failure).toBeInstanceOf(EnvoyApiError);
         expect(failure).toMatchObject({
           message,

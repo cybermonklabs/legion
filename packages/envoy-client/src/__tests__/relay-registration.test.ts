@@ -231,8 +231,9 @@ describe("one registration", () => {
     // `session_not_bound` (another token or an in-house credential registered the session), even
     // where its body names topics, and 503 `consumer_error` (it could give the session no
     // consumer). And a topic refusal that names no topic. And the three that put a registration
-    // off with nothing changed, each with Retry-After: the edge's 429 `agent_token_rate_limited`
-    // and 503 `agent_tokens_at_bound`, and 503 `first_registration_in_flight`. None drops a topic
+    // off with nothing changed, here without the Retry-After the listener sends: the edge's 429
+    // `agent_token_rate_limited` and 503 `agent_tokens_at_bound`, and 503
+    // `first_registration_in_flight`. None drops a topic
     // or sends again, and each fails the registration with the listener's own refusal, whose
     // message is what the session is told (`inbound-outage.test.ts` holds the kind of each).
     for (const [status, body] of [

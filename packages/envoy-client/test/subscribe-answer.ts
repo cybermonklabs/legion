@@ -47,3 +47,34 @@ export function projectRefusal(
 ): { readonly error: string; readonly reason: string; readonly refused: readonly string[] } {
   return { error: PROJECT_REFUSAL_ERRORS[reason], reason, refused };
 }
+
+/** The refusals by which a listener puts a registration off, each with the seconds its Retry-After
+ *  names (`edgeGate` in `packages/envoy/cmd/listener/edge.go`, `writeEdgeRegistrationInFlight` in
+ *  `edge_bound.go`). */
+export const DEFERRED_REGISTRATIONS = [
+  {
+    status: 429,
+    reason: "agent_token_rate_limited",
+    error: "too many requests with this agent token; try again after the wait Retry-After names",
+    retryAfter: 2,
+  },
+  {
+    status: 503,
+    reason: "agent_tokens_at_bound",
+    error:
+      "the edge is counting the requests of as many agent tokens as it holds; try again after the wait Retry-After names",
+    retryAfter: 7,
+  },
+  {
+    status: 503,
+    reason: "first_registration_in_flight",
+    error:
+      "this session's first registration with this agent token has not been answered yet; register again once it has",
+    retryAfter: 1,
+  },
+] as const;
+
+/** The listener's message in its 429 `edge_sessions_at_bound`, which leaves a session no consumer
+ *  (`writeEdgeSessionsAtBound` in `packages/envoy/cmd/listener/edge_bound.go`). */
+export const EDGE_SESSIONS_AT_BOUND_ERROR =
+  "this agent token's person holds 16 live sessions at the edge, the most one person holds; end one, or wait for one to stop registering, and register again";

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
+import { DEFERRED_REGISTRATIONS, EDGE_SESSIONS_AT_BOUND_ERROR } from "../../test/subscribe-answer";
 import { envoyNoticeText } from "../delivery-ledger";
 import {
   type InboundOutage,
@@ -656,40 +657,10 @@ describe("one registration", () => {
     });
 
   /**
-   * The three refusals by which a listener puts a registration off and changes nothing of the
-   * session, each with the listener's own message (`listenerwire`'s `EdgeReason` constants) and a
-   * wait in its Retry-After header, which none of their bodies names: the edge's per-token rate
-   * limit, the edge's bound of token buckets, and a second registration of a session whose first
-   * registration with the same token is still in flight.
-   */
-  const DEFERRALS = [
-    {
-      status: 429,
-      reason: "agent_token_rate_limited",
-      error: "too many requests with this agent token; try again after the wait Retry-After names",
-      retryAfter: 2,
-    },
-    {
-      status: 503,
-      reason: "agent_tokens_at_bound",
-      error:
-        "the edge is counting the requests of as many agent tokens as it holds; try again after the wait Retry-After names",
-      retryAfter: 7,
-    },
-    {
-      status: 503,
-      reason: "first_registration_in_flight",
-      error:
-        "this session's first registration with this agent token has not been answered yet; register again once it has",
-      retryAfter: 1,
-    },
-  ] as const;
-
-  /**
    * The refusal of `deferral`, as the listener answers it, and the why a session is told of it:
    * the listener's message, and the wait its Retry-After names.
    */
-  const deferredBy = (deferral: (typeof DEFERRALS)[number]) => ({
+  const deferredBy = (deferral: (typeof DEFERRED_REGISTRATIONS)[number]) => ({
     refusal: () =>
       listenerRefusal(
         deferral.status,
@@ -706,7 +677,7 @@ describe("one registration", () => {
   test("each refusal is sorted into its kind by its error, and a registration with no relay subject into its own", () => {
     const rows: [unknown, InboundOutageKind][] = [
       [unrecorded(), "unrecorded"],
-      ...DEFERRALS.map((deferral): [unknown, InboundOutageKind] => [
+      ...DEFERRED_REGISTRATIONS.map((deferral): [unknown, InboundOutageKind] => [
         deferredBy(deferral).refusal(),
         "deferred",
       ]),
@@ -780,7 +751,7 @@ describe("one registration", () => {
   // put off is told once, at once, as a registration put off, and never as a session that has no
   // consumer; the accepted registration after it says that the session has a consumer of every
   // topic it follows, and never that it receives again.
-  for (const deferral of DEFERRALS) {
+  for (const deferral of DEFERRED_REGISTRATIONS) {
     test(`a registered session whose heartbeat is refused ${deferral.status} ${deferral.reason} is told once that its registration was put off, and never that it has no consumer`, async () => {
       const report = reportWording();
       const { refusal, why } = deferredBy(deferral);
@@ -827,7 +798,7 @@ describe("one registration", () => {
   // not give.
   test("a registration put off with no Retry-After is told without a wait", async () => {
     const report = reportWording();
-    const [deferral] = DEFERRALS;
+    const [deferral] = DEFERRED_REGISTRATIONS;
     const refusal = listenerRefusal(deferral.status, {
       error: deferral.error,
       reason: deferral.reason,
@@ -859,8 +830,7 @@ describe("one registration", () => {
     {
       status: 429,
       reason: "edge_sessions_at_bound",
-      error:
-        "this agent token's person holds 16 live sessions at the edge, the most one person holds; end one, or wait for one to stop registering, and register again",
+      error: EDGE_SESSIONS_AT_BOUND_ERROR,
     },
   ] as const) {
     test(`a registered session whose heartbeat is refused ${refused.status} ${refused.reason} is told that it has no consumer`, async () => {
@@ -895,7 +865,7 @@ describe("one registration", () => {
   // worded for the last outage told.
   test("a deferral is told after a told bus-outage 503 and not after a told refusal, and a refusal is told after a told deferral and a bus-outage 503 is not", () => {
     const report = reportWording();
-    const { refusal } = deferredBy(DEFERRALS[0]);
+    const { refusal } = deferredBy(DEFERRED_REGISTRATIONS[0]);
 
     report.outage.accepted();
     report.at(1_000);

@@ -74,6 +74,15 @@ export function removal(issue: string, topic: string): string {
 }
 
 /** One registration the listener took, as the rows read it. */
+/** A refusal the stand-in listener answers a registration with: its status, its reason, its
+ *  message and its `Retry-After` header, each where given. */
+interface ListenerRefusal {
+  readonly status: number;
+  readonly reason?: string;
+  readonly error?: string;
+  readonly retryAfter?: string;
+}
+
 export interface Registration {
   readonly topics: readonly string[];
   readonly delivery?: {
@@ -128,12 +137,7 @@ export async function bootConsumer(
      * with `error` as its message (`this session was given no durable consumer` without it), and
      * `retryAfter` as its `Retry-After` header where given.
      */
-    readonly refuse?: {
-      readonly status: number;
-      readonly reason?: string;
-      readonly error?: string;
-      readonly retryAfter?: string;
-    };
+    readonly refuse?: ListenerRefusal;
     readonly entries?: readonly unknown[];
     readonly turn?: "idle" | "streaming";
     readonly runEphemeralTurn?: HostContextMembers["runEphemeralTurn"];
@@ -357,12 +361,7 @@ export async function bootConsumer(
       refusing = undefined;
     },
     /** The listener refuses every registration from here on, as `options.refuse` does. */
-    refuse: (refusal: {
-      readonly status: number;
-      readonly reason?: string;
-      readonly error?: string;
-      readonly retryAfter?: string;
-    }) => {
+    refuse: (refusal: ListenerRefusal) => {
       refusing = refusal;
     },
     /** The listener holds each registration from here on on the wire, until `release`. */

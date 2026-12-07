@@ -7,6 +7,10 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage";
+import {
+  DEFERRED_REGISTRATIONS,
+  EDGE_SESSIONS_AT_BOUND_ERROR,
+} from "@legion/envoy-client/test/subscribe-answer";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import {
@@ -437,31 +441,15 @@ describe("consumer delivery", () => {
   // log, as a registration put off with that wait, and never as a session that receives nothing; a
   // frame the consumer relays meanwhile still arrives, and the accepted registration after it is
   // told as one accepted after a registration put off.
-  const DEFERRALS = [
-    {
-      status: 429,
-      reason: "agent_token_rate_limited",
-      error: "too many requests with this agent token; try again after the wait Retry-After names",
-      retryAfter: "2",
-      attempts: 1,
-    },
-    {
-      status: 503,
-      reason: "agent_tokens_at_bound",
-      error:
-        "the edge is counting the requests of as many agent tokens as it holds; try again after the wait Retry-After names",
-      retryAfter: "7",
-      attempts: 2,
-    },
-    {
-      status: 503,
-      reason: "first_registration_in_flight",
-      error:
-        "this session's first registration with this agent token has not been answered yet; register again once it has",
-      retryAfter: "1",
-      attempts: 2,
-    },
-  ] as const;
+  //
+  // Each is answered by the stand-in listener (`refuse`) with its wait as the Retry-After header's
+  // text, and a registration it refuses makes the attempts envoy-client's transport makes: a 429
+  // is not sent again, and a 503 that names its reason is sent once more.
+  const DEFERRALS = DEFERRED_REGISTRATIONS.map((deferral) => ({
+    ...deferral,
+    retryAfter: String(deferral.retryAfter),
+    attempts: deferral.status === 429 ? 1 : 2,
+  }));
 
   /** What a card, a pane note or a log line says of a session left no consumer, or of one that
    *  receives again after it, which no word of a registration put off says. */
@@ -558,8 +546,7 @@ describe("consumer delivery", () => {
         session.refuse({
           status: 429,
           reason: "edge_sessions_at_bound",
-          error:
-            "this agent token's person holds 16 live sessions at the edge, the most one person holds; end one, or wait for one to stop registering, and register again",
+          error: EDGE_SESSIONS_AT_BOUND_ERROR,
         });
         await refusedTick(session, 1);
         const told = session.cards("Envoy inbound unavailable");

@@ -5,7 +5,10 @@ import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import {
+  consumerDelivery,
+  DEFERRED_REGISTRATIONS,
+} from "@legion/envoy-client/test/subscribe-answer"
 import {
   type DeliveryRequest,
   EnvoyApiError,
@@ -420,28 +423,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
 // notice, as a registration put off with that wait, and never as a session that receives nothing;
 // a frame relayed meanwhile still reaches the session, and the accepted registration after it is
 // told as one accepted after a registration put off.
-for (const deferral of [
-  {
-    status: 429,
-    reason: "agent_token_rate_limited",
-    error: "too many requests with this agent token; try again after the wait Retry-After names",
-    retryAfter: "2",
-  },
-  {
-    status: 503,
-    reason: "agent_tokens_at_bound",
-    error:
-      "the edge is counting the requests of as many agent tokens as it holds; try again after the wait Retry-After names",
-    retryAfter: "7",
-  },
-  {
-    status: 503,
-    reason: "first_registration_in_flight",
-    error:
-      "this session's first registration with this agent token has not been answered yet; register again once it has",
-    retryAfter: "1",
-  },
-] as const) {
+for (const deferral of DEFERRED_REGISTRATIONS) {
   test(`a registered session whose heartbeat is refused ${deferral.status} ${deferral.reason} is told once that its registration was put off, never that it receives nothing, and still receives`, async () => {
     const why = `${deferral.error} (reason: ${deferral.reason}) (the listener names a wait of ${deferral.retryAfter} s)`
     const directory = scratchState()
@@ -455,7 +437,7 @@ for (const deferral of [
         url: "http://127.0.0.1:4000/v1/interests/subscribe",
         status: deferral.status,
         responseBody: JSON.stringify({ error: deferral.error, reason: deferral.reason }),
-        retryAfter: deferral.retryAfter,
+        retryAfter: String(deferral.retryAfter),
       })
     })
     const written: string[] = []
