@@ -227,7 +227,7 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		// by another door.
 		//
 		// Measured in an issue pod on 2026-11-10 (dispatch://INFRA-2583), against nats-server
-		// 2.10.22, of the 2.10 line this package's image is (the image reports v2.10.29 now), one
+		// 2.10.22, of the 2.10 line this package's image then ran (Image runs v2.15.3 now), one
 		// round being create, publish 12, delete, create again, read. Under a load of four busy
 		// loops on its two CPUs, 9 of 10,000 rounds of delete-then-create came back holding all 12
 		// messages, and 0 of 10,000 rounds that purged first did. A run that also read the store
@@ -577,9 +577,16 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 }
 
 // CreateStream creates the stream config describes on js, a client of the server URL has emptied
-// for t, and returns it. URL hands the server over only once nats-server is done with the
-// account's directories after every delete before it (DeleteStream), so a create that fails is
-// the test's own failure.
+// for t, and returns it. It makes one create, and any error fails the test at once.
+//
+// No cleanup of the server's own is left for that create to meet. A nats-server older than 2.15.3
+// can answer a stream delete before it is done with the account's directories: v2.15.1's
+// (*stream).stop starts a goroutine that removes the account's streams directory once it is empty
+// (server/stream.go:8926-8931), and a create that comes before that goroutine has run can lose the
+// directory and be answered "error creating store for stream", err_code 10049. Image and every
+// external server the pool takes is 2.15.3 or later, whose delete starts no directory cleanup:
+// v2.15.3's (*stream).stop removes the deleted stream's store and starts nothing after it
+// (server/stream.go:9022-9035). So a create that fails is the test's own failure.
 //
 // The stream the create answers is read once and must be empty; the purge in empty says how a
 // create can come back holding an earlier stream's store. A stream handed to a test holding an
