@@ -11,10 +11,16 @@
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
-#   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
-#                         command (one `bun test`, or a `bun run` of a script that is one `bun
-#                         test`: Bun gives the flags to the script's last command), as
-#                         .github/scripts/bun_test_run.py appends it in CI's steps today
+#   --junit               run the command (one `bun test`, or a `bun run` of a script that is one
+#                         `bun test`) under .github/scripts/bun_test_run.py, which appends Bun's
+#                         JUnit reporter (Bun gives the flags to a script's last command), exits
+#                         with Bun's status where Bun exits non-zero, and where Bun exits 0 exits
+#                         1 when the run breaks a clause of .github/scripts/bun_test_record.py's
+#                         rule: no report (Bun 1.4.4 writes none after a test calls process.exit),
+#                         a report that is not whole, or a hook or worker entry that failed. The
+#                         runner exits with the wrapper's status, and copies the report Bun wrote
+#                         to Bazel's $XML_OUTPUT_FILE.
+#                         The target holds the two scripts (//bazel/bun:bun_test_run).
 #   --tmpdir-left-empty   fail when the command leaves anything in its own $TMPDIR
 #   --checkout            run in the checkout itself, with no copy and no install: for a target
 #                         tagged no-sandbox that reads git's index of the whole tree (its data is
@@ -155,14 +161,32 @@ if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
 fi
 
 command=("$@")
-[ "${command[0]}" = bun ] && command[0]=$bun
-if [ "$junit" = true ]; then
-  command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
-fi
-
 cd "$ws/$directory"
 status=0
-"${command[@]}" || status=$?
+if [ "$junit" = true ]; then
+  # The wrapper and the module of the rule it imports from beside it are the copy's real files
+  # (the checkout's, with --checkout), not links into the checkout. The command's first word stays
+  # `bun`, the one word the wrapper takes there, and the wrapper starts it by name, which PATH
+  # resolves to the pinned Bun. It writes its record under RUNNER_TEMP, at the working directory's
+  # path from GITHUB_WORKSPACE, and refuses a record another run left there: so RUNNER_TEMP is a
+  # new directory of this run's own, outside the copy (and its git index) and outside TMPDIR,
+  # which --tmpdir-left-empty reads.
+  runner_temp=$(mktemp -d "$TEST_TMPDIR/runner-temp.XXXXXX")
+  GITHUB_WORKSPACE=$ws RUNNER_TEMP=$runner_temp \
+    python3 "$ws/.github/scripts/bun_test_run.py" test "${command[@]}" || status=$?
+  # The wrapper exits 0 only where Bun wrote the report, so a report the runner does not find
+  # there, or cannot copy, fails the target.
+  report=$runner_temp/bun-test-reports/$directory/test.xml
+  if [ -f "$report" ]; then
+    cp -- "$report" "$XML_OUTPUT_FILE" || [ "$status" -ne 0 ] || status=1
+  elif [ "$status" -eq 0 ]; then
+    echo "runner.sh: bun_test_run.py exited 0, and its report is not at $report" >&2
+    status=1
+  fi
+else
+  [ "${command[0]}" = bun ] && command[0]=$bun
+  "${command[@]}" || status=$?
+fi
 
 if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$TMPDIR/")" ]; then
   echo "runner.sh: the command left these in its TMPDIR ($TMPDIR):" >&2

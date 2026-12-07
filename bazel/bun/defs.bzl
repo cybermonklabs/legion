@@ -4,7 +4,9 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
   bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data,
   where bazel/test-inventory.sh finds them.
-  The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results.
+  The runner runs it under .github/scripts/bun_test_run.py, which appends Bun's JUnit reporter and
+  fails a run whose record .github/scripts/bun_test_record.py's rule does not read as whole (no
+  report, or a report that is not whole), and Bazel's test.xml is the report Bun wrote.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
 bun_manifest_fields: the read fields of one workspace manifest, as package_fields.json beside it
@@ -15,11 +17,12 @@ bun_manifest_fields: the read fields of one workspace manifest, as package_field
 
 Both macros run bazel/bun/runner.sh, which copies the files the target declares into $TEST_TMPDIR
 and runs there, so a file the target does not declare is missing when it runs. Every target holds
-the pinned Bun, .bun-version and //:bazel_pins. A target with the install (install = True, the
-default) also holds the node_modules repository's install_fields.json, //:bun_install_inputs
-(bun.lock, the root manifest's fields, patches/, the proof SDK's tarballs and .bun-version) and the
-package_fields of each workspace it installs from (BUN_WORKSPACES), so a change to a read field
-in a manifest it installs from reaches it. A change to another
+the pinned Bun, .bun-version and //:bazel_pins, and a bun_test also holds bun_test_run.py and the
+module of the rule it imports (//bazel/bun:bun_test_run). A target with the install
+(install = True, the default) also holds the node_modules repository's install_fields.json,
+//:bun_install_inputs (bun.lock, the root manifest's fields, patches/, the proof SDK's tarballs
+and .bun-version) and the package_fields of each workspace it installs from (BUN_WORKSPACES), so
+a change to a read field in a manifest it installs from reaches it. A change to another
 field of another workspace's manifest it installs from leaves the target's action key the same, so
 a run that reads the cache serves the target from it; CI's change selection (bazel-diff) still
 reaches the target, since the field rule's input is that whole manifest. Its own workspace's
@@ -45,6 +48,10 @@ _INSTALL = [
     "@bun_deps//:install_fields.json",
     "//:bun_install_inputs",
 ]
+
+# The wrapper a bun_test runs its command under (runner.sh's --junit), with the module of the rule
+# it imports.
+_WRAPPER = ["//bazel/bun:bun_test_run"]
 
 # The workspaces the root manifest lists, each the directory of its manifest from the root, with
 # the Bazel package whose BUILD file owns that manifest and its package_fields: the directory
@@ -139,6 +146,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
     tags = list(tags or [])
     held = data + _PINS + tools.data
+    if junit:
+        held += _WRAPPER
     if install:
         held += _INSTALL + _workspace_fields(native.package_name())
     else:
@@ -189,7 +198,8 @@ def bun_test(
         workspace packages it imports, and the files of other packages its tests open.
       script: the package.json script that runs the tests, as its job runs them (`bun run test`),
         which must be one `bun test` command; None runs `bun test` itself.
-      bun_args: arguments after `bun run <script>`, or after `bun test` when script is None.
+      bun_args: arguments after `bun run <script>`, or after `bun test` when script is None. The
+        wrapper refuses a reporter, more than one -t, and a -t pattern that is not a literal name.
       install: False for tests that import node: and bun: alone, which run with no node_modules,
         as their job runs them with no install.
       directory: the directory, from the root, Bun runs in; this package's when None.

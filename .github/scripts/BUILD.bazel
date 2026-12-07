@@ -787,8 +787,8 @@ harness_test(
     ],
 )
 
-# Job test: the wrapper and the reader of the bun test reports. It runs the Bun on PATH over
-# test files of its own.
+# Job test: the wrapper and the reader of the bun test reports, and bazel/bun/runner.sh's run of a
+# bun_test's command under the wrapper. It runs the pinned Bun over test files of its own.
 harness_test(
     name = "bun_test_reports_test",
     src = "bun_test_reports.test.sh",
@@ -798,7 +798,9 @@ harness_test(
         "bun_test_run.py",
         "test-lib.sh",
         "//:.bun-version",
+        "//bazel/bun:runner.sh",
     ],
+    tools = ["bun"],
 )
 
 # Job test: the workflow file check's bun test reports rule. A case reads the upload action.
@@ -1687,8 +1689,9 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the scripts the browser
 # targets of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets),
+# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with,
+# and bun_test_run.py with bun_test_record.py, which //bazel/bun:bun_test_run gives every bun_test.
 exports_files(
     [
         "browser-image.sh",
@@ -1759,6 +1762,7 @@ exports_files(
         "//.github/actions/spec-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
+        "//bazel/bun:__pkg__",
         "//docs/site:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
