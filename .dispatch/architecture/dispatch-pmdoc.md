@@ -14,7 +14,7 @@ A build at version 7 does not declare `owner`. It reads a document that holds `o
 
 `schemanodes.Read` decodes supertag and attribute nodes directly into `schemanodes.SupertagAttributes` and `schemanodes.AttributeAttributes`.
 The package `pmdoc/schemanodes` imports `dispatch-store` for `store.Queryer`, the read interface its reads take.
-It first reads the highest version among live supertag nodes that declare a block type, in the same repeatable-read transaction as the nodes and their tuples.
+It first reads the highest version among supertag nodes that are not gone and that declare a block type, the same nodes it then reads, in the same repeatable-read transaction as the nodes and their tuples.
 If that version is higher than `pmdoc.BuiltSchemaVersion()`, only this reader ignores unknown keys on those two kinds of nodes, and `schemanodes.InstallFromStore` installs at the built version.
 An invalid value for a known field still fails, and an equal or lower version leaves the decode strict.
 A migration that adds a key to the schema's type nodes raises the block schema version so an earlier build can still read them.
