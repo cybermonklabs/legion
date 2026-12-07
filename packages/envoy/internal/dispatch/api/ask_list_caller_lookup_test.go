@@ -1,9 +1,7 @@
 package api
 
 import (
-	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -19,11 +17,9 @@ import (
 // session cookie, as a person at the dashboard does, and its identity reads the session on the
 // pool the counter traces (shotSignIn), so each lookup is one of the request's own statements;
 // the round-trip tests of the issue read resolve their caller on the untraced pool instead
-// (tracedIssueReadOptions). A lookup is the statement that holds actorReadText, the read of the
-// session's generation (store.PgSessionStore.CurrentSessionGeneration, `select generation from
-// user_sessions where login = $1`). The document and the ask are named by their whole ids, which
-// the prefix layer resolves no caller for (resolveIDPrefixes). Each read's whole count is logged
-// beside its lookups.
+// (tracedIssueReadOptions). A lookup is the statement that holds actorReadText. The document and
+// the ask are named by their whole ids, which the prefix layer resolves no caller for
+// (resolveIDPrefixes).
 func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -66,11 +62,7 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 	} {
 		t.Run(read.route, func(t *testing.T) {
 			counter.takeBatched()
-			ctx := context.WithValue(context.Background(), countedRead{}, true)
-			request := httptest.NewRequestWithContext(ctx, http.MethodGet, read.target, nil)
-			request.AddCookie(cookie)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
+			response := countedGet(t, asPerson, read.target)
 			// Work the read detached runs on a context of the request's, so its statements are
 			// the read's own: they are counted once it has ended.
 			served.detached.wait()

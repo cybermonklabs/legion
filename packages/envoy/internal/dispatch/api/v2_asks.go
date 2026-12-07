@@ -324,9 +324,6 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 // and the thread where include asks for it, read with the rows' texts through one reader, so the
 // texts are one query and one store. It reads them as who, the caller's credential as a read of
 // the graph takes it (actingReader, requestReader), which its caller resolves rather than this.
-// The three lists of asks and the read of one ask (listAsksV2, listIssueAsksV2, listArtifactAsksV2
-// and getAskV2, through readAskV2) pass the caller their gate resolved, so each looks the caller
-// up once; an issue's open asks (openIssueAsksV2) pass requestReader's, after their routes' gates.
 func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
 	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
 		return err
