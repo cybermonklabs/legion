@@ -977,8 +977,8 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 }
 
 // idleRigUntil is idleRigEventually at a sender's pace: a second between attempts, so a retry
-// loop that is itself a wake does not send a hundred of them a second. Its one bound is the test
-// binary's deadline, as idleRigEventually's is (idleRigWaiting).
+// loop that is itself a wake does not send a hundred of them a second. Its one bound is its share
+// of the test binary's deadline, as idleRigEventually's is (idleRigWaiting).
 func idleRigUntil(t *testing.T, what string, attempt func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, time.Second, attempt)

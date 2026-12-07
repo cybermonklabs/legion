@@ -230,9 +230,9 @@ func TestPIDOneLauncherReapsOrphansWhileRoleStaysResident(t *testing.T) {
 	resultFile := filepath.Join(t.TempDir(), "reaped")
 	// The role waits for the orphan to be reaped rather than for a count of its own: a loop of
 	// 500 × 0.01 s read a slow machine as a launcher that never reaped (the orphan still there
-	// after 5 s), and the wait for the marker this writes is the test binary's own
-	// (published → beforeDeadline). A launcher that never reaps leaves the marker unwritten, and
-	// that wait fails by name.
+	// after 5 s), and the wait for the marker this writes takes its share of the test binary's
+	// deadline (published → beforeDeadline). A launcher that never reaps leaves the marker
+	// unwritten, and that wait fails by name.
 	script := `/bin/sh -c '/usr/bin/setsid /bin/sh -c '\''/bin/sleep 0.1; printf "%s ready\n" "$$" > "$ORPHAN"; exit 0'\'' &' 
 while [ ! -s "$ORPHAN" ]; do /bin/sleep 0.01; done
 read pid unused < "$ORPHAN"
