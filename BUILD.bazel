@@ -463,6 +463,7 @@ exports_files(
         ".github/workflows/browser-image.yaml",
         ".github/workflows/browser-image-publish.yaml",
         ".github/workflows/ci.yaml",
+        ".github/workflows/dispatch-browser-nightly.yaml",
         ".github/workflows/large-pr-label.yaml",
         ".github/workflows/large-pr-lanes.yaml",
         ".github/workflows/main-bypass-check.yaml",

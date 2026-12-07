@@ -356,7 +356,9 @@ harness_test(
 # `.github/scripts/...` is a name filter, and Bun's search for one skips dot directories),
 # evaluated with GitHub's own expression library: the workflow's group and run-name, pr-title's
 # if:, the deep job's call and its model legs' group in ci-job-formal-models.yaml, beside
-# tests-closed.yaml's group, large-pr-lanes.yaml's call and the draft/ready jobs (Decision 47).
+# tests-closed.yaml's group, large-pr-lanes.yaml's call and the draft/ready jobs (Decision 47);
+# and dispatch-browser-nightly.yaml's group and jobs, its guard's step run through bash, and the
+# ci.yaml request its warning names, whose job configurations.json holds to a source job.
 # .github/scripts is in no workspace, so the run installs from the root manifest alone, whose
 # devDependencies hold @actions/expressions and yaml.
 bun_test(
@@ -364,8 +366,10 @@ bun_test(
     srcs = ["ci-run-expressions.test.ts"],
     bun_args = ["./.github/scripts/ci-run-expressions.test.ts"],
     data = [
+        "//:.github/ci/configurations.json",
         "//:.github/workflows/ci-job-formal-models.yaml",
         "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/dispatch-browser-nightly.yaml",
         "//:.github/workflows/large-pr-lanes.yaml",
         "//:.github/workflows/tests-closed.yaml",
     ],

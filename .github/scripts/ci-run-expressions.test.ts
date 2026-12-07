@@ -11,20 +11,28 @@
 // lexed, parsed and evaluated by GitHub's own library, @actions/expressions 0.3.61 (the version
 // .github/ci-notes/ci.md records); a value with text around its expressions is evaluated as the
 // format() call GitHub's workflow parser makes of it.
+// And, for .github/workflows/dispatch-browser-nightly.yaml (plan #nightly; check
+// c-nightly-branch), the workflow's concurrency group, every job's if: and the shell of its guard,
+// the job the full browser lane needs: the guard's steps run through bash as the runner runs them,
+// since an expression compares strings with no regard to case and the guard does not, and the
+// ci.yaml request its warning names is read against ci.yaml's inputs and the source jobs of
+// .github/ci/configurations.json.
 // This file is a test-only evaluator of the real files: no rule or reader of the workflows
 // evaluates an expression, and nothing here routes a run.
 //
-// A run's inputs are built as GitHub builds them from the inputs ci.yaml declares for its
+// A run's inputs are built as GitHub builds them from the inputs its workflow declares for its
 // trigger, with their defaults and types. A dispatch that gives an input ci.yaml does not declare
 // is one GitHub refuses, and its row says so. GitHub compares group names with no regard to case
 // ("The concurrency group name is case insensitive", the workflow syntax reference), so the rows
 // compare them that way. A job's if: with no status function is evaluated as `success() && (...)`,
 // where success() is true when every job it needs succeeded, as GitHub does.
 //
-// Each row is a function of the four files and returns what it found wrong, nothing when the
-// files hold. Its negative control runs the same row over a copy of the files in which the one
-// expression the control names is changed, and requires the row to refuse that copy.
+// Each row is a function of the files and returns what it found wrong, nothing when the files
+// hold. Its negative control runs the same row over a copy of the files in which the one
+// expression, script line or job the control names is changed, and requires the row to refuse
+// that copy.
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { data, Evaluator, Lexer, Parser } from "@actions/expressions";
@@ -39,6 +47,7 @@ interface Files {
   closed: Obj;
   lanes: Obj;
   models: Obj;
+  nightly: Obj;
 }
 
 function isObj(value: unknown): value is Obj {
@@ -59,6 +68,7 @@ const REAL: Files = {
   closed: load("tests-closed.yaml"),
   lanes: load("large-pr-lanes.yaml"),
   models: load("ci-job-formal-models.yaml"),
+  nightly: load("dispatch-browser-nightly.yaml"),
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1726,6 +1736,779 @@ describe("Decision 28: a deep dispatch keeps its workflow-level run-id group", (
       [
         "a copy whose deep workflow group is its ref",
         (files) => withWorkflowGroup(files, "ci", "inputs.formal-models-deep", "github.ref"),
+      ],
+    ]
+  );
+});
+
+// ---------------------------------------------------------------------------------------------
+// R8: a dispatch off main holds back the nightly's full browser lane alone (plan #nightly;
+// c-nightly-branch). Every job of dispatch-browser-nightly.yaml that calls dispatch-browser.yaml
+// is the full lane, the jobs those need are its guard, and every other job, re-record among them,
+// is work a dispatch of any ref keeps. The guard's steps run through the shell as the runner runs
+// them; a job of the lane that starts is taken to succeed, and every other job to end as its row
+// says.
+
+const NIGHTLY = "dispatch-browser-nightly.yaml";
+const LANE_WORKFLOW = "./.github/workflows/dispatch-browser.yaml";
+// What ci-request.sh requires of a request at the head branch of an open pull request.
+const PULL_REQUEST_VALUES = ["pull-request", "head-sha", "issue", "check"];
+
+/** The source jobs a request of ci.yaml may name: the part of each pattern set's from before its
+ * first slash, as ci-request.sh reads them from .github/ci/configurations.json. */
+function sourceJobs(): Set<string> {
+  const file = JSON.parse(
+    readFileSync(join(import.meta.dir, "..", "ci", "configurations.json"), "utf8")
+  );
+  const jobs = new Set<string>();
+  const configurations = obj(file).configurations;
+  for (const configuration of Array.isArray(configurations) ? configurations : []) {
+    const sets = obj(configuration).pattern_sets;
+    for (const set of Array.isArray(sets) ? sets : [])
+      jobs.add(String(obj(set).from).split("/")[0]);
+  }
+  return jobs;
+}
+const SOURCE_JOBS = sourceJobs();
+
+/** A workflow_dispatch of the nightly on `ref` that gives `given`, with the inputs GitHub builds
+ * from those the nightly declares. */
+function nightlyDispatch(files: Files, ref: string, runId: string, given: Given = {}): Obj {
+  const { inputs, strings } = inputsOf(files.nightly, "workflow_dispatch", given);
+  return {
+    github: githubContext("workflow_dispatch", ref, HEAD_A, runId, {
+      workflow: String(files.nightly.name),
+      event: { inputs: strings, ref },
+    }),
+    inputs,
+    vars: {},
+  };
+}
+
+/** The nightly's scheduled run at `cron`, which GitHub starts on main's tip alone. */
+function nightlySchedule(files: Files, runId: string, cron: string): Obj {
+  return {
+    github: githubContext("schedule", "refs/heads/main", MAIN_SHA, runId, {
+      workflow: String(files.nightly.name),
+      actor: "github-actions[bot]",
+      triggering_actor: "github-actions[bot]",
+      event: { schedule: cron },
+    }),
+    inputs: {},
+    vars: {},
+  };
+}
+
+function nightlyCrons(files: Files): string[] {
+  const schedule = obj(files.nightly.on).schedule;
+  const crons = (Array.isArray(schedule) ? schedule : []).map((entry) => String(obj(entry).cron));
+  if (crons.length === 0) throw new Error(`${NIGHTLY} has no schedule`);
+  return crons;
+}
+
+/** The inputs a dispatch of the nightly can give: none, each boolean input true, and each option
+ * of a choice input, so that no input the nightly declares opens the full lane off main. */
+function dispatchVariants(files: Files): Given[] {
+  const variants: Given[] = [{}];
+  const declared = obj(obj(obj(files.nightly.on).workflow_dispatch).inputs);
+  for (const [name, spec] of Object.entries(declared)) {
+    const { type, options } = obj(spec);
+    if (type === "boolean") variants.push({ [name]: true });
+    if (type === "choice" && Array.isArray(options)) {
+      for (const option of options) variants.push({ [name]: String(option) });
+    }
+  }
+  return variants;
+}
+
+function nightlyJobs(files: Files): Obj {
+  return obj(files.nightly.jobs);
+}
+
+/** The jobs of the full browser lane: each job that calls LANE_WORKFLOW. */
+function laneJobs(files: Files): string[] {
+  const lanes = Object.entries(nightlyJobs(files))
+    .filter(([, job]) => obj(job).uses === LANE_WORKFLOW)
+    .map(([name]) => name);
+  if (lanes.length === 0)
+    throw new Error(`${NIGHTLY} has no job that calls ${LANE_WORKFLOW}, the full browser lane`);
+  return lanes;
+}
+
+/** The guard: the jobs the full lane's jobs need. */
+function guardJobs(files: Files): string[] {
+  const jobs = nightlyJobs(files);
+  return [...new Set(laneJobs(files).flatMap((lane) => needsOf(obj(jobs[lane]))))];
+}
+
+/** Every job that is neither the full lane's nor its guard: re-record among them. */
+function otherJobs(files: Files): string[] {
+  const held = [...laneJobs(files), ...guardJobs(files)];
+  const others = Object.keys(nightlyJobs(files)).filter((name) => !held.includes(name));
+  if (others.length === 0)
+    throw new Error(`${NIGHTLY} has no job but the full lane and its guard: re-record is gone`);
+  return others;
+}
+
+function statusFunctions(succeeded: boolean): FunctionDefinition[] {
+  const status = (name: string, value: boolean): FunctionDefinition => ({
+    name,
+    minArgs: 0,
+    maxArgs: 0,
+    call: () => new data.BooleanData(value),
+  });
+  return [
+    status("success", succeeded),
+    status("failure", !succeeded),
+    status("cancelled", false),
+    status("always", true),
+  ];
+}
+
+// The command the runner runs a step's script with, by the step's shell (GitHub's workflow syntax,
+// `jobs.<job_id>.steps[*].shell`); "" is a step, job and workflow that name none.
+const SHELLS: Record<string, string[]> = {
+  "": ["bash", "-e"],
+  bash: ["bash", "--noprofile", "--norc", "-eo", "pipefail"],
+  sh: ["sh", "-e"],
+};
+
+// Runs the script on its stdin as the runner runs a step, `<shell command> <file>`, with
+// $GITHUB_OUTPUT and $GITHUB_STEP_SUMMARY files of its own in a directory it makes and removes,
+// and prints the step's exit status, then its stdout and $GITHUB_OUTPUT, each base64 on a line of
+// its own.
+const STEP_RUNNER = `dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+cat > "$dir/step.sh"
+: > "$dir/output"
+: > "$dir/summary"
+status=0
+GITHUB_OUTPUT=$dir/output GITHUB_STEP_SUMMARY=$dir/summary "$@" "$dir/step.sh" < /dev/null \\
+  > "$dir/stdout" 2> /dev/null || status=$?
+echo "$status"
+for part in stdout output; do base64 < "$dir/$part" | tr -d '\\n'; echo; done`;
+
+/** The outputs a $GITHUB_OUTPUT file holds, read as the runner reads them: `name=value`, or
+ * `name<<delimiter`, the value's lines, then the delimiter alone on a line. */
+function stepOutputs(text: string): Obj {
+  const outputs: Obj = {};
+  const lines = text.split("\n");
+  for (let at = 0; at < lines.length; at++) {
+    const line = lines[at];
+    if (line === "") continue;
+    const equals = line.indexOf("=");
+    const heredoc = line.indexOf("<<");
+    if (heredoc >= 0 && (equals < 0 || heredoc < equals)) {
+      const delimiter = line.slice(heredoc + 2);
+      const value: string[] = [];
+      for (at++; at < lines.length && lines[at] !== delimiter; at++) value.push(lines[at]);
+      if (at >= lines.length)
+        throw new Error(`$GITHUB_OUTPUT's ${line.slice(0, heredoc)} has no closing ${delimiter}`);
+      outputs[line.slice(0, heredoc)] = value.join("\n");
+    } else if (equals >= 0) {
+      outputs[line.slice(0, equals)] = line.slice(equals + 1);
+    } else {
+      throw new Error(`$GITHUB_OUTPUT holds the line ${line}, which the runner refuses`);
+    }
+  }
+  return outputs;
+}
+
+/** The messages of the `::warning` workflow commands a step printed, unescaped as the runner
+ * reads them. */
+function warningsOf(stdout: string): string[] {
+  return stdout.split("\n").flatMap((line) => {
+    const command = /^::warning(?: [^:]*)?::(.*)$/.exec(line.replace(/\r$/, ""));
+    if (!command) return [];
+    return [command[1].replaceAll("%0D", "\r").replaceAll("%0A", "\n").replaceAll("%25", "%")];
+  });
+}
+
+/** The variables the runner gives a step of `job` in a run of `github`, with this process's PATH
+ * and TMPDIR. */
+function runnerVariables(github: Obj, job: string): Record<string, string> {
+  const ref = String(github.ref);
+  const variables: Record<string, string> = {
+    CI: "true",
+    GITHUB_ACTIONS: "true",
+    GITHUB_ACTOR: String(github.actor),
+    GITHUB_EVENT_NAME: String(github.event_name),
+    GITHUB_JOB: job,
+    GITHUB_REF: ref,
+    GITHUB_REF_NAME: String(github.ref_name),
+    GITHUB_REF_TYPE: ref.startsWith("refs/tags/") ? "tag" : "branch",
+    GITHUB_REPOSITORY: String(github.repository),
+    GITHUB_RUN_ATTEMPT: String(github.run_attempt),
+    GITHUB_RUN_ID: String(github.run_id),
+    GITHUB_SHA: String(github.sha),
+    GITHUB_TRIGGERING_ACTOR: String(github.triggering_actor),
+    GITHUB_WORKFLOW: String(github.workflow),
+  };
+  for (const name of ["PATH", "TMPDIR"]) {
+    const value = process.env[name];
+    if (value !== undefined) variables[name] = value;
+  }
+  return variables;
+}
+
+interface GuardRun extends Need {
+  warnings: string[];
+}
+
+/** Guard job `name` in a run of `contexts` whose jobs it needs ended as `needs` says: each step's
+ * if: over the steps before it, each step that runs run through its shell, and the job's outputs
+ * over its steps. A step that uses an action is one these rows cannot run, and is refused. */
+function runGuard(
+  files: Files,
+  name: string,
+  contexts: Obj,
+  needs: Record<string, Need>
+): GuardRun {
+  const job = obj(nightlyJobs(files)[name]);
+  const steps: Record<string, Obj> = {};
+  const warnings: string[] = [];
+  let failed = false;
+  const stepContexts = () => ({
+    ...contexts,
+    needs,
+    steps,
+    strategy: {},
+    matrix: {},
+    job: {},
+    runner: {},
+    env: {},
+    secrets: {},
+  });
+  for (const [at, step] of (Array.isArray(job.steps) ? job.steps.map(obj) : []).entries()) {
+    if (step.uses !== undefined)
+      throw new Error(`step ${at + 1} of ${name} uses ${String(step.uses)}, an action`);
+    const condition = conditionExpression(step.if);
+    const effective =
+      condition === ""
+        ? "success()"
+        : callsStatusFunction(condition)
+          ? condition
+          : `success() && (${condition})`;
+    if (!truthy(evaluate(effective, stepContexts(), STEP_IF, statusFunctions(!failed)))) {
+      if (typeof step.id === "string")
+        steps[step.id] = { outputs: {}, outcome: "skipped", conclusion: "skipped" };
+      continue;
+    }
+    const shell = String(
+      step.shell ??
+        obj(obj(job.defaults).run).shell ??
+        obj(obj(files.nightly.defaults).run).shell ??
+        ""
+    );
+    if (!Object.hasOwn(SHELLS, shell))
+      throw new Error(`step ${at + 1} of ${name} runs in the shell ${shell}, which no row runs`);
+    const env = runnerVariables(obj(contexts.github), name);
+    for (const scope of [files.nightly.env, job.env, step.env]) {
+      for (const [key, value] of Object.entries(obj(scope))) {
+        env[key] = field(value, stepContexts(), STEP_IF);
+      }
+    }
+    const ran = spawnSync("bash", ["-eu", "-c", STEP_RUNNER, "step-runner", ...SHELLS[shell]], {
+      input: String(step.run ?? ""),
+      env,
+      encoding: "utf8",
+    });
+    if (ran.status !== 0)
+      throw new Error(
+        `the runner of step ${at + 1} of ${name} exited ${ran.status}: ${ran.stderr}`
+      );
+    const [status, ...parts] = ran.stdout.split("\n");
+    const [stdout, output] = parts.map((part) => Buffer.from(part, "base64").toString("utf8"));
+    warnings.push(...warningsOf(stdout));
+    const outcome = status === "0" ? "success" : "failure";
+    const continues = String(step["continue-on-error"]) === "true";
+    if (outcome === "failure" && !continues) failed = true;
+    if (typeof step.id === "string") {
+      steps[step.id] = {
+        outputs: stepOutputs(output),
+        outcome,
+        conclusion: continues ? "success" : outcome,
+      };
+    }
+  }
+  const outputs: Obj = {};
+  for (const [key, value] of Object.entries(obj(job.outputs))) {
+    outputs[key] = field(value, stepContexts(), STEP_IF);
+  }
+  return { result: failed ? "failure" : "success", outputs, warnings };
+}
+
+interface NightlyRun {
+  started: string[];
+  ended: Record<string, Need>;
+  warnings: string[];
+  conclusion: "success" | "failure";
+}
+
+/** The nightly's run of `contexts`: each job once every job it needs has ended, when its if:
+ * holds. The guard's jobs run their steps, or end as `guard` says when it is given; a job of the
+ * lane that starts succeeds, and every other job that starts ends as `others` says. The run fails
+ * when a job of it failed. */
+function runNightly(
+  files: Files,
+  contexts: Obj,
+  others: "success" | "failure" = "success",
+  guard?: Need
+): NightlyRun {
+  const jobs = nightlyJobs(files);
+  const lanes = laneJobs(files);
+  const guards = guardJobs(files);
+  const ended: Record<string, Need> = {};
+  const started: string[] = [];
+  const warnings: string[] = [];
+  let left = Object.keys(jobs);
+  while (left.length > 0) {
+    const ready = left.filter((name) =>
+      needsOf(obj(jobs[name])).every((need) => Object.hasOwn(ended, need))
+    );
+    if (ready.length === 0) throw new Error(`${NIGHTLY}'s jobs ${left.join(", ")} never start`);
+    for (const name of ready) {
+      const job = obj(jobs[name]);
+      if (!starts(job, contexts, ended)) {
+        ended[name] = { result: "skipped", outputs: {} };
+        continue;
+      }
+      started.push(name);
+      if (guards.includes(name) && guard) {
+        ended[name] = guard;
+      } else if (guards.includes(name)) {
+        const needs = Object.fromEntries(needsOf(job).map((need) => [need, ended[need]]));
+        const run = runGuard(files, name, contexts, needs);
+        warnings.push(...run.warnings);
+        ended[name] = { result: run.result, outputs: run.outputs };
+      } else {
+        ended[name] = { result: lanes.includes(name) ? "success" : others, outputs: {} };
+      }
+    }
+    left = left.filter((name) => !ready.includes(name));
+  }
+  const failed = Object.values(ended).some((need) => need.result === "failure");
+  return { started, ended, warnings, conclusion: failed ? "failure" : "success" };
+}
+
+/** What is wrong with the nightly's run of `contexts`, labelled `label`, whose ref is exactly main
+ * when `main`: its guard ends success, the full lane starts exactly on main, every other job
+ * starts, and the run concludes as those jobs do, whether they succeed or fail. */
+function heldProblems(files: Files, label: string, contexts: Obj, main: boolean): string[] {
+  const lanes = laneJobs(files);
+  const others = otherJobs(files);
+  const problems: string[] = [];
+  for (const result of ["success", "failure"] as const) {
+    const run = runNightly(files, contexts, result);
+    for (const guard of guardJobs(files)) {
+      if (run.ended[guard].result !== "success")
+        problems.push(`${label}: the guard ${guard} ends ${run.ended[guard].result}`);
+    }
+    for (const lane of lanes) {
+      if (run.started.includes(lane) !== main)
+        problems.push(
+          `${label}: the full lane's job ${lane} ${main ? "does not start" : "starts"}`
+        );
+    }
+    for (const other of others) {
+      if (!run.started.includes(other)) problems.push(`${label}: ${other} does not start`);
+    }
+    if (run.conclusion !== result) {
+      problems.push(
+        `${label}: ${others.join(", ")} ended ${result}, and the run concludes ${run.conclusion}`
+      );
+    }
+  }
+  return problems;
+}
+
+type Control = [string, (files: Files) => Files];
+
+/** A copy whose guard's step scripts have `from` replaced by `to`. A guard that holds no `from` is
+ * one the control would leave as it is, and is refused. */
+function withGuardScript(files: Files, from: string, to: string): Files {
+  const copy = structuredClone(files);
+  let replaced = false;
+  for (const name of guardJobs(copy)) {
+    const steps = obj(nightlyJobs(copy)[name]).steps;
+    for (const step of Array.isArray(steps) ? steps.map(obj) : []) {
+      if (typeof step.run === "string" && step.run.includes(from)) {
+        step.run = step.run.replaceAll(from, to);
+        replaced = true;
+      }
+    }
+  }
+  if (!replaced) throw new Error(`no step of ${NIGHTLY}'s guard holds ${from}`);
+  return copy;
+}
+
+/** A copy in which the nightly's job `name` has `fields` over its own. */
+function withNightlyJob(files: Files, name: string, fields: Obj): Files {
+  const copy = structuredClone(files);
+  const jobs = nightlyJobs(copy);
+  if (!Object.hasOwn(jobs, name)) throw new Error(`${NIGHTLY} has no job ${name}`);
+  jobs[name] = { ...obj(jobs[name]), ...fields };
+  return copy;
+}
+
+function withNightlyGroup(files: Files, group: string): Files {
+  const copy = structuredClone(files);
+  copy.nightly.concurrency = { ...obj(copy.nightly.concurrency), group };
+  return copy;
+}
+
+/** The guard and the output of it that the lane's if: reads, for the controls that rewrite it. */
+function guardAnswer(files: Files): { guard: string; output: string } {
+  const [guard] = guardJobs(files);
+  const [output] = Object.keys(obj(obj(nightlyJobs(files)[guard]).outputs));
+  if (guard === undefined || output === undefined)
+    throw new Error(`${NIGHTLY}'s full lane needs no job with an output`);
+  return { guard, output };
+}
+
+describe("R8: a dispatch off main holds back the nightly's full browser lane alone", () => {
+  const MAIN = "refs/heads/main";
+  /** The problems of the dispatches of `ref`, one for each set of inputs it can give. */
+  const dispatches = (files: Files, ref: string, runId: string) =>
+    dispatchVariants(files).flatMap((given, at) =>
+      heldProblems(
+        files,
+        `a dispatch of ${ref}${Object.keys(given).length > 0 ? ` giving ${JSON.stringify(given)}` : ""}`,
+        nightlyDispatch(files, ref, `${runId}${at}`, given),
+        ref === MAIN
+      )
+    );
+
+  row(
+    "a dispatch of exactly refs/heads/main and the scheduled run at each cron start the full lane beside re-record, the guard ending success",
+    (files) => [
+      ...dispatches(files, MAIN, "4900000080"),
+      ...nightlyCrons(files).flatMap((cron, at) =>
+        heldProblems(
+          files,
+          `the scheduled run at ${cron}`,
+          nightlySchedule(files, `4900000081${at}`, cron),
+          true
+        )
+      ),
+    ],
+    [
+      [
+        "a copy whose guard reads no ref as main",
+        (files) => withGuardScript(files, "= refs/heads/main ]", "= refs/heads/trunk ]"),
+      ],
+    ]
+  );
+
+  const CASE_FOLDED: Control = [
+    "a copy whose guard folds the ref's case, as an expression's comparison does",
+    (files) =>
+      withGuardScript(
+        files,
+        '"$GITHUB_REF" = refs/heads/main',
+        '"${GITHUB_REF,,}" = refs/heads/main'
+      ),
+  ];
+  const LANE_IF_COMPARES_REF: Control = [
+    "a copy whose full lane compares github.ref with main in its if:",
+    (files) => withNightlyJob(files, laneJobs(files)[0], { if: "github.ref == 'refs/heads/main'" }),
+  ];
+  const OFF_MAIN: [string, string, Control[]][] = [
+    ["refs/heads/Main", "a branch named Main", [CASE_FOLDED, LANE_IF_COMPARES_REF]],
+    ["refs/heads/MAIN", "a branch named MAIN", [CASE_FOLDED, LANE_IF_COMPARES_REF]],
+    [
+      "refs/tags/main",
+      "a tag named main",
+      [
+        [
+          "a copy whose guard reads the ref's name, which is main for the tag",
+          (files) =>
+            withGuardScript(files, '"$GITHUB_REF" = refs/heads/main', '"$GITHUB_REF_NAME" = main'),
+        ],
+      ],
+    ],
+    [
+      "refs/heads/main/x",
+      "the branch main/x",
+      [
+        [
+          "a copy whose guard takes every ref that starts refs/heads/main",
+          (files) =>
+            withGuardScript(
+              files,
+              '[ "$GITHUB_REF" = refs/heads/main ]',
+              "[[ $GITHUB_REF == refs/heads/main* ]]"
+            ),
+        ],
+      ],
+    ],
+    [
+      BRANCH,
+      "this issue's branch",
+      [
+        [
+          "a copy whose guard takes every branch",
+          (files) =>
+            withGuardScript(
+              files,
+              '[ "$GITHUB_REF" = refs/heads/main ]',
+              "[[ $GITHUB_REF == refs/heads/* ]]"
+            ),
+        ],
+        [
+          "a copy whose guard fails a run off main after its warning, so the run fails while re-record passes",
+          (files) =>
+            withGuardScript(
+              files,
+              'echo "$note" >> "$GITHUB_STEP_SUMMARY"',
+              'echo "$note" >> "$GITHUB_STEP_SUMMARY"\nexit 1'
+            ),
+        ],
+        [
+          "a copy whose re-record waits on the guard and runs on main alone",
+          (files) => {
+            const { guard, output } = guardAnswer(files);
+            return withNightlyJob(files, "re-record", {
+              needs: guard,
+              if: `needs.${guard}.outputs.${output} == 'true'`,
+            });
+          },
+        ],
+        [
+          "a copy with a second job of the full lane, which needs no guard",
+          (files) => {
+            const copy = structuredClone(files);
+            nightlyJobs(copy)["dispatch-browser-branch"] = {
+              permissions: { contents: "read", actions: "read" },
+              uses: LANE_WORKFLOW,
+              with: { lane: "full", job: "dispatch-browser" },
+            };
+            return copy;
+          },
+        ],
+        [
+          "a copy whose dispatch input full-lane starts the full lane past the guard",
+          (files) => {
+            const copy = structuredClone(files);
+            obj(copy.nightly.on).workflow_dispatch = {
+              inputs: { "full-lane": { type: "boolean", default: false } },
+            };
+            const lane = obj(nightlyJobs(copy)[laneJobs(copy)[0]]);
+            lane.if = `(${conditionExpression(lane.if)}) || inputs.full-lane`;
+            return copy;
+          },
+        ],
+      ],
+    ],
+  ];
+  OFF_MAIN.forEach(([ref, label, controls], at) => {
+    row(
+      `a dispatch of ${label} (${ref}) runs re-record and no job of the full lane, the guard ending success and the run concluding as re-record does`,
+      (files) => dispatches(files, ref, `490000008${2 + at}`),
+      controls
+    );
+  });
+
+  row(
+    "off main the guard's warning names a request of ci.yaml that admission takes: the full lane's source job, with the four values a pull request's head branch needs",
+    (files) => {
+      const declared = obj(obj(obj(files.ci.on).workflow_dispatch).inputs);
+      const lanes = laneJobs(files).map((lane) =>
+        String(obj(obj(nightlyJobs(files)[lane]).with).job)
+      );
+      const problems: string[] = [];
+      OFF_MAIN.forEach(([ref], at) => {
+        const run = runNightly(files, nightlyDispatch(files, ref, `4900000085${at}`));
+        const request = run.warnings.find((warning) => warning.includes("gh workflow run ci.yaml"));
+        if (request === undefined) {
+          problems.push(
+            `a dispatch of ${ref} warns of no request of ci.yaml; its warnings: ${JSON.stringify(run.warnings)}`
+          );
+          return;
+        }
+        const named = [...request.matchAll(/(?:^|\s)-f\s+([^\s=]+)=/g)].map((match) => match[1]);
+        for (const name of named) {
+          if (!Object.hasOwn(declared, name))
+            problems.push(
+              `the warning names -f ${name}, an input ci.yaml's workflow_dispatch does not declare, so GitHub refuses the command`
+            );
+        }
+        for (const value of PULL_REQUEST_VALUES) {
+          if (!named.includes(value))
+            problems.push(
+              `the warning names no -f ${value}, which ci-request.sh requires of a request at an open pull request's head branch`
+            );
+        }
+        const job = /(?:^|\s)-f\s+job=([A-Za-z0-9_-]+)/.exec(request)?.[1];
+        if (job === undefined) {
+          problems.push("the warning names no -f job, so ci-request.sh refuses its request");
+        } else {
+          if (!SOURCE_JOBS.has(job))
+            problems.push(
+              `the warning requests job=${job}, which no pattern set of .github/ci/configurations.json comes from, so ci-request.sh refuses it`
+            );
+          if (!lanes.includes(job))
+            problems.push(
+              `the warning requests job=${job}, not ${lanes.join(", ")}, the source job of the full lane the run held back`
+            );
+        }
+      });
+      return problems;
+    },
+    [
+      [
+        "a copy whose warning requests the embedder preview's source job, dispatch-browser-pr",
+        (files) =>
+          withGuardScript(files, "-f job=dispatch-browser,", "-f job=dispatch-browser-pr,"),
+      ],
+      [
+        "a copy whose warning requests dispatch-browser-nightly, which is no source job",
+        (files) =>
+          withGuardScript(files, "-f job=dispatch-browser,", "-f job=dispatch-browser-nightly,"),
+      ],
+      [
+        "a copy whose warning leaves head-sha out",
+        (files) => withGuardScript(files, " -f head-sha=<40-hex head>", ""),
+      ],
+      [
+        "a copy whose warning names -f pr, which ci.yaml does not declare",
+        (files) => withGuardScript(files, "-f pull-request=", "-f pr="),
+      ],
+      [
+        "a copy whose guard prints no warning",
+        (files) => withGuardScript(files, 'echo "::warning::$note"', "true"),
+      ],
+    ]
+  );
+
+  row(
+    "on main a guard that failed, was cancelled or skipped, or answered nothing starts no job of the full lane and holds back no other job",
+    (files) => {
+      const guards = guardJobs(files);
+      if (guards.length === 0)
+        return [`the full lane of ${NIGHTLY} needs no job to hold it to main`];
+      const answered: Obj = {};
+      for (const guard of guards) {
+        for (const output of Object.keys(obj(obj(nightlyJobs(files)[guard]).outputs)))
+          answered[output] = "true";
+      }
+      const states: [string, Need][] = [
+        ["failed after answering main", { result: "failure", outputs: answered }],
+        ["failed with no answer", { result: "failure", outputs: {} }],
+        ["cancelled after answering main", { result: "cancelled", outputs: answered }],
+        ["skipped", { result: "skipped", outputs: {} }],
+        ["succeeded with no answer", { result: "success", outputs: {} }],
+      ];
+      const runs = [
+        { label: `a dispatch of ${MAIN}`, contexts: nightlyDispatch(files, MAIN, "49000000861") },
+        ...nightlyCrons(files).map((cron, at) => ({
+          label: `the scheduled run at ${cron}`,
+          contexts: nightlySchedule(files, `4900000086${2 + at}`, cron),
+        })),
+      ];
+      const problems: string[] = [];
+      for (const { label, contexts } of runs) {
+        for (const [state, guard] of states) {
+          const run = runNightly(files, contexts, "success", guard);
+          for (const lane of laneJobs(files)) {
+            if (run.started.includes(lane))
+              problems.push(`${label}, its guard ${state}: the full lane's job ${lane} starts`);
+          }
+          for (const other of otherJobs(files)) {
+            if (!run.started.includes(other))
+              problems.push(`${label}, its guard ${state}: ${other} does not start`);
+          }
+        }
+      }
+      return problems;
+    },
+    [
+      [
+        "a copy whose full lane starts after any guard that answered main, failed or not",
+        (files) => {
+          const { guard, output } = guardAnswer(files);
+          return withNightlyJob(files, laneJobs(files)[0], {
+            if: `always() && needs.${guard}.outputs.${output} == 'true'`,
+          });
+        },
+      ],
+      [
+        "a copy whose full lane starts unless the guard answered that the ref is not main",
+        (files) => {
+          const { guard, output } = guardAnswer(files);
+          return withNightlyJob(files, laneJobs(files)[0], {
+            if: `needs.${guard}.outputs.${output} != 'false'`,
+          });
+        },
+      ],
+      [
+        "a copy whose re-record needs the guard",
+        (files) => withNightlyJob(files, "re-record", { needs: guardAnswer(files).guard }),
+      ],
+    ]
+  );
+
+  const scheduledGroups = (files: Files) =>
+    nightlyCrons(files).map((cron, at) => ({
+      cron,
+      group: workflowGroup(files.nightly, nightlySchedule(files, `4900000087${at}`, cron), NIGHTLY),
+    }));
+  /** What is wrong with the dispatches of `refs`: each whose group GitHub reads as a scheduled
+   * run's, comparing with no regard to case. */
+  const apartFromSchedule = (files: Files, refs: string[]) => {
+    const scheduled = scheduledGroups(files);
+    return refs.flatMap((ref, at) => {
+      const group = workflowGroup(
+        files.nightly,
+        nightlyDispatch(files, ref, `4900000088${at}`),
+        NIGHTLY
+      );
+      return scheduled
+        .filter((run) => same(run.group, group))
+        .map(
+          (run) =>
+            `a dispatch of ${ref} evaluates to the group ${group}, which GitHub reads as the scheduled run's at ${run.cron} (${run.group}), so the dispatch can take that run's pending place`
+        );
+    });
+  };
+  const ONE_GROUP: Control = [
+    "a copy that keeps 4e46160e's one group, dispatch-browser-nightly",
+    (files) => withNightlyGroup(files, "dispatch-browser-nightly"),
+  ];
+
+  row(
+    "a dispatch of this issue's branch evaluates to a group that no scheduled run of main has",
+    (files) => apartFromSchedule(files, [BRANCH]),
+    [ONE_GROUP]
+  );
+
+  row(
+    "a dispatch of a branch named Main or MAIN evaluates to a group that no scheduled run of main has, compared with no regard to case",
+    (files) => apartFromSchedule(files, ["refs/heads/Main", "refs/heads/MAIN"]),
+    [
+      ONE_GROUP,
+      [
+        "a copy whose group is keyed on the ref alone",
+        (files) => withNightlyGroup(files, "dispatch-browser-nightly-${{ github.ref }}"),
+      ],
+    ]
+  );
+
+  row(
+    "the scheduled runs at both crons evaluate to one group, so a run that overran queues the next, as at 4e46160e",
+    (files) => {
+      const [first, ...rest] = scheduledGroups(files);
+      return rest
+        .filter((run) => !same(run.group, first.group))
+        .map(
+          (run) =>
+            `the scheduled run at ${run.cron} evaluates to ${run.group}, and the one at ${first.cron} to ${first.group}`
+        );
+    },
+    [
+      [
+        "a copy whose group holds the run id",
+        (files) => withNightlyGroup(files, "dispatch-browser-nightly-${{ github.run_id }}"),
       ],
     ]
   );
