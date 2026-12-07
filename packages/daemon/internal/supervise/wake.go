@@ -355,11 +355,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		// (wakeQueued), from the pacer's own record of the join, so its run line names the due
 		// time that join was given and how much later the launch ran.
 		if !place.Joined().Waited {
-			var waitedFor time.Duration
-			if let.KeptPlace {
-				waitedFor = let.At.Sub(let.JoinedAt)
-			}
-			m.wakeRan(kind, true, waitedFor, let, nil)
+			m.wakeRan(kind, true, let.At.Sub(let.JoinedAt), let, nil)
 			return run(ctx)
 		}
 		ran := &wake{place: place, joined: place.JoinedAt(), kind: kind}

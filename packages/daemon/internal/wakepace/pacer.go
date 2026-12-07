@@ -144,9 +144,8 @@ type Place struct {
 	joinPassed int
 	// join is how the place stood as it joined (Joined), taken under mu in the Join itself.
 	join Joined
-	// wasAhead is a move's note, inside one call and false outside it, that the share rules let
-	// this place out before the place being moved, as the queues stood before the move (Mark,
-	// reorder).
+	// wasAhead is reorder's note, inside one call and false outside it, that the share rules let
+	// this place out before the place being moved, as the queues stood before the move.
 	wasAhead bool
 	let      Let
 	release  func(Let)
@@ -360,7 +359,7 @@ func share(first, second, run int) (Queue, bool) {
 	return Second, false
 }
 
-// classShare is the one class-selection rule, used by head and ahead.
+// classShare is the one class-selection rule, used by head and walk.
 func classShare(p0, below, run int) (Class, bool) {
 	switch {
 	case p0 > 0 && (below == 0 || run < firstRun):
@@ -442,24 +441,31 @@ func (pl *Place) Bind(release func(Let)) (Let, bool) {
 // Leave of a place let out already, or gone, does nothing: a release already on its way still
 // runs, and Let says which came first.
 //
-// Every place still waiting that the share rule would have let out after it counts the leave, in
-// either queue, since each of them had it ahead (Place.left): a wake that runs earlier than its
-// join was told reads that count for the reason.
+// Every place still waiting that the share rules would have let out after it counts the leave,
+// in either class and either queue, since each had it ahead (Place.left): a wake that runs earlier
+// than its join was told reads that count for the reason.
 func (pl *Place) Leave() {
 	p := pl.pacer
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.leave(pl)
+}
+
+// leave removes pl if it still waits, counts its departure and reports whether it waited. The
+// caller holds mu.
+func (p *Pacer) leave(pl *Place) bool {
 	if !slices.Contains(p.queues[pl.class][pl.queue], pl) {
-		return
+		return false
 	}
 	p.countLeave(pl)
 	p.remove(pl)
 	pl.state, pl.release = stateGone, nil
+	return true
 }
 
-// countLeave counts the leave of pl for every waiting place the share rule, played forward over the
-// queues as they stand, lets out after pl, in either queue (Place.left). The caller holds mu, and
-// pl waits.
+// countLeave counts the leave of pl for every waiting place the share rules, played forward over
+// the queues as they stand, let out after pl, in either class and either queue (Place.left). The
+// caller holds mu, and pl waits.
 func (p *Pacer) countLeave(pl *Place) {
 	found := false
 	p.walk(func(next *Place) {
@@ -475,7 +481,7 @@ func (p *Pacer) countLeave(pl *Place) {
 // walk calls f for every waiting place in the order the class share and each class's queue share,
 // played forward over the queues as they stand, let them out: the order ahead counts in and
 // Estimate reads. It is the one statement of that order, for the turns ahead of a place and for
-// the counts a place keeps of what moved it (countLeave, pass, Mark, reorder), and allocates
+// the counts a place keeps of what moved it (countLeave, pass, reorder), and allocates
 // nothing. The caller holds mu.
 func (p *Pacer) walk(f func(*Place)) {
 	var taken [2][2]int
@@ -506,8 +512,8 @@ func (p *Pacer) walk(f func(*Place)) {
 // pass counts pl ahead of every waiting place the share rules now let out after it (Place.passed),
 // and answers how many. pl has just taken its place: the back of its queue, where every place behind
 // it in that order is one of another queue that it went ahead of, or, for a returned kept place,
-// its kept position, where the later joins of its own queue are behind it too. A Mark counts its
-// own way (Mark), and so does a change of class (reorder). The caller holds mu, and pl waits.
+// its kept position, where the later joins of its own queue are behind it too. A Mark or a change
+// of class counts its move through reorder. The caller holds mu, and pl waits.
 func (p *Pacer) pass(pl *Place) int {
 	passed, found := 0, false
 	p.walk(func(next *Place) {
@@ -527,9 +533,8 @@ func (p *Pacer) pass(pl *Place) int {
 // marks — the listener's message for a claim already waiting — goes ahead without starting its
 // wait again: its turns still count from its Join.
 //
-// The places it goes ahead of count the pass, as they do for a join (pass): each place the share
-// rules let out before it as the queues stood, and let out after it once it has moved. A place
-// that was behind it already is not passed. Its Passes grows by that count.
+// The move counts through reorder: places it goes ahead of count a pass and its Passes grows by
+// that count; places that now go out before it count the place it gave up ahead of them (Place.left).
 func (pl *Place) Mark() bool {
 	p := pl.pacer
 	p.mu.Lock()
@@ -537,26 +542,10 @@ func (pl *Place) Mark() bool {
 	if pl.queue != Second || !slices.Contains(p.queues[pl.class][Second], pl) {
 		return false
 	}
-	found := false
-	p.walk(func(next *Place) {
-		if next == pl {
-			found = true
-		}
-		next.wasAhead = !found
-	})
-	p.remove(pl)
-	pl.queue = First
-	p.queues[pl.class][First] = append(p.queues[pl.class][First], pl)
-	found = false
-	p.walk(func(next *Place) {
-		if found && next.wasAhead {
-			next.passed++
-			pl.joinPassed++
-		}
-		if next == pl {
-			found = true
-		}
-		next.wasAhead = false
+	p.reorder(pl, func() {
+		p.remove(pl)
+		pl.queue = First
+		p.queues[pl.class][First] = append(p.queues[pl.class][First], pl)
 	})
 	return true
 }
@@ -622,12 +611,9 @@ func (pl *Place) Keep() (KeptPlace, bool) {
 	p := pl.pacer
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !slices.Contains(p.queues[pl.class][pl.queue], pl) {
+	if !p.leave(pl) {
 		return KeptPlace{}, false
 	}
-	p.countLeave(pl)
-	p.remove(pl)
-	pl.state, pl.release = stateGone, nil
 	return KeptPlace{pacer: p, Queue: pl.queue, JoinedAt: pl.joinedAt, seq: pl.seq, joined: pl.joined}, true
 }
 
@@ -647,9 +633,9 @@ func (pl *Place) JoinedAt() time.Time {
 	return pl.joinedAt
 }
 
-// Passes is how many waiting places this one went ahead of as it took its place: the places of
-// the other queue that the share rule lets out after it once it has joined (pass). A Mark adds
-// the places it passed on its way to the first queue.
+// Passes is how many waiting places this one went ahead of as it joined (pass), in either class
+// and either queue. A returned kept place also passes later joins of its own queue. A Mark or a
+// change of class adds the places it moves ahead of (reorder).
 func (pl *Place) Passes() int {
 	p := pl.pacer
 	p.mu.Lock()
