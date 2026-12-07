@@ -9,7 +9,7 @@
 bash scripts/e2e/issue-pod-start-kind.sh     # → "issue pod start kind e2e: PASS in <n>s", exit 0
 bash scripts/e2e/issue-pod-start-small-kind.sh     # → "issue pod start small kind e2e: PASS in <n>s", exit 0
 gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-kind     # the first, on a GitHub-hosted runner, at the branch's head
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-small-kind     # the second, the same way
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-small-kind     # the second, the same way, only once the first e2e run's head-worker-image job has printed its build run, which this run then finds and waits on
 ```
 
 Where an issue pod of a large repository spends its start, and whether the head halves it.
@@ -23,7 +23,7 @@ Each arm is a cluster of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-s
 `head` is the checkout's commit, and `base` its merge base with `main`, which GitHub's anonymous compare answer names (`https://api.github.com/repos/cybermonklabs/legion/compare/main...<head>`, `.merge_base_commit.sha`), the run's one call to `api.github.com`:
 a 403 or a 429 there, the anonymous rate limit, ends the run void, exit 2, naming the answer.
 Each arm's pods run `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of its commit>` by digest, and the run fails naming the tag when the registry has none:
-`worker-image.yaml` publishes the head's for a pull request's head, and `release.yaml` builds a `main` commit's only for a push whose paths call it, so a base without one needs `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <a branch at the base>`.
+e2e.yaml's `head-worker-image` job waits on a `worker-image.yaml` run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's, before the proof starts, and `release.yaml` builds a `main` commit's only for a push whose paths call it, so a base without one needs `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <a branch at the base>`.
 Both arms run this checkout's script and driver, which build the same pod for both images, since the pod template, the init container's flags and its environment are the same at both commits.
 The driver's `legion.yaml` gives the issue pod a CPU limit of 4 and a memory limit of 12Gi, requesting 500m and 2Gi, and the repository cache 2 CPUs and 4Gi, requesting 500m and 1Gi, the same in both arms (`issuePodStartLiveResources`, `internal/daemon/issue_pod_start_kind_test.go`):
 the requests only place the pods on the runner's one node, and the memory limit leaves room for the tree the checkout writes, which gVisor counts as the pod's memory.

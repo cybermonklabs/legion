@@ -121,6 +121,7 @@ export const STUBBED: ReadonlySet<string> = new Set([
   "Rolling back the release that runs a task's steps in any order",
   "Rolling back the release that counts each step's models",
   "Rolling back the release that holds every worker while a merge forward is owed",
+  "Rolling back the release that names the checks a merge forward waits on",
   "Rolling back the release whose owner's plan picks the steps",
   "Rolling back the release that records each task's needs",
   "Rolling back the release whose experiment sets how each issue is done",

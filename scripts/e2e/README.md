@@ -91,7 +91,11 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [role-prompt-rule.sh](docs/role-prompt-rule.md)
 
+## [codegraph-text.sh](docs/codegraph-text.md)
+
 ## [late-completion.sh](docs/late-completion.md)
+
+## [role-holders-real-sessions.sh](docs/role-holders-real-sessions.md)
 
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)
 
@@ -142,6 +146,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [production-check-look-id.sh](docs/production-check-look-id.md)
 
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
+
+## [delivery-rank.sh](docs/delivery-rank.md)
 
 ## [experiment.sh](docs/experiment.md)
 
