@@ -549,8 +549,10 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // own writer, whose rows take the expansion's defaults and no facts (store/audit_facts_test.go),
 // the rows of past, current and future months the partition conversion keeps and routes,
 // which AppendAudit, whose rows take the clock's time, cannot date (store/audit_partition_test.go's
-// insertAuditAt, which store/audit_keep_test.go calls), and the rows a restore copies from
-// another history with that history's transaction ids (auditexport/export_test.go's copyRows).
+// insertAuditAt, which store/audit_keep_test.go calls), the rows a restore copies from another
+// history with that history's transaction ids (auditexport/export_test.go's copyRows), and the
+// rows the projection source reads of shapes no writer produces, a root string detail, JSON null
+// facts and deep and huge values (store/audit_projection_test.go).
 var auditTestFixtures = []string{
 	"api/grantlog_test.go",
 	"api/redact_record_test.go",
@@ -559,6 +561,7 @@ var auditTestFixtures = []string{
 	"store/audit_append_only_test.go",
 	"store/audit_facts_test.go",
 	"store/audit_partition_test.go",
+	"store/audit_projection_test.go",
 	"store/grantlog_test.go",
 }
 

@@ -795,3 +795,115 @@ func TestCommittedBacklogLagIncludesRowsBehindXmin(t *testing.T) {
 		t.Fatalf("with every row exported again the lag reads %v; want 0", lag)
 	}
 }
+
+// setCursor writes c as its generation's committed cursor, as a restore of the progress table
+// leaves it, outside the exporter.
+func setCursor(t *testing.T, st *store.Store, c audit.Cursor) {
+	t.Helper()
+	var xact *string
+	phase := "legacy"
+	if c.Phase == audit.CursorXact {
+		text := strconv.FormatUint(c.XactID, 10)
+		phase, xact = "xid", &text
+	}
+	if _, err := st.Pool.Exec(context.Background(), `update audit_export_cursor set phase = $2, xact_id = $3::text::xid8, last_id = $4 where source_generation = $1`,
+		uuid.UUID(c.Generation), phase, xact, c.AuditID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAnActiveCursorWithoutItsAnchorStopsOnlyItsGeneration: an active generation's committed
+// cursor that names no row of it, below the snapshot's xmax, as a restore without a rotation can
+// leave it, stops that generation: every round answers ErrAuditExportAnchorMissing, the cursor
+// stays and nothing is archived, and its row is never taken as drained. The lag counts that
+// generation's backlog from its start rather than from the refused cursor, after which no row
+// follows: the oldest row's age, never a false zero. A sealed generation whose cursor names no row
+// of it, as a restored history's may, still exports the row after its cursor.
+func TestAnActiveCursorWithoutItsAnchorStopsOnlyItsGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, pool := exportDB(t)
+	archive, bucket := newArchive(t)
+	exporter := newExporter(t, pool, archive)
+	sealed := activeGeneration(t, st)
+	release(t, st, "sealed-row")
+	sealedRow := localRow(t, st, "sealed-row")
+	active := rotate(t, st)
+	release(t, st, "active-row")
+	activeRow := localRow(t, st, "active-row")
+
+	sealedCursor := audit.Cursor{Generation: sealed, Phase: audit.CursorXact, XactID: sealedRow.Cursor.XactID - 1, AuditID: sealedRow.Cursor.AuditID}
+	activeCursor := audit.Cursor{Generation: active, Phase: audit.CursorXact, XactID: activeRow.Cursor.XactID, AuditID: activeRow.Cursor.AuditID + 1_000_000}
+	setCursor(t, st, sealedCursor)
+	setCursor(t, st, activeCursor)
+
+	drainUntil(t, exporter, "the sealed generation's row exported", cursorAt(t, st, sealedRow.Cursor))
+	for range 2 {
+		err := exporter.Drain(ctx)
+		if !errors.Is(err, store.ErrAuditExportAnchorMissing) || errors.Is(err, store.ErrAuditExportCursorAhead) {
+			t.Fatalf("a round over the active generation's unanchored cursor answered %v; want ErrAuditExportAnchorMissing", err)
+		}
+	}
+	if c, object := committed(t, st, active); c != activeCursor || object != "" {
+		t.Fatalf("the unanchored cursor moved to %s naming %q", position(c), object)
+	}
+	if _, held := bucket.Inspect(keyOf(activeCursor)); held {
+		t.Fatal("the exporter archived rows after an unanchored cursor")
+	}
+	witnesses, err := verifyAll(t, archive, keyOf(sealedCursor))
+	if err != nil || len(witnesses) != 1 || witnesses[0].Cursor() != sealedRow.Cursor {
+		t.Fatalf("the sealed generation's index after its unanchored cursor: %v, %v; want its row", witnesses, err)
+	}
+	low := rowAge(t, st, activeRow.Cursor.AuditID)
+	if err := exporter.SampleLag(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if lag, known := exporter.Lag(); !known || lag < low {
+		t.Fatalf("the lag of the stopped generation reads %v, %t; want at least the age of its row, %v", lag, known, low)
+	}
+}
+
+// TestAHistoryMismatchDropsTheExportersVerifiedPosition: an exporter that already drained a
+// generation through its last row, and so verified that position, meets a changed history in the
+// same process: a restore without a rotation leaves a row that sorts before that position
+// unexported and a cursor ahead of the database's transactions. Every round answers
+// ErrAuditExportCursorAhead and moves nothing. The lag counts the generation from its start, not
+// from the position verified before the change, after which no row follows: at least the oldest
+// row's age, never a false zero.
+func TestAHistoryMismatchDropsTheExportersVerifiedPosition(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, pool := exportDB(t)
+	archive, _ := newArchive(t)
+	exporter := newExporter(t, pool, archive)
+	generation := activeGeneration(t, st)
+	for _, name := range []string{"before-1", "before-2"} {
+		release(t, st, name)
+	}
+	first, last := localRow(t, st, "before-1"), localRow(t, st, "before-2")
+	drainUntil(t, exporter, "the generation drained through its last row", cursorAt(t, st, last.Cursor))
+	if err := exporter.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// The restored history: a row whose transaction sorts before the verified position, and a
+	// cursor ahead of every transaction this database has begun.
+	copyRows(t, st, generation, []int64{900_000_201}, []uint64{first.Cursor.XactID - 1})
+	ahead := audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: currentXact(t, st) + 1_000_000, AuditID: 5}
+	setCursor(t, st, ahead)
+	for range 2 {
+		if err := exporter.Drain(ctx); !errors.Is(err, store.ErrAuditExportCursorAhead) {
+			t.Fatalf("a round over the changed history answered %v; want ErrAuditExportCursorAhead", err)
+		}
+	}
+	if c, _ := committed(t, st, generation); c != ahead {
+		t.Fatalf("the refused cursor moved to %s", position(c))
+	}
+	low := rowAge(t, st, first.Cursor.AuditID)
+	if err := exporter.SampleLag(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if lag, known := exporter.Lag(); !known || lag < low {
+		t.Fatalf("the lag after the history changed reads %v, %t; want at least the oldest row's age, %v, counted from the generation's start", lag, known, low)
+	}
+}

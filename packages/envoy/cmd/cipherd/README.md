@@ -126,6 +126,16 @@ that bucket once, at start and then every 60 seconds, on its work pool, and repo
 oldest committed row not yet exported, on its metrics port; unset, it reports
 `cipher_audit_export_enabled 0`, no lag series, and makes no storage request.
 
+Each fill of a row's projection takes one work-pool connection, one READ ONLY transaction and
+one SCROLL cursor over that row and the span helper `audit_projection_spans_v1`, and ends all
+three before the exporter makes any storage request.
+An active generation whose committed export cursor names a transaction the database has not
+begun, or, past its start, no row of that generation, stops that generation's export alone:
+the other generations go on, and the lag counts its backlog from the generation's start, since
+no position verified before its history changed is trusted.
+A sealed generation is held to neither check, since a restored history may no longer hold the row
+its cursor names.
+
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
 the 57 numbered files keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible

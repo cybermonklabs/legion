@@ -44,6 +44,12 @@ var (
 	// Its history changed under it, as a restore without a rotation leaves it, and its rows
 	// cannot be ordered after that cursor. The generation's export stops; nothing changed.
 	ErrAuditExportCursorAhead = errors.New("store: the audit generation's export cursor is ahead of the database's transactions")
+	// ErrAuditExportAnchorMissing is an active generation whose committed cursor, other than its
+	// start, names no row of the generation in this database: the row it last confirmed is not
+	// here, as a restore without a rotation can leave it. Which rows after it were exported cannot
+	// be told, so the generation's export stops; nothing changed. A sealed generation's cursor may
+	// name a row its history no longer holds, and is not held to this.
+	ErrAuditExportAnchorMissing = errors.New("store: the audit generation's export cursor names no row of the generation")
 	// ErrAuditExportBeyondHorizon is a range whose end names a transaction at or above an active
 	// generation's snapshot xmin: a transaction that may still be running, whose rows are not
 	// all visible yet. Nothing can say yet whether the range is covered; a later snapshot can.
@@ -105,8 +111,11 @@ func ListAuditExportGenerations(ctx context.Context, pool *pgxpool.Pool) ([]audi
 // only below the snapshot's xmin, since a transaction above it may still commit a row that sorts
 // before one already committed; a sealed generation's rows count whatever their transaction ids,
 // which may come from another history's counter. An active generation whose cursor is at or above
-// the snapshot's xmax answers ErrAuditExportCursorAhead, with the discovery read so far. The
-// transaction ends, and its connection returns to the pool, before it returns.
+// the snapshot's xmax answers ErrAuditExportCursorAhead, and one whose cursor, other than its
+// start, names no row of the generation in the snapshot answers ErrAuditExportAnchorMissing, each
+// with the discovery read so far. The state read checks an active generation's anchor by one
+// index probe of the same keysets, and a sealed generation's not at all. The transaction ends, and
+// its connection returns to the pool, before it returns.
 func DiscoverAuditExport(ctx context.Context, pool *pgxpool.Pool, generation audit.SourceGeneration, limit int, into []AuditExportCandidate) (AuditExportDiscovery, error) {
 	return discoverAuditExport(ctx, pool, generation, nil, nil, limit, into)
 }
@@ -150,10 +159,22 @@ func discoverAuditExport(ctx context.Context, pool *pgxpool.Pool, generation aud
 	var xact *string
 	var lastID int64
 	var xminText, xmaxText string
+	var anchored bool
+	// anchored: the generation is sealed, whose cursor is held to no anchor and so is not probed,
+	// or the cursor is its generation's start, or names a row the snapshot sees, a legacy row by
+	// id, an xid row by xact_id and id.
 	if err := tx.QueryRow(ctx, `select g.state, c.phase, c.xact_id::text, c.last_id,
-			pg_snapshot_xmin(pg_current_snapshot())::text, pg_snapshot_xmax(pg_current_snapshot())::text
+			pg_snapshot_xmin(pg_current_snapshot())::text, pg_snapshot_xmax(pg_current_snapshot())::text,
+			case
+				when g.state = 'sealed' then true
+				when c.phase = 'legacy' and c.last_id = 0 then true
+				when c.phase = 'legacy' then exists (select 1 from audit a
+					where a.source_generation = g.id and a.xact_id is null and a.id = c.last_id)
+				else exists (select 1 from audit a
+					where a.source_generation = g.id and a.xact_id = c.xact_id and a.id = c.last_id)
+			end
 		from audit_generations g join audit_export_cursor c on c.source_generation = g.id
-		where g.id = $1`, uuid.UUID(generation)).Scan(&state, &phase, &xact, &lastID, &xminText, &xmaxText); err != nil {
+		where g.id = $1`, uuid.UUID(generation)).Scan(&state, &phase, &xact, &lastID, &xminText, &xmaxText, &anchored); err != nil {
 		return found, fmt.Errorf("read audit generation %s's export state: %w", generation, err)
 	}
 	found.Generation, found.Sealed = generation, state == "sealed"
@@ -168,6 +189,9 @@ func discoverAuditExport(ctx context.Context, pool *pgxpool.Pool, generation aud
 	}
 	if !found.Sealed && found.Cursor.Phase == audit.CursorXact && found.Cursor.XactID >= found.Xmax {
 		return found, fmt.Errorf("%w: generation %s's cursor %s, snapshot xmax %d", ErrAuditExportCursorAhead, generation, found.Cursor.Position(), found.Xmax)
+	}
+	if !found.Sealed && !anchored {
+		return found, fmt.Errorf("%w: generation %s's cursor %s", ErrAuditExportAnchorMissing, generation, found.Cursor.Position())
 	}
 	after := found.Cursor
 	if from != nil {

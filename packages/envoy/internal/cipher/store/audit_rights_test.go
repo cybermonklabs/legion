@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,7 +18,8 @@ import (
 // servingInventory is what a serving role is granted on the audit expansion's objects, the
 // inventory the role split grants: INSERT and SELECT on audit and USAGE of its sequence, as
 // before; SELECT on the generations and on the backfilled facts; SELECT and UPDATE on the export
-// progress, the exporter's compare-and-set; EXECUTE on the two default helpers; and nothing on the
+// progress, the exporter's compare-and-set; EXECUTE on the two default helpers and on the
+// projection's span helper, which every fill of the exporter's source runs; and nothing on the
 // registry, which a serving role reaches only through audit_source_generation. Beside it, the
 // SELECT on the tables the grant log's join reads that serving already holds, and USAGE of the
 // schema; no DELETE or TRUNCATE on any of them.
@@ -29,15 +31,17 @@ var servingInventory = []string{
 	"grant select, update on audit_export_cursor to %[2]s",
 	"grant select on audit_facts_backfill to %[2]s",
 	"grant execute on function audit_at(), audit_source_generation() to %[2]s",
+	"grant execute on function audit_projection_spans_v1(xid8, text, uuid, uuid, uuid, text, jsonb, jsonb) to %[2]s",
 	"grant select on enrollments, launcher_credentials, requests, request_secrets to %[2]s",
 }
 
 // TestTheServingRightsInventoryCoversTheExpansion makes a NOLOGIN role, grants it servingInventory
 // and nothing else, and as that role appends audit rows through AppendAudit, a row that names an
-// enrollment among them, reads a generation's legacy and xid export selections and its lag, and
-// compare-and-sets its progress row; and is refused (SQLSTATE 42501) a rotation, a read of the
-// registry, and every UPDATE, DELETE and TRUNCATE of the audit table, the generations and the
-// backfilled facts, and a DELETE and a TRUNCATE of the progress rows. Making a role needs
+// enrollment among them, reads a generation's legacy and xid export selections and its lag and
+// that row's projection source (auditProjectionSourceSQL), and compare-and-sets its progress row;
+// and is refused (SQLSTATE 42501) a rotation, a read of the registry, and every UPDATE, DELETE
+// and TRUNCATE of the audit table, the generations and the backfilled facts, and a DELETE and a
+// TRUNCATE of the progress rows. Making a role needs
 // CREATEROLE, which CI's server login holds; elsewhere the test is skipped (testdb.SkipOutsideCI).
 // Everything it makes is made in one transaction it rolls back, the role included.
 func TestTheServingRightsInventoryCoversTheExpansion(t *testing.T) {
@@ -118,6 +122,24 @@ func TestTheServingRightsInventoryCoversTheExpansion(t *testing.T) {
 		if err := as(false, func(sp pgx.Tx) error { _, err := sp.Exec(ctx, statement, generation); return err }); err != nil {
 			t.Errorf("the serving role's read of %s: %v", name, err)
 		}
+	}
+	var at time.Time
+	var id int64
+	if err := tx.QueryRow(ctx, `select at, id from audit where enrollment_id = $1`, enrollment).Scan(&at, &id); err != nil {
+		t.Fatal(err)
+	}
+	if err := as(false, func(sp pgx.Tx) error {
+		rows, err := sp.Query(ctx, auditProjectionSourceSQL, generation, at, id)
+		if err != nil {
+			return err
+		}
+		read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) { return struct{}{}, nil })
+		if err == nil && len(read) < 1+2*auditProjectionSegments {
+			err = fmt.Errorf("the source query answered %d native rows, fewer than a header and two spans for each segment", len(read))
+		}
+		return err
+	}); err != nil {
+		t.Errorf("the serving role's read of the row's projection source: %v", err)
 	}
 	if err := as(false, func(sp pgx.Tx) error {
 		tag, err := sp.Exec(ctx, `update audit_export_cursor set phase = 'xid', xact_id = '1'::xid8, last_id = 1,

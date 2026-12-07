@@ -122,3 +122,64 @@ func TestAnActiveCursorAheadOfTheDatabaseStopsOnlyWhileItIsActive(t *testing.T) 
 		t.Fatalf("the sealed generation's discovery: sealed %t, %d candidates, %v; want it read without a refusal", found.Sealed, len(found.Candidates), err)
 	}
 }
+
+// TestAnActiveCursorMustNameItsAnchorRow: an active generation's start cursor, and a cursor that
+// names one of its committed rows, discover without a refusal. A cursor below the snapshot's xmax
+// that names no row of the generation, in the xid phase or the legacy phase, answers
+// ErrAuditExportAnchorMissing and no candidate, though committed rows of the generation follow it.
+// Once a rotation seals the generation, the same cursor discovers those rows without a refusal, as
+// a restored history's sealed cursor may name a row it no longer holds.
+func TestAnActiveCursorMustNameItsAnchorRow(t *testing.T) {
+	ctx := context.Background()
+	s := expandedStore(t)
+	pool, err := s.WorkPool(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := readGenerations(t, s).Active
+	generation := audit.SourceGeneration(active)
+	for _, credential := range []string{"anchor-one", "anchor-two"} {
+		appendCommitted(t, s, credential)
+	}
+	found := testwait.Until(t, "both rows below the snapshot's xmin", func() (AuditExportDiscovery, bool) {
+		found, err := DiscoverAuditExport(ctx, pool, generation, 10, nil)
+		return found, err == nil && len(found.Candidates) == 2
+	})
+	if found.Cursor != audit.GenerationStart(generation) {
+		t.Fatalf("a fresh generation's cursor is %s; want its start", found.Cursor.Position())
+	}
+	one, two := found.Candidates[0].Cursor, found.Candidates[1].Cursor
+	if won, err := AdvanceAuditExport(ctx, pool, found.Cursor, one, "audit/v1/one.ndjson", 3); err != nil || !won {
+		t.Fatalf("advance to the first row: %v, %v", won, err)
+	}
+	anchored, err := DiscoverAuditExport(ctx, pool, generation, 10, nil)
+	if err != nil || anchored.Cursor != one || len(anchored.Candidates) != 1 || anchored.Candidates[0].Cursor != two {
+		t.Fatalf("a cursor that names its row: cursor %s, %d candidates, %v; want the second row after it", anchored.Cursor.Position(), len(anchored.Candidates), err)
+	}
+
+	oneXact := strconv.FormatUint(one.XactID, 10)
+	for _, missing := range []struct {
+		name  string
+		phase string
+		xact  *string
+		id    int64
+	}{
+		{"an xid cursor of a committed transaction with no such row", "xid", &oneXact, one.AuditID + 1_000_000},
+		{"a legacy cursor with no such row", "legacy", nil, one.AuditID + 1_000_000},
+	} {
+		mustExec(t, s.Pool, `update audit_export_cursor set phase = $2, xact_id = $3::text::xid8, last_id = $4 where source_generation = $1`,
+			active, missing.phase, missing.xact, missing.id)
+		found, err := DiscoverAuditExport(ctx, pool, generation, 10, nil)
+		if !errors.Is(err, ErrAuditExportAnchorMissing) || errors.Is(err, ErrAuditExportCursorAhead) || len(found.Candidates) != 0 {
+			t.Fatalf("%s: %d candidates, %v; want ErrAuditExportAnchorMissing and none", missing.name, len(found.Candidates), err)
+		}
+	}
+
+	if _, err := RotateAuditGeneration(ctx, s, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := DiscoverAuditExport(ctx, pool, generation, 10, nil)
+	if err != nil || !sealed.Sealed || len(sealed.Candidates) != 2 {
+		t.Fatalf("the sealed generation's discovery: sealed %t, %d candidates, %v; want both rows without a refusal", sealed.Sealed, len(sealed.Candidates), err)
+	}
+}

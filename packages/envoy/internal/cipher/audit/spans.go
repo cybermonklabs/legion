@@ -77,10 +77,14 @@ type SpanPosition struct {
 // a caller-owned descriptor buffer, with at most MaxProjectionPayloadBytes per
 // payload. Data remains valid until the next ReadSpans call. A batch boundary is
 // not EOF: return (0,io.EOF) only beyond SpanEndSegment, and never (0,nil).
-// On any error, all records of that call are discarded. Implementations release
-// their native cursor/transaction before returning a projection window; this
-// interface exports no live reader, database handle, or public trusted cursor.
-// Replays must use this same selected source, not another audit-row lookup.
+// On any error, all records of that call are discarded. A native source's
+// resources live for one caller fill, not one Projection.Window call: its
+// cursor and transaction stay open across every early Window return, lookahead
+// replay and descriptor prepass until the caller's buffer is full, the row ends
+// or an error, and are closed, with the connection released, before that fill
+// returns (the store's AuditProjection). This interface exports no live reader,
+// database handle, or public trusted cursor. Replays within a fill reposition
+// that same source and never look the audit row up again.
 type ProjectionSpanSource interface {
 	ReadSpans(context.Context, SpanPosition, []ProjectionSpan) (int, error)
 }

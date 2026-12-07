@@ -70,12 +70,13 @@ type ExporterConfig struct {
 // does the cursor advance to the winner's end.
 //
 // An unsupported projection version, a malformed or conflicting object, a local row an object
-// leaves out, and an active generation whose cursor is ahead of its database's transactions stop
-// that generation's progress, and only that generation's: the round goes on to the others, a
-// release is never held back, and the lag sample counts the stopped generation's backlog from its
-// last verified position. A storage or database failure ends that generation's round too; the
-// next round tries again. Nothing is kept on local disk; a row whose projection fails part way
-// advances nothing.
+// leaves out, and an active generation whose cursor is ahead of its database's transactions or
+// names no row of it stop that generation's progress, and only that generation's: the round goes
+// on to the others, a release is never held back, and the lag sample counts the stopped
+// generation's backlog from its last verified position; for a refused cursor, from the
+// generation's start, since the history changed under every position verified before. A storage
+// or database failure ends that generation's round too; the next round tries again. Nothing is
+// kept on local disk; a row whose projection fails part way advances nothing.
 //
 // An Exporter runs one round at a time.
 type Exporter struct {
@@ -90,16 +91,13 @@ type Exporter struct {
 	candidates []store.AuditExportCandidate
 	witnesses  []Witness
 	scratch    []byte
-	// fills counts the source operations, Window calls, of the batch being built.
-	fills int
+	// calls counts source fills and observable pure Window calls for the batch being built.
+	calls windowCounts
 
 	// mu guards what the lag sample reads beside a round, and the published lag.
 	mu sync.Mutex
-	// verified is the last position each generation's progress was verified at in this process:
-	// a cursor it committed, adopted or found everything before.
-	verified map[audit.SourceGeneration]audit.Cursor
-	// stopped holds, for each generation whose progress failed validation, the position the lag
-	// sample counts its backlog from: its last verified position.
+	// stopped holds, for each generation whose progress stopped, the position the lag sample
+	// counts its backlog from: its last verified position, or its start after a history mismatch.
 	stopped map[audit.SourceGeneration]audit.Cursor
 	lag     lagState
 }
@@ -124,7 +122,7 @@ func NewExporter(cfg ExporterConfig) (*Exporter, error) {
 	}
 	return &Exporter{
 		pool: cfg.Pool, archive: cfg.Archive, rows: cfg.Rows, log: log,
-		verified: map[audit.SourceGeneration]audit.Cursor{}, stopped: map[audit.SourceGeneration]audit.Cursor{},
+		stopped: map[audit.SourceGeneration]audit.Cursor{},
 	}, nil
 }
 
@@ -193,14 +191,8 @@ func (e *Exporter) drainGeneration(ctx context.Context, generation audit.SourceG
 	for {
 		found, err := store.DiscoverAuditExport(ctx, e.pool, generation, MaxIndexRows, e.candidates)
 		e.candidates = found.Candidates[:0]
-		if errors.Is(err, store.ErrAuditExportCursorAhead) {
-			e.mu.Lock()
-			from, held := e.verified[generation]
-			if !held {
-				from = audit.GenerationStart(generation)
-			}
-			e.mu.Unlock()
-			return e.stop(generation, from, err)
+		if historyMismatch(err) {
+			return e.stop(generation, audit.GenerationStart(generation), err)
 		}
 		if err != nil {
 			return err
@@ -211,6 +203,9 @@ func (e *Exporter) drainGeneration(ctx context.Context, generation audit.SourceG
 		}
 		more, err := e.exportBatch(ctx, found)
 		if err != nil {
+			if historyMismatch(err) {
+				return e.stop(generation, audit.GenerationStart(generation), err)
+			}
 			if validationFailure(err) {
 				return e.stop(generation, found.Cursor, err)
 			}
@@ -236,7 +231,7 @@ func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDisco
 	} else if err := e.batch.Reset(start); err != nil {
 		return false, err
 	}
-	e.fills = 0
+	e.calls = windowCounts{observed: true}
 	full := len(found.Candidates) == MaxIndexRows
 	for _, candidate := range found.Candidates {
 		added, err := e.batch.Add(ctx, Row{Cursor: candidate.Cursor, Open: e.opener(candidate)})
@@ -272,7 +267,8 @@ func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDisco
 	e.confirm(summary.End)
 	e.log.Info("audit export batch confirmed", "generation", start.Generation.String(), "index", summary.Key,
 		"start", start.Position(), "end", summary.End.Position(), "rows", summary.Rows, "fragmented", summary.Fragmented,
-		"adopted", summary.Adopted, "discovery_reads", found.Reads, "source_fills", e.fills)
+		"adopted", summary.Adopted, "discovery_reads", found.Reads, "source_fills", e.calls.fills,
+		"window_calls", e.calls.windows, "window_calls_observed", e.calls.observed)
 	return full || summary.Adopted, nil
 }
 
@@ -289,18 +285,36 @@ func (e *Exporter) open(candidate store.AuditExportCandidate, version uint32) (W
 	if err != nil {
 		return nil, err
 	}
-	return countedWindow{inner: window, fills: &e.fills}, nil
+	return countedWindow{inner: window, counts: &e.calls}, nil
 }
 
-// countedWindow counts each source operation of its window.
+// windowCounts counts a batch's caller fills and their pure Window calls. observed is true only
+// when every contributing source exposes its cumulative PureWindowCalls count.
+type windowCounts struct {
+	fills, windows int
+	observed       bool
+}
+
+// countedWindow counts each source operation and the pure Window calls it makes, when exposed.
 type countedWindow struct {
-	inner Window
-	fills *int
+	inner  Window
+	counts *windowCounts
 }
 
 func (w countedWindow) Window(ctx context.Context, dst []byte) (int, bool, error) {
-	*w.fills++
-	return w.inner.Window(ctx, dst)
+	stats, observed := w.inner.(interface{ PureWindowCalls() int })
+	before := 0
+	if observed {
+		before = stats.PureWindowCalls()
+	}
+	w.counts.fills++
+	n, done, err := w.inner.Window(ctx, dst)
+	if observed {
+		w.counts.windows += stats.PureWindowCalls() - before
+	} else {
+		w.counts.observed = false
+	}
+	return n, done, err
 }
 
 // identityOf is the identity a candidate's projection states and its source selects it by.
@@ -423,6 +437,14 @@ func validationFailure(err error) bool {
 	return errors.Is(err, ErrIncomplete) || errors.Is(err, ErrCorrupt) || errors.Is(err, ErrForeign) || errors.Is(err, ErrUnsupportedVersion)
 }
 
+// historyMismatch reports whether err says an active generation's committed cursor does not fit
+// this database's history: a cursor ahead of its transactions, or one that names no local row.
+// Neither the cursor nor any position verified before the history changed is then trusted, so
+// the generation's stop counts its backlog from the generation's start.
+func historyMismatch(err error) bool {
+	return errors.Is(err, store.ErrAuditExportCursorAhead) || errors.Is(err, store.ErrAuditExportAnchorMissing)
+}
+
 // stop records that generation's progress failed validation, its backlog counted from from, and
 // answers err.
 func (e *Exporter) stop(generation audit.SourceGeneration, from audit.Cursor, err error) error {
@@ -433,17 +455,16 @@ func (e *Exporter) stop(generation audit.SourceGeneration, from audit.Cursor, er
 	return err
 }
 
-// confirm records c as its generation's verified position, which clears a stop.
+// confirm clears the stop of c's generation, whose progress is verified through c.
 func (e *Exporter) confirm(c audit.Cursor) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.verified[c.Generation] = c
 	delete(e.stopped, c.Generation)
 }
 
 // SampleLag takes one lag sample (store.SampleAuditExportLag), each stopped generation counted
-// from its last verified position, and publishes it. A failed sample publishes nothing new: the
-// gauge then reads the last successful value plus the time since it.
+// from the position its stop recorded, and publishes it. A failed sample publishes nothing new:
+// the gauge then reads the last successful value plus the time since it.
 func (e *Exporter) SampleLag(ctx context.Context) error {
 	e.mu.Lock()
 	from := make(map[audit.SourceGeneration]audit.Cursor, len(e.stopped))

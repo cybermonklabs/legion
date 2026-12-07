@@ -14,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 )
 
-// Window is one logical row's projection stream, read from its first byte: audit.Projection, or
-// the store's source over it. A window fills at most len(dst) bytes; done reports the row's last
-// byte, in the call that returns it. One call is one source operation: its source closes every
-// database cursor, query and transaction before the call returns, so no source handle is open
-// while the archive writes an object.
+// Window is one logical row's projection stream, read from its first byte: the store's
+// AuditProjection, or an audit.Projection over a source that holds no database handle. Each call
+// is one caller fill of at most len(dst) bytes; done reports the row's last byte, in the call that
+// returns it. A database source opens its cursor, query and transaction inside the call and closes
+// them, releasing its connection, before the call returns, so no source handle is open while the
+// archive writes an object.
 type Window interface {
 	Window(ctx context.Context, dst []byte) (n int, done bool, err error)
 }
