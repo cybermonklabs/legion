@@ -3380,14 +3380,15 @@ var quickSearchFillEnv = map[string]string{
 // Another connection holds ACCESS EXCLUSIVE on search_text_versions_fill in a transaction it keeps
 // open for the whole test. searchFillTableRows then gives the cursor's table unknown with
 // Postgres's own lock timeout (55P03) and the keyword table still none, and a read of the cursor's
-// table alone ends with 55P03 under a lock timeout shorter than the client's deadline; once it
-// returned, no backend of the database waits for a lock on the cursor's table, though the lock is
-// still held. A process booted with DISPATCH_SEARCH_FILL=off under the same lock logs the same
-// fields once, then serves: it answers its health check and the registry of live server processes
-// admits it, and still no backend waits for the lock. Every read here, the process's included,
-// runs at quickSearchFill's lock and statement timeouts. The client's deadline of each read here
-// is on a fake clock the row never moves, and the process's is staged past the run
-// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read.
+// table alone ends with 55P03 under a lock timeout shorter than the client's deadline; once they
+// returned, no read of the cursor's table still waits for its lock, though the lock is still held
+// (requireNoKeywordFillCursorLockWait). A process booted with DISPATCH_SEARCH_FILL=off under the
+// same lock logs the same fields once, then serves: it answers its health check and the registry
+// of live server processes admits it, and still no read of the table waits for the lock. Every read
+// here, the process's included, runs at quickSearchFill's lock and statement timeouts. The client's
+// deadline of each read here is on a fake clock the row never moves, and the process's is staged
+// past the run (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a
+// read.
 func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3406,7 +3407,7 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
 	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
-	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
+	requireNoKeywordFillCursorLockWait(t, database, holder, "after the reads returned")
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
@@ -3415,7 +3416,7 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
-	requireNoKeywordFillCursorLockWait(t, database, "after the booted process logged the deferral")
+	requireNoKeywordFillCursorLockWait(t, database, holder, "after the booted process logged the deferral")
 }
 
 // A read of a table the keyword fill writes that runs on with no lock to wait for is ended by
@@ -3511,20 +3512,24 @@ func (b *readBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 
 func (b *readBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// requireNoKeywordFillCursorLockWait fails the test when a backend of the database waits for a
-// lock on search_text_versions_fill. when says at which moment the test reads it.
-func requireNoKeywordFillCursorLockWait(t *testing.T, database *store.Store, when string) {
+// keywordFillCursorRead is the read of the keyword fill's cursor table that searchFillTableHoldsRow
+// sends: each read of that table the row makes, and the booted process's.
+const keywordFillCursorRead = "select exists(select 1 from public.search_text_versions_fill)"
+
+// requireNoKeywordFillCursorLockWait fails the test when a session running a read of the cursor's
+// table (keywordFillCursorRead), the row's or the booted process's, still waits behind holder's
+// lock on search_text_versions_fill (storetest.SessionsBehind): a read that returned, its client
+// gone, whose backend the server had not ended. A session that waits on the table for any other
+// statement is no read this row makes, and is left out. when says at which moment the test reads
+// it.
+func requireNoKeywordFillCursorLockWait(t *testing.T, database *store.Store, holder pgx.Tx, when string) {
 	t.Helper()
-	var waiting int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from pg_locks
-		 where database = (select oid from pg_database where datname = current_database())
-		   and relation = 'public.search_text_versions_fill'::regclass
-		   and not granted`).Scan(&waiting); err != nil {
-		t.Fatalf("read the lock waits on search_text_versions_fill: %v", err)
+	waiting, err := storetest.SessionsBehind(context.Background(), database, holder, "", keywordFillCursorRead)
+	if err != nil {
+		t.Fatalf("read the reads of search_text_versions_fill still waiting on its lock: %v", err)
 	}
-	if waiting != 0 {
-		t.Fatalf("%s, %d backends still wait for a lock on search_text_versions_fill; want none", when, waiting)
+	if len(waiting) != 0 {
+		t.Fatalf("%s, backends %v still wait for the lock on search_text_versions_fill in a read of it; want none", when, waiting)
 	}
 }
 

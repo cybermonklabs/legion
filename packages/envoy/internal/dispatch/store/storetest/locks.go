@@ -126,9 +126,9 @@ var waitingBehindHolder = waitingBehind("pg_backend_pid()")
 // exhausted. It reads pg_locks, not pg_stat_activity, whose view is frozen for the rest of a
 // transaction once read. It counts every backend behind the holder, a background document
 // settlement's among them; a test that must know the call under test is the one waiting watches
-// that call's backend instead (QueuedBehind, WaitForEachQueuedBehind, or WaitForRunningQueuedBehind
-// for a backend only a statement of the call names), or counts the backends of the pools it named
-// alone (LockWaitersFrom).
+// that call's backend instead (QueuedBehind, WaitForEachQueuedBehind, WaitForRunningQueuedBehind
+// for a backend only a statement of the call names, or WaitForSessionBehind for a call that runs in
+// another process), or counts the backends of the pools it named alone (LockWaitersFrom).
 func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d backends to queue behind the held lock (the count last read)", want), func() (int, bool) {
@@ -417,4 +417,91 @@ func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, 
 		}
 		return reading{Running: pids}, false
 	}).Queued
+}
+
+// SessionsBehind answers, in pid order, each session of database queued behind a lock holder's
+// transaction owns, directly or behind an earlier waiter (QueuedBehind), whose application_name is
+// application and whose current statement holds fragment: the backends of a call under test that
+// runs in another process, whose connections a test cannot give a pool of its own. The test names
+// that process's connections with an application_name of their own, which every pool the process
+// opens from its configuration keeps, while a pool that names itself, or a transaction that names
+// itself as a document settlement does under the test hooks, shows its own; the statement then
+// names the call among that process's work. An empty application or fragment leaves that
+// condition out. It reads pg_stat_activity through database's pool, a fresh view on each read, as
+// WaitForStatementBehind does, and each session's place in the queue through holder's own
+// connection. It fails no test, so a wait of the test's own can read it beside what else it
+// checks, and a test can require that no such session still waits.
+func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, fragment string) ([]uint32, error) {
+	running, err := sessionsRunning(ctx, database, application, fragment)
+	if err != nil {
+		return nil, err
+	}
+	var queued []uint32
+	for _, pid := range running {
+		behind, err := QueuedBehind(ctx, holder, pid)
+		if err != nil {
+			return nil, err
+		}
+		if behind {
+			queued = append(queued, pid)
+		}
+	}
+	return queued, nil
+}
+
+// WaitForSessionBehind waits until a session of database whose application_name is application,
+// and whose current statement holds fragment, queues behind a lock holder's transaction owns
+// (SessionsBehind), and returns that session's pid. It fails the test if none ever does, naming
+// each such session at the last try and the locks it waited for (LockWaitsOf).
+func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, application, fragment string) uint32 {
+	t.Helper()
+	ctx := context.Background()
+	var pid uint32
+	testwait.Until(t, fmt.Sprintf("a session of application %q running a statement that holds %q to queue behind the lock", application, fragment), func() (string, bool) {
+		running, err := sessionsRunning(ctx, database, application, fragment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waits := make([]string, 0, len(running))
+		for _, backend := range running {
+			queued, err := QueuedBehind(ctx, holder, backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				pid = backend
+				return fmt.Sprintf("backend %d queued", pid), true
+			}
+			lock, err := LockWaitsOf(ctx, holder, backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waits = append(waits, fmt.Sprintf("backend %d waits for: %s", backend, lock))
+		}
+		if len(waits) == 0 {
+			return "no such session runs the statement", false
+		}
+		return "none queued behind the holder; " + strings.Join(waits, "; "), false
+	})
+	return pid
+}
+
+// sessionsRunning answers, in pid order, the sessions of database but the reader's own whose
+// application_name is application, any where it is empty, and whose current statement holds
+// fragment, read from pg_stat_activity through database's pool.
+func sessionsRunning(ctx context.Context, database *store.Store, application, fragment string) ([]uint32, error) {
+	rows, err := database.Pool.Query(ctx, `
+		select pid from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid()
+		  and ($1::text = '' or application_name = $1::text) and position($2::text in query) > 0
+		order by pid
+	`, application, fragment)
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions of application %q running a statement that holds %q: %w", application, fragment, err)
+	}
+	pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions of application %q running a statement that holds %q: %w", application, fragment, err)
+	}
+	return pids, nil
 }

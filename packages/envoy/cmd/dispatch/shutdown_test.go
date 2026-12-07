@@ -193,18 +193,20 @@ const inFlightSettleDelay = 400 * time.Millisecond
 // document beside the timer's, joins the timer's, and reports the document settled. The lock is
 // released once Shutdown's settlement is queued behind it too, so Shutdown has read the document
 // owing its settlement before the timer's settlement can commit. Each of the row's waits goes
-// through internal/testwait with no bound of its own: for the title change's backend behind the
-// lock; for the timer's settlement beside it, which fails at once if that settlement committed
-// before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
-// stopped it short of the lock. The row logs the time from the edit to the title change queued
-// behind the lock, which sizes inFlightSettleDelay.
+// through internal/testwait with no bound of its own, and watches the backend of its own call: the
+// title change's, by the process's name and its statement (waitForRenameBehind); the timer's
+// settlement beside it, by the name a settlement's transaction carries
+// (docs.SettlementApplicationName), which fails at once if that settlement committed before the row
+// took the lock; and Shutdown's, a settlement on a backend other than the timer's, which fails at
+// once if Shutdown's drain budget stopped it short of the lock. The row logs the time from the edit
+// to the title change queued behind the lock, which sizes inFlightSettleDelay.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
 	// Not parallel: the test must take the issue's lock before the edit's timer fires,
 	// inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SettleDelay: inFlightSettleDelay,
-		Env:         map[string]string{"DISPATCH_TEST_HTTP_DRAIN": quickHTTPDrain.String()},
+		Env:         namedApplication(map[string]string{"DISPATCH_TEST_HTTP_DRAIN": quickHTTPDrain.String()}, renamingApplication),
 	})
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
@@ -224,60 +226,68 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// The edit's settlement queues behind the same lock inFlightSettleDelay after the edit, so a
 	// count of waiters could pass with the title change still on its way: watch the title change's
 	// own backend.
-	waitForRenameBehind(t, database, holder)
+	renaming := waitForRenameBehind(t, database, holder)
 	t.Logf("the title change queued behind the issue lock %v after the edit", time.Since(edited))
-	// The title change is one waiter and the settlement the edit's timer starts is the second. The
-	// wait has no bound of its own. A settlement takes the issue's lock before it commits, so none
-	// commits while the row holds that lock, and a document that owes no settlement now was settled
-	// before the row took it: the edit's timer fired first, and no second waiter will come. The row
-	// fails at once on that, naming it.
-	queued := testwait.Until(t, "the edit's settlement timer to queue its settlement behind the issue lock beside the title change (the count waiting on it)", func() (int, bool) {
-		count, err := storetest.LockWaiters(context.Background(), holder)
+	// The settlement the edit's timer starts names its transaction docs.SettlementApplicationName
+	// while it runs, as every settlement of a process with the test hooks does, so its backend is
+	// the settlement's queued behind the lock, and never the title change's. The wait has no bound
+	// of its own. A settlement takes the issue's lock before it commits, so none commits while the
+	// row holds that lock, and a document that owes no settlement now was settled before the row
+	// took it: the edit's timer fired first, and no settlement will queue. The row fails at once on
+	// that, naming it.
+	timer := testwait.Until(t, "the edit's settlement timer to queue its settlement behind the issue lock beside the title change (the settlements queued on it)", func() ([]uint32, bool) {
+		settling, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if count < 2 && !settlementOwed(t, database, artifactID) {
+		if len(settling) == 0 && !settlementOwed(t, database, artifactID) {
 			number, _, _ := latestVersion(t, database, artifactID)
 			t.Fatalf("the edit's settlement timer fired and its settlement committed before the row took the issue's lock: "+
-				"the document owes no settlement %v after the edit, its latest version is %d, and %d waits on the lock, "+
+				"the document owes no settlement %v after the edit, its latest version is %d, and no settlement waits on the lock, "+
 				"so the signal would find nothing owed (inFlightSettleDelay %v is shorter than the row's steps from the edit to the lock)",
-				time.Since(edited), number, count, inFlightSettleDelay)
+				time.Since(edited), number, inFlightSettleDelay)
 		}
-		return count, count >= 2
-	})
-	t.Logf("the edit's settlement queued behind the issue lock %v after the edit, with %d waiting on it", time.Since(edited), queued)
+		return settling, len(settling) > 0
+	})[0]
+	storetest.WaitForEachQueuedBehind(t, holder, renaming, timer)
+	t.Logf("the edit's settlement queued behind the issue lock %v after the edit, on backend %d beside the title change's %d", time.Since(edited), timer, renaming)
 
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
 	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
 	// Shutdown's worker for the document reads that it owes a settlement and runs its own, which
-	// queues behind the issue's lock as the third waiter: the timer that fired stays registered
+	// queues behind the issue's lock beside the timer's: the timer that fired stays registered
 	// while its settlement waits there, so Shutdown settles the document as one whose timer was
 	// armed, loading its room if need be (settleRoomWithin's mayLoad), and no check between its read
-	// and the issue's lock ends that settlement here. Only then is the lock released, so Shutdown
-	// has read the document owing its settlement before the timer's settlement can commit. The wait
-	// has no bound of its own. Shutdown's drain budget ending before its settlement reaches the lock
-	// makes the third waiter impossible, and the process logs it: the row fails at once on that line.
-	waiting := testwait.Until(t, "Shutdown's settlement to queue behind the issue lock as the third waiter (the count waiting on it)", func() (int, bool) {
-		count, err := storetest.LockWaiters(context.Background(), holder)
+	// and the issue's lock ends that settlement here. Its transaction is a settlement's, named as the
+	// timer's is, on a backend other than the timer's, which still waits. Only then is the lock
+	// released, so Shutdown has read the document owing its settlement before the timer's settlement
+	// can commit. The wait has no bound of its own. Shutdown's drain budget ending before its
+	// settlement reaches the lock makes that settlement impossible, and the process logs it: the row
+	// fails at once on that line.
+	shutdownSettlement := testwait.Until(t, "Shutdown's settlement to queue behind the issue lock beside the timer's (the settlements queued on it but the timer's)", func() ([]uint32, bool) {
+		settling, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if count < 3 {
+		others := slices.DeleteFunc(settling, func(pid uint32) bool { return pid == timer })
+		if len(others) == 0 {
 			output := process.Output.String()
 			for _, stopped := range []string{"stop document settlement before durable append drain", "document settlement stopped at the shutdown budget"} {
 				if strings.Contains(output, stopped) {
-					t.Fatalf("Shutdown's drain budget stopped its settlement before it queued behind the issue lock (%q, with %d waiting on the lock)", stopped, count)
+					t.Fatalf("Shutdown's drain budget stopped its settlement before it queued behind the issue lock (%q, with the timer's settlement on backend %d waiting on the lock)", stopped, timer)
 				}
 			}
 		}
-		return count, count >= 3
-	})
+		return others, len(others) > 0
+	})[0]
+	storetest.WaitForEachQueuedBehind(t, holder, renaming, timer, shutdownSettlement)
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
 	process.WaitExit(t, "SIGTERM")
-	t.Logf("released the issue lock with %d waiting on it; exited %v after SIGTERM", waiting, time.Since(signalled))
+	t.Logf("released the issue lock with the title change (backend %d), the timer's settlement (%d) and Shutdown's (%d) waiting on it; exited %v after SIGTERM",
+		renaming, timer, shutdownSettlement, time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
@@ -290,7 +300,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	t.Parallel()
 	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second
 	database := storetest.Open(t)
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: namedApplication(nil, renamingApplication)})
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
 	// The issue's spec settles on its own timer, which would queue behind the lock too.
@@ -311,7 +321,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	waitForRenameBehind(t, database, holder)
 
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
@@ -1083,21 +1093,23 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 	return holder
 }
 
+// renamingApplication is the application_name of the Dispatch process of a row whose title change
+// waitForRenameBehind watches (namedApplication).
+const renamingApplication = "dispatch-renaming"
+
 // waitForRenameBehind waits for the title change's backend to queue behind holder's lock on the
-// issue (storetest.WaitForStatementBehind, through testwait with no bound of its own; its give-up
-// names the backends it last read running the statement). The title change runs in the Dispatch
-// process, so its backend is found by its statement, the owner-lock statement a PATCH sends first
+// issue, and answers its pid (storetest.WaitForSessionBehind, through testwait with no bound of its
+// own; its give-up names the backends it last read running the statement). The title change runs in
+// the Dispatch process, started with its connections named renamingApplication, so its backend is
+// found by that name and by its statement, the owner-lock statement a PATCH sends first
 // (lockIssueOwners in internal/dispatch/api/issue_parent.go). A settlement sends the same statement
-// for the same lock
-// before it takes its document's advisory lock (settleRoomWithin calls lockArtifactOwner before
-// readLocked takes lockSettlementCursor), so while it waits there it holds no advisory lock but
-// the owner lock's gate, which every write of this build takes shared in that same statement
-// (store.OwnerLockGateNamespace), as the title change does: nothing the database shows tells the
-// two apart. The row calls this before the edit's settle timer can fire (inFlightSettleDelay), so
-// the backend waiting on the owner-lock statement behind holder is the title change's.
-func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) {
+// for the same lock before it takes its document's advisory lock (settleRoomWithin calls
+// lockArtifactOwner before readLocked takes lockSettlementCursor), but its transaction carries
+// docs.SettlementApplicationName while it runs, as every settlement of a process with the test
+// hooks does, so no settlement is taken for the title change.
+func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	storetest.WaitForStatementBehind(t, database, holder, store.OwnerLockStatement)
+	return storetest.WaitForSessionBehind(t, database, holder, renamingApplication, store.OwnerLockStatement)
 }
 
 // renameIssue changes the issue's title as the test's login and returns the status Dispatch
@@ -1166,6 +1178,12 @@ const quickFillRelease = 90 * time.Millisecond
 // decide it at either length.
 const quickShutdownProbe = 120 * time.Millisecond
 
+// issueNumberUpdate is a fragment of the statement an issue create takes its project's next number
+// with (the write phase's first statement in internal/dispatch/api/issue_create.go): the create's
+// statement that updates the project's row, so waits on the row lock the row below holds, and one
+// only an issue create sends.
+const issueNumberUpdate = "set next_number = next_number + 1"
+
 // A database that stops answering - a failover, a partition - holds every connection waiting on it,
 // and closing the pool waits for every connection in use. Here that is an issue create's: it waits
 // in Postgres on another writer's lock on its project's row when the relay stops forwarding, so
@@ -1204,7 +1222,8 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 	process.waitHealthy(t)
 	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"STOP","name":"Shutdown"}`, http.StatusCreated)
 
-	// An issue create takes its number from the project's row, so it queues behind this lock.
+	// An issue create takes its number from the project's row, so it queues behind this lock, in
+	// its update of the project's next number (issueNumberUpdate), which names its backend.
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the lock holder: %v", err)
@@ -1222,7 +1241,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	storetest.WaitForSessionBehind(t, database, holder, "", issueNumberUpdate)
 
 	relay.freeze()
 	signalled := process.Terminate(t)
@@ -1889,6 +1908,22 @@ type dispatchOptions struct {
 	// Without names rows below the process does not get at all, as a deployment that leaves
 	// them unset.
 	Without []string
+}
+
+// namedApplication is a copy of env, the environment a test hands a Dispatch process
+// (dispatchOptions.Env), that names the process's connections application: PGAPPNAME, which pgx
+// reads as libpq does where the connection string names no application_name. Every pool the
+// process opens from its configuration keeps that name, while a pool that names itself (its rooms,
+// its health probe) and a settlement's transaction under the test hooks
+// (docs.SettlementApplicationName) show their own. So a row tells that process's backends from
+// another process's, and from its own, in pg_stat_activity.
+func namedApplication(env map[string]string, application string) map[string]string {
+	named := maps.Clone(env)
+	if named == nil {
+		named = map[string]string{}
+	}
+	named["PGAPPNAME"] = application
+	return named
 }
 
 // startDispatchProcess builds Dispatch and starts it on a loopback port it holds against

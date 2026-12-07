@@ -112,6 +112,23 @@ func (p *dispatchPair) startSettling(t *testing.T, env map[string]string, settle
 	p.b.waitHealthy(t)
 }
 
+// The application_name of each process of a pair started with startNamed (namedApplication), A's
+// and B's, so a row reads each process's own backends in pg_stat_activity.
+const (
+	pairApplicationA = "dispatch-pair-a"
+	pairApplicationB = "dispatch-pair-b"
+)
+
+// startNamed is startSettling with each process's connections named: A's pairApplicationA and
+// B's pairApplicationB.
+func (p *dispatchPair) startNamed(t *testing.T, env map[string]string, settleA, settleB time.Duration) {
+	t.Helper()
+	p.a = p.startProcessSettling(t, namedApplication(env, pairApplicationA), settleA)
+	p.b = p.startProcessSettling(t, namedApplication(env, pairApplicationB), settleB)
+	p.a.waitHealthy(t)
+	p.b.waitHealthy(t)
+}
+
 // startEach is start with an environment of each process's own, A's first and then B's, both
 // started together as start starts them. A row whose two processes must be told apart by the
 // calls they make -- a GitHub of its own per process, whose answers record which process asked
@@ -4304,13 +4321,16 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 // test holds the row with a lock of its own to see both arrive. Once the lock lets go, one pass
 // judges the page and advances the cursor and the other, which was waiting on the row, reads the
 // cursor that pass advanced: no wake is lost to another process's pass, and neither process
-// judges what the other judged.
+// judges what the other judged. Each process's connections carry a name of their own (startNamed),
+// so the row sees a pass of each arrive, by that name and by the statement a page takes the row
+// with (suggestionOutcomeCursorLock): two passes of one process, or anything else either process
+// queues behind the lock, never stand in for the other's.
 func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	gate := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	pair.start(t, nil)
+	pair.startNamed(t, nil, 0, 0)
 
 	// The wait fails the row by name at the binary's deadline, and the cleanup prints both
 	// processes' output then, as this branch's failure did before the wait had a bound.
@@ -4319,7 +4339,9 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 			t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, gate, 2)
+	sweepA := storetest.WaitForSessionBehind(t, pair.database, gate, pairApplicationA, suggestionOutcomeCursorLock)
+	sweepB := storetest.WaitForSessionBehind(t, pair.database, gate, pairApplicationB, suggestionOutcomeCursorLock)
+	storetest.WaitForEachQueuedBehind(t, gate, sweepA, sweepB)
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the cursor the passes are waiting on: %v", err)
 	}
@@ -4338,6 +4360,10 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		}
 	}
 }
+
+// suggestionOutcomeCursorLock is the statement each page of the suggestion-outcome sweep takes the
+// cursor's row with (internal/dispatch/api/suggestion_outcomes.go), and that nothing else sends.
+const suggestionOutcomeCursorLock = "select event_id from suggestion_outcome_cursor for update"
 
 // A rolling update starts the second process minutes after the first, and at a steady two
 // replicas each process keeps a timer of its own: two ticks of one leased loop almost never
@@ -6742,6 +6768,53 @@ func rebuildPath(artifactID string) string {
 	return "/api/v1/artifacts/" + artifactID + "/rebuild"
 }
 
+// rebuildBehind waits until the rebuild of the pair's process whose connections carry application
+// (startNamed) waits on gate's lock of the issue, and answers its backend: a backend of that
+// process queued behind gate in the owner-lock statement (storetest.SessionsBehind) whose
+// transaction holds a lock on pg_stat_activity (readTheRoomSyncMembers). The statement alone
+// does not name the rebuild: every read-phase owner lock of the issue sends it, the block-index
+// tick's among them (refs.LockCommentOwners from readEventsAfterCursor, and lockArtifactOwner),
+// which one process of the two runs every docs.BlockIndexReconcileInterval whatever the row does.
+// What names it is a read a write makes in its own transaction, before it takes the owner's lock,
+// only when it asks the other processes about the document's rooms: a rebuild reads the room-sync
+// members, a read of pg_stat_activity, there (docs' holdRoomForRebuild through
+// readRoomQueryMembers), and Postgres keeps the lock a statement takes on a relation it reads until
+// its transaction ends. The other writes that ask are a document's live writes and uploads, which
+// this row sends none of while the gate is held.
+func rebuildBehind(t *testing.T, database *store.Store, gate pgx.Tx, application string) uint32 {
+	t.Helper()
+	ctx := context.Background()
+	type reading struct {
+		Queued     []uint32
+		Rebuilding uint32
+	}
+	return testwait.Until(t, fmt.Sprintf("the rebuild of %s to queue behind the issue's lock (the backends of %[1]s queued there in the owner-lock statement)", application), func() (reading, bool) {
+		queued, err := storetest.SessionsBehind(ctx, database, gate, application, store.OwnerLockStatement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pid := range queued {
+			var read bool
+			if err := database.Pool.QueryRow(ctx, readTheRoomSyncMembers, pid).Scan(&read); err != nil {
+				t.Fatalf("read whether backend %d read the room-sync members: %v", pid, err)
+			}
+			if read {
+				return reading{Queued: queued, Rebuilding: pid}, true
+			}
+		}
+		return reading{Queued: queued}, false
+	}).Rebuilding
+}
+
+// readTheRoomSyncMembers answers whether the transaction of the backend $1 holds the lock a read
+// of pg_stat_activity takes, which a rebuild's read of the room-sync members leaves it holding
+// (rebuildBehind).
+const readTheRoomSyncMembers = `
+	select exists (
+		select 1 from pg_locks
+		where pid = $1 and granted and locktype = 'relation' and relation = 'pg_catalog.pg_stat_activity'::regclass
+	)`
+
 // resumedBetween is every time in [from, to) at which either process's settlement resumption armed
 // the document's owed settlement (the room-counters hook's settlement_resumptions), each named by
 // its process.
@@ -6766,7 +6839,7 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startSettling(t, nil, 10*time.Minute, 10*time.Minute)
+	pair.startNamed(t, nil, 10*time.Minute, 10*time.Minute)
 	project := uniqueProjectKey(t, "MAIN")
 	pair.a.createProject(t, project, "Maintenance across processes")
 
@@ -6788,6 +6861,9 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 		corruptHistory(t, pair, artifactID)
 		// Both rebuilds validate the history they loaded and then wait here, on the issue's row
 		// (lockArtifactOwner), so each has loaded the corrupt history before either replaces it.
+		// The wait below sees each process's own rebuild queued behind the gate (rebuildBehind):
+		// two waiters of one process never stand in for the other's, and no other caller of the
+		// issue's owner lock stands in for a rebuild.
 		gate := lockIssue(t, pair.database, issueKey)
 		throughA := pair.a.requestInBackground(http.MethodPost, rebuildPath(artifactID), `{}`, asUser("alice"))
 		throughB := pair.b.requestInBackground(http.MethodPost, rebuildPath(artifactID), `{}`, asUser("alice"))
@@ -6796,7 +6872,9 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 				t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 			}
 		})
-		storetest.WaitForLockWaiters(t, gate, 2)
+		rebuildA := rebuildBehind(t, pair.database, gate, pairApplicationA)
+		rebuildB := rebuildBehind(t, pair.database, gate, pairApplicationB)
+		storetest.WaitForEachQueuedBehind(t, gate, rebuildA, rebuildB)
 		if err := gate.Rollback(context.Background()); err != nil {
 			t.Fatalf("release the issue's row: %v", err)
 		}
@@ -9136,9 +9214,9 @@ func requireKeywordFillWritersInTurn(t *testing.T, recorded []keywordFillWrite, 
 }
 
 // keywordFillSteps lets the keyword fill's batches through one at a time. Each batch locks the
-// cursor row (textversions' lockCursorQuery) before it writes and holds that lock to its end, so
-// an exclusive lock of the cursor's table held here holds every batch back, while reads of the
-// cursor go on. held is the transaction holding it.
+// cursor row (textversions' lockCursorQuery, keywordFillBatchLock) before it writes and holds that
+// lock to its end, so an exclusive lock of the cursor's table held here holds every batch back,
+// while reads of the cursor go on. held is the transaction holding it.
 type keywordFillSteps struct {
 	database *store.Store
 	held     pgx.Tx
@@ -9169,14 +9247,16 @@ func keywordFillLockCursorTable(t *testing.T, database *store.Store) pgx.Tx {
 // through lets batches through, one at a time, until the cursor has reached target, and answers
 // the cursor then, the lock held: the fill can write nothing more until release.
 //
-// Each step waits for a batch to wait on the lock, queues a second lock behind that batch
-// (QueuedBehind, through the holder's own connection), and ends the first: the batch runs, and the
-// second lock is granted once it has committed or rolled back, before any batch begun after it.
-// So the cursor read under the second lock is the one that batch left, and no batch runs while
-// this test reads it or waits, however long. A batch that gives its 5 s wait on the lock up before
-// the first lock ends, as when this test stalls that long inside a step, lets that step pass none,
-// and the next step tries again: only a stall at every step keeps the row from going on, and the
-// binary's deadline ends that.
+// Each step waits for a batch to wait on the lock - a backend running a batch's lock of the cursor
+// row (keywordFillBatchLock) queued behind it, found afresh at each step, since a batch runs on
+// whichever connection its pool hands it - queues a second lock behind that batch (QueuedBehind,
+// through the holder's own connection), and ends the first: the batch runs, and the second lock is
+// granted once it has committed or rolled back, before any batch begun after it. So the cursor
+// read under the second lock is the one that batch left, and no batch runs while this test reads
+// it or waits, however long. A batch that gives its 5 s wait on the lock up before the first lock
+// ends, as when this test stalls that long inside a step, lets that step pass none, and the next
+// step tries again: only a stall at every step keeps the row from going on, and the binary's
+// deadline ends that.
 func (s *keywordFillSteps) through(t *testing.T, target int64) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -9189,13 +9269,7 @@ func (s *keywordFillSteps) through(t *testing.T, target int64) int64 {
 		if cursor >= target {
 			return cursor
 		}
-		testwait.Until(t, "a batch of the keyword fill to wait on its cursor", func() (int, bool) {
-			waiting, err := storetest.LockWaiters(ctx, s.held)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return waiting, waiting >= 1
-		})
+		storetest.WaitForSessionBehind(t, s.database, s.held, "", keywordFillBatchLock)
 		next, err := s.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the next lock of the keyword fill's cursor: %v", err)
@@ -9237,6 +9311,11 @@ func (s *keywordFillSteps) through(t *testing.T, target int64) int64 {
 		s.held = next
 	}
 }
+
+// keywordFillBatchLock is a fragment of the statement a batch of the keyword fill locks the
+// cursor's row with (textversions' lockCursorQuery), which none of this test's own statements
+// holds.
+const keywordFillBatchLock = "from public.search_text_versions_fill where id = 1 for update"
 
 // release ends the lock, letting the fill's batches run again.
 func (s *keywordFillSteps) release(t *testing.T) {

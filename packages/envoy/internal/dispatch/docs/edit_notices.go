@@ -113,10 +113,17 @@ func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID st
 // 0157): the channel whose pglisten.Hub wake the server passes to RunEditNotices.
 const EditNoticesChannel = "dispatch_edit_notices"
 
-// editNoticeLease names the lease one sweep runs under, editNoticeBatch the most due notices one
-// sweep sends, and editNoticeDiffBytes the most a notice's diff holds.
+// EditNoticesLease names the lease one sweep runs under (RunEditNotices). A due notice is sent
+// once, whichever process sends it, so two processes sweeping at once is work done twice for one
+// result. It is exported for cmd/dispatch's rolling update row
+// (TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce), which takes this lease
+// itself while it waits for a comment to queue on its issue's owner lock: a sweep that sent a
+// notice then would take that lock too, in the same statement.
+const EditNoticesLease = "edit-notices"
+
+// editNoticeBatch is the most due notices one sweep sends, and editNoticeDiffBytes the most a
+// notice's diff holds.
 const (
-	editNoticeLease     = "edit-notices"
 	editNoticeBatch     = 20
 	editNoticeDiffBytes = 4096
 )
@@ -197,7 +204,7 @@ func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <
 func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {
 	ctx = store.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Lease:  editNoticeLease,
+		Lease:  EditNoticesLease,
 		Leases: leases,
 		Logger: s.logger,
 		Wake:   wake,

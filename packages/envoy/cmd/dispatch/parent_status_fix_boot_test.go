@@ -68,14 +68,14 @@ func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
 		row := holdInTransaction(t, database, `select key from issues where key = 'ACME-2' for update`)
 		process := startFixBoot(t, database, fixBootRuleOn)
 		asker := askWhileBooting(t, process)
-		waitForLockWaiter(t, process, row, "the fix to wait for the row lock of ACME-2")
+		waitForLockWaiter(t, process, database, row, fixUnlink, "the fix to wait for the row lock of ACME-2")
 		asker.waitUnanswered(t, process, "requests sent while the fix waits for the row lock")
 
 		// The table of the record, in exclusive mode: a read of it passes, and the insert of the
 		// record waits.
 		record := holdInTransaction(t, database, `lock table parent_status_fix in exclusive mode`)
 		release(t, row)
-		waitForLockWaiter(t, process, record, "the record of the fix to wait for the lock of its table")
+		waitForLockWaiter(t, process, database, record, fixRecord, "the record of the fix to wait for the lock of its table")
 		// Each change of the fix and its comment are stored, and the record is not.
 		requireFixBootIssues(t, database, fixBootFixed())
 		requireFixBootComments(t, database, "ACME-2", "ACME-3")
@@ -293,20 +293,30 @@ func release(t *testing.T, holder pgx.Tx) {
 	}
 }
 
-// waitForLockWaiter waits until pg_locks shows a session that waits for a lock that holder's
-// transaction holds. The database is the process's alone, and the test's own sessions wait for
-// nothing, so the waiter is the process.
-func waitForLockWaiter(t *testing.T, process *dispatchProcess, holder pgx.Tx, what string) {
+// The statements of the fix that the first boot holds, each a fragment that no other statement of
+// a booting process holds: fixUnlink, the update of its first step, which unlinks ACME-2 (the
+// PATCH's write core, writeIssue in internal/dispatch/api/issue_patch.go, setting the parent
+// alone), and fixRecord, the insert of its record (fixParentStatuses in
+// internal/dispatch/api/parent_status_fix.go).
+const (
+	fixUnlink = "update issues set parent_key = "
+	fixRecord = "insert into parent_status_fix "
+)
+
+// waitForLockWaiter waits until a session running statement, a statement of the fix, waits for a
+// lock that holder's transaction holds (storetest.SessionsBehind), failing t when the process
+// exits first. The fix runs each step and its record in a transaction or a statement of its own,
+// so each call reads afresh which backend runs the statement, and no other backend the holder
+// holds back is taken for the fix's.
+func waitForLockWaiter(t *testing.T, process *dispatchProcess, database *store.Store, holder pgx.Tx, statement, what string) {
 	t.Helper()
 	testwait.Eventually(t, what, func() bool {
 		requireBooting(t, process)
-		var waiting bool
-		if err := holder.QueryRow(context.Background(), `
-			select exists (select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("read pg_locks: %v", err)
+		waiting, err := storetest.SessionsBehind(context.Background(), database, holder, "", statement)
+		if err != nil {
+			t.Fatalf("read the sessions waiting on the lock: %v", err)
 		}
-		return waiting
+		return len(waiting) > 0
 	})
 }
 

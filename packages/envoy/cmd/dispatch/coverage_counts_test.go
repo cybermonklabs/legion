@@ -119,12 +119,20 @@ func endHold(t *testing.T, hold pgx.Tx) {
 	}
 }
 
-// requireHeld waits until a session of the server waits on hold: the fill or the recount it holds
-// (what names it). Its one bound is the test binary's deadline (storetest.WaitForLockWaiters).
-func requireHeld(t *testing.T, hold pgx.Tx, what string) {
+// coverageComponentsCount is a fragment of the statement the coverage counts recount the
+// component group with, a fill's and a recount's alike (embedqueue's countsGroups): its count of
+// components' rows, which no other statement of the server holds, since the coverage route reads
+// the kept counts and the architecture import counts a source's components alone.
+const coverageComponentsCount = "(select count(*) from components)"
+
+// requireHeld waits until the server's fill or recount (what names it) waits on hold: the session
+// running the counts' recount of the component group (coverageComponentsCount) queued behind it,
+// and never another session that reads components. Its one bound is the test binary's deadline
+// (storetest.WaitForSessionBehind).
+func requireHeld(t *testing.T, database *store.Store, hold pgx.Tx, what string) {
 	t.Helper()
 	t.Logf("waiting for the server's %s to wait on the hold", what)
-	storetest.WaitForLockWaiters(t, hold, 1)
+	storetest.WaitForSessionBehind(t, database, hold, "", coverageComponentsCount)
 }
 
 // coverageServer is a process a coverage test started, with the Host its requests name: empty for
@@ -337,7 +345,7 @@ func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 			if !process.logged(process.listeningLine(), "since_start_ms=") {
 				t.Errorf("the listening line names no since_start_ms:\n%s", process.Output.String())
 			}
-			requireHeld(t, hold, "fill")
+			requireHeld(t, database, hold, "fill")
 			requireHealthy(t, process)
 			requireCoverageRefused(t, server, "SEARCH_COVERAGE_NOT_FILLED", "")
 			if process.logged(coverageFilledLine) || filled(t, database) {
@@ -360,7 +368,7 @@ func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
 	hold := coverageHold(t, database, "components")
 	first := startDispatchProcess(t, database.Pool.Config().ConnString())
 	first.waitHealthy(t)
-	requireHeld(t, hold, "fill")
+	requireHeld(t, database, hold, "fill")
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 	if first.logged(coverageFilledLine) || filled(t, database) {
@@ -392,7 +400,7 @@ func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	server := coverageServer{dispatchProcess: process}
 	process.waitHealthy(t)
-	requireHeld(t, hold, "recount")
+	requireHeld(t, database, hold, "recount")
 	requireHealthy(t, process)
 	if answer := server.coverage(t); answer.status != http.StatusOK {
 		t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the kept counts", answer)
