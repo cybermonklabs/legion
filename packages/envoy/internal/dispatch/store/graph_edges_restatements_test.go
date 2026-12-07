@@ -56,6 +56,7 @@ const (
 // The two answers are equal row for row, so a database that ran 20261126050002 alone reads the
 // same rows after it runs 20261126050007.
 func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.Migrate(ctx); err != nil {
@@ -135,6 +136,7 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 // Both views have one definition, and it is the one 20261126050007's own text states, restated over
 // the second in a transaction the test rolls back.
 func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	ranOtherVersionsFirst := openEmptyTestStore(t)
 	if err := ranOtherVersionsFirst.migrate(ctx, migrationsWithout(t, storeClassRestatement, lastRestatement)); err != nil {
