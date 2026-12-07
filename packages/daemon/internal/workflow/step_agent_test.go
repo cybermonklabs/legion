@@ -222,7 +222,13 @@ func seedSuspendedClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim
 	}
 }
 
-// A run with no plan rows starts in its worker's own claim and records it before a report.
+// A run with no plan rows starts in its worker's own claim and records it before a report: the
+// planner's one start names no claim but the role's own and no agent, and its entry names no
+// claim, since an entry of a walk with no plan rows leaves the row's claim as it was, empty at a
+// first entry, as a stored walk's entry names none for the role's own claim (claimNamed); every
+// reader takes an empty claim as the role's own token (record.ClaimOrOwn, record.WorkerClaimOfRow).
+// The fault: an entry that records another agent's claim, a row stamped with a step, no row
+// raised, or a start that names another agent.
 func TestARunWithNoPlanRowsNamesNoAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -235,7 +241,11 @@ func TestARunWithNoPlanRowsNamesNoAgent(t *testing.T) {
 		row, err = engine.phaseRow(ctx, tx, issue, role)
 		return err
 	})
-	if own := wakeTokenOf(t, root.Key, role); row.Claim != own || row.Entry != 1 || row.StepTask != "" {
-		t.Fatalf("the %s's row = claim %q, entry %d, step %q; want %s, 1 and no step", role, row.Claim, row.Entry, row.StepTask, own)
+	own := wakeTokenOf(t, root.Key, role)
+	if row.Claim != "" || row.Entry != 1 || row.StepTask != "" {
+		t.Fatalf("the %s's row = claim %q, entry %d, step %q; want no claim (the role's own, %s), 1 and no step", role, row.Claim, row.Entry, row.StepTask, own)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, role); len(starts) != 1 || (starts[0].Claim != "" && starts[0].Claim != own) || starts[0].Agent != "" {
+		t.Fatalf("the %s's starts of %s = %+v, want one, naming no claim but the role's own (%s) and no agent", role, root.Key, starts, own)
 	}
 }
