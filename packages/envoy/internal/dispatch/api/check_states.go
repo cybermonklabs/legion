@@ -626,6 +626,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 		if head.Open {
 			add(head.Repo, head.HeadSHA, head.Number, false)
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
+			break
 		}
 	}
 	if len(repos) > 0 {
