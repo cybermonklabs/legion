@@ -259,6 +259,10 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 //     refresh whose direct read GitHub refuses ends the ask and leaves the check unread, and a
 //     second refresh reads nothing; the complete pass's read of run 702 makes #7 not ready on its
 //     failure.
+//   - A changed conclusion: after a read stored run 801's success for #8, whose only approval is
+//     the check, the trusted App changes run 801 to failure at the same head, as GitHub lets the
+//     App that made a run change its conclusion. Its settlement leaves #8 not ready, before any
+//     read, and the complete pass reads run 801's failure.
 //   - Review mode: once the rules no longer require the check, the snapshot holds every pull
 //     request as with no approval check configured, a mark of an unread approval check included,
 //     and the window gives every head the same verdict.
@@ -491,6 +495,69 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		requireApprovalCheck(t, "after the read of run 702", r, 7,
 			&mergewindow.ApprovalCheckRun{Head: "head-7", AppID: check.AppID, ID: 702, Conclusion: "failure", CompletedAt: windowTestApprovalCompleted},
 			mergewindow.Readiness{Reason: "the approval check legion-approval concluded failure at head-7"})
+	})
+
+	t.Run("the trusted App's run changes its conclusion at the same head", func(t *testing.T) {
+		// The App that made a check run can change its conclusion (GitHub's update of a check run,
+		// PATCH /repos/{owner}/{repo}/check-runs/{check_run_id}), and the listener's CI record takes a
+		// later observation of the same run over the earlier one (cistore's applyCheckRun). #8's only
+		// approval is the check, so the list of open pull requests does not read it again. After a
+		// read stored run 801's success, the App changes run 801 to failure: no passing run of the
+		// check stands at the head, so #8 is not ready on the success the read stored, and the next
+		// complete pass reads the failure.
+		t.Parallel()
+		r, fake := newApprovalCheckReconcile(t)
+		ctx := t.Context()
+		seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+		recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "8", "head_sha": "head-8", "base_ref": "main", "draft": "false"})
+		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 801, "success")
+		answer := func(conclusion string) map[string]any {
+			pull := windowTestPull(8, "main")
+			pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+			pull["approvalCheck"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, conclusion)))
+			return pull
+		}
+		fake.mu.Lock()
+		fake.pulls, fake.direct[8] = nil, answer("success")
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+		requireApprovalCheck(t, "after the read of run 801's success", r, 8,
+			&mergewindow.ApprovalCheckRun{Head: "head-8", AppID: check.AppID, ID: 801, Conclusion: "success", CompletedAt: windowTestApprovalCompleted},
+			mergewindow.Readiness{Ready: true, Basis: "approval check legion-approval passed at head-8", Since: windowTestApprovalCompleted})
+
+		// The App changes run 801 to failure, and the CI record's next generation settles it.
+		fake.mu.Lock()
+		fake.direct[8] = answer("failure")
+		fake.mu.Unlock()
+		s := cistore.SummaryOf(windowGreenRecord)
+		s.CheckRuns = append(s.CheckRuns, cistore.CheckRunRef{Name: check.Name, ID: 801, Conclusion: "failure"})
+		s.Repo, s.Number, s.SHA, s.Generation = "acme/widgets", "8", "head-8", 802
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := recordWindowFields(ctx, r.pool, []string{"acme/widgets"}, check, flatPayload(fields), fields); err != nil {
+			t.Fatalf("record the settlement %s: %v", raw, err)
+		}
+		snapshot, p := approvalCheckPull(t, r, 8)
+		if ready := mergewindow.Ready(p, snapshot.RequiredChecks, snapshot.ApprovalCheck); ready.Ready {
+			t.Fatalf("after run 801's failure settled, before any read: #8 is %+v, ready on the success its run no longer holds", ready)
+		}
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+		requireApprovalCheck(t, "after the complete pass", r, 8,
+			&mergewindow.ApprovalCheckRun{Head: "head-8", AppID: check.AppID, ID: 801, Conclusion: "failure", CompletedAt: windowTestApprovalCompleted},
+			mergewindow.Readiness{Reason: "the approval check legion-approval concluded failure at head-8"})
 	})
 
 	t.Run("review mode reads none of it", func(t *testing.T) {
