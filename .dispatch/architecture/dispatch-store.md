@@ -83,7 +83,14 @@ Migration `20261201081635_graph_supertags_check_ci_repo` requires `2026120107593
 `graphstore.NoAttributes` is the struct for nodes whose attributes object is empty.
 `graphstore.ReadAnyNode` and `graphstore.ScanAnyNode` read a node whose supertag the reader does not know in advance into the struct of `graphstore` that declares that supertag, through the same decode, and refuse a supertag that no struct of `graphstore` declares.
 The decoder rejects unknown or mis-cased keys, values of the wrong type, and a `null` at any depth whose Go type is not a pointer, slice, map or interface, reporting the JSON pointer of the `null`.
-Only the type-node reads of `pmdoc/schemanodes` (`schemanodes.Read` and `schemanodes.StoreTypesIn`) can ignore unknown keys, when they read type nodes from a newer schema (`dispatch-graph`).
+Only the type-node reads of `pmdoc/schemanodes` (`schemanodes.Read` and `schemanodes.StoreTypesIn`) can ignore unknown keys, when they read type nodes from a newer schema.
+
+`schemanodes.Read` decodes supertag and attribute nodes directly into `schemanodes.SupertagAttributes` and `schemanodes.AttributeAttributes`.
+It first reads the highest version among supertag nodes that are not gone and that declare a block type, the same nodes it then reads, in the same repeatable-read transaction as the nodes and their tuples.
+If that version is higher than `pmdoc.BuiltSchemaVersion()`, only the type-node reads of `pmdoc/schemanodes` ignore unknown keys on those two kinds of nodes, and `schemanodes.InstallFromStore` installs at the built version.
+Those reads are `schemanodes.Read` and `schemanodes.StoreTypesIn`, which reads the version first in its one batch and applies the same rule (`schemaReadOptions`).
+An invalid value for a known field still fails, and an equal or lower version leaves the decode strict.
+A migration that adds a key to the schema's type nodes raises the block schema version so an earlier build can still read them.
 
 Priority nodes use the same strict decoder with `prioritystore.Attributes`.
 `prioritystore.AttributesPatch` leaves a field unchanged when its pointer is nil.
