@@ -3,6 +3,7 @@ package tsbridge
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -80,9 +81,11 @@ func (b *Bridge) WriteTree(files []TreeFile) (*Tree, error) {
 // the bridge holds an answer about the tree before the move; the receiver is no longer valid.
 // Every moved path leaves its old place before any takes its new one, so a path may move to where
 // another moved path stood; each directory the moves left empty is removed, and the new paths'
-// parents are created. A moved path whose new place a file or directory holds, or lies under a
-// file, is left out of the moved tree: the carry refuses such a tree as occupied-destination. On an
-// error, the tree is removed.
+// parents are created. A moved path whose new place a file holds is left out, and that file
+// stays: the carry takes it for the move already made where the bytes agree, and refuses the tree
+// as occupied-destination after its pass where they do not. A moved path whose new place a
+// directory holds, or lies under a file, is an error: the carry refuses such a tree before it
+// writes a skeleton. On an error, the tree is removed.
 func (t *Tree) Move(moved map[string]string) (*Tree, error) {
 	if t.root == "" {
 		return nil, errors.New("tsbridge: Move of a tree that was moved or removed")
@@ -125,18 +128,20 @@ func (t *Tree) move(moved map[string]string) (err error) {
 	made := map[string]bool{}
 	for i, old := range olds {
 		dst := t.path(moved[old])
-		_, statErr := os.Lstat(dst)
-		if statErr == nil || errors.Is(statErr, syscall.ENOTDIR) {
+		info, statErr := os.Lstat(dst)
+		switch {
+		case statErr == nil && info.IsDir():
+			return fmt.Errorf("tsbridge: Move of %q to %q, where the tree holds a directory", old, moved[old])
+		case statErr == nil:
+			// A file holds the new place: it stays, and the moved path is left out.
 			continue
-		}
-		if !errors.Is(statErr, fs.ErrNotExist) {
+		case errors.Is(statErr, syscall.ENOTDIR):
+			return fmt.Errorf("tsbridge: Move of %q to %q, which lies under a file of the tree", old, moved[old])
+		case !errors.Is(statErr, fs.ErrNotExist):
 			return statErr
 		}
 		if parent := filepath.Dir(dst); !made[parent] {
 			if err := os.MkdirAll(parent, 0o755); err != nil {
-				if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, fs.ErrExist) {
-					continue
-				}
 				return err
 			}
 			made[parent] = true

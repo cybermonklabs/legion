@@ -423,7 +423,7 @@ func TestResolveConfigErrors(t *testing.T) {
 // A moved tree is at a new root, which no cache of the bridge has read: its resolutions see the
 // moved paths, the directories the moves emptied are gone, and the old root no longer exists. A
 // path may move where another moved path stood, and a path whose new place another file holds is
-// left out.
+// left out, that file kept.
 func TestMove(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
@@ -482,5 +482,40 @@ func TestMove(t *testing.T) {
 	}
 	if _, err := before.Move(nil); err == nil {
 		t.Error("a second Move of the moved tree's receiver succeeded")
+	}
+}
+
+// A moved path whose new place a directory holds, or lies under a file, fails the move, which
+// removes the tree: the carry refuses such a tree as occupied-destination before it writes one.
+func TestMoveFailsWhereTheNewPlaceIsADirectoryOrUnderAFile(t *testing.T) {
+	ctx := testrepo.Bridge(t)
+	b := acquire(t, ctx)
+	for _, tc := range []struct {
+		name  string
+		moved map[string]string
+		want  string
+	}{
+		{"a directory holds it", map[string]string{"src/a.ts": "src/x"}, `tsbridge: Move of "src/a.ts" to "src/x", where the tree holds a directory`},
+		{"it lies under a file", map[string]string{"src/a.ts": "src/f/a.ts"}, `tsbridge: Move of "src/a.ts" to "src/f/a.ts", which lies under a file of the tree`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := writeTree(t, b, files("src/a.ts", "src/x/b.ts", "src/f"))
+			root := tree.Root()
+			if moved, err := tree.Move(tc.moved); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Move(%v) = %v, %v; want the error %q", tc.moved, moved, err, tc.want)
+			}
+			if _, err := os.Stat(root); tree.Root() != "" || !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("after the failed Move, the receiver's root is %q and the old root %s is there (stat: %v); want both gone", tree.Root(), root, err)
+			}
+			entries, err := os.ReadDir(b.Dir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), "tree-") {
+					t.Errorf("after the failed Move, the bridge's directory still holds %s", e.Name())
+				}
+			}
+		})
 	}
 }

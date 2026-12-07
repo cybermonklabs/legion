@@ -101,6 +101,35 @@ func TestSpecifiersPrintsAFileTypeScriptCannotParseAndExits1(t *testing.T) {
 	}
 }
 
+// A file the specifier pass refuses for another cause than TypeScript's diagnostics is one line
+// of the refusal's reason, and the command still prints every other file's lines before it exits
+// 1: a file that starts with a UTF-16 byte-order mark, a file whose path is not valid UTF-8 (its
+// file holds U+FFFD for the byte, as encoding/json writes it, and the reason names the path), and
+// a specifier whose literal holds a byte that is not valid UTF-8.
+func TestSpecifiersPrintsAFileThePassRefusesAndExits1(t *testing.T) {
+	testrepo.RequireBun(t)
+	testrepo.Isolate(t)
+	const importer = "import { x } from \"../lib/lib\";\n"
+	dir := testrepo.Init(t, map[string]string{
+		"app/bom.ts":     "\xff\xfe" + importer,
+		"app/caf\xe9.ts": importer,
+		"app/literal.ts": "import { x } from \"../lib/lib\xff\";\n",
+		"app/main.ts":    importer,
+		"lib/lib.ts":     "export const x = 1;\n",
+	})
+
+	out := legionCarry("specifiers", "-C", dir, "HEAD", "--", "app")
+	want := strings.Join([]string{
+		`{"file":"app/bom.ts","refused":"it starts with the UTF-16 byte-order mark FF FE: TypeScript reads it as UTF-16, and the rewrite writes UTF-8 bytes"}`,
+		`{"file":"app/caf` + "\uFFFD" + `.ts","refused":"its path \"app/caf\\xe9.ts\" is not valid UTF-8, and TypeScript's and Bun's resolvers take a path as text"}`,
+		`{"file":"app/literal.ts","refused":"at line 1, a specifier's literal holds a byte that is not valid UTF-8, which TypeScript reads as U+FFFD"}`,
+		`{"file":"app/main.ts","form":"import","start":18,"end":30,"text":"\"../lib/lib\"","quote":"\"","value":"../lib/lib","api":"module","tsconfig":"","configErrors":[],"typescript":["lib/lib.ts"],"bun":["lib/lib.ts"],"targets":[{"path":"lib/lib.ts","directory":false}]}`,
+	}, "\n") + "\n"
+	if out.code != 1 || out.stderr != "" || out.stdout != want {
+		t.Fatalf("legion-carry specifiers with files the pass refuses:\n%s\nwant stdout:\n%s", out, want)
+	}
+}
+
 // With no bun on PATH the command refuses as every refusal is printed, naming Bun, and prints no
 // line.
 func TestSpecifiersWithNoBunIsARefusal(t *testing.T) {

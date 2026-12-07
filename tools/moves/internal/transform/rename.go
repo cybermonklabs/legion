@@ -46,11 +46,12 @@ type textNeedle struct {
 // rewrites the relative TypeScript and JavaScript specifiers of the files reads selects and of the
 // moved files (specPass), and rewrites the map's non_go_targets outside those specifiers. A path
 // the move would put where the tree already holds different bytes is refused; the same bytes are
-// the move already made. A tree on which a moved path lands at or under a source is refused
-// (moved-under-source), as are a specifier whose targets the move cannot tell
-// (ambiguous-specifier) and a file TypeScript's parser reads with a syntax error
-// (unscanned-module). The specifier pass runs in the bridge tsbridge.Acquire gives ctx, which
-// needs Bun on PATH where the pass has a file.
+// the move already made. A moved file whose new path a directory needs, or lies under a file, is
+// refused before the specifier pass, whose moved skeleton cannot hold it (occupied-destination).
+// A tree on which a moved path lands at or under a source is refused (moved-under-source), as are
+// a specifier whose targets the move cannot tell (ambiguous-specifier) and a file the pass's read
+// step refuses (unscanned-module). The specifier pass runs in the bridge tsbridge.Acquire gives
+// ctx, which needs Bun on PATH where the pass has a file.
 func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -83,6 +84,13 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	}
 	if err := refuseMovedUnderSource(m, moved); err != nil {
 		return "", err
+	}
+	// A moved file whose new path a directory needs, or whose new path lies under a file, clashes
+	// whatever content the move gives, and the moved skeleton the specifier pass resolves in
+	// cannot hold it: the tree is refused before the pass, with the paths that clash on its own
+	// blobs.
+	if _, same, nested := placements(entries, moved, func(e gitx.Entry) string { return e.OID }); len(nested) > 0 {
+		return "", occupiedDestination(m, append(nested, same...))
 	}
 	for i := range pairs {
 		if p := &pairs[i]; !p.file {
@@ -232,28 +240,51 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	}
 
 	// The tree the move gives, path by path, refusing a destination the tree already holds with
-	// other bytes and a file where the move needs a directory.
-	type placed struct{ from, mode, oid string }
-	final := make(map[string]placed, len(entries))
-	var edits []gitx.Edit
-	var clashes []string
-	for _, e := range entries {
-		to, isMoved := moved[e.Path]
-		if !isMoved {
-			to = e.Path
-		}
-		oid := e.OID
+	// other bytes.
+	final, same, nested := placements(entries, moved, func(e gitx.Entry) string {
 		if n, ok := newOID[e.Path]; ok {
-			oid = n
+			return n
 		}
-		if isMoved {
+		return e.OID
+	})
+	if clashes := append(same, nested...); len(clashes) > 0 {
+		return "", occupiedDestination(m, clashes)
+	}
+	var edits []gitx.Edit
+	for _, e := range entries {
+		if _, isMoved := moved[e.Path]; isMoved {
 			edits = append(edits, gitx.Edit{Path: e.Path, Delete: true})
 		}
+	}
+	for to, p := range final {
+		_, isMoved := moved[p.from]
+		if isMoved || p.oid != byPath[p.from].OID {
+			edits = append(edits, gitx.Edit{Path: to, Mode: p.mode, OID: p.oid})
+		}
+	}
+	if len(edits) == 0 {
+		return treeOID, nil
+	}
+	return r.EditTree(ctx, treeOID, edits)
+}
+
+// placed is what the tree the move gives holds at a path: the entry that lands there, by its old
+// path, with its mode and its blob.
+type placed struct{ from, mode, oid string }
+
+// placements is the tree the move gives, path by path, where blob gives each entry's blob: each
+// new path holds the first entry in the tree's order that lands there. same are the new paths a
+// later entry lands on with another mode or other bytes; one with the same mode and bytes is the
+// move already made. nested are the new paths of moved entries that a directory of that tree
+// needs, and each file such a new path lies under. Only same reads the blobs.
+func placements(entries []gitx.Entry, moved map[string]string, blob func(gitx.Entry) string) (final map[string]placed, same, nested []string) {
+	final = make(map[string]placed, len(entries))
+	for _, e := range entries {
+		to, oid := newPath(moved, e.Path), blob(e)
 		if prev, clash := final[to]; clash {
-			if prev.mode == e.Mode && prev.oid == oid {
-				continue
+			if prev.mode != e.Mode || prev.oid != oid {
+				same = append(same, to)
 			}
-			clashes = append(clashes, to)
 			continue
 		}
 		final[to] = placed{from: e.Path, mode: e.Mode, oid: oid}
@@ -269,39 +300,33 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 			continue
 		}
 		if dirs[to] {
-			clashes = append(clashes, to)
+			nested = append(nested, to)
 		}
 		for dir := path.Dir(to); dir != "."; dir = path.Dir(dir) {
 			if _, file := final[dir]; file {
-				clashes = append(clashes, dir)
+				nested = append(nested, dir)
 			}
 		}
 	}
-	if len(clashes) > 0 {
-		slices.Sort(clashes)
-		clashes = slices.Compact(clashes)
-		first := refuse.Path(clashes[0])
-		for i, p := range clashes {
-			clashes[i] = refuse.Path(p)
-		}
-		return "", &refuse.Refusal{
-			Kind:    "occupied-destination",
-			Subject: first,
-			Reason: fmt.Sprintf("map %s moves a path here, and the tree already holds other content at %s (%d such paths: %s)",
-				m.ID, first, len(clashes), strings.Join(clashes, ", ")),
-			Next: fmt.Sprintf("move or remove %s in your branch, commit, and run legion-carry again: map %s puts the moved files there", strings.Join(clashes, ", "), m.ID),
-		}
+	return final, same, nested
+}
+
+// occupiedDestination is the occupied-destination refusal of a tree on which map m puts a path at
+// each of clashes, where the tree already holds other content.
+func occupiedDestination(m manifest.Manifest, clashes []string) error {
+	slices.Sort(clashes)
+	clashes = slices.Compact(clashes)
+	first := refuse.Path(clashes[0])
+	for i, p := range clashes {
+		clashes[i] = refuse.Path(p)
 	}
-	for to, p := range final {
-		_, isMoved := moved[p.from]
-		if isMoved || p.oid != byPath[p.from].OID {
-			edits = append(edits, gitx.Edit{Path: to, Mode: p.mode, OID: p.oid})
-		}
+	return &refuse.Refusal{
+		Kind:    "occupied-destination",
+		Subject: first,
+		Reason: fmt.Sprintf("map %s moves a path here, and the tree already holds other content at %s (%d such paths: %s)",
+			m.ID, first, len(clashes), strings.Join(clashes, ", ")),
+		Next: fmt.Sprintf("move or remove %s in your branch, commit, and run legion-carry again: map %s puts the moved files there", strings.Join(clashes, ", "), m.ID),
 	}
-	if len(edits) == 0 {
-		return treeOID, nil
-	}
-	return r.EditTree(ctx, treeOID, edits)
 }
 
 func newPath(moved map[string]string, p string) string {

@@ -1,9 +1,10 @@
 # The specifier pass's fixture
 
 This directory is a small TypeScript tree for the specifier pass of a `file_rename` (`tools/moves/internal/transform/typescript.go`).
-Rows 1 to 40 are INFRA-6474's 40 rows, rebuilt from the per-form matrix of its evidence (dispatch://INFRA-6474/artifact/standard-tools-evidence-md).
-Rows 41 to 43 are the rows that INFRA-8375's spec R3 asks for.
-That measurement scored two moves on the tree: move F moves the file `src/shell/roving.ts`, and move D moves the directory `src/shell`.
+Rows 1 to 22 cover each form of relative specifier the pass reads, and rows 23 to 26 the endings and the `?…` suffixes a specifier writes.
+Rows 27 and 28 are importers that are a `.tsx` and a `.mjs` file, rows 29 to 35 the kinds of file and directory a specifier names, and rows 36 to 38 where the importer sits.
+Row 39 is a decoy, and rows 40 to 43 are the cases resolution decides: a pair of files beside each other, a missing `new URL` target, a tsconfig's `moduleSuffixes`, and a `.ts` file beside a `.json` file of its name.
+The rows are scored on two moves of the tree: move F moves the file `src/shell/roving.ts`, and move D moves the directory `src/shell`.
 
 Each row is one importer file that holds one specifier, and each importer is named after its row.
 Row 39 is the exception: it holds no specifier.

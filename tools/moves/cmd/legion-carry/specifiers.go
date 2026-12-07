@@ -43,6 +43,13 @@ type diagnosticsLine struct {
 	Diagnostics []tsbridge.Diagnostic `json:"diagnostics"`
 }
 
+// refusedLine is a file the specifier pass refuses for another cause than TypeScript's
+// diagnostics, with the refusal's reason.
+type refusedLine struct {
+	File    string `json:"file"`
+	Refused string `json:"refused"`
+}
+
 func newSpecifiers(dir *string, stdout, stderr io.Writer) *cobra.Command {
 	return &cobra.Command{
 		Use:   "specifiers [<revision>] [-- <path>...]",
@@ -58,8 +65,10 @@ targets, their union. A new URL(..., import.meta.url) one (api "url") gives url 
 resolves to, relative to the tree's root; "" for none) and targets, the file or directory it names
 in the tree. Paths are relative to the repository's root.
 
-A file TypeScript cannot parse is printed as {"file":...,"diagnostics":[...]}, and the command
-exits 1 after printing every line. It needs Bun on PATH.`,
+A file TypeScript cannot parse is printed as {"file":...,"diagnostics":[...]}, and a file the
+specifier pass refuses for another cause (a path or a specifier's literal that is not valid UTF-8,
+or a UTF-16 byte-order mark) as {"file":...,"refused":...}, with the refusal's reason; the command
+exits 1 after printing every line where it prints either. It needs Bun on PATH.`,
 		Args: usageArgs(func(cmd *cobra.Command, args []string) error {
 			revisions := revisionCount(cmd, args)
 			if revisions > 1 {
@@ -97,8 +106,8 @@ func revisionCount(cmd *cobra.Command, args []string) int {
 }
 
 // specifiers prints the relative specifiers of the files of rev's tree that paths select, in the
-// checkout at dir, with their resolutions, and returns the exit code: 1 where TypeScript cannot
-// parse a file, else 0.
+// checkout at dir, with their resolutions, and returns the exit code: 1 where the specifier pass
+// refuses a file, else 0.
 func specifiers(ctx context.Context, dir, rev string, paths []string, stdout io.Writer) (int, error) {
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
@@ -113,17 +122,20 @@ func specifiers(ctx context.Context, dir, rev string, paths []string, stdout io.
 	enc.SetEscapeHTML(false)
 	code := 0
 	for _, f := range files {
-		if len(f.Diagnostics) > 0 {
-			code = 1
-			if err := enc.Encode(diagnosticsLine{File: f.Path, Diagnostics: f.Diagnostics}); err != nil {
-				return 0, err
+		switch {
+		case len(f.Diagnostics) > 0:
+			code, err = 1, enc.Encode(diagnosticsLine{File: f.Path, Diagnostics: f.Diagnostics})
+		case f.Refused != "":
+			code, err = 1, enc.Encode(refusedLine{File: f.Path, Refused: f.Refused})
+		default:
+			for i, sp := range f.Specifiers {
+				if err = enc.Encode(newSpecifierLine(f.Path, sp, f.Resolutions[i])); err != nil {
+					break
+				}
 			}
-			continue
 		}
-		for i, sp := range f.Specifiers {
-			if err := enc.Encode(newSpecifierLine(f.Path, sp, f.Resolutions[i])); err != nil {
-				return 0, err
-			}
+		if err != nil {
+			return 0, err
 		}
 	}
 	return code, w.Flush()

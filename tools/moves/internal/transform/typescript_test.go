@@ -42,11 +42,13 @@ type tsRow struct {
 // tsRefusal is the refusal a row requires. subject is the repository path the refusal names.
 // Each entry of names is a group of texts of which the printed reason names at least one through
 // refuse.Path: a moved target may be named at its old or at its new path. line is the line an
-// unscanned-module reason names.
+// unscanned-module reason names. holds are texts the printed reason holds as they are, and lacks
+// texts it does not hold.
 type tsRefusal struct {
 	kind, subject string
 	names         [][]string
 	line          int
+	holds, lacks  []string
 }
 
 // tsLab is the one scratch repository a test plants its rows' trees in: a row's tree is built
@@ -205,7 +207,8 @@ func tsRequireTree(t *testing.T, r *gitx.Repo, got string, row tsRow, planted ma
 // tsRequireRefusal holds err to the refusal want: a *refuse.Refusal of its kind whose subject is
 // the path through refuse.Path, which refuse.Print writes as exit 1 and two lines, the REFUSED
 // line whose reason names each group of want.names (and the map, for ambiguous-specifier, or the
-// line, for unscanned-module), and a Next line that says something.
+// line, where want names one), holds each of want.holds and none of want.lacks, and a Next line
+// that says something.
 func tsRequireRefusal(t *testing.T, err error, m manifest.Manifest, want tsRefusal) {
 	t.Helper()
 	subject := refuse.Path(want.subject)
@@ -241,6 +244,16 @@ func tsRequireRefusal(t *testing.T, err error, m manifest.Manifest, want tsRefus
 	}
 	if want.line > 0 && !regexp.MustCompile(fmt.Sprintf(`(?i)\bline %d\b|:%d\b`, want.line, want.line)).MatchString(reason) {
 		t.Errorf("the reason %q does not name line %d", reason, want.line)
+	}
+	for _, text := range want.holds {
+		if !strings.Contains(reason, text) {
+			t.Errorf("the reason %q does not hold %q", reason, text)
+		}
+	}
+	for _, text := range want.lacks {
+		if strings.Contains(reason, text) {
+			t.Errorf("the reason %q holds %q", reason, text)
+		}
 	}
 }
 
@@ -1110,6 +1123,7 @@ func TestRenameTypeScriptResolution(t *testing.T) {
 	for _, rows := range [][]tsRow{
 		tsFile(), tsStem(), tsAppended(), tsIndex(), tsPackageDirectory(),
 		tsDirectories(), tsURLs(), tsNearest(), tsAmbiguous(), tsMissing(), tsUnscanned(),
+		tsReadStep(), tsOccupied(),
 	} {
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) { lab.run(t, row) })
@@ -1378,8 +1392,8 @@ func tsMissing() []tsRow {
 }
 
 // A file TypeScript's parser reads with a syntax error is refused with unscanned-module, which
-// names the file and the line of TypeScript's first diagnostic, 3 in each row; rows 1 to 6 name
-// the moved foo.ts first.
+// names the file and the line of TypeScript's first diagnostic, 3 in each row, with what the
+// parser reports; rows 1 to 6 name the moved foo.ts first.
 func tsUnscanned() []tsRow {
 	const head = `import { foo } from "./ui/foo";` + "\nfoo;\n"
 	plain := tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts")
@@ -1405,8 +1419,71 @@ func tsUnscanned() []tsRow {
 			name:    "unscanned/" + tc.name,
 			files:   map[string]string{"src/ui/foo.ts": tsModule("foo.ts"), tc.file: tc.content},
 			m:       tc.m,
-			refusal: &tsRefusal{kind: "unscanned-module", subject: tc.file, line: 3},
+			refusal: &tsRefusal{kind: "unscanned-module", subject: tc.file, line: 3, holds: []string{"TypeScript's parser reports: "}},
 		})
 	}
 	return rows
+}
+
+// The read step of the pass reads a file as TypeScript reads it. A file whose bytes that are not
+// valid UTF-8 lie outside its literals is carried, every other byte kept. It refuses, with
+// unscanned-module, a specifier whose literal holds such a byte, at its line; a file that starts
+// with a UTF-16 byte-order mark, naming the mark; and a file whose path is not valid UTF-8, naming
+// the path. The first file in path order that it refuses is the one refused.
+func tsReadStep() []tsRow {
+	const foo = `import { foo } from "./ui/foo";` + "\n"
+	row := func(name string, files map[string]string, refusal tsRefusal) tsRow {
+		files["src/ui/foo.ts"] = tsModule("foo.ts")
+		refusal.kind = "unscanned-module"
+		return tsRow{name: "read/" + name, files: files, m: tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"), refusal: &refusal}
+	}
+	return []tsRow{
+		{
+			name:  "read/invalid_bytes_outside_literals",
+			files: map[string]string{"src/ui/foo.ts": tsModule("foo.ts"), "src/main.ts": "// caf\xff\n" + foo + "// \xff again\n"},
+			m:     tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"),
+			want:  map[string]string{"src/main.ts": "// caf\xff\n" + `import { foo } from "./lib/foo";` + "\n// \xff again\n"},
+		},
+		row("invalid_byte_in_literal", map[string]string{"src/main.ts": foo + `import { bar } from "./ui/foo` + "\xff" + `";` + "\n"},
+			tsRefusal{subject: "src/main.ts", line: 2, holds: []string{"a specifier's literal holds a byte that is not valid UTF-8"}, lacks: []string{"parser", "syntax"}}),
+		row("utf16le_byte_order_mark", map[string]string{"src/main.ts": "\xff\xfe" + foo},
+			tsRefusal{subject: "src/main.ts", holds: []string{"it starts with the UTF-16 byte-order mark FF FE"}}),
+		row("utf16be_byte_order_mark", map[string]string{"src/main.ts": "\xfe\xff" + foo},
+			tsRefusal{subject: "src/main.ts", holds: []string{"it starts with the UTF-16 byte-order mark FE FF"}}),
+		row("path_not_utf8", map[string]string{"src/caf\xe9.ts": foo},
+			tsRefusal{subject: "src/caf\xe9.ts", names: [][]string{{"src/caf\xe9.ts"}}, holds: []string{"is not valid UTF-8"}}),
+		row("first_file_refused", map[string]string{"src/a.ts": "\xff\xfe" + foo, "src/b.ts": `import { bar } from "./ui/foo` + "\xff" + `";` + "\n"},
+			tsRefusal{subject: "src/a.ts", holds: []string{"UTF-16 byte-order mark"}}),
+	}
+}
+
+// A moved file whose new path lies under a file, or that a directory needs, is refused as
+// occupied-destination before the specifier pass, whose moved tree would hold no file there, so
+// no importer of it is refused as ambiguous-specifier; the refusal lists, with it, each path two
+// files land on with other bytes.
+func tsOccupied() []tsRow {
+	importer := tsLines(`import { a } from "./a";`)
+	return []tsRow{
+		{
+			name:    "occupied/under_a_file",
+			files:   map[string]string{"src/a.ts": tsModule("a.ts"), "src/x": "a file\n", "src/b.ts": importer},
+			m:       tsSrcMap("src/a.ts", "src/x/a.ts"),
+			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/x", names: [][]string{{"src/x"}}},
+		},
+		{
+			name:    "occupied/a_directory_needs_it",
+			files:   map[string]string{"src/a.ts": tsModule("a.ts"), "src/x/c.ts": tsModule("c.ts"), "src/b.ts": importer},
+			m:       tsSrcMap("src/a.ts", "src/x"),
+			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/x", names: [][]string{{"src/x"}}},
+		},
+		{
+			name: "occupied/under_a_file_and_other_bytes",
+			files: map[string]string{
+				"src/a.ts": tsModule("a.ts"), "src/x": "a file\n", "src/b.ts": importer,
+				"src/d.ts": "export const d = 1;\n", "src/e.ts": "export const e = 2;\n",
+			},
+			m:       tsSrcMap("src/a.ts", "src/x/a.ts", "src/d.ts", "src/e.ts"),
+			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/e.ts", names: [][]string{{"src/e.ts"}, {"src/x"}}, holds: []string{"(2 such paths: "}},
+		},
+	}
 }
