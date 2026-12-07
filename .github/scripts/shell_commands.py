@@ -137,10 +137,10 @@ class Scanner:
     words of the command being read, whether the next character begins a word (where a `#` starts a
     comment), whether the next word is a redirection's target (dropped: `>/dev/null` names no
     command) or a here-string's, whether the command reads a pipe, the here-documents whose bodies
-    start at the next newline, and, inside a `case`, the pattern being read. Before it reads a text
-    that assigns an array or defines an alias, a first pass over the same text collects them
-    (`arrays`, `aliases`), so a command that expands one reads as what it runs, wherever in the
-    text the assignment stands."""
+    start at the next newline, and, inside a `case`, the pattern being read. Before it reads a text,
+    a first pass over the same text, which runs on every text, collects the arrays it assigns and
+    the aliases it defines (`arrays`, `aliases`), so a command that expands one reads as what it
+    runs, wherever in the text the assignment stands."""
 
     def __init__(self) -> None:
         self.commands: list[list[str]] = []
@@ -338,8 +338,8 @@ class Scanner:
         if self.herestrings and any(shells):
             for text in self.herestrings:
                 self.commands += self.child().scan(text)
-        for at, words in enumerate(self.line_words):
-            if at and self.line_pipes[at] and shells[at]:
+        for at in range(1, len(self.line_words)):
+            if self.line_pipes[at] and shells[at]:
                 for before in command_of(list(self.line_words[at - 1])):
                     printed = printed_text(before)
                     if printed:
@@ -479,13 +479,10 @@ class Scanner:
         if not self.prepared:
             self.prepared = True
             # Always run the collecting first pass: a hand-kept trigger (`=(`, `]=`, `alias` in the
-            # text) drifts from what the pass reads (item C of review 6078720727 was such a drift).
-            first = type(self)()
-            first.collecting = first.prepared = True
-            first.every_body = self.every_body
-            first.arrays, first.aliases = self.arrays, self.aliases
+            # text) drifts from what the pass reads.
+            first = self.child()
+            first.collecting = True
             first.scan(text)
-            self.arrays, self.aliases = first.arrays, first.aliases
         quote = None
         # The open `$(`, `<(`, `>(`, `(`, backticks and arrays' `name=(`, innermost last, each with
         # the quote it interrupted and the command it suspended (None for a subshell, which starts
@@ -518,14 +515,14 @@ class Scanner:
                 # `$((…))` always takes quotes but never a shell comment. An arithmetic one is a
                 # value whose substitutions run; a non-arithmetic one is a `$(` command substitution
                 # of a subshell, so the `$` stays in the word and a child reads its inner commands.
-                if is_arithmetic(text, i + 1):
-                    self.add(char)
+                sub = nonarithmetic_substitution(text, i)
+                self.add(char)
+                if sub:
+                    inner, end = sub
+                    self.commands += self.child().scan(inner)
+                else:
                     end = arithmetic_end(text, i + 1)
                     self.scan_substitutions(text[i + 3:end - 2])
-                else:
-                    inner, end = nonarithmetic_substitution(text, i)
-                    self.add(char)
-                    self.commands += self.child().scan(inner)
                 i = end
                 continue
             elif char == "$" and after == "(":
@@ -579,7 +576,7 @@ class Scanner:
             elif char in "<>" and after == "(":
                 open_subs.append(("paren", None, self.suspend(char + "(")))
                 i += 1
-            elif char == "(" and self.started and ARRAY_ASSIGNMENT.fullmatch(self.word):
+            elif char == "(" and self.started and ASSIGNMENT.fullmatch(self.word):
                 # `tools+=(curl jq)`, `helm=(go run "$HELM")`: an array's values, no command, up to
                 # the first unquoted `)`; a substitution among them runs, `<(…)` and `>(…)` too.
                 open_subs.append(("array", None, self.suspend("(…)")))
@@ -673,8 +670,6 @@ def alias_words(text: str) -> list[str]:
 
 # The `()` after a function's name, with any blanks inside it.
 FUNCTION_PARENS = re.compile(r"\([ \t]*\)")
-# The word before an array's `(`: `name=`, `name+=`, `name[i]=`.
-ARRAY_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
 # The assignment word an array's values interrupt, as suspend leaves it: its name, and `+` for `+=`.
 ARRAY_TARGET = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?(\+?)=\(…\)")
 # A word that expands to an array's values, once its quotes are taken off: `${name[@]}`, `${name[*]}`.

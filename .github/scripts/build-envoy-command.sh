@@ -28,8 +28,8 @@ absolute() {
 }
 package=$1
 binary=$(absolute "$2") module_cache=$(absolute "$3") build_cache=$(absolute "$4")
-module="$(dirname "${BASH_SOURCE[0]}")/../../packages/envoy"
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+module="$script_dir/../../packages/envoy"
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$script_dir/ci-log-guard.sh"
 
