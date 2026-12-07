@@ -158,7 +158,6 @@
 #     Only a service may use the exact `${{ matrix.<name>.<flag> && '<image>' || '' }}` form:
 #     the nonempty image is a literal, checked just like an unconditional image;
 #   * a buildx `driver-opts` `image=` value;
-#   * each line of `with.images` on a step that calls `./.github/actions/pull-test-images`;
 #   * a `FROM` argument, continuations joined, with each `ARG`'s default substituted into it.
 #     Docker builds `FROM` the default when no `--build-arg` overrides it, so the default is the
 #     image the build fetches. A `FROM` naming an earlier stage of the same Dockerfile is not a
@@ -183,8 +182,9 @@
 # a ground that holds nothing any more is a ground nobody reads again. An entry naming a file
 # the tree does not hold admits nothing, and is left alone. The sweep walks the tree with
 # workflow_paths.walk, which skips .git, .jj, node_modules, .venv and vendor. This sweep skips
-# two more things itself: .legion (Legion's per-issue run data, which a working tree may still
-# carry) and this check's own two files, whose text names the registry to find it.
+# three more things itself: .legion (Legion's per-issue run data, which a working tree may still
+# carry), .codegraph (the code index a Legion pod builds in its checkout, whose database held
+# 1.6 GB in one) and this check's own two files, whose text names the registry to find it.
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally.
@@ -392,8 +392,10 @@ BUN_REPOSITORY = "oven/bun"
 GOLANG_REPOSITORY = "library/golang"
 MIRROR = "mirror.gcr.io"
 # The directories workflow_paths.walk skips (.git, .jj, node_modules, .venv, vendor) are every
-# directory this sweep skips but one, and this set holds that one.
-SWEEP_SKIP_DIRS = {".legion"}
+# directory this sweep skips but two, and this set holds those two: .legion, and .codegraph, the
+# code index a Legion pod builds in its checkout, which git does not track and whose database this
+# sweep would read whole.
+SWEEP_SKIP_DIRS = {".legion", ".codegraph"}
 SELF = {".github/scripts/check-ci-images.sh", ".github/scripts/check-ci-images.test.sh"}
 ACCEPT = ",".join(
     (
@@ -444,13 +446,6 @@ REACH = (
 # Each key is (file, variable name). Its value gives the image's
 # source and why this check does not need to read the image here.
 IMAGE_FROM = {
-    (".github/actions/pull-test-images/action.yml", "image"): (
-        "each image is read from a Go string constant the caller's `consts:` input names "
-        "(packages/daemon/internal/testnats/nats.go, packages/daemon/internal/ompsessions/searchpath_test.go, "
-        "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
-        "packages/envoy/internal/tests3/seaweedfs.go), "
-        "or comes from the `images:` input, which this check reads in the calling step."
-    ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
         "packages/envoy/internal/testnats/nats.go declares, which is in the reach above and whose "
@@ -1503,8 +1498,7 @@ SERVICE_IMAGE_IF = re.compile(
 
 def scan_workflow(path: Path, lines: list[str]) -> None:
     """Rules 4–7 over a workflow or a composite action: runner and service images, buildx
-    driver-opts image=, pull-test-images inputs, and run: scripts; and each service's image for
-    rule 11."""
+    driver-opts image=, and run: scripts; and each service's image for rule 11."""
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
@@ -1567,15 +1561,6 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                             value,
                             "this buildx driver's image",
                         )
-                if step.get("uses") == "./.github/actions/pull-test-images" and "images" in with_:
-                    for image in str(with_["images"]).splitlines():
-                        if image := image.strip():
-                            note(
-                                path,
-                                locate(lines, key_line(with_, "images"), image),
-                                image,
-                                "this pull-test-images action's images input",
-                            )
             script = step.get("run")
             if isinstance(script, str):
                 scan_shell(path, script, key_line(step, "run"), lines)

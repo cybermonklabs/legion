@@ -120,7 +120,6 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
-    "$root/.github/actions/pull-test-images" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -166,19 +165,7 @@ jobs:
       nats:
         image: $REGISTRY@$NATS
     steps:
-      - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
-YAML
-  cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
-name: Pull the images tests start
-description: Pull the images the tests start.
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: |
-        image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
-        docker pull "$image"
 YAML
   # The Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
   # and the check fails on a reach file that is gone; the row itself is the business of the
@@ -1006,31 +993,6 @@ check "a tagged reference fails" "$(is "$status" 1)"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
 check "names the service and its line" "$(contains "$out" "ci.yaml${colon}8: the nats service")"
 
-root=$(fixture action-images-tag-not-digest)
-cat >> "$root/.github/workflows/ci.yaml" <<YAML
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: |
-            $REGISTRY@$NATS
-            $REGISTRY:nats-2.10-0a1b2c3d
-YAML
-run_check tree "$root"
-check "a tagged literal in the action's images input fails" "$(is "$status" 1)"
-check "names the action input and the unpinned line" \
-  "$(contains "$out" "ci.yaml${colon}16: this pull-test-images action's images input")"
-check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
-
-root=$(fixture action-images-unreadable)
-cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: ${{ vars.TEST_IMAGE }}
-YAML
-run_check tree "$root"
-check "an unreadable image supplied through an expression fails" "$(is "$status" 1)"
-check "names the action input and asks for a digest" \
-  "$(contains "$out" "ci.yaml${colon}14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
-
 echo "case: rule 6 — a reference whose digest no row holds"
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
@@ -1300,11 +1262,14 @@ check "a variable from nowhere fails" "$(is "$status" 1)"
 check "says what to do with it" "$(contains "$out" 'add the variable that holds it to IMAGE_FROM')"
 
 echo "case: an IMAGE_FROM entry no docker command uses"
+# The real issue-pod-start-kind.sh runs its volume removal on kind_busybox, which IMAGE_FROM
+# admits; a script that no longer runs it leaves that entry admitting nothing.
 root=$(fixture image-from-stale)
-rm -r "$root/.github/actions/pull-test-images"
+printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/issue-pod-start-kind.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
+check "names the file and the variable" \
+  "$(contains "$out" "scripts/e2e/issue-pod-start-kind.sh${colon}1: IMAGE_FROM names kind_busybox here")"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
 
 echo "case: a FROM that is neither a stage nor an ARG"
@@ -1381,6 +1346,23 @@ rm "$root/packages/envoy/internal/tests3/seaweedfs.go"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says the list names it" "$(contains "$out" "CI's reach names this file, and it is gone")"
+
+echo "case: a composite action of .github/actions, which the second glob reads"
+root=$(fixture action-other-registry)
+mkdir -p "$root/.github/actions/start-nats"
+cat > "$root/.github/actions/start-nats/action.yml" <<'YAML'
+name: Start NATS
+description: Start the NATS server the tests use.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: docker run -d --name nats docker.io/library/nats:2.10
+YAML
+run_check tree "$root"
+check "a third-party image in an action's run: script fails" "$(is "$status" 1)"
+check "names the action file, its line and the registry" \
+  "$(contains "$out" "start-nats/action.yml${colon}7: the image this docker command fetches names docker.io/library/nats")"
 
 echo "case: a workflow spelled .yml, which neither glob reads"
 root=$(fixture workflow-yml)

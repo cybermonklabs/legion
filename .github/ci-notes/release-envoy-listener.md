@@ -142,8 +142,8 @@ step reuses this build's layers from the same builder: the job builds the image 
 ## What the smoke test's 5-minute bound covers
 
 5m bounds only what the test does: start both containers behind the test's own 60 s health wait, and
-assert. The docker job pre-pulls nothing, so unlike envoy-smoke it also pulls NATS
-(testnats.HubImage), unretried. envoy-smoke has measured 1.82 s, 3.16 s and 1.88 s, and a loaded
+assert. The docker job pre-pulls nothing, so it also pulls NATS (testnats.HubImage), unretried.
+envoy-smoke, which pulled NATS before its test, has measured 1.82 s, 3.16 s and 1.88 s, and a loaded
 devbox 2.2–20.7 s across four runs; the bound is deliberate headroom over those plus that pull, not
 a build budget.
 
