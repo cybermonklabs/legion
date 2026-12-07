@@ -195,8 +195,8 @@ The default fixture is:
 | `-unread-heads` | `694` | Rows whose `ci_read_sha` differs from `head_sha`; seeded with a null stamp |
 | `-stamped-heads` | `1053` | Rows whose stamp equals `head_sha`; unread plus stamped must equal open |
 | `-held-heads-reference-min`, `-held-heads-reference-max` | `469`, `719` | Two separate samples of reconcile `heads_held` in production pass lines, not one simultaneous census: 719 on the old process at 2026-12-06T06:49:04Z and 06:57:56Z, 469 on the new process at 2026-12-06T08:23:13.887215094Z; a reported reference only |
-| `-verify-heads-per-hour` | `1260` | Accepted chosen stress workload: 21 new heads per minute; **not** a measured production arrival rate |
-| `-min-distinct-verify-heads-per-hour` | `1205` | Require this many distinct actual listener verify-request heads in **each** measured hour, not pushed events or retry lines |
+| `-verify-heads-per-hour` | `3780` | Accepted chosen stress workload: 63 new heads per minute, above what the merge base's verify loop answers and below what the head's loop answers (Judgment, below); **not** a measured production arrival rate |
+| `-min-distinct-verify-heads-per-hour` | `3615` | Require this many distinct actual listener verify-request heads in **each** measured hour, not pushed events or retry lines |
 | `-read-heads-per-hour` | `12` | Fixture choice, not a measured read rate: one withheld-completion head every five minutes |
 | `-github-latency` | `688ms` | Upper end of six measured check-run proxy samples; applied to every check-run, check-suite and status answer, including 304 |
 | `-check-runs-per-head`, `-check-suites-per-head`, `-commit-statuses-per-head` | `1`, `1`, `0` | Fixture choice: three one-page REST reads per head, matching production's `requests=3` shape; the statuses route is read even when empty |
@@ -317,7 +317,7 @@ The baseline uses the same workload, observer and kill logic as the fixed mode.
   -listener-commit "$BASE_COMMIT" -latency-input "$LATENCY_INPUT" \
   -open-heads 1747 -unread-heads 694 -stamped-heads 1053 \
   -held-heads-reference-min 469 -held-heads-reference-max 719 \
-  -verify-heads-per-hour 1260 -min-distinct-verify-heads-per-hour 1205 \
+  -verify-heads-per-hour 3780 -min-distinct-verify-heads-per-hour 3615 \
   -read-heads-per-hour 12 -github-latency 688ms -prepared-heads 9 \
   -empty-seeded-heads 32 -failing-seeded-heads 32 \
   -empty-pushed-heads-per-hour 12 -failing-pushed-heads-per-hour 12 \
@@ -346,7 +346,7 @@ Only after that reproduction and authorization, build fixed Dispatch and the lis
   -latency-input "$LATENCY_INPUT" \
   -open-heads 1747 -unread-heads 694 -stamped-heads 1053 \
   -held-heads-reference-min 469 -held-heads-reference-max 719 \
-  -verify-heads-per-hour 1260 -min-distinct-verify-heads-per-hour 1205 \
+  -verify-heads-per-hour 3780 -min-distinct-verify-heads-per-hour 3615 \
   -read-heads-per-hour 12 -github-latency 688ms -prepared-heads 9 \
   -empty-seeded-heads 32 -failing-seeded-heads 32 \
   -empty-pushed-heads-per-hour 12 -failing-pushed-heads-per-hour 12 \
@@ -380,7 +380,11 @@ The achieved hourly and per-window distinct-head counts deduplicate actual liste
 The pull-request number is not part of a measured head, so one commit requested on two pull requests is one head.
 Request, record and settlement correlation keep the number, since cistore keeps one record per pull request.
 Repeated puts, listener retry episodes and repeated log lines do not create additional distinct heads.
-The 1,205 production requesting heads were distinct over a three-hour log window; the accepted hourly target is a chosen stress workload, not a conversion of those logs into a measured arrival rate.
+The 1,205 production requesting heads were distinct over a three-hour log window; the accepted target, 63 new verify-request heads a minute with at least 3,615 distinct in each measured hour, is a chosen stress workload, not a conversion of those logs into a measured arrival rate.
+It is chosen above what the merge base's verify loop answers and below what the head's loop answers.
+The merge base's loop answers one head at a time, about 2.1 s a head at the 688 ms latency, so about 28 heads a minute.
+The head's loop answers up to 8 heads at once and starts at most five GitHub requests a second, so about 100 heads a minute at three reads a head.
+Those capacities are arithmetic, not measurements; the baseline and fixed runs decide them.
 A stress failure alone does not establish production's cause.
 The judge accepts a stamp only for the current requested revision, matching stream identity and claim generation.
 A stale V0 answer arriving after a rewrite is not an accepted answer.

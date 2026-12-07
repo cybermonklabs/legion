@@ -29,9 +29,9 @@ const (
 	crHeadsSource         = "read-only census of production's public.pull_request_heads at 2026-12-06T09:42:03Z: open heads, unread (ci_read_sha null or not head_sha) and stamped"
 	crHeldReference       = "two separate samples of heads_held on production's CI reconcile pass lines, not one simultaneous census: 719 on the old process at 2026-12-06T06:49:04Z and 06:57:56Z, and 469 on the new process at 2026-12-06T08:23:13.887215094Z; each is that process's own retry waits, never seeded; the unread rows above are what the real reconcile reads and holds"
 
-	crDefaultVerifyHeadsPerHour    = 1260
-	crDefaultMinimumDistinctVerify = 1205
-	crVerifySource                 = "accepted chosen stress workload: 21 new verify-request heads/minute (1,260/hour), with at least 1,205 distinct actual verify-request heads in each measured hour; not a measured production arrival rate"
+	crDefaultVerifyHeadsPerHour    = 3780
+	crDefaultMinimumDistinctVerify = 3615
+	crVerifySource                 = "accepted chosen stress workload: 63 new verify-request heads a minute (3,780 an hour), with at least 3,615 distinct actual verify-request heads in each measured hour; chosen above the merge base's verify loop, which answers one head at a time (about 28 a minute at the harness's GitHub latency), and below the head's, which answers up to 8 at once at five GitHub request starts a second (about 100 heads a minute at three reads a head); not a measured production arrival rate"
 	crStressInterpretation         = "A stress failure alone does not establish production's cause. Counts deduplicate actual listener requests, not log lines or pushed events, by measured head: canonical repository (owner/repo, lower-cased) and lower-cased head SHA, without the pull-request number."
 
 	crDefaultReadHeadsPerHour = 12
