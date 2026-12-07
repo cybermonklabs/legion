@@ -131,7 +131,7 @@ func measurementIn[R sampled](sample []R, relation string) string {
 	return ""
 }
 
-// The census a deploy takes (Census, through censusOf) holds a pending migration to heldTables.
+// The census a deploy takes (Census, through deployCensus) holds a pending migration to heldTables.
 // Over a store at the newest shipped migration, a pending migration whose name held_exempt.txt
 // does not hold adds a column to one of heldTables' relations: asks, which lockSample puts on the
 // list (anyLockSample finds it below the cut too), or server_processes, which anyLockSample alone
@@ -139,7 +139,7 @@ func measurementIn[R sampled](sample []R, relation string) string {
 // naming the table and quoting the measurement of the sample that put it on heldTables:
 // lockSample's for asks, anyLockSample's for server_processes. Control: the same pending
 // migration through the same census with no list (census under pgmigrate.CensusOptions{}, which
-// censusOf calls with heldTables) is admitted, so the refusal is heldTables'.
+// deployCensus calls with heldTables) is admitted, so the refusal is heldTables'.
 func TestTheDeploysCensusRefusesAnAddedColumnOnAHeldTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -172,7 +172,7 @@ func TestTheDeploysCensusRefusesAnAddedColumnOnAHeldTable(t *testing.T) {
 			set := migrationsThrough(t, latestVersion)
 			set["migrations/"+pending] = &fstest.MapFile{Data: []byte("alter table " + row.table + " add column c integer")}
 
-			report, err := censusOf(ctx, url, set)
+			report, err := deployCensus(ctx, url, set)
 			if err != nil {
 				t.Fatalf("census: %v", err)
 			}
@@ -199,7 +199,7 @@ func TestTheDeploysCensusRefusesAnAddedColumnOnAHeldTable(t *testing.T) {
 	}
 }
 
-// The census a deploy takes (Census, through censusOf) follows a foreign key to its other table
+// The census a deploy takes (Census, through deployCensus) follows a foreign key to its other table
 // when a pending migration drops the key. Over a store at the newest shipped migration,
 // architecture_snapshots, which heldTables does not hold, has the key
 // architecture_snapshots_project_key_fkey to projects, which it holds. The drop of the key under
@@ -256,7 +256,7 @@ func TestTheDeploysCensusRefusesTheDropOfAForeignKeyUnderAPendingName(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			set := migrationsThrough(t, latestVersion)
 			set["migrations/"+pending] = &fstest.MapFile{Data: []byte(row.sql)}
-			report, err := censusOf(ctx, url, set)
+			report, err := deployCensus(ctx, url, set)
 			if err != nil {
 				t.Fatalf("census: %v", err)
 			}

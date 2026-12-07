@@ -19,22 +19,39 @@ const censusApplicationName = "envoy-dispatch census"
 // it before it rolls the service, so it uses no pool and migrates nothing. It holds every pending
 // migration that heldTables does not exempt by name to heldTables, the relations on which the
 // release it replaces holds locks with so few gaps that every attempt of the runner's retry budget
-// meets a holder with a chance of 1 % or more. It refuses and names a DSN as Open does (pgdsn).
+// meets a holder with a chance of 1 % or more. It refuses and names a DSN as Open does (pgdsn). It
+// reads under the zero pgmigrate.Locking, the lock discipline of every Store Open returns
+// (Store.locking), so it waits for each lock under the lock_timeout the deployment's runner then
+// waits under.
 func Census(ctx context.Context, databaseURL string) (*pgmigrate.Report, error) {
-	return censusOf(ctx, databaseURL, migrationFiles)
+	return deployCensus(ctx, databaseURL, migrationFiles)
 }
 
-// censusOf is Census of the migrations in fsys rather than the embedded ones, so a test takes the
-// census a deploy takes, heldTables and all, over a set with a pending migration of its own.
-func censusOf(ctx context.Context, databaseURL string, fsys fs.FS) (*pgmigrate.Report, error) {
+// deployCensus is Census of the migrations in fsys rather than the embedded ones, so a test takes
+// the census a deploy takes, heldTables and all, over a set with a pending migration of its own.
+func deployCensus(ctx context.Context, databaseURL string, fsys fs.FS) (*pgmigrate.Report, error) {
 	return census(ctx, databaseURL, fsys, pgmigrate.CensusOptions{Held: heldTables})
 }
 
+// census is Census of the migrations in fsys, under the zero Locking, production's (censusUnder).
 func census(ctx context.Context, databaseURL string, fsys fs.FS, options pgmigrate.CensusOptions) (*pgmigrate.Report, error) {
+	return censusUnder(ctx, pgmigrate.Locking{}, databaseURL, fsys, options)
+}
+
+// censusUnder is census under locking, whose Timeout is the lock_timeout each of its lock waits
+// runs under. A test that gives its store a shorter Timeout, or a longer one, passes that store's
+// Locking (Store.locking), so the census of the store's database reads under the bound the store's
+// runner waits under.
+func censusUnder(ctx context.Context, locking pgmigrate.Locking, databaseURL string, fsys fs.FS, options pgmigrate.CensusOptions) (*pgmigrate.Report, error) {
 	migrations, err := pgmigrate.Load(fsys, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
+	return censusOf(ctx, locking, databaseURL, migrations, options)
+}
+
+// censusOf is censusUnder of migrations, a set Load has already read.
+func censusOf(ctx context.Context, locking pgmigrate.Locking, databaseURL string, migrations []pgmigrate.Migration, options pgmigrate.CensusOptions) (*pgmigrate.Report, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -52,7 +69,7 @@ func census(ctx context.Context, databaseURL string, fsys fs.FS, options pgmigra
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	defer conn.Close(ctx)
-	return pgmigrate.Census(ctx, conn, migrations, "schema_migrations", options)
+	return locking.Census(ctx, conn, migrations, "schema_migrations", options)
 }
 
 // CheckVersions reads what schema_migrations, on the database databaseURL names, records of each

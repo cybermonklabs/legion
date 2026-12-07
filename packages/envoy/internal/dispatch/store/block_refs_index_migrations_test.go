@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,41 +25,88 @@ const (
 	dropBlockRefsTargetIndex   = 20261120222733
 )
 
-// blockRefsReaderHold is how long TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts
-// holds its reader of block_refs open.
+// blockRefsDropBound is the drop's own lock_timeout, which dropBlockRefsTargetIndex's file sets
+// with set local before its drop index.
+const blockRefsDropBound = 120 * time.Second
+
+// blockRefsReaderHold is how long the drop must have waited for block_refs, read on the database's
+// clock, before TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts has its reader
+// commit: longer than the runner's three attempts at production's lock_timeout (runnerGivesUpAfter),
+// and shorter than the drop's own lock_timeout (blockRefsDropBound).
 const blockRefsReaderHold = 30 * time.Second
 
-// The drop of block_refs_to waits out a reader of block_refs that outlasts pgmigrate.LockTimeout
-// (5 s) and runnerGivesUpAfter (21 s) in one continuous wait. drop index takes ACCESS EXCLUSIVE on
-// block_refs, which waits for every reader, and a read an earlier pod left can still run when the
-// boot's drop asks for that lock. The migration sets its own set local lock_timeout of 120 s; the
-// Store migrates under production's zero pgmigrate.Locking (pgmigrate.LockTimeoutRetryBudget,
-// three minutes, which no attempt of the run has spent before the drop), so the cut of the drop's
-// attempt does not end the 30 s wait, and the test holds that the same backend is still waiting on
-// the same statement (pg_stat_activity's pid and query_start) at the end of the 30 s hold as at
-// its start, so no 5 s lock_timeout ended and retried it.
+// blockRefsDropWait is a reading of the drop's wait for block_refs: the waiting backend, the moment
+// its wait began, and how long it had waited, both on the database's clock.
+type blockRefsDropWait struct {
+	PID    uint32
+	Since  *time.Time
+	Waited time.Duration
+}
+
+// The drop of block_refs_to waits out a reader of block_refs that outlasts the runner's attempts,
+// in one continuous wait. drop index takes ACCESS EXCLUSIVE on block_refs, which waits for every
+// reader, and a read the stopped pod left can still run when the boot's drop asks for that lock.
+// Under the runner's own bound, its lock_timeout for each attempt, with doubling pauses from
+// pgmigrate.LockTimeoutRetryPause (2 s then 4 s) between, the runner gives up once the run's retry
+// budget is spent, three attempts in about 21 s at production's 5 s under threeAttempts
+// (runnerGivesUpAfter), and the boot exits; the migration's own set local lock_timeout of 120 s is
+// what lets it wait the reader out.
 //
-// The reader holds ACCESS SHARE on block_refs for 30 s, on a connection of its own, past
-// runnerGivesUpAfter (21 s). Migrate runs on context.Background(), as the boot runs it on a
-// context with no deadline. A deadline in the runner shorter than 30 s would end the wait and fail
-// this test through Migrate's error. The test does not hold the reader for the drop's whole 120 s:
-// that nothing ends the wait between 30 s and 120 s is read from the code. The boot's context is
-// the one main (cmd/dispatch/main.go) makes with signal.NotifyContext, which carries no deadline,
-// and main hands it to database.Migrate(ctx) with none added. Migrate and migrate (store.go) add
-// none. The one context.WithTimeout in store.go, closeBounded's, bounds only the close of a
-// connection. pgmigrate's cut of the drop's first attempt falls LockTimeoutRetryBudget (3 min)
-// after it began, past the drop's 120 s, since no attempt before it timed out to spend the
-// budget, and its other bounds cover only a diagnosis of the holders after a lock timeout
-// (diagnoseHolders) and its cleanup, the lock watch's cancel reading and close, and the restore of
-// a non-transactional migration's session settings, which the drop, a transactional migration,
-// does not run.
+// The store runs under shortLockTimeout on a fake clock. The reader holds ACCESS SHARE on
+// block_refs, on a connection of its own, which the runner's first lock, SHARE UPDATE EXCLUSIVE on
+// block_refs, does not wait for. The test reads the drop's wait for that lock on the database's
+// clock (pg_locks' waitstart against clock_timestamp()). Once the drop has waited past the
+// runner's lock_timeout, with no pause armed on the store's clock, the test moves that clock on by
+// the drop's own 120 s. The reader then holds on until the drop has waited 30 s
+// (blockRefsReaderHold), past the runner's 21 s of three attempts, and commits. The runner
+// arms its pause only once an attempt has given up at a lock_timeout, and the test never moves the
+// clock past that pause, so the runner makes no attempt after one. Once the reader has committed,
+// the runner applies the rest of the set, concurrent builds among it, and the test moves the clock
+// past each pause lockMigrations arms between two tries for the migration key once no session
+// holds the key (receiveMovingPastTheKeyPauses): a session the runner closed without freeing the
+// key on can still hold it when the next migration tries.
+//
+// The store migrates under production's retry budget (pgmigrate.LockTimeoutRetryBudget, three
+// minutes), which no attempt of the run has spent before the drop, so the cut of the drop's
+// attempt (pgmigrate.Locking.ForRun), from which the lock watch cancels a wait that holds readers,
+// falls on the store's clock three minutes after the attempt began, past the 120 s the test moves
+// that clock by.
+//
+// So the test catches every defect that a 30 s hold catches, and one more. A drop with no
+// bound of its own is cancelled at the runner's lock_timeout, and the runner pauses. A bound under
+// 30 s that ends the wait, on the server (a lock_timeout or a statement_timeout), on the wall clock
+// or on the store's clock, ends it while the reader holds. A deadline on the store's clock up to
+// 120 s, a cut of the run's budget among them, ends it in the test's move of that clock. In each
+// case the test fails at once and names what it read: the runner's pause, store.Migrate's return
+// with its error, or the drop's wait gone from pg_locks or replaced by another, with how long the
+// drop had waited. The test holds the reader about 30 s, because its subject is a wait that no
+// bound under 30 s may end, and only a wait of 30 s shows that none ends it.
+//
+// Migrate runs on context.Background(), as the boot runs it on a context with no deadline. That
+// nothing on the wall clock ends the wait between 30 s and the drop's own 120 s is read from the
+// code. The boot's context is the one main (cmd/dispatch/main.go) makes with signal.NotifyContext,
+// which carries no deadline, and main hands it to database.Migrate(ctx) with none added. Migrate
+// and migrate (store.go) add none. The one context.WithTimeout in store.go, closeBounded's, bounds
+// only the close of a connection, and pgmigrate's bounds on the wall clock bound only the close of
+// the lock watch's own connection and each of the watch's cancel readings from the cut on. Its
+// other bounds run on the store's clock: the cut itself, a diagnosis of the holders after a lock
+// timeout (diagnoseHolders) and the rollback and close after it, and the restore of a
+// non-transactional migration's session settings, which the drop, a transactional migration, does
+// not run.
 func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *testing.T) {
 	t.Parallel()
+	if shortLockTimeout >= blockRefsDropBound {
+		t.Fatalf("the runner's lock_timeout of %s does not end before the drop's own %s, so a drop with no bound of its own would pass", shortLockTimeout, blockRefsDropBound)
+	}
 	if blockRefsReaderHold <= runnerGivesUpAfter {
-		t.Fatalf("the reader's hold of %s does not outlast %s", blockRefsReaderHold, runnerGivesUpAfter)
+		t.Fatalf("the reader commits once the drop has waited %s, which does not outlast the runner's %s of three attempts and their pauses, so a wait those attempts end would pass", blockRefsReaderHold, runnerGivesUpAfter)
+	}
+	if blockRefsReaderHold >= blockRefsDropBound {
+		t.Fatalf("the reader commits once the drop has waited %s, which the drop's own lock_timeout of %s does not outlast, so that lock_timeout would end the wait and fail a drop that is right", blockRefsReaderHold, blockRefsDropBound)
 	}
 	ctx := context.Background()
 	store := openMigratedTestStore(t, blockRefsSourceIndex)
+	fake := underLocking(store, shortLockTimeout)
 	reader, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect the reader: %v", err)
@@ -66,66 +116,87 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	if err != nil {
 		t.Fatalf("begin the reader's transaction: %v", err)
 	}
+	t.Cleanup(func() { _ = read.Rollback(context.Background()) })
 	if _, err := read.Exec(ctx, "select 1 from block_refs limit 1"); err != nil {
 		t.Fatalf("read block_refs: %v", err)
 	}
 
-	var migrateErr error
-	var returned time.Time
-	migrated := make(chan struct{})
-	go func() {
-		defer close(migrated)
-		migrateErr = store.Migrate(context.Background())
-		returned = time.Now()
-	}()
-	// Clean up in LIFO order: roll back the reader first so Migrate unblocks on an early failure,
-	// then wait for Migrate to return before closing the reader connection and tearing down.
-	t.Cleanup(func() { <-migrated })
-	t.Cleanup(func() { _ = read.Rollback(context.Background()) })
-
-	type waiting struct {
-		pid   int32
-		start time.Time
+	migrated := make(chan error, 1)
+	go func() { migrated <- store.Migrate(context.Background()) }()
+	// pausing reports whether pending holds the runner's pause after an attempt that gave up, armed
+	// at the fake's moment now: no other timer of the runner's is armed that far ahead.
+	pausing := func(now time.Time, pending []time.Time) bool {
+		return slices.ContainsFunc(pending, now.Add(retryPause(1)).Equal)
 	}
-	readerPID := int32(reader.PgConn().PID())
-	const blockedByReader = `select pid, query_start from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`
-	first := testwait.Until(t, "the drop of block_refs_to to wait behind the reader", func() (waiting, bool) {
+	// dropWait reads the drop's wait for block_refs from pg_locks, and reports false when pg_locks
+	// holds none.
+	dropWait := func() (blockRefsDropWait, bool) {
+		var wait blockRefsDropWait
+		err := store.Pool.QueryRow(ctx, `select pid, waitstart, coalesce(clock_timestamp() - waitstart, interval '0') from pg_locks
+			where relation = 'block_refs'::regclass and mode = 'AccessExclusiveLock' and not granted
+				and database = (select oid from pg_database where datname = current_database())`).Scan(&wait.PID, &wait.Since, &wait.Waited)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return wait, false
+		case err != nil:
+			t.Fatalf("read the drop's wait for block_refs: %v", err)
+		}
+		return wait, true
+	}
+	waited := testwait.Until(t, "the drop of block_refs_to to wait for block_refs past the runner's lock_timeout", func() (blockRefsDropWait, bool) {
+		if pausing(fake.Now(), fake.Armed()) {
+			t.Fatalf("the runner armed its pause after an attempt that gave up at its own lock_timeout of %s: the drop waited for the reader under the runner's bound, not its own", shortLockTimeout)
+		}
+		wait, _ := dropWait()
+		return wait, wait.Waited > shortLockTimeout
+	})
+	// A timer of the runner's own on the store's clock, a deadline around the drop among them, ends
+	// in this move, before the reader commits. The move is made only where no pause is armed, under
+	// the one hold of the fake's lock it begins with, so it fires none: a pause the runner arms while
+	// it runs is armed past it.
+	if armed, moved := fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
+		return now.Add(blockRefsDropBound), !pausing(now, pending)
+	}); !moved {
+		t.Fatalf("the runner armed its pause after an attempt that gave up at its own lock_timeout of %s (armed: %v): the drop waited for the reader under the runner's bound, not its own", shortLockTimeout, armed)
+	}
+	// The reader holds block_refs until the drop has waited blockRefsReaderHold for it, on the
+	// database's clock, so a bound shorter than that which ends the wait, on the server, on the wall
+	// clock or on the store's clock, ends it here. Each reading fails the test at once, naming what
+	// it read, when store.Migrate has returned, when the runner has armed its pause, or when the
+	// drop's wait is gone from pg_locks or another wait has taken its place.
+	last := waited
+	held := testwait.Until(t, fmt.Sprintf("the drop of block_refs_to to wait %s for block_refs, on the database's clock", blockRefsReaderHold), func() (blockRefsDropWait, bool) {
+		wait, found := dropWait()
+		same := found && wait.PID == waited.PID && wait.Since != nil && wait.Since.Equal(*waited.Since)
+		if same {
+			last = wait
+		}
 		select {
-		case <-migrated:
-			t.Fatalf("store.Migrate returned before the drop waited behind the reader: %v", migrateErr)
+		case err := <-migrated:
+			t.Fatalf("store.Migrate returned %v while the reader still held block_refs, when the drop (pid %d) had waited %s for it at the last reading, short of %s: something ended the drop's wait", err, last.PID, last.Waited, blockRefsReaderHold)
 		default:
 		}
-		var w waiting
-		if err := store.Pool.QueryRow(ctx, blockedByReader, readerPID).Scan(&w.pid, &w.start); err != nil {
-			return waiting{}, false
+		if pausing(fake.Now(), fake.Armed()) {
+			t.Fatalf("the runner armed its pause after an attempt that gave up, when the drop (pid %d) had waited %s for block_refs at the last reading: a lock_timeout shorter than %s ended the drop's wait", last.PID, last.Waited, blockRefsReaderHold)
 		}
-		return w, true
+		switch {
+		case !found:
+			t.Fatalf("the drop's wait for block_refs (pid %d) is gone from pg_locks while the reader still holds block_refs, after the drop had waited %s at the last reading, short of %s: something ended the drop's wait", last.PID, last.Waited, blockRefsReaderHold)
+		case !same:
+			t.Fatalf("pg_locks shows a wait for block_refs by pid %d that began at %v, not the drop's wait (pid %d, begun at %v), which had waited %s at the last reading, short of %s: something ended the drop's wait and another began", wait.PID, wait.Since, waited.PID, waited.Since, last.Waited, blockRefsReaderHold)
+		}
+		return wait, wait.Waited >= blockRefsReaderHold
 	})
-	held := time.Now()
-	time.Sleep(blockRefsReaderHold)
 	select {
-	case <-migrated:
-		t.Fatalf("store.Migrate returned while the reader held block_refs for %s: %v", blockRefsReaderHold, migrateErr)
+	case err := <-migrated:
+		t.Fatalf("store.Migrate returned %v while the reader still held block_refs, after the drop (pid %d) had waited %s for it: the drop did not wait for the reader", err, held.PID, held.Waited)
 	default:
 	}
-	var end waiting
-	if err := store.Pool.QueryRow(ctx, blockedByReader, readerPID).Scan(&end.pid, &end.start); err != nil {
-		t.Fatalf("after %s the drop was no longer waiting behind the reader (%v): a shorter lock_timeout ended its wait", blockRefsReaderHold, err)
-	}
-	if end.pid != first.pid || !end.start.Equal(first.start) {
-		t.Fatalf("after %s the waiter changed from pid %d started %s to pid %d started %s: the drop timed out and retried instead of waiting in one statement",
-			blockRefsReaderHold, first.pid, first.start, end.pid, end.start)
-	}
-	commitSent := time.Now()
 	if err := read.Commit(ctx); err != nil {
 		t.Fatalf("commit the reader: %v", err)
 	}
-	testwait.Receive(t, "store.Migrate to finish once the reader committed", migrated)
-	if migrateErr != nil {
-		t.Fatalf("store.Migrate with a reader of block_refs held for %s: %v", blockRefsReaderHold, migrateErr)
-	}
-	if returned.Before(commitSent) {
-		t.Errorf("store.Migrate returned %s after the drop queued, before the reader committed at %s: the drop did not wait for the reader", returned.Sub(held), commitSent.Sub(held))
+	if err := receiveMovingPastTheKeyPauses(t, store, fake, "store.Migrate to return once the reader committed", migrated); err != nil {
+		t.Fatalf("store.Migrate with a reader of block_refs held until the drop had waited %s, past the runner's lock_timeout of %s, while its clock passed the drop's own %s: %v", held.Waited, shortLockTimeout, blockRefsDropBound, err)
 	}
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, "select indexname from pg_indexes where schemaname = current_schema()", []string{"block_refs_to"})
 	var recorded bool
