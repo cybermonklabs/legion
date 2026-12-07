@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -181,5 +183,122 @@ func TestAnActiveCursorMustNameItsAnchorRow(t *testing.T) {
 	sealed, err := DiscoverAuditExport(ctx, pool, generation, 10, nil)
 	if err != nil || !sealed.Sealed || len(sealed.Candidates) != 2 {
 		t.Fatalf("the sealed generation's discovery: sealed %t, %d candidates, %v; want both rows without a refusal", sealed.Sealed, len(sealed.Candidates), err)
+	}
+}
+
+// copyAuditRows writes each row into its generation with the transaction id and audit id its
+// cursor names, as a move's restore writes the rows it copies from another history, whose
+// transaction counter is not this database's. It is one of audit_writer_test.go's listed
+// fixtures, the store's form of auditexport/export_test.go's copyRows: nothing but a restore
+// writes those columns, and AppendAudit takes this database's own transaction id.
+func copyAuditRows(t *testing.T, s *Store, rows []audit.Cursor) {
+	t.Helper()
+	for _, row := range rows {
+		detail := `{"credential_id":"copied-` + strconv.FormatInt(row.AuditID, 10) + `"}`
+		mustExec(t, s.Pool, `insert into audit (id, at, kind, actor, detail, facts, xact_id, source_generation)
+			values ($1, $2, 'grant.used', 'launcher:copied', $3::jsonb, '{}'::jsonb, $4::text::xid8, $5)`,
+			row.AuditID, time.Now().UTC(), detail, strconv.FormatUint(row.XactID, 10), uuid.UUID(row.Generation))
+	}
+}
+
+// cursorsOf is each candidate's cursor, in the candidates' order.
+func cursorsOf(candidates []AuditExportCandidate) []audit.Cursor {
+	cursors := make([]audit.Cursor, len(candidates))
+	for i, c := range candidates {
+		cursors[i] = c.Cursor
+	}
+	return cursors
+}
+
+// positions is each cursor's position text, for a failure message.
+func positions(cursors []audit.Cursor) []string {
+	texts := make([]string, len(cursors))
+	for i, c := range cursors {
+		texts[i] = c.Position()
+	}
+	return texts
+}
+
+// TestTheXidPhaseOrdersTransactionIDsAsNumbers: rows copied from another history into a
+// generation a rotation then seals, so that no horizon of this database's counter applies, hold
+// transaction ids on both sides of each decimal width (9 and 10, 99 and 100, 999 and 1000, 19
+// digits and 20), with audit ids that run against them and are written in neither order.
+// Discovery three rows at a time, each page confirmed through its last row before the next, and
+// ReadAuditExportRange two rows at a time from the generation's start through its last row, each
+// read every row once, in (xact_id, id) order as xid8 compares the ids, which is
+// audit.Cursor.Compare's order; and a range from inside transaction 9's rows through inside
+// transaction 100's holds exactly the rows between them. Ordered by the ids' decimal text, the
+// first page is transaction 10's and 100's rows, and the next page's bound passes over 7's, 9's,
+// 11's and 99's.
+func TestTheXidPhaseOrdersTransactionIDsAsNumbers(t *testing.T) {
+	ctx := context.Background()
+	s := expandedStore(t)
+	pool, err := s.WorkPool(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := uuid.New()
+	if _, err := RotateAuditGeneration(ctx, s, copied); err != nil {
+		t.Fatal(err)
+	}
+	generation := audit.SourceGeneration(copied)
+	row := func(xact uint64, id int64) audit.Cursor {
+		return audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: xact, AuditID: id}
+	}
+	// Transactions 9 and 100 hold two rows each, so the id breaks a tie inside each.
+	rows := []audit.Cursor{
+		row(100, 900_000_011), row(10, 900_000_001), row(9_999_999_999_999_999_999, 900_000_007), row(9, 900_000_010),
+		row(999, 900_000_009), row(7, 900_000_012), row(10_000_000_000_000_000_000, 900_000_005), row(99, 900_000_006),
+		row(1000, 900_000_004), row(9, 900_000_003), row(11, 900_000_008), row(100, 900_000_002),
+	}
+	copyAuditRows(t, s, rows)
+	if _, err := RotateAuditGeneration(ctx, s, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	want := slices.SortedFunc(slices.Values(rows), audit.Cursor.Compare)
+
+	const page = 3
+	var discovered []audit.Cursor
+	cursor := audit.GenerationStart(generation)
+	for round := range len(rows) + 1 {
+		found, err := DiscoverAuditExport(ctx, pool, generation, page, nil)
+		if err != nil || !found.Sealed || found.Cursor != cursor || len(found.Candidates) > page {
+			t.Fatalf("discovery %d: sealed %t, cursor %s, %d candidates, %v; want the sealed generation read after %s, at most %d rows",
+				round, found.Sealed, found.Cursor.Position(), len(found.Candidates), err, cursor.Position(), page)
+		}
+		if len(found.Candidates) == 0 {
+			break
+		}
+		discovered = append(discovered, cursorsOf(found.Candidates)...)
+		last := found.Candidates[len(found.Candidates)-1].Cursor
+		if won, err := AdvanceAuditExport(ctx, pool, cursor, last, "audit/v1/page-"+strconv.Itoa(round)+".ndjson", int64(round+1)); err != nil || !won {
+			t.Fatalf("confirm discovery %d through %s: %v, %v; want it to win", round, last.Position(), won, err)
+		}
+		cursor = last
+	}
+	if !slices.Equal(discovered, want) {
+		t.Fatalf("discovery %d rows at a time read %q; want %q", page, positions(discovered), positions(want))
+	}
+
+	through := want[len(want)-1]
+	var ranged []audit.Cursor
+	for from := audit.GenerationStart(generation); from != through && len(ranged) < len(rows); {
+		found, err := ReadAuditExportRange(ctx, pool, generation, from, through, 2, nil)
+		if err != nil || !found.Sealed || len(found.Candidates) == 0 || len(found.Candidates) > 2 {
+			t.Fatalf("the range after %s through %s: sealed %t, %d rows, %v; want the sealed generation's next one or two",
+				from.Position(), through.Position(), found.Sealed, len(found.Candidates), err)
+		}
+		ranged = append(ranged, cursorsOf(found.Candidates)...)
+		from = found.Candidates[len(found.Candidates)-1].Cursor
+	}
+	if !slices.Equal(ranged, want) {
+		t.Fatalf("the range two rows at a time read %q; want %q", positions(ranged), positions(want))
+	}
+
+	from, to := row(9, 900_000_010), row(100, 900_000_002)
+	inside, err := ReadAuditExportRange(ctx, pool, generation, from, to, len(rows), nil)
+	between := []audit.Cursor{row(10, 900_000_001), row(11, 900_000_008), row(99, 900_000_006), to}
+	if err != nil || !slices.Equal(cursorsOf(inside.Candidates), between) {
+		t.Fatalf("the range after %s through %s read %q, %v; want %q", from.Position(), to.Position(), positions(cursorsOf(inside.Candidates)), err, positions(between))
 	}
 }

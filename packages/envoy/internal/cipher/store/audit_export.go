@@ -279,7 +279,11 @@ func readCandidates(ctx context.Context, tx pgx.Tx, generation audit.SourceGener
 			query += ` and xact_id < $` + strconv.Itoa(len(args)) + `::text::xid8`
 		}
 		args = append(args, want)
-		query += ` order by xact_id, id limit $` + strconv.Itoa(len(args))
+		// The order names the table's columns: a bare xact_id would name the select list's
+		// xact_id::text, whose order puts transaction 10 before 9, so a page would take rows out of
+		// the numeric order of the keyset bound above and of audit.Cursor.Compare, and the next
+		// page, bounded after its last row, would pass over the rows it left behind.
+		query += ` order by audit.xact_id, audit.id limit $` + strconv.Itoa(len(args))
 	}
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
