@@ -9,12 +9,13 @@
 # Run the first form in a Job in builds whose pod has no sandbox, never in an issue pod: it loads
 # every CPU it can run on, and a gVisor pod's /proc/loadavg reads 0, so there the load never
 # reaches L and the run fails. It needs bash, go with cgo (the race detector), awk, nproc and GNU
-# coreutils, in a checkout of the commit it judges. It first builds the test's packages under the
-# race detector with no load (go test -race -c into the build cache), so the load spans the runs
-# and not the compile. Then it starts L busy loops for each CPU (nproc) at once, and one more for
-# each CPU every 10 s while the 1-minute load (/proc/loadavg) for each CPU is below L, up to four
-# times as many loops and ROLE_LANE_FIELD_LOAD_WAIT seconds (default 900), and fails at once when
-# the load has not reached L by then. It prints the load at the start, runs
+# coreutils, in a checkout of the commit it judges. It first compiles the test's packages under the
+# race detector with no load (go test -race -c, whose compiled packages the build cache keeps), so
+# under the load go test only links the test binary again. Then it starts L busy loops for each
+# CPU (nproc) at once, and one more for each CPU every 10 s while the 1-minute load (/proc/loadavg)
+# for each CPU is below L, up to four times as many loops and ROLE_LANE_FIELD_LOAD_WAIT seconds
+# (default 900), and fails at once when the load has not reached L by then. It prints the load at
+# the start, runs
 #
 #   ROLE_LANE_P99_REPORT_ONLY=1 go test -count=N -race -timeout 40m -v \
 #     -run '^TestRoleLaneForwardsOneRoleWithoutDelayingAnother$' ./cmd/listener/
@@ -78,6 +79,8 @@ else
   if ! [[ $load_per_cpu =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] || ! awk -v l="$load_per_cpu" 'BEGIN { exit !(l > 0) }'; then
     usage_error "--load-per-cpu takes the load for each CPU, a number above 0."
   fi
+  wait_for=${ROLE_LANE_FIELD_LOAD_WAIT:-900}
+  [[ $wait_for =~ ^[0-9]+$ ]] || usage_error "ROLE_LANE_FIELD_LOAD_WAIT takes a whole number of seconds."
 fi
 
 # judge reads LOG, the output of go test -v that exited STATUS, for RUNS runs of the test: it
@@ -214,8 +217,6 @@ fi
 first=$(awk -v l="$load_per_cpu" -v c="$cpus" 'BEGIN { n = l * c; if (n > int(n)) n = int(n) + 1; print n }')
 start_loops "$first"
 cap=$((4 * first))
-wait_for=${ROLE_LANE_FIELD_LOAD_WAIT:-900}
-[[ $wait_for =~ ^[0-9]+$ ]] || usage_error "ROLE_LANE_FIELD_LOAD_WAIT takes a whole number of seconds."
 give_up=$((SECONDS + wait_for))
 while below "$(per_cpu)" && [ "$SECONDS" -lt "$give_up" ]; do
   sleep 10

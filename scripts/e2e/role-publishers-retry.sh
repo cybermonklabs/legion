@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Run in a builds Job with a pgvector PostgreSQL sidecar, never in an issue pod.
 # Dependencies: bash, go, bun, nats-server (or Go module download access), curl,
-# jq, flock, python3 and GNU coreutils. All services bind kernel-chosen loopback
-# ports. LEGION_TEST_PG_DSN must name a disposable loopback test server with
-# permission to create and drop databases; never use the live sessions database.
+# jq, flock, python3 and GNU coreutils. Every service binds loopback: the NATS
+# client and monitoring ports, the fault proxy, the control service and both
+# listener HTTP sockets on kernel-chosen ports, and the three NATS route ports on
+# ports the rig picks unanswered below the kernel's ephemeral range
+# (pick_route_port). LEGION_TEST_PG_DSN must name a disposable loopback test server
+# with permission to create and drop databases; never use the live sessions database.
 # ROLE_PUBLISH_WORK optionally names the build scratch (binaries, NATS stores, configs), and
 # ROLE_PUBLISH_EVIDENCE the directory of logs and verdicts alone (default $work/evidence), so a
 # Job uploads ROLE_PUBLISH_EVIDENCE and not the build scratch. From the cluster's boot to the rig's
@@ -49,16 +52,24 @@ note() { printf 'role-publishers: %s\n' "$*"; }
 fail() { note "FAIL: $*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 
 required=(curl jq python3)
 if [ "$nats_only" = false ]; then
   : "${LEGION_TEST_PG_DSN:?set LEGION_TEST_PG_DSN to the Job test PostgreSQL sidecar}"
   required+=(go bun flock)
+elif [ -z "${ROLE_PUBLISH_NATS_BIN:-}" ]; then
+  # --nats-only builds nats-server with go_low, which takes the Go lock with flock.
+  required+=(go flock)
 fi
 for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is required"
 done
 if [ "$nats_only" = false ]; then
+  # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
+  # these three, and why the call comes after the tool check above.
+  unset PGHOSTADDR PGSERVICE PGSERVICEFILE
   require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops its test databases" || fail "$db_host"
 fi
 pids=()
@@ -97,7 +108,6 @@ if [ "$nats_only" = false ]; then
 fi
 nats_bin=${ROLE_PUBLISH_NATS_BIN:-}
 if [ -z "$nats_bin" ]; then
-  command -v go >/dev/null || fail "go is required to build nats-server when ROLE_PUBLISH_NATS_BIN is unset"
   version=$(cd "$root/packages/envoy" && go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) || fail "read the checkout's NATS version"
   (cd "$work" && GOBIN="$work/bin" go_low install "github.com/nats-io/nats-server/v2@$version") || fail "build nats-server $version"
   nats_bin=$work/bin/nats-server
@@ -118,7 +128,7 @@ pick_route_port() {
   for ((i = 0; i < 100; i++)); do
     candidate=$((10000 + RANDOM % (low - 10000)))
     [[ " ${route_ports[*]} " != *" ${candidate} "* ]] || continue
-    (exec 3<>"/dev/tcp/127.0.0.1/$candidate") 2>/dev/null && continue
+    port_answers "$candidate" && continue
     route_ports+=("$candidate")
     return 0
   done
@@ -446,8 +456,8 @@ until_true 180 "the listener to serve its publish routes" listener_ready
 # when it fails (packages/envoy/cmd/listener/main.go), and the Legion agent registry and the
 # known-session store, whose failed open is logged and retried. A start whose create meets the
 # other start's reads the stream again, and a member that has not yet applied that create answers
-# "stream not found", which ends the start (internal/bus/stream.go, ensureStreamWithConfig): run
-# live-ab7526's open listener started beside the listener and ended so.
+# "stream not found", which ends the start (internal/bus/stream.go, ensureStreamWithConfig), so an
+# open listener started before every member applied those creates can end its start so.
 listener_streams=(ENVOY_NOTIFICATIONS KV_envoy_dpop_proofs KV_envoy_interests KV_envoy_roles KV_envoy_sessions KV_legion_agents KV_envoy_known_sessions)
 # cluster_assets_stand: each member's /jsz?streams=true lists every stream of listener_streams with
 # a leader and three members in all. A member lists only a stream it holds a copy of, once it has
@@ -514,7 +524,7 @@ run_driver() {
       count=$(grep -cE "^PUBLISHERS row=$row publisher=$flow variant=[^ ]+ PASS$" "$log" || true)
       if [ "$expected" -eq 0 ] || [ "$count" -ne "$expected" ]; then status=1; fi
     done
-    grep -q '^--- PASS: TestRolePublishersLive ' "$log" || status=1
+    go_tests_passed "$log" TestRolePublishersLive >/dev/null || status=1
   else
     expected=$(curl --max-time 10 -fsS "$control_url/cases?row=$row&publisher=$publisher" | jq -er '.cases | length') || expected=0
     count=$(grep -cE "^PUBLISHERS row=$row publisher=$publisher variant=[^ ]+ PASS$" "$log" || true)
@@ -534,12 +544,9 @@ daemon_driver() {
   (cd "$root/packages/daemon" && go_low test -tags e2e -count=1 -timeout=10m -v \
     -run '^TestRolePublishersLive$' ./internal/daemon/)
 }
-teller_driver() {
-  (cd "$root/packages/pi-legion" && bun test --preload @legion/test-fixtures/row-deadline --timeout 600000 \
-    ./scripts/role-publishers-live.e2e.ts)
-}
-reminder_driver() {
-  (cd "$root/packages/pi-shared" && bun test --preload @legion/test-fixtures/row-deadline --timeout 600000 \
+# bun_driver PACKAGE runs packages/PACKAGE's live driver of the rows, scripts/role-publishers-live.e2e.ts.
+bun_driver() {
+  (cd "$root/packages/$1" && bun test --preload @legion/test-fixtures/row-deadline --timeout 600000 \
     ./scripts/role-publishers-live.e2e.ts)
 }
 # Row b runs last: its first case seals the listener's stream, which no later
@@ -549,21 +556,27 @@ for row in a c d e b; do
   export ROLE_PUBLISH_ROW=$row
   load_mark row "start row=$row"
   run_driver "$row" daemon "$evidence/daemon-$row.log" daemon_driver
-  run_driver "$row" stall-teller "$evidence/teller-$row.log" teller_driver
-  run_driver "$row" phase-reminder "$evidence/reminder-$row.log" reminder_driver
+  run_driver "$row" stall-teller "$evidence/teller-$row.log" bun_driver pi-legion
+  run_driver "$row" phase-reminder "$evidence/reminder-$row.log" bun_driver pi-shared
   load_mark row "end row=$row"
 done
 
-# B2, B3, B4 and B5 are the historical-404 contract proof beside the live rows.
-unit_status=0
-(cd "$root/packages/pi-legion" && bun test --preload @legion/test-fixtures/row-deadline --timeout 600000 src/stall-teller.test.ts \
-  --test-name-pattern 'a 4xx refusal is final, and only a failure no rule decides is sent again') 2>&1 | tee "$evidence/teller-unit.log"
-unit_status=${PIPESTATUS[0]}
-[ "$unit_status" = 0 ] && grep -q ' 1 pass' "$evidence/teller-unit.log" && grep -q ' 0 fail' "$evidence/teller-unit.log" || failed=1
-(cd "$root/packages/pi-shared" && bun test --preload @legion/test-fixtures/row-deadline --timeout 600000 src/phase-reminder.test.ts \
-  --test-name-pattern 'is published again by the run|refuses with a final 4xx is not published again') 2>&1 | tee "$evidence/reminder-unit.log"
-unit_status=${PIPESTATUS[0]}
-[ "$unit_status" = 0 ] && grep -q ' 3 pass' "$evidence/reminder-unit.log" && grep -q ' 0 fail' "$evidence/reminder-unit.log" || failed=1
+# The live listener keeps the stall teller's and the phase reminder's notice for a role with no
+# live holder and answers 202 kept, not the 404 that says no live session holds the role, so their
+# answer to that 404 is proven by their unit tests, run here by name. unit_tests PACKAGE FILE
+# PATTERN PASSES LOG runs the tests of FILE in packages/PACKAGE whose names PATTERN matches, into
+# LOG, and fails the rig unless bun exits 0 and reports PASSES passing tests and no failing one.
+unit_tests() {
+  local status
+  (cd "$root/packages/$1" && bun test --preload @legion/test-fixtures/row-deadline --timeout 600000 "$2" \
+    --test-name-pattern "$3") 2>&1 | tee "$5"
+  status=${PIPESTATUS[0]}
+  [ "$status" = 0 ] && grep -q " $4 pass" "$5" && grep -q ' 0 fail' "$5" || failed=1
+}
+unit_tests pi-legion src/stall-teller.test.ts 'a 4xx refusal is final, and only a failure no rule decides is sent again' \
+  1 "$evidence/teller-unit.log"
+unit_tests pi-shared src/phase-reminder.test.ts 'is published again by the run|refuses with a final 4xx is not published again' \
+  3 "$evidence/reminder-unit.log"
 
 load_mark rig "stop"
 curl --max-time 10 -fsS -X POST "$control_url/stop" >/dev/null || failed=1

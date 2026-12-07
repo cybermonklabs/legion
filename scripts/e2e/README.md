@@ -329,7 +329,7 @@ Each item below names a script, then what it proves.
   Request faults and NATS state changes make the real listener write the answers; the HTTP gateway records and forwards them without replacing them.
   The daemon has no source session and is not sender-rate limited.
   The teller and reminder name their source session and receive `202 kept`, not 404, for an unheld role; the role's next holder receives each kept notice once through its durable consumer.
-  B2, B3, B4 and B5 run by name beside these live rows for the older-listener 404 contract.
+  Beside these live rows, four contract tests of the teller's and reminder's answer rules run by name, for the no-holder 404 the live listener does not give them.
 
   Run `bash scripts/e2e/role-publishers-retry.sh` in a builds Job with a PostgreSQL 18 pgvector sidecar, never in an issue pod.
   Set `LEGION_TEST_PG_DSN` to that loopback test server, with permission to create and drop databases, and `TMPDIR` to the Job's scratch volume.
@@ -340,8 +340,8 @@ Each item below names a script, then what it proves.
   The open listener starts once every NATS member shows each stream the listener's start made, with its leader and its three members (`listener-streams.txt` in the evidence).
   The control service registers again on a 503 naming `consumer_error`, `no_grant` or `consumer_limit` or with `Retry-After`, after envoy-client's 250 ms pause, for one live window or to its deadline.
   No Docker, model credential, shared NATS server or live sessions database is used.
-  `ROLE_PUBLISH_WORK` may name the run's build scratch (binaries, NATS stores, configs), `ROLE_PUBLISH_EVIDENCE` its logs and verdicts alone (default `ROLE_PUBLISH_WORK/evidence`), so a Job uploads the evidence without the build scratch, and `ROLE_PUBLISH_GO_LOCK` its compile lock.
-  Every Go compile takes that lock with `GOGC=20`, `GOMAXPROCS=2`, `-p 1`, `-gcflags='all=-N -l -dwarf=false'` and `-ldflags='-w -s'`.
+  `ROLE_PUBLISH_WORK` may name the run's build scratch (binaries, NATS stores, configs), `ROLE_PUBLISH_EVIDENCE` its logs and verdicts alone (default `ROLE_PUBLISH_WORK/evidence`), so a Job uploads the evidence without the build scratch, and `ROLE_PUBLISH_GO_LOCK` its Go lock.
+  Every Go build takes that lock with `GOGC=20`, `GOMAXPROCS=2`, `-p 1`, `-gcflags='all=-N -l -dwarf=false'` and `-ldflags='-w -s'`, and each daemon driver holds it for its whole `go test` run.
   The script keeps its evidence under `ROLE_PUBLISH_EVIDENCE`, preserves every test command's exit status, requires each named test's verdict and prints one verdict per case and publisher.
   `--nats-only` boots the three-server cluster, proves its meta group formed, and stops it, with no Go build, Bun or PostgreSQL when `ROLE_PUBLISH_NATS_BIN` names a `nats-server`.
   It exits 0 only when every live row and the four contract tests pass.
@@ -357,7 +357,7 @@ Each item below names a script, then what it proves.
 
   Run the first form in a builds Job whose pod has no sandbox, never in an issue pod: it loads every CPU it can run on, and a gVisor pod's `/proc/loadavg` reads 0, so there the load never reaches L and the run fails.
   Needs `go` with cgo for the race detector, `awk`, `nproc` and GNU coreutils, in a checkout of the commit it judges.
-  It first builds the test's packages under the race detector with no load (`go test -race -c`), so the load spans the runs and not the compile.
+  It first compiles the test's packages under the race detector with no load (`go test -race -c`, whose compiled packages the build cache keeps), so under the load `go test` only links the test binary again.
   It then starts L busy loops for each CPU at once, and one more for each CPU every 10 s while the 1-minute load for each CPU is below L, up to four times as many loops and `ROLE_LANE_FIELD_LOAD_WAIT` seconds (default 900), and fails at once when the load has not reached L by then.
   It prints the load at the start and at the end, and fails when either is below L.
   It runs `ROLE_LANE_P99_REPORT_ONLY=1 go test -count=N -race -timeout 40m -v -run '^TestRoleLaneForwardsOneRoleWithoutDelayingAnother$' ./cmd/listener/` in `packages/envoy` with `CGO_ENABLED=1`, keeps `go test`'s exit status, and leaves its output in `go-test.log` in a directory of the run's own under `TMPDIR`, whose path it prints.
