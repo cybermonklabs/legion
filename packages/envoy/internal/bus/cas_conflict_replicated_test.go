@@ -72,6 +72,7 @@ func TestAWriteThatLosesToAReplicatingWriteOnAClusterOfThreeMembers(t *testing.T
 		{"a conditional write is a CAS conflict", checkConditionalWriteLosesIsCASConflict},
 		{"a create over a delete marker is a CAS conflict", checkCreateOverDeleteMarkerLosesIsCASConflict},
 		{"a cursor write is ErrCursorMoved", checkCursorWriteLosesIsCursorMoved},
+		{"a takeover record write is ErrTakeoverRecordMoved", checkTakeoverRecordWriteLosesIsMoved},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			row.check(t, cluster)
@@ -233,15 +234,22 @@ func checkCursorWriteLosesIsCursorMoved(t *testing.T, cluster *testnats.Cluster)
 // A takeover record write over a sequence that loses to a write of its subject still being
 // replicated, on a stream of three copies, is ErrTakeoverRecordMoved: the leader answers it 10164,
 // not the 10071 a stream of one copy answers, and a lost race is a lost race whichever it answers.
-func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
-	cluster := testnats.StartCluster(t, 3)
+// The row writes through the member that leads the stream rather than moving the leader, since a
+// move is a step-down and an election, and a missed election waits out nats-server's election
+// timeout.
+func checkTakeoverRecordWriteLosesIsMoved(t *testing.T, cluster *testnats.Cluster) {
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
-	cluster.MoveStreamLeader(t, Stream, 0)
+	if leader := leadingMember(t, cluster, client.JS(), Stream); leader != 0 {
+		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, answered(t, WithReplicas(3))...)
+		if err != nil {
+			t.Fatalf("start on leader %s: %v", cluster.Name(leader), err)
+		}
+		t.Cleanup(client.Close)
+	}
 	ctx := testwait.Context(t)
 	subject := TakeoverSubject("replicated-takeover", "ses_previous", "attempt")
 	record := TakeoverRecord{Role: "replicated-takeover", Previous: "ses_previous", ClaimedAt: 1}
