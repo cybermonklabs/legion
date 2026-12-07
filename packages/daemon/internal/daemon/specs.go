@@ -446,8 +446,9 @@ func (w *workflowRuntime) reviewedPullRequest(ctx context.Context, tx pgx.Tx, is
 // reviewedTask is the task of issue whose pull request agent, whose claim is token, reviews where
 // claims go by task (record.Issue.ClaimsByTask): the task of the reviewer's step the agent runs
 // (record.Issue.StepOfClaimAgent), else, for an agent that runs no reviewer step, the task of the step
-// it ran last (record.LatestStepTask over the issue's phases rows), "" where no row names its
-// claim for a step. Where claims do not go by task it is "": the plan of one task and the run with
+// it ran last (record.LatestStepTask over the issue's phases rows, under the issue's project token,
+// which reads a row of the role's own claim that names no claim as that claim's), "" where no row's
+// worker is its claim. Where claims do not go by task it is "": the plan of one task and the run with
 // no plan rows each review the merge pull request.
 func (w *workflowRuntime) reviewedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, agent claim.Agent, token claim.Token) (string, error) {
 	if !issue.ClaimsByTask {
@@ -460,7 +461,11 @@ func (w *workflowRuntime) reviewedTask(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return "", err
 	}
-	return record.LatestStepTask(rows, token), nil
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.LatestStepTask(rows, project, issue.Key, token)
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries

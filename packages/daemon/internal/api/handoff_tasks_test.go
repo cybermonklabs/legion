@@ -60,6 +60,43 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 	}
 }
 
+// seedReviewedTasks gives key, at generation 1, an owner's plan of two tasks: task a, `implementer
+// reviewer`, its steps implementer-2's and the reviewer's own claim's; and task m, which needs a and
+// so merges (record.StoredPlan.MergingTask), `implementer tester`, each step its role's own
+// claim's, and where mReviews `implementer tester reviewer`, its review reviewer-2's. a's review
+// asked for changes, which moved a back to its implementer's step at pass 1, where it runs, and m
+// waits for a.
+func seedReviewedTasks(t *testing.T, h *harness, key string, mReviews bool) {
+	t.Helper()
+	ctx, records := context.Background(), record.NewStore()
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
+		{Issue: key, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Task m.", Needs: []string{"a"}, State: record.TaskWaiting},
+	}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+		{Issue: key, Generation: 1, Task: "m", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+	}
+	if mReviews {
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "m", Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer-2"})
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		return records.PutReturnCounts(ctx, tx, key, 1, "a", record.ReturnCounts{Pass: 1})
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+}
+
 // A completion of an issue whose plan holds several tasks is of the task of the step its claim
 // runs (record.Issue.StepOfClaimAgent): with task a at its tester's step and task b at its
 // implementer's, while the issue stands in implementing, the tester's completion is keyed by a's
@@ -227,20 +264,35 @@ func TestACompletionOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 }
 
 // A completion can reach the route after its step ended: the daemon ends no turn when a task moves,
-// so a tester whose task moved back to its implementer's step completes the run the move ended. Its
-// agent runs no step now, and its completion is of the task of the step that the latest phases row
-// naming its claim runs (record.PhaseRow.StepTask). The late completion of a plan of one task
-// (LEGION-212) is taken as before, keyed by its issue's phase and its task's pass, and now names its
-// task; that of a plan of two tasks that no task needs, so that none merges (LEGION-211), is taken
-// as task a's, which its row names, keyed by a's phase and a's pass, where before it was refused
-// HANDOFF_NOT_CURRENT_PHASE and its report lost.
+// so a worker whose task moved on completes the run the move ended. Its agent runs no step now,
+// and its completion is of the task of the step that the latest phases row whose worker is its
+// claim runs (record.LatestStepTask): the row the start of that step raised, which names the step
+// and, for the role's own claim, no claim (the workflow's enter, claimNamed), and which
+// record.WorkerClaimOfRow reads as that claim's.
+//   - A tester whose task moved back to its implementer's step. The late completion of a plan of
+//     one task (LEGION-212) is taken as before, keyed by its issue's phase and its task's pass, and
+//     now names its task; that of a plan of two tasks that no task needs, so that none merges
+//     (LEGION-211), is taken as task a's, which its row names, keyed by a's phase and a's pass,
+//     where before it was refused HANDOFF_NOT_CURRENT_PHASE and its report lost.
+//   - A reviewer, whose report comes after its review moved its task: it records its handoff,
+//     submits its review, then completes. Task a of LEGION-227 and LEGION-228 is `implementer
+//     reviewer`, its review the reviewer's own claim's, and task m, which needs a, merges
+//     (seedReviewedTasks); a's review asked for changes, which moved a back to its implementer's
+//     step. The reviewer's report is taken as a's, keyed by a's phase and a's pass, never as m's:
+//     on LEGION-227, where m is `implementer tester`, it would be read on m's walk and pull
+//     request; on LEGION-228, where m is `implementer tester reviewer` and m's review is
+//     reviewer-2's, it would be refused HANDOFF_NOT_THE_STEPS_WORKER.
 //
-// The fault it catches is a late completion read by its agent's running step alone (its controls:
-// the route reading no phases row, which leaves the plan of two tasks no task, since none merges;
-// and the running step alone, which refuses the late completion of a plan of one task too).
+// The faults it catches are a late completion read by its agent's running step alone (its
+// controls: the route reading no phases row, which leaves the plan of two tasks no task, since none
+// merges; and the running step alone, which refuses the late completion of a plan of one task
+// too), and a row of the role's own claim read as no row of that claim, since it names none (its
+// control: record.LatestStepTask's `worker == token` read as `row.Claim == token`, under which
+// LEGION-211's tester is refused HANDOFF_NOT_CURRENT_PHASE, LEGION-227's reviewer is keyed as task
+// m's and LEGION-228's is refused HANDOFF_NOT_THE_STEPS_WORKER).
 func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	const one, several = "LEGION-212", "LEGION-211"
+	const one, several, reviewed, reviewedTwice = "LEGION-212", "LEGION-211", "LEGION-227", "LEGION-228"
 	ctx, records := context.Background(), record.NewStore()
 	seedIssueAt(t, h, one, phase.Implementing)
 	seedTaskPlan(t, h, one, taskStanding{task: "a", state: record.TaskRunning, place: 1, pass: 2})
@@ -252,29 +304,45 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("move task a of %s back to its implementer's step: %v", several, err)
 	}
+	seedIssueAt(t, h, reviewed, phase.Implementing)
+	seedReviewedTasks(t, h, reviewed, false)
+	seedIssueAt(t, h, reviewedTwice, phase.Implementing)
+	seedReviewedTasks(t, h, reviewedTwice, true)
 
-	for _, tc := range []struct{ key, want string }{
-		{one, "handoff:" + one + ":1:1:1:tester:implementing:a:2:%s:pass"},
-		{several, "handoff:" + several + ":1:1:1:tester:implementing:a:3:%s:pass"},
+	for _, tc := range []struct {
+		key           string
+		role          claim.Role
+		word, verdict string
+		want          string
+	}{
+		{one, claim.RoleTester, "test", "pass", "handoff:" + one + ":1:1:1:tester:implementing:a:2:%s:pass"},
+		{several, claim.RoleTester, "test", "pass", "handoff:" + several + ":1:1:1:tester:implementing:a:3:%s:pass"},
+		{reviewed, claim.RoleReviewer, "review", "", "handoff:" + reviewed + ":1:1:1:reviewer:implementing:a:1:%s:"},
+		{reviewedTwice, claim.RoleReviewer, "review", "", "handoff:" + reviewedTwice + ":1:1:1:reviewer:implementing:a:1:%s:"},
 	} {
-		tester := newLiveClaim(t, h, tc.key, claim.RoleTester)
-		// The row the start of a's tester's step raised, which names its claim and its step.
-		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutPhase(ctx, tx, record.PhaseRow{Issue: tc.key, Role: claim.RoleTester, Claim: tester.token, StepTask: "a", StepPlace: 2})
-		}); err != nil {
-			t.Fatalf("seed the tester's row of %s: %v", tc.key, err)
-		}
-		written := tester.writeHandoff("test", 1)
-		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
-		if got, want := completionKeys(t, h, tc.key), fmt.Sprintf(tc.want, written); len(got) != 1 || got[0] != want {
-			t.Fatalf("the completion keys of %s = %q, want [%q]: the late completion is of task a, at the phase a stands in", tc.key, got, want)
-		}
-		applied := facts.recorded()
-		if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "a" {
-			t.Fatalf("the tester's late completion of %s applied %#v, want a completion of task a", tc.key, applied[len(applied)-1])
-		}
+		t.Run(tc.key, func(t *testing.T) {
+			worker := newLiveClaim(t, h, tc.key, tc.role)
+			// The row the start of a's step 2 raised, which names its step and, as the entry of a step
+			// of the role's own claim writes it, no claim.
+			if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: tc.key, Role: tc.role, StepTask: "a", StepPlace: 2})
+			}); err != nil {
+				t.Fatalf("seed the %s's row of %s: %v", tc.role, tc.key, err)
+			}
+			written := worker.writeHandoff(tc.word, 1)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "reported after the task moved", Verdict: tc.verdict,
+				HandoffID: written, HandoffVersion: 1}))
+			if got, want := completionKeys(t, h, tc.key), fmt.Sprintf(tc.want, written); len(got) != 1 || got[0] != want {
+				t.Fatalf("the completion keys of %s = %q, want [%q]: the late completion is of task a, at the phase a stands in", tc.key, got, want)
+			}
+			applied := facts.recorded()
+			if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "a" || fact.Role != tc.role {
+				t.Fatalf("the %s's late completion of %s applied %#v, want its completion of task a", tc.role, tc.key, applied[len(applied)-1])
+			}
+		})
 	}
-	if got, want := facts.completions(), []toldCompletion{{issue: one, task: "a"}, {issue: several, task: "a"}}; !slices.Equal(got, want) {
+	if got, want := facts.completions(), []toldCompletion{{issue: one, task: "a"}, {issue: several, task: "a"}, {issue: reviewed, task: "a"},
+		{issue: reviewedTwice, task: "a"}}; !slices.Equal(got, want) {
 		t.Fatalf("the completion hook was told %+v, want %+v", got, want)
 	}
 }

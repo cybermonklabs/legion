@@ -23,10 +23,17 @@ import (
 // step; else the row of its first step after it, so a read or a write before the role's first
 // step reaches that step's row, which that step's entry raises. A row that does not stand yet is
 // the zero row stamped with the role, the task and the place it stands at, and a row of no step
-// stands for the role's step until the step's own row does. A role the task gives no place, and
-// every role of an issue with no plan rows, has its row now (PhaseRowOf), and where it has no row,
-// the zero row of no step, the row its entry raises. Each task here stands where its issue does
-// (PhaseAt).
+// stands for the role's step until the step's own row does. A role the task gives no place has
+// its row now among the task's rows (RowsOfTask: the rows of its steps and the rows of no step),
+// never the row of another task's step, and where it has no row there, the zero row of no step,
+// the row its entry raises; every role of an issue with no plan rows has its row now among every
+// row. Each task here stands where its issue does (PhaseAt).
+//
+// The fault it catches is a role the task gives no place read on another task's row entered later,
+// whose step's worker the step-worker fence then holds a completion of this task to (its control:
+// RoleRowAt's `return PhaseRowOf(RowsOfTask(rows, task), role), TaskPlace{}, RowNow` reading
+// `rows` in place of `RowsOfTask(rows, task)`, under which each of the three cases of task u's row
+// reads u's row).
 func TestRoleRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	t.Parallel()
 	steps := []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "reviewer"}, {Task: "t", Position: 3, Role: "implementer"}}
@@ -63,6 +70,14 @@ func TestRoleRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 		{"a role the task no longer gives a place reads its row now", claim.RoleTester, step(1),
 			[]PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5}, {Role: claim.RoleTester, StepTask: "t", StepPlace: 4, Entry: 3}},
 			PhaseRow{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5}, TaskPlace{}, RowNow},
+		{"a role the task gives no place reads its row now of the task, not task u's row entered later", claim.RoleTester, step(1),
+			[]PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5}, {Role: claim.RoleTester, StepTask: "u", StepPlace: 1, Entry: 7}},
+			PhaseRow{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5}, TaskPlace{}, RowNow},
+		{"a role the task gives no place reads its row of no step, not task u's row", claim.RoleTester, step(1),
+			[]PhaseRow{{Role: claim.RoleTester, StepTask: "u", StepPlace: 1, Entry: 7}, {Role: claim.RoleTester, Entry: 2}},
+			PhaseRow{Role: claim.RoleTester, Entry: 2}, TaskPlace{}, RowNow},
+		{"a role the task gives no place, with task u's row alone, has the zero row of no step", claim.RoleTester, step(1),
+			[]PhaseRow{{Role: claim.RoleTester, StepTask: "u", StepPlace: 1, Entry: 7}}, PhaseRow{}, TaskPlace{}, RowNow},
 		{"a row of no step stands for the step's", claim.RoleImplementer, step(1), []PhaseRow{rows[1], rows[4]}, rows[4], step(1), RowOfNoStep},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
