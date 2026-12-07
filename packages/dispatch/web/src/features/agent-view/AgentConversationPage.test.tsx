@@ -882,6 +882,64 @@ describe("Stop", () => {
     });
   });
 
+  test("17: AGENT_NO_ANSWER with no_responder is final and never warns of a late stop", async () => {
+    const fetch = jest.fn(async () =>
+      Response.json(
+        { code: "AGENT_NO_ANSWER", error: "no answer from session", cause: "no_responder" },
+        { status: 409 }
+      )
+    );
+    const client = createApiClient(fetch);
+    const interrupt = mockInterrupt().mockImplementation(client.interruptAgent.bind(client));
+    const view = openStopView({ replay: [RUNNING_TURN] });
+    await userEvent.setup().click(stopButton());
+    const outcome = await screen.findByTestId("agent-stop-outcome");
+    expect(outcome).toHaveTextContent("The stop reached no session. Nothing stopped.");
+    expect(screen.queryByText(/The turn may still stop/)).not.toBeInTheDocument();
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    view.frame(IDLE_TURN);
+    expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent(
+      "The stop reached no session. Nothing stopped."
+    );
+    view.frame({ ...NEXT_TURN, seq: 4 });
+    expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent(
+      "The stop reached no session. Nothing stopped."
+    );
+    expect(screen.queryByText(/The turn may still stop/)).not.toBeInTheDocument();
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  for (const [name, cause] of [
+    ["timeout", "timeout"],
+    ["unreadable", "unreadable"],
+    ["no cause", undefined],
+    ["an unknown cause", "future"],
+    ["a non-text cause", null],
+  ] as const) {
+    test(`17: AGENT_NO_ANSWER with ${name} preserves the warning and idle-frame transition`, async () => {
+      const fetch = jest.fn(async () =>
+        Response.json(
+          { code: "AGENT_NO_ANSWER", error: "no answer from session", cause },
+          { status: 409 }
+        )
+      );
+      const client = createApiClient(fetch);
+      const interrupt = mockInterrupt().mockImplementation(client.interruptAgent.bind(client));
+      const view = openStopView({ replay: [RUNNING_TURN] });
+      await userEvent.setup().click(stopButton());
+      const outcome = await screen.findByTestId("agent-stop-outcome");
+      expect(outcome).toHaveTextContent("The session did not answer. The turn may still stop.");
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      view.frame(IDLE_TURN);
+      expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn has ended.");
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+  }
+
   test("17: a different 4xx is also final and shows Dispatch's refusal", async () => {
     const error = "You cannot stop this session.";
     const interrupt = mockInterrupt().mockRejectedValue(new ApiError(403, { error }));

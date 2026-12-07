@@ -594,7 +594,7 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 		if err := jj("jj", "workspace", "update-stale", "--color=never", "-R", request.Dir); err != nil {
 			return fmt.Errorf("%w: %w", errStaleWorkingCopy, err)
 		}
-		return jj("jj", "new", head, "--color=never", "-R", request.Dir)
+		return jj("jj", "new", byCommitID(head), "--color=never", "-R", request.Dir)
 	})
 	if err != nil {
 		return err

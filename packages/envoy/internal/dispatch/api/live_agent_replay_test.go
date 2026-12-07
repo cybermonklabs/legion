@@ -189,7 +189,7 @@ func (r *replayRig) endByDrop(t *testing.T) {
 	agentFrameOf(t, first, agentEventResponder)
 	agentFrameOf(t, first, agentEventReplay)
 	r.proxy.Cut()
-	if reason := endOf(t, first.next(t, "the end of the view the drop ended"), "agent"); reason != liveEndedBehind {
+	if reason := endedReasonOf(t, first.next(t, "the end of the view the drop ended"), "agent"); reason != liveEndedBehind {
 		t.Fatalf("the view open when Dispatch's NATS connection dropped ended %q, want behind", reason)
 	}
 	r.proxy.Restore()
@@ -216,7 +216,7 @@ func (r *replayRig) endByOverflow(t *testing.T) {
 		if _, ok := frame.(LiveAgentFrame); ok {
 			continue
 		}
-		if reason := endOf(t, frame, "agent"); reason != liveEndedBehind {
+		if reason := endedReasonOf(t, frame, "agent"); reason != liveEndedBehind {
 			t.Fatalf("the view that fell past its budget ended %q, want behind", reason)
 		}
 		return

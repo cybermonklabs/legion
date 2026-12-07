@@ -46,11 +46,11 @@ func (c *socketClient) agentFrame(t *testing.T, sub, event string) string {
 // endedAs reads the next frame but a heartbeat, which must end sub, and answers its reason.
 func (c *socketClient) endedAs(t *testing.T, sub string) string {
 	t.Helper()
-	return endOf(t, c.next(t, "the end of "+sub), sub)
+	return endedReasonOf(t, c.next(t, "the end of "+sub), sub)
 }
 
-// endOf answers the reason of frame, which must end sub.
-func endOf(t *testing.T, frame any, sub string) string {
+// endedReasonOf answers the reason of frame, which must end sub.
+func endedReasonOf(t *testing.T, frame any, sub string) string {
 	t.Helper()
 	ended, ok := frame.(LiveEnded)
 	if !ok || ended.Sub != sub {
@@ -568,7 +568,7 @@ func endedAsBy(t *testing.T, arrived <-chan socketArrival, sub string, deadline 
 	if arrival.ended {
 		t.Fatalf("the socket ended (%v) waiting for the end of %s", arrival.err, sub)
 	}
-	return endOf(t, decodeSocketFrame(t, arrival.data), sub), true
+	return endedReasonOf(t, decodeSocketFrame(t, arrival.data), sub), true
 }
 
 // Core NATS keeps nothing: a frame a session publishes while Dispatch's agent-stream connection is
