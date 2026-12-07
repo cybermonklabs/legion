@@ -473,6 +473,17 @@ func AsksOwed(ctx context.Context, database *store.Store) (bool, error) {
 			return owed, err
 		}
 	}
+	return AskRowsOwed(ctx, database)
+}
+
+// AskRowsOwed is AsksOwed's read of the asks and ask_followers rows alone: whether one names no
+// node, which the passes would mark. It names no column of issues or artifacts, so the seed asks
+// it in place of AsksOwed on a schema a build before 20261207024205 migrated (dispatch-seed's
+// checkNoAsksOwed, with --no-migrate), whose issues and artifacts hold no node marker for
+// AsksOwed's object reads to read (nodeColumns).
+//
+// kept for one release: decisions-step
+func AskRowsOwed(ctx context.Context, database *store.Store) (bool, error) {
 	var owed bool
 	if err := database.Pool.QueryRow(ctx, `
 		select exists (select 1 `+askRowsOwed+`) or exists (select 1 `+askFollowerRowsOwed+`)

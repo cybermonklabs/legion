@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -141,15 +140,23 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 // node before the server listens, and which over a seed at production's tenfold did not end in 90
 // minutes. writeAsks names each row's node as it writes the row, so a writer of the seed that left
 // an ask or a follower without one fails here, by the probe's name, rather than in a measurement.
+// On a schema a build before 20261207024205 migrated (seedRun.objectMarkers false), whose issues
+// and artifacts hold no node marker, it asks the probe's read of the asks and ask_followers rows
+// alone (graphcensus.AskRowsOwed): AsksOwed's object reads name those columns, which such a
+// schema does not hold.
 //
 // kept for one release: decisions-step
 func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
-	owed, err := graphcensus.AsksOwed(ctx, r.database)
+	probe, name := graphcensus.AsksOwed, "graphcensus.AsksOwed"
+	if !r.objectMarkers {
+		probe, name = graphcensus.AskRowsOwed, "graphcensus.AskRowsOwed"
+	}
+	owed, err := probe(ctx, r.database)
 	if err != nil {
-		return fmt.Errorf("ask graphcensus.AsksOwed whether the seed left an ask or a follower naming no node: %w", err)
+		return fmt.Errorf("ask %s whether the seed left an ask or a follower naming no node: %w", name, err)
 	}
 	if owed {
-		return errors.New("the seed left the asks backfill owed: graphcensus.AsksOwed answers true, so an ask, an ask follower or an object of the store names no node, and a server's boot would run graphcensus.BackfillAsks over the seeded rows before it served")
+		return fmt.Errorf("the seed left the asks backfill owed: %s answers true, so an ask, an ask follower or an object of the store names no node, and a server's boot would run graphcensus.BackfillAsks over the seeded rows before it served", name)
 	}
 	return nil
 }
