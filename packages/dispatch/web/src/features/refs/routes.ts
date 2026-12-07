@@ -22,6 +22,7 @@ import type { Artifact } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { INBOX_ROW_TYPES } from "../inbox/list-row";
+import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
 import {
   artifactRoute,
@@ -132,8 +133,6 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
 
 const issueKeyOnlyPattern = new RegExp(`^${issueKeyPattern}$`);
 const projectKeyOnlyPattern = new RegExp(`^${projectKeyPattern}$`);
-/** The slug Dispatch gives a document, the one a reference can name. */
-const artifactSlugPattern = "[a-z0-9]+(?:-[a-z0-9]+)*";
 const artifactSlugOnlyPattern = new RegExp(`^${artifactSlugPattern}$`);
 const issueArtifactReferencePattern = new RegExp(
   `^artifact/(${artifactSlugPattern})(?:@v([1-9]\\d*))?$`

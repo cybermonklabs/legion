@@ -435,6 +435,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"refs_grammar_owed":               {RowSecurityNone, reasonMachinery},
 	"refs_forms_owed":                 {RowSecurityNone, reasonMachinery},
 	"refs_decisions_forms_owed":       {RowSecurityNone, reasonMachinery},
+	"refs_store_forms_owed":           {RowSecurityNone, reasonMachinery},
 	"refs_decisions_forms_seed_owed":  {RowSecurityNone, reasonMachinery},
 	"doc_compaction_owed":             {RowSecurityNone, reasonMachinery},
 	"doc_settlements_pending":         {RowSecurityNone, reasonMachinery},

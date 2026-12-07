@@ -1,4 +1,4 @@
--- 20261206113100_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants (plan D7).
+-- 20261207104634_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants (plan D7).
 --
 -- The request pool runs every statement as dispatch_app (set role), which meets the policies the
 -- row-security migrations before this one made. The role is NOLOGIN (only the migrating login
@@ -47,23 +47,29 @@
 -- question_document_bump, question_owner_bump, question_project_bump and question_version_bump.
 -- Through them a role that holds SELECT alone, such as the read login, could write rows and take
 -- locks it may not take itself. So PUBLIC loses EXECUTE on each, and dispatch_app is granted it on
--- the four that a trigger function running as its invoker calls under the request role:
+-- the five that a trigger function running as its invoker calls under the request role:
 -- user_threads_record (user_threads_message, user_threads_comment, user_threads_ask),
 -- delivery_change_log (the delivery tables' *_changed triggers), priority_members_recompute
--- (issues_priority_members_recompute, priority_tuples_priority_members_recompute) and
+-- (issues_priority_members_recompute, priority_tuples_priority_members_recompute),
 -- search_coverage_issue_refresh (search_coverage_issues_refresh, search_coverage_artifacts_refresh,
--- search_coverage_artifact_versions_refresh). Only trigger functions that run as their owner call
--- recompute_issue_session, issue_resolved_recompute and the four bumps (the ten *_question_revisions
--- functions, 20261206023400), so dispatch_app gets no grant on them. The owner keeps EXECUTE on all
--- ten, so the system pool, the fills and those triggers run as before. store's
--- TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable refuses any other function that runs as
--- its owner, is no trigger function and that PUBLIC may call, unless its review there says it
--- writes no table and answers nothing the read login cannot read itself.
+-- search_coverage_artifact_versions_refresh) and question_owner_bump (messages_search_items_queue,
+-- the function of 20261201082432's trigger on messages, which 20261203165018 gives the bumps of a
+-- message's owner; and, on a database that ran that migration's first text, messages_question_revisions,
+-- the function of its two triggers on messages, which no later migration replaces). Only trigger
+-- functions that run as their owner call recompute_issue_session, issue_resolved_recompute and the
+-- three other bumps (the nine *_question_revisions functions, 20261206023400), so dispatch_app gets
+-- no grant on them. The owner keeps EXECUTE on all ten, so the system pool, the fills and those
+-- triggers run as before. store's TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable refuses
+-- any other function that runs as its owner, is no trigger function and that PUBLIC may call,
+-- unless its review there says it writes no table and answers nothing the read login cannot read
+-- itself.
 --
 -- The question map's four revision tables (20261203165018) take the grant on every table, as every
 -- other table does: a request reads them under their policies (20261206023400), and no request
 -- statement writes them, since only the owner-run bumps do, so the role migration revokes nothing
--- on them.
+-- on them. main's refs_store_forms_owed (20261206140000), class N as the other reference queues
+-- are, takes it too: a request's index of a text settles its row (refs.queueSettleSourceOwed), and
+-- the relay of 20261206140100, which runs as its invoker, writes it.
 --
 -- A DO block, a GRANT, a REVOKE and ALTER DEFAULT PRIVILEGES are no statements the census reads,
 -- so the census exempts no pending migration after this one from pgmigrate.CensusTableLimit: a
@@ -114,5 +120,6 @@ grant execute on function
   public.user_threads_record(uuid, text, text, text, timestamp with time zone, uuid, boolean, text, uuid),
   public.delivery_change_log(text, text, text, text, timestamp with time zone, timestamp with time zone),
   public.priority_members_recompute(text[], text, boolean),
-  public.search_coverage_issue_refresh(text)
+  public.search_coverage_issue_refresh(text),
+  public.question_owner_bump(text, uuid)
   to dispatch_app;

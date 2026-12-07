@@ -98,6 +98,28 @@ func heldBlockParentDifferences(
 	return differences, rows.Err()
 }
 
+// heldLinkKinds is the kinds a pair of a version writes into block_refs, the kinds whose links
+// the release before this one drops by deleting their rows: a mention and a pointer of each
+// `block[]` attribute the store's type nodes declare, which BlockRefKinds reads by a statement of
+// its own in the caller's transaction, and a decision's ties, its decided_by, from_ask and shaped
+// (typedKinds, TypedFacts.pairs). It is the census's own reading of the tuples a block_refs row
+// states (graphcensus's blockRefKinds and tieKinds). A tuple of any other kind out of a block is
+// no link of the version's: a requirement's constrained_by (graphstore.TupleConstrainedBy, the
+// pointer route's), a changed_by_run a write made for a run appended
+// (graphstore.TupleChangedByRun), a decision's kept_by (the Keep's), a reading's authored_by
+// (PlanDecisionNodes) and an ask block copy's copied_from (docs' claimCopies). No block_refs row
+// projects any of them, so no pair of a version writes them and the reconcile of the links
+// retracts none of them (unheldLinks). A copy's copied_from is retracted where its block goes
+// instead, by the pass that states the block gone (heldCopiedFrom), or, where the version's write
+// deferred that pass, by a settlement's claim if one reads the block's row first.
+func heldLinkKinds(ctx context.Context, q Queryer) ([]string, error) {
+	blockRefKinds, err := BlockRefKinds(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return append(blockRefKinds, typedKinds...), nil
+}
+
 // heldCopiedFrom is, for each of ids, blocks of the document refKey names that a version no longer
 // holds, the asks its node states it was copied from now (graphstore.TupleCopiedFrom, read the way
 // the store reads a current relation, graphstore.CurrentTupleRead), by block id, in far-end order.
@@ -142,14 +164,18 @@ func heldCopiedFrom(ctx context.Context, q Queryer, refKey string, ids []string)
 	return held, rows.Err()
 }
 
-// heldDocumentBlocks reads the live-or-later-state blocks the store still places in refKey.
-// Links are read and retracted by the owner write (unheldLinks), including hidden far ends.
+// heldDocumentBlocks is the blocks the store still places in the document refKey names, by block
+// id: each block node that states itself a member of the document (an in_document tuple into the
+// document's artifact address) and that the store holds present, at any state but gone. One whose
+// address does not start with the document's ref_key is no block the pass addresses and is left
+// out. Their links are no part of this read: the owner write reads and retracts them
+// (unheldLinks), those whose far end the request role does not see included.
 //
-// The state read is every state but gone, not live alone: a later release marks a block
-// proposed, settled or overtaken, and the index pass keeps such a state unless the pass itself
-// makes the block gone (blockNode). A block in one of those states that another release's
-// version dropped is as gone as a live one, and a read of the live blocks alone would leave it
-// standing in that state for ever, with nothing projecting it.
+// The state read is every state but gone, not live alone: a write marks a block proposed,
+// settled or overtaken, and the index pass keeps such a state unless the pass itself makes the
+// block gone (blockNode). A block in one of those states that another release's version dropped
+// is as gone as a live one, and a read of the live blocks alone would leave it standing in that
+// state for ever, with nothing projecting it.
 //
 // It is the store's own side of the document, and IndexBlocks reads it only where that side is
 // stale (blockStand.stale): another release indexed the document after the store last stated its
@@ -199,12 +225,12 @@ func heldDocumentBlocks(ctx context.Context, q Queryer, refKey string) ([]string
 	return held, rows.Err()
 }
 
-// goneSinceStated is, in id order, each block the store holds in the document in any state but
-// gone (held) that the version holds no node of (nodes, its unique blocks) and that the rows did
-// not hold either (deleted, the blocks of the rows the version dropped, which IndexBlocks states
-// gone itself): a block another release's version dropped after the store last stated the
-// document. That release deleted the block's row and stated nothing, so its node stands, and it is
-// gone exactly as a block the rows dropped is, by the version that does not hold it.
+// goneSinceStated is, in id order, each block the store holds present in the document (held) that
+// the version holds no node of (nodes, its unique blocks) and that the rows did not hold either
+// (deleted, the blocks of the rows the version dropped, which IndexBlocks states gone itself): a
+// block another release's version dropped after the store last stated the document. That release
+// deleted the block's row and stated nothing, so its node stands, and it is gone exactly as a
+// block the rows dropped is, by the version that does not hold it.
 func goneSinceStated(held []string, nodes []model.ArtifactBlock, deleted []string) []string {
 	if len(held) == 0 {
 		return nil
@@ -226,10 +252,12 @@ func goneSinceStated(held []string, nodes []model.ArtifactBlock, deleted []strin
 	return gone
 }
 
-// unheldLinks retracts links no version pair keeps, inside the owner write rather than a
-// viewer-bound read. Nothing of a hidden far end comes back to the request.
-// Membership, placement, authored_by and copied_from are not block_refs projections.
-func unheldLinks(held []string, refKey string, pairs []blockPair, stated []graphstore.UncausedTuple, at time.Time, writer model.Actor) *graphstore.UnheldLinks {
+// unheldLinks retracts the links of the blocks held, of the kinds a version's pairs write (kinds,
+// heldLinkKinds), that no pair of the version keeps, inside the owner write rather than a
+// viewer-bound read. Nothing of a hidden far end comes back to the request. Membership,
+// placement, authored_by and copied_from are not block_refs projections, and neither is any other
+// tuple another writer states out of a block (heldLinkKinds), which the retraction leaves standing.
+func unheldLinks(held, kinds []string, refKey string, pairs []blockPair, stated []graphstore.UncausedTuple, at time.Time, writer model.Actor) *graphstore.UnheldLinks {
 	if len(held) == 0 {
 		return nil
 	}
@@ -250,7 +278,7 @@ func unheldLinks(held []string, refKey string, pairs []blockPair, stated []graph
 		}
 	}
 	return &graphstore.UnheldLinks{
-		FromKind: BlockNodeKind, FromIDs: addresses,
+		FromKind: BlockNodeKind, FromIDs: addresses, Kinds: kinds,
 		Except: []string{TupleInDocument, graphstore.TuplePartOf, graphstore.TupleAuthoredBy, graphstore.TupleCopiedFrom},
 		Kept:   kept, At: at, Who: writer,
 	}

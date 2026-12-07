@@ -24,7 +24,7 @@
 -- the write that indexes a text, a request's write under its viewer or a pass on the system pool,
 -- and uses only the questions. A tag of kept revisions is sealed and checked only for a reader
 -- that sees every project, whom the fast path passes every row (api's getReferenceQuestions,
--- sightBound). No statement of Go writes a row: only the four bumps do, and only the ten trigger
+-- sightBound). No statement of Go writes a row: only the four bumps do, and only the trigger
 -- functions call them, after a write of artifact_versions, artifacts, asks, comments,
 -- document_blocks, graph_nodes, graph_tuples, messages, project_access or projects, a request's
 -- write among them. So each policy holds every request-role statement on these tables to the
@@ -43,7 +43,7 @@
 -- catalog. store's TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee reads each table as
 -- a viewer who does not see every project.
 --
--- The fourteen functions. A request's write fires the triggers, which run as the request role
+-- The thirteen functions. A request's write fires the triggers, which run as the request role
 -- under row security, and each bump reads, deletes and inserts rows of its key: as its invoker, a
 -- bump for a key whose row the writer may not see (a project's revision after its access list
 -- changes, a document a raw rename left holding a block address of another document) read none of
@@ -58,9 +58,15 @@
 -- Each returns nothing to its caller, so the caller learns nothing it cannot read. The bumps keep
 -- their own two settings (enable_seqscan, enable_bitmapscan), which bound each call to an ordered
 -- index scan (20261203165018 says why), and add the search_path. The signatures and the bodies are
--- the ones they replace, word for word, and the triggers stay as they are. The role migration takes
--- PUBLIC's EXECUTE from the four bumps, which write a table, and grants it to no role: only the
--- trigger functions, which run as the owner, call them. store's
+-- the ones they replace, word for word, and the triggers stay as they are (20261203165019 to
+-- 20261203165027 state them). The role migration takes PUBLIC's EXECUTE from the four bumps, which
+-- write a table: only the nine trigger functions, which run as the owner, call three of them.
+-- messages is the tenth table, whose trigger function is no function of this migration:
+-- 20261203165018 gives the owner bump of a message to messages_search_items_queue, the function of
+-- 20261201082432's trigger, which runs as its invoker and reads no table, and on a database that
+-- ran 20261203165018's first text to messages_question_revisions, which does the same. Each calls
+-- question_owner_bump with its own row's issue keys alone, so the role migration grants
+-- dispatch_app EXECUTE on that bump, which runs as its owner. store's
 -- TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how each runs, store's
 -- TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable holds the revoke, and store's
 -- TestARequestWriteBumpsTheQuestionMapRevisionsOfRowsItDoesNotSee writes, as the request role, a
@@ -74,7 +80,7 @@
 -- an image rollback: the release before this one runs as the owner and meets no policy, and its
 -- writes fire the triggers, for which the functions write the rows they wrote before.
 --
--- It names no role, so it comes before 20261206113100_dispatch_app_role.
+-- It names no role, so it comes before 20261207104634_dispatch_app_role.
 
 alter table public.question_document_revisions enable row level security;
 create policy viewer on public.question_document_revisions for all to public
@@ -397,16 +403,6 @@ begin
     for held in select b.artifact_id from document_blocks b where b.node_kind = new.from_kind and b.node_address = new.from_id loop
       perform question_document_bump(held.artifact_id);
     end loop;
-  end if;
-  return null;
-end $$;
-
-create or replace function public.messages_question_revisions() returns trigger language plpgsql
-  security definer set search_path = pg_catalog, public as $$
-begin
-  perform question_owner_bump(old.issue_key, null);
-  if tg_op = 'UPDATE' then
-    perform question_owner_bump(new.issue_key, null);
   end if;
   return null;
 end $$;

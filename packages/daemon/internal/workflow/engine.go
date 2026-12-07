@@ -411,6 +411,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.mergeQueueReadDone(ctx, tx, fact)
 	case intake.CloseChecksRead:
 		return e.closeChecksRead(ctx, tx, fact)
+	case intake.MergeSnapshotRead:
+		return e.mergeSnapshotRead(ctx, tx, fact)
 	case intake.DispatchResultChanged:
 		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
@@ -1701,7 +1703,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// the failure holds the phase and is told; its stale look ends at the look's own bound
 	// (check_look), which endLookPending keeps for the run.
 	if !record.RunsAgain(*issue) {
-		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+		check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
 		if err != nil {
 			return intake.Result{}, err
 		}

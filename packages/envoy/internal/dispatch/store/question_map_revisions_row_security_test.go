@@ -144,7 +144,9 @@ func TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee(t *testing.T) {
 
 // TestARequestWriteBumpsTheQuestionMapRevisionsOfRowsItDoesNotSee (20261206023400): a write of the
 // request role moves the question-map revisions its rows name, as a write on the system pool
-// does, since the ten trigger functions and the four bumps they call run as their owner; and the
+// does, since the nine trigger functions and the bumps they call run as their owner, and messages'
+// search-queue function, which runs as its invoker, calls question_owner_bump, which dispatch_app
+// may call and which runs as its owner; and the
 // role migration takes PUBLIC's EXECUTE from the bumps, so a trigger function that ran as its
 // invoker would fail the write. carol (seesPublic), who sees PUB and not PRIV, writes as the
 // request role one row of each trigger's table, each in a transaction of its own that she

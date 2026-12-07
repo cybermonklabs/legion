@@ -206,10 +206,13 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"refs_decisions_forms_owe_inserted_comment_block_refs": invoker,
 	"refs_decisions_forms_owe_inserted_message_block_refs": invoker,
 	"refs_decisions_forms_owe_inserted_ask_block_refs":     invoker,
-	"dispatch_pull_request_heads_in_repo":                  definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
-	"dispatch_document_version_event":                      definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
-	"dispatch_decision_actor_relations":                    definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
-	"dispatch_graph_author":                                invoker,
+	// main's relay of refs_forms_owed into refs_store_forms_owed (20261206140100) reads only the
+	// deleted sources and writes that class N queue, as the decisions relay does.
+	"refs_store_forms_relay":              invoker,
+	"dispatch_pull_request_heads_in_repo": definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
+	"dispatch_document_version_event":     definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
+	"dispatch_decision_actor_relations":   definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
+	"dispatch_graph_author":               invoker,
 	// Main's mirror of issue_role_holders by session (20261203183106) writes the session set's row
 	// of the row its invoker wrote, under issue_role_session_holders' policy, which is that row's
 	// rule (20261206113005).
@@ -543,6 +546,9 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// role including a request write as dispatch_app.
 	"document_search_items_queue": invoker,
 	"issues_search_items_queue":   invoker,
+	// main's 20261203165018 gives this function the owner bump of a message as well: it calls
+	// question_owner_bump with its own row's issue keys alone, which dispatch_app may call
+	// (20261207104634_dispatch_app_role) and which runs as its owner.
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
 
@@ -598,7 +604,6 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"document_blocks_question_revisions":   definer("document_blocks' three triggers (document_blocks_question_revisions_inserted, document_blocks_question_revisions_changed, document_blocks_question_revisions_deleted): it calls question_document_bump with the old and new row's own artifact_id, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner; it returns nothing"),
 	"graph_nodes_question_revisions":       definer("graph_nodes' three triggers (graph_nodes_question_revisions_inserted, graph_nodes_question_revisions_changed, graph_nodes_question_revisions_deleted): for each side of the written node it reads, by a key at most one row holds (the node's kind and id, which the writer was allowed to write), the artifact, ask, comment or message the node stands for, which as its invoker it read under the writer's row security, and calls question_document_bump and question_owner_bump with that row's keys; it reads every such row as the owner and returns nothing"),
 	"graph_tuples_question_revisions":      definer("graph_tuples' three triggers (graph_tuples_question_revisions_inserted, graph_tuples_question_revisions_changed, graph_tuples_question_revisions_deleted): it reads the document_blocks rows that hold the copy tuple's from node, the old and new row's own from_kind and from_id, which as its invoker it read under the writer's row security, so a document a raw rename left holding that address in a project the writer does not see kept its revision, and calls question_document_bump for each; it reads those rows as the owner and returns nothing"),
-	"messages_question_revisions":          definer("messages' two triggers (messages_question_revisions_changed, messages_question_revisions_deleted): it calls question_owner_bump with the old and new row's own issue_key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner; it returns nothing"),
 	"project_access_question_revisions":    definer("project_access' two triggers (project_access_question_revisions_written, project_access_question_revisions_changed): it calls question_project_bump with the old and new row's own project_key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner whatever the write leaves the writer seeing; it returns nothing"),
 	"projects_question_revisions":          definer("projects' trigger (projects_question_revisions_changed), after a change of a project's owner or visibility: it calls question_project_bump with the old and new row's own key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner whatever the write leaves the writer seeing; it returns nothing"),
 }
@@ -743,7 +748,7 @@ func readsOnly(answers string) string {
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
-// table loses PUBLIC's EXECUTE in 20261206113100_dispatch_app_role instead (ownerRunWriters in
+// table loses PUBLIC's EXECUTE in 20261207104634_dispatch_app_role instead (ownerRunWriters in
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{

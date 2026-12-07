@@ -179,10 +179,11 @@ type rawField struct {
 }
 
 // rawFieldSchemas describes fields that hold raw JSON so a handler can distinguish
-// absence, null, and a value, or decide whether to parse the field.
+// absence, null, and a value, or decide whether to parse the field: the pre-mortem conversion's
+// prevented_by is read entry by entry.
 //
-// A field that always refuses absence, such as answerAskInput's expected_edited_at, uses
-// `required:"true"`, the tag jsonschema-go reads.
+// A field that always refuses absence, such as answerAskInput's expected_edited_at and
+// premortemConvertInput's prevented_by, uses `required:"true"`, the tag jsonschema-go reads.
 // An entry whose key names no field that a struct of any emitted object declares fails the emit.
 //
 // A row is keyed by the struct that declares the field, and serves every object that embeds that
@@ -250,6 +251,10 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
+	// decodePremortemEntries (premortem_convert.go) reads prevented_by entry by entry, so an entry
+	// of the wrong shape or type is refused naming its position rather than failing the whole body
+	// as INVALID_JSON; the bytes are the list of entries, and an absent list is refused.
+	{reflect.TypeOf(premortemConvertInput{}), "prevented_by"}: rawField{GoType: []PremortemEntry{}},
 	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
