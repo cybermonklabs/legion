@@ -1253,10 +1253,15 @@ func (p *rigReport) write(name string) string {
 }
 
 // names says what a request addresses: an issue, a project or a document of P or Q, or something
-// that belongs to no issue — a session's own conversation, a direct message, the caller itself.
+// that belongs to no issue — a session's own conversation, a direct message, the caller itself. A
+// route of each version of the API names its object the same way: PutRoleHolders writes
+// /api/v2/issues/{key}/role-holder-session-set, an issue's route as much as /api/v1/issues/{key}.
 func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	route, _, _ := strings.Cut(record.Route, "?")
-	parts := strings.Split(strings.TrimPrefix(route, "/api/v1/"), "/")
+	if versioned, ok := strings.CutPrefix(route, "/api/v"); ok {
+		_, route, _ = strings.Cut(versioned, "/")
+	}
+	parts := strings.Split(route, "/")
 	switch {
 	case len(parts) >= 2 && parts[0] == "issues":
 		project, _, _ := strings.Cut(parts[1], "-")
