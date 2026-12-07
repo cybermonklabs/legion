@@ -68,14 +68,15 @@ const (
 	// verifyAnswerConcurrency is how many verify requests one verify pass answers at once
 	// (answer): the number delivery's reconcile reads pull requests with
 	// (reconcilePartialConcurrency) and the results read reads heads' check runs with (api's
-	// ciHeadReadConcurrency), each head's own read still one request after another. One at a
-	// time, an answer took about 2.1 seconds (its check runs, check suites and statuses, about 0.6
-	// seconds each), so the loop answered at most some 29 heads a minute. On 2026-12-06 the
-	// listeners asked about 38 new heads a minute: the requests waited past the listener's two
-	// minutes, the listener wrote them again, and it gave heads up unanswered (INFRA-7885). It
-	// bounds the requests in flight, not how many start, which VerifyRequestPace bounds across
-	// every answer running at once (paceVerify): at that pace the loop answers up to 100 heads a
-	// minute.
+	// ciHeadReadConcurrency), each head's own read still one request after another. In the
+	// real-process run that reproduced the listener's give-ups at the merge base (INFRA-7885's
+	// c-requested-heads, every GitHub answer at 688 ms), an answer one at a time took about 2.1
+	// seconds (its check runs, check suites and statuses, about 0.6 seconds each), so the loop
+	// answered at most some 29 heads a minute; at that run's chosen workload of 38 new heads a
+	// minute, no measured production rate, the requests waited past the listener's two minutes,
+	// the listener wrote them again, and it gave heads up unanswered. It bounds the requests in
+	// flight, not how many start, which VerifyRequestPace bounds across every answer running at
+	// once (paceVerify): at that pace the loop answers up to 100 heads a minute.
 	verifyAnswerConcurrency = 8
 )
 

@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
   Dispatch's CI verify loop answers the webhook listener's verify requests within its episode
-  under load. It answered one head at a time, about 2.1 s each, so at more than about 29 new heads a
+  under load. It answered one head at a time. In a real-process run at the merge base whose fake
+  GitHub answered in 688 ms, an answer took about 2.1 s, so at more than about 29 new heads a
   minute its requests waited past the listener's two minutes; each answer then carried the request
   revision listed at the start of its pass, which the listener had already replaced, so the head
   was read again and the listener gave it up. Each answer now looks up the head's newest request
