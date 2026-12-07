@@ -343,18 +343,7 @@ func bfrCountStatements(relay *pgrelay.Relay) int {
 func bfrPartition(t *testing.T, in auditInputs, r *writerRig) {
 	t.Helper()
 	path := filepath.Join(in.source, "packages/envoy/internal/cipher/store/testdata/audit_partition_by_month.sql")
-	p := bfrPGCommand(t, r.dbURL, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", path)
-	// A local psql reads this file directly. The container route receives it on standard input.
-	if p.container {
-		file, err := os.Open(path)
-		if err != nil {
-			t.Fatal("read actual partition fixture")
-		}
-		defer file.Close()
-		p.cmd.Stdin = file
-		p.cmd.Args = p.cmd.Args[:len(p.cmd.Args)-2]
-	}
-	if p.cmd.Run() != nil {
+	if code, _ := bfrPG(t, r.dbURL, filepath.Dir(path), false, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", path); code != 0 {
 		t.Fatal("the actual isolated partition conversion failed")
 	}
 	if r.count(`select count(*) from pg_partitioned_table where partrelid='audit'::regclass`) != 1 {

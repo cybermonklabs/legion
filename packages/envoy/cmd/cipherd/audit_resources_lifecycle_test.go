@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -218,7 +217,7 @@ func runResourceCancellation(t *testing.T, r *resourceRig, e *auditEvidence, sel
 	cancelled := time.Now()
 	// Only the broker's own shutdown context sends the native cancellation. A relay-injected
 	// 57014, pg_cancel_backend, or a separately forged cancel packet is not this proof.
-	_, signalCode := auditDocker(t, "kill", "--signal", "TERM", r.brokers[0].Container)
+	signalCode := r.brokers[0].SignalTerm(t)
 	delivered := testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
 		for _, c := range r.relays[0].Cancels() {
 			if c.PID == target.Load() && !c.Forwarded.Before(cancelled) && !c.Closed.IsZero() {
@@ -421,20 +420,19 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 			_, _ = r.admin.Exec(r.ctx, "select pg_terminate_backend($1)", int32(pid))
 		}
 		raw, _ := json.Marshal(observed)
-		auditFixtureCapture(t, "orphan-"+row.name+".json", []string{"pgrelay.Lose", "pg_stat_activity", "pg_ls_tmpdir", "docker exec --user postgres <container> cat /proc/<pid>/status", "sample-interval=100ms"}, string(raw), 0)
+		auditFixtureCapture(t, "orphan-"+row.name+".json", []string{"pgrelay.Lose", "pg_stat_activity", "pg_ls_tmpdir", "container exec <PostgreSQL service> --user postgres cat /proc/<pid>/status", "sample-interval=100ms"}, string(raw), 0)
 	}
 }
 
 // resourceOrphanCost reads one source backend's /proc status, for the anonymous and shared
 // resident memory that INFRA-8223's headroom inequality counts for an orphan's whole lifetime. It
-// runs in a relay hook too, so a docker that does not start is its error, never a failed t.
+// runs in a relay hook too, so an exec the daemon refuses is its error, never a failed t.
 func resourceOrphanCost(pid uint32) (procStatus, error) {
-	container := os.Getenv("AUDIT_PG_SERVICE_CONTAINER")
-	if container == "" {
-		return procStatus{}, errors.New("AUDIT_PG_SERVICE_CONTAINER is missing")
+	service, err := auditPGService()
+	if err != nil {
+		return procStatus{}, err
 	}
-	path := "/proc/" + strconv.FormatUint(uint64(pid), 10) + "/status"
-	raw, code, err := auditDockerRun("exec", "--user", "postgres", container, "cat", path)
+	raw, code, err := containerExec(context.Background(), service, "postgres", "cat", "/proc/"+strconv.FormatUint(uint64(pid), 10)+"/status")
 	if err != nil {
 		return procStatus{}, err
 	}
@@ -454,6 +452,9 @@ type resourceHorizon struct {
 	done   chan struct{}
 }
 
+// startResourceHorizon takes the first sample before it returns, so a sampler stopped at once,
+// as it is when the orphan's backend was gone by the time its cleanup was checked, still judges
+// that sample rather than none; the later samples follow every 100 ms until Stop.
 func startResourceHorizon(t *testing.T, ctx context.Context, dsn string, pid uint32, markerXID uint64, since time.Time) *resourceHorizon {
 	t.Helper()
 	conn, err := pgx.Connect(ctx, dsn)
@@ -462,50 +463,63 @@ func startResourceHorizon(t *testing.T, ctx context.Context, dsn string, pid uin
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	h := &resourceHorizon{cancel: cancel, done: make(chan struct{}), counts: resourceHorizonCounts{FirstEligibleMS: -1}}
+	if !h.sample(ctx, conn, pid, markerXID, since) {
+		_ = conn.Close(context.Background())
+		close(h.done)
+		return h
+	}
 	go func() {
 		defer close(h.done)
 		defer conn.Close(context.Background())
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
 		for {
-			var present, xid, eligible bool
-			err := conn.QueryRow(ctx, `select exists(select from pg_stat_activity where pid = $1),
-				exists(select from pg_stat_activity where pid = $1 and backend_xid is not null),
-				pg_snapshot_xmin(pg_current_snapshot()) > $2::text::xid8`, int32(pid), strconv.FormatUint(markerXID, 10)).Scan(&present, &xid, &eligible)
-			h.mu.Lock()
-			c := &h.counts
-			if err != nil {
-				if ctx.Err() == nil {
-					c.Failed = true
-				}
-				h.mu.Unlock()
-				return
-			}
-			c.Samples++
-			if present {
-				c.Present++
-				if xid {
-					c.PresentXID++
-				}
-				if eligible {
-					c.EligibleLive++
-				}
-			}
-			if eligible {
-				if c.Eligible == 0 {
-					c.FirstEligibleMS = time.Since(since).Milliseconds()
-				}
-				c.Eligible++
-			}
-			h.mu.Unlock()
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 			}
+			if !h.sample(ctx, conn, pid, markerXID, since) {
+				return
+			}
 		}
 	}()
 	return h
+}
+
+// sample takes one sample on conn and counts it, answering whether the sampler goes on: a query
+// that fails ends it, and marks it failed unless Stop ended it.
+func (h *resourceHorizon) sample(ctx context.Context, conn *pgx.Conn, pid uint32, markerXID uint64, since time.Time) bool {
+	var present, xid, eligible bool
+	err := conn.QueryRow(ctx, `select exists(select from pg_stat_activity where pid = $1),
+		exists(select from pg_stat_activity where pid = $1 and backend_xid is not null),
+		pg_snapshot_xmin(pg_current_snapshot()) > $2::text::xid8`, int32(pid), strconv.FormatUint(markerXID, 10)).Scan(&present, &xid, &eligible)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := &h.counts
+	if err != nil {
+		if ctx.Err() == nil {
+			c.Failed = true
+		}
+		return false
+	}
+	c.Samples++
+	if present {
+		c.Present++
+		if xid {
+			c.PresentXID++
+		}
+		if eligible {
+			c.EligibleLive++
+		}
+	}
+	if eligible {
+		if c.Eligible == 0 {
+			c.FirstEligibleMS = time.Since(since).Milliseconds()
+		}
+		c.Eligible++
+	}
+	return true
 }
 
 // Stop ends the sampler and answers its counts, which carry no row or statement value.

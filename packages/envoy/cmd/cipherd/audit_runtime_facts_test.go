@@ -240,8 +240,14 @@ func (f auditFieldsRun) freshFacts(t *testing.T) bool {
 		before := fieldsFactsSnapshot(r)
 		// Change every domain source AFTER recording all frozen bytes. The historical audit
 		// and observer tables stay immutable. Stop sweeps so they cannot append unrelated rows.
-		r.broker.Terminate(r.t)
-		_ = r.broker.AwaitExit(r.t)
+		// A broker a later boot started registered its cleanup after this one, so it has already
+		// stopped: only a broker still running is signalled.
+		select {
+		case <-r.broker.Exited:
+		default:
+			r.broker.Terminate(r.t)
+			_ = r.broker.AwaitExit(r.t)
+		}
 		r.sql(`update requests set state='expired',reason='later reason',decision_detail='later detail',decided_by='later-actor',allowed_approver='later@example.com',lifetime_seconds=1;
 			update request_secrets set decision='deny';
 			insert into request_secrets(request_id,name,decision,source) select id,'LATER_FACTS_KEY','deny','fixture:later' from requests;
@@ -364,10 +370,11 @@ func (f auditFieldsRun) atomicFacts(t *testing.T) bool {
 		create constraint trigger fields_facts_failure after insert on audit deferrable initially deferred for each row execute function fields_facts_failure()`)
 	before := r.decisionSnapshot(a.ID)
 	observedBefore := r.count(`select count(*) from fields_facts_observation`)
-	status, _ := r.api(http.MethodPost, "/v1/credential-requests/"+*a.Record+"/approve", map[string]string{"approver": ada})
+	// The approval page is where a person decides a secret request; the API route refuses it.
+	status, location := r.decideOnPage(a, true)
 	after := r.decisionSnapshot(a.ID)
 	fired := r.count(`select count(*) from fields_facts_failure_seen where is_called`) == 1
-	f.judge("facts-atomic", "deferred-real-decision-commit", fired && reflect.DeepEqual(before, after) && observedBefore == r.count(`select count(*) from fields_facts_observation`), "failed COMMIT leaves request, grant, authority events, audit facts and append observations unchanged", map[string]any{"failure_trigger_fired": fired, "all_domain_and_audit_equal": reflect.DeepEqual(before, after), "observer_rows_equal": observedBefore == r.count(`select count(*) from fields_facts_observation`), "http_status": status})
+	f.judge("facts-atomic", "deferred-real-decision-commit", fired && reflect.DeepEqual(before, after) && observedBefore == r.count(`select count(*) from fields_facts_observation`), "failed COMMIT leaves request, grant, authority events, audit facts and append observations unchanged", map[string]any{"failure_trigger_fired": fired, "all_domain_and_audit_equal": reflect.DeepEqual(before, after), "observer_rows_equal": observedBefore == r.count(`select count(*) from fields_facts_observation`), "page_status": status, "page_refused": strings.Contains(location, "&refused=")})
 	return true
 }
 

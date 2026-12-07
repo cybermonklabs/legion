@@ -148,6 +148,28 @@ func (r *writerRig) decide(a writerAsk, approve bool) {
 	}
 }
 
+// decideOnPage decides a's record as ada on the broker's approval page, as decide does, and
+// answers the status of the page's answer to the decision and where it sent the browser, judging
+// neither: a decision the broker could not commit is a 303 whose address names its refusal.
+func (r *writerRig) decideOnPage(a writerAsk, approve bool) (int, string) {
+	r.t.Helper()
+	if a.Record == nil {
+		r.t.Fatal("human decision needs a real pending record")
+	}
+	b := ciphertest.NewBrowser(r.t, r.front.URL, http.DefaultTransport, r.issuer)
+	b.SignIn(r.t, *a.Record, ciphertest.Person(ada))
+	form := ciphertest.DecisionForm(r.t, b.Page(r.t, *a.Record).Body, *a.Record)
+	if form == nil {
+		r.t.Fatal("the approval page offers ada no decision of the pending record")
+	}
+	value := "deny"
+	if approve {
+		value = "approve"
+	}
+	res := b.FromPage(r.t, "/approve", ciphertest.Decision(form, value))
+	return res.Status, res.Header.Get("Location")
+}
+
 func (r *writerRig) retag(name, tag, value string) {
 	data, err := os.ReadFile(r.secrets)
 	if err != nil {
@@ -181,7 +203,9 @@ func (r *writerRig) retag(name, tag, value string) {
 		r.t.Fatal(err)
 	}
 	writeWhole(r.t, r.secrets, string(encoded))
-	status, _, _ := r.broker.sessionReread(r.t, r.dbURL, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
+	// The rig's broker verifies a proof against its BROKER_PUBLIC_URL, the front's URL, not the
+	// address it bound.
+	status, _, _ := r.broker.sessionRereadAt(r.t, r.front.URL, r.dbURL, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
 	writerStatus(r.t, status, 200)
 }
 

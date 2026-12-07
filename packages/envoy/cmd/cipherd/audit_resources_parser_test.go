@@ -1,9 +1,10 @@
 package main
 
-//ci:reads packages/envoy/scripts/testdata/audit-check/resources-* TestAuditResourceCapturedParsers and the gVisor capture tests parse the committed real captures and their provenance
+//ci:reads packages/envoy/scripts/testdata/audit-check/resources-* TestAuditResourceCapturedParsers and the gVisor capture tests parse the committed real captures and their provenance, which TestAuditResourceCaptureProvenanceIsBiomeFormatted reprints
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type procStatus struct {
@@ -169,6 +171,61 @@ type auditCaptureProvenance struct {
 	Exit    int      `json:"exit"`
 	SHA256  string   `json:"sha256"`
 	File    string   `json:"file"`
+}
+
+// auditBiomeLineWidth is the line width the repository's biome.json formats JSON to.
+const auditBiomeLineWidth = 100
+
+// auditCaptureJSON is p as Biome formats it under the repository's biome.json, so a capture the
+// rig writes passes the lint job's Biome check when it is copied into scripts/testdata: an object
+// whose members each start a line, indented by two spaces; the command on one line when that
+// line, its trailing comma included, fits in auditBiomeLineWidth columns, and otherwise one
+// argument to a line; and a newline at the end.
+func auditCaptureJSON(p auditCaptureProvenance) []byte {
+	args := make([]string, len(p.Command))
+	for i, arg := range p.Command {
+		args[i] = auditJSONString(arg)
+	}
+	var b strings.Builder
+	b.WriteString("{\n")
+	if line := `  "command": [` + strings.Join(args, ", ") + "],"; utf8.RuneCountInString(line) <= auditBiomeLineWidth {
+		b.WriteString(line + "\n")
+	} else {
+		b.WriteString("  \"command\": [\n    " + strings.Join(args, ",\n    ") + "\n  ],\n")
+	}
+	fmt.Fprintf(&b, "  \"at\": %s,\n  \"exit\": %d,\n  \"sha256\": %s,\n  \"file\": %s\n}\n", auditJSONString(p.At), p.Exit, auditJSONString(p.SHA256), auditJSONString(p.File))
+	return []byte(b.String())
+}
+
+// auditJSONString is s as a JSON string, with <, > and & kept as they are, as Biome keeps them.
+func auditJSONString(s string) string {
+	var b bytes.Buffer
+	encoder := json.NewEncoder(&b)
+	encoder.SetEscapeHTML(false)
+	// A string always encodes.
+	_ = encoder.Encode(s)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// The capture writer prints a provenance as Biome formats it: each committed capture, which the
+// lint job's Biome check passes, is the writer's own output for the provenance it records, one
+// whose command fits on its line and one whose command does not.
+func TestAuditResourceCaptureProvenanceIsBiomeFormatted(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join("..", "..", "scripts", "testdata", "audit-check")
+	for _, name := range []string{"resources-proc-status-gvisor.capture.json", "resources-clear-refs-gvisor.capture.json"} {
+		committed, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p auditCaptureProvenance
+		if err := json.Unmarshal(committed, &p); err != nil {
+			t.Fatal(err)
+		}
+		if got := auditCaptureJSON(p); !bytes.Equal(got, committed) {
+			t.Errorf("the capture writer prints %s as\n%s\nwant Biome's\n%s", name, got, committed)
+		}
+	}
 }
 
 func TestAuditResourceProcCaptureRecognizesUnsupportedKernel(t *testing.T) {

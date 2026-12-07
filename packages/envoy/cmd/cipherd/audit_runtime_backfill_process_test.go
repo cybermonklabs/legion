@@ -22,11 +22,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/mount"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/testcontainers/testcontainers-go"
 )
 
 // These are the real command's safe public JSON fields. The driver never decodes facts from its stdout.
@@ -348,14 +351,17 @@ func bfrBatchDimensions(t *testing.T, db *pgx.Conn) map[string]any {
 	return map[string]any{"committed_batches": len(counts), "max_rows": maxRows, "max_distinct_pairs": maxPairs, "median_distinct_pairs": median, "facts_text_bytes": bytesTotal, "largest_complete_row_bytes": largest, "configured_max_candidates": 1000, "configured_facts_json_budget_bytes": 8 << 20, "one_crossing_complete_row_allowed": true, "batch_start_times": starts}
 }
 
-// bfrPGProcess is one PG18 client command and whether it runs inside the service container.
-type bfrPGProcess struct {
-	cmd       *exec.Cmd
-	container bool
-}
-
-// bfrPGCommand uses the PG18 service's own client when available. No password or DSN is an argv value.
-func bfrPGCommand(t *testing.T, dsn, tool string, args ...string) bfrPGProcess {
+// bfrPG runs tool, a PostgreSQL client, with args against the database dsn names, and answers its
+// exit status, -1 when it did not run, and its output. Every file args names lies in dir, which
+// tool reads, and writes too when writable; "" is none. The connection is tool's PG*
+// environment: no password or URL is an argument.
+//
+// With AUDIT_PG_SERVICE_CONTAINER set, tool is the server's own release: it runs in a container
+// of that service container's image, on the host network so the URL's address reaches the server
+// as it does from here, as this process's user, with dir bound at its own path, and its output is
+// its log, standard error included. Otherwise tool is the one on PATH, and its output is its
+// standard output.
+func bfrPG(t *testing.T, dsn, dir string, writable bool, tool string, args ...string) (int, string) {
 	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -366,24 +372,73 @@ func bfrPGCommand(t *testing.T, dsn, tool string, args ...string) bfrPGProcess {
 	if port == "" {
 		port = "5432"
 	}
-	env := []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR"), "PGHOST=" + host, "PGPORT=" + port, "PGUSER=" + u.User.Username(), "PGDATABASE=" + strings.TrimPrefix(u.Path, "/"), "PGPASSWORD=" + password, "PGSSLMODE=disable"}
-	container := os.Getenv("AUDIT_PG_SERVICE_CONTAINER")
-	if container != "" {
-		for _, key := range []string{"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "HOME"} {
-			if value, ok := os.LookupEnv(key); ok {
-				env = append(env, key+"="+value)
-			}
+	env := map[string]string{"PGHOST": host, "PGPORT": port, "PGUSER": u.User.Username(), "PGDATABASE": strings.TrimPrefix(u.Path, "/"), "PGPASSWORD": password, "PGSSLMODE": "disable"}
+	ctx := testwait.Context(t)
+	if os.Getenv("AUDIT_PG_SERVICE_CONTAINER") == "" {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatal("the logical-copy proof requires PG18 pg_dump/pg_restore and psql, or AUDIT_PG_SERVICE_CONTAINER")
 		}
-		cmd := exec.CommandContext(testwait.Context(t), "docker", append([]string{"exec", "-i", "-e", "PGHOST=127.0.0.1", "-e", "PGPORT=5432", "-e", "PGUSER", "-e", "PGDATABASE", "-e", "PGPASSWORD", "-e", "PGSSLMODE", container, tool}, args...)...)
-		cmd.Env = env
-		return bfrPGProcess{cmd, true}
+		cmd := exec.CommandContext(ctx, tool, args...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR")}
+		for name, value := range env {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		_ = cmd.Run()
+		if cmd.ProcessState == nil {
+			return -1, ""
+		}
+		return cmd.ProcessState.ExitCode(), out.String()
 	}
-	if _, err := exec.LookPath(tool); err != nil {
-		t.Fatal("the logical-copy proof requires PG18 pg_dump/pg_restore and psql, or AUDIT_PG_SERVICE_CONTAINER")
+	service, err := auditPGService()
+	if err != nil {
+		t.Fatal("read the PostgreSQL service container: ", err)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), tool, args...)
-	cmd.Env = env
-	return bfrPGProcess{cmd, false}
+	info, err := service.Inspect(ctx)
+	if err != nil {
+		t.Fatal("inspect the PostgreSQL service container: ", err)
+	}
+	var mounts []mount.Mount
+	if dir != "" {
+		if !filepath.IsAbs(dir) {
+			t.Fatal("a PostgreSQL client's directory must be absolute")
+		}
+		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: dir, Target: dir, ReadOnly: !writable})
+	}
+	user := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
+	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image:          info.Image,
+			Entrypoint:     []string{tool},
+			Cmd:            args,
+			Env:            env,
+			ConfigModifier: func(config *container.Config) { config.User = user },
+			HostConfigModifier: func(host *container.HostConfig) {
+				host.NetworkMode = "host"
+				host.Mounts = mounts
+			},
+		},
+		Started: true,
+	})
+	testcontainers.CleanupContainer(t, c)
+	if err != nil {
+		t.Fatalf("start %s in a container of the PostgreSQL service's image: %v", tool, err)
+	}
+	var exited *container.State
+	testwait.Until(t, tool+" in its container to exit", func() (string, bool) {
+		state, err := c.State(ctx)
+		if err != nil {
+			return err.Error(), true
+		}
+		exited = state
+		return state.Status, !state.Running
+	})
+	out, _ := containerLog(ctx, c)
+	if exited == nil {
+		return -1, out
+	}
+	return exited.ExitCode, out
 }
 
 func bfrRestricted(t *testing.T, r *writerRig) (role, passfile, dsn string) {

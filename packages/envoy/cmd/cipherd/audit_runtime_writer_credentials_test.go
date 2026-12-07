@@ -215,7 +215,8 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 		r.step("credential-revoke/refresh-reuse", "replay rotated real refresh token after its test-arranged grace deadline", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite), func() { status, _ := r.form(by.key, form); writerStatus(t, status, 400) })
 	})
 	w.run(t, "credential-dispatch-revoke", func(t *testing.T) {
-		r := w.rig(t, "BROKER_DISPATCH_SIGNIN=true")
+		// The broker takes on, or unset for off; any other value refuses its start (config.go).
+		r := w.rig(t, "BROKER_DISPATCH_SIGNIN=on")
 		r.device("writer-dispatch-signin", true)
 		r.step("credential-revoke/dispatch-subcommand", "actual tested envoy-broker revoke-dispatch-signins subcommand; Dispatch credentials cannot enroll sessions", writerSites("launcher_credential.revoked", "enroll.endCredential"), func() {
 			cmd := exec.Command(w.in.broker, "revoke-dispatch-signins")

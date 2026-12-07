@@ -9,7 +9,7 @@ Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `backfill`, `ge
 Run the full build and real-process scenarios in `broker-multiprocess` CI, not an issue pod.
 Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server for every mode but `build` and `architecture`, which need no database.
 `DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
-`export`, `export-large` and `reader-resources` also need Docker, and their contained rigs need `AUDIT_PG_SERVICE_CONTAINER`, the PostgreSQL service container whose address they route to.
+`export`, `export-large` and `reader-resources` also need Docker, which their rigs reach through testcontainers-go, and their contained rigs need `AUDIT_PG_SERVICE_CONTAINER`, the PostgreSQL service container whose address they route to.
 All path arguments are absolute.
 
 ```bash
@@ -158,7 +158,7 @@ The same command fills the partitioned form, and a byte-cut walk and a partition
 `backfill-copied-timing` expands the integration-base and pinned-production producer captures into a prior-schema corpus of 2,000,000 rows and 10,000 linked identities.
 It copies that corpus with `pg_dump` and `pg_restore` into an empty database, then times a complete initial pass, an interrupted and resumed retry and a no-op repeat on the copy.
 It takes the same build's release captures as `writer` does, made once per build as above; `--compat-base` and `--compat-previous` supply existing captures instead, and `--writer-catalog` names a producer catalog other than the build's.
-It runs `psql`, `pg_dump` and `pg_restore` in the container `AUDIT_PG_SERVICE_CONTAINER` names, CI's PostgreSQL service, or else from `PATH`; a password goes in their environment, never in an argument.
+It runs `psql`, `pg_dump` and `pg_restore` of the server's own release, in a container of the image of the container `AUDIT_PG_SERVICE_CONTAINER` names, CI's PostgreSQL service, on the host network, or else from `PATH`; a password goes in their environment, never in an argument.
 Its eight mutants must fail their declared properties.
 The restricted-INSERT seed must fail `backfill-authority`; the deferred-COMMIT seed is a handled fault that must pass `backfill-batch-atomicity` after a real SQLSTATE 23514 at COMMIT.
 
@@ -220,7 +220,7 @@ Its mutants must fail `no-partial-progress` (progress after the first fragment),
 Its handled-fault seeds must pass `witness-refused` (a removed or altered referenced fragment) and `source-error-not-eof`: the source error inside a scalar runs the three mid-scalar cells, and the replay error matrix runs all nineteen.
 
 `reader-resources` (check `c-reader-resources`) measures readers in contained brokers of 1 GiB and 500m with no swap, non-root, a read-only root and no writable staging.
-After warm rounds it resets each reader's high-water mark through `clear_refs` and requires peak VmHWM minus idle VmRSS of at most 64 MiB through a complete export of a 128-MiB legacy row and a larger one, every complete encoded native DataRow at most 512 KiB, and every ordinary release and admitted grant-log page served.
+After warm rounds it resets each reader's high-water mark through `clear_refs` and requires peak VmHWM minus idle VmRSS of at most 64 MiB through a complete export of a 128-MiB legacy row and a larger one, every complete encoded native DataRow at most 512 KiB, and every ordinary release served; no other load runs in that window.
 The measured 8,388,641-byte scalar rewinds more than 8,192 bytes inside one fill on one SCROLL portal, each caller fill selects its row and portal once across every pure Window, header counts and coordinates hold through end of input, and each complete row equals its independent reference on two reads.
 A native source deeper than 10,000 verifies, and the malformed deep variants are refused as corrupt row JSON.
 An injected error after a confirmed part leaves no manifest, progress or open source transaction, and the retry completes from the database.

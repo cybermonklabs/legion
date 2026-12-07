@@ -87,10 +87,7 @@ func (b *exportBroker) stop(t *testing.T, crash bool) {
 	}
 	if b.container != nil {
 		if crash {
-			cmd := exec.Command("docker", "kill", "--signal", "KILL", b.container.Container)
-			if err := cmd.Run(); err != nil {
-				t.Fatal("kill the owned export container")
-			}
+			b.container.Kill(t)
 			<-b.p.Exited
 		} else if err := b.container.Stop(t); err != nil {
 			t.Fatal("stop the owned export container: ", err)
@@ -141,9 +138,11 @@ func newExportRig(t *testing.T, x *exportRun, suppliedDSN string) *exportRig {
 		t.Fatal("the supplied broker could not migrate its isolated export database")
 	}
 	r.db = connectToBroker(t, r.dsn)
+	// server_version_num is text to SHOW; current_setting's integer reading of it is what pgx scans
+	// into an int.
 	var version int
-	if err := r.db.QueryRow(r.ctx, "show server_version_num").Scan(&version); err != nil || version/10000 != 18 {
-		t.Fatalf("export proof needs PostgreSQL 18; server_version_num=%d", version)
+	if err := r.db.QueryRow(r.ctx, "select current_setting('server_version_num')::int").Scan(&version); err != nil || version/10000 != 18 {
+		t.Fatalf("export proof needs PostgreSQL 18; server_version_num=%d, err=%v", version, err)
 	}
 	r.key = r.issuer.PublishKey(t, "audit-export-key")
 	secrets := exportWriteFixture(t, "export-secrets.json", []byte(`{"secrets":[{"name":"`+testSecretsPrefix+`audit-export-release","tags":{"owner":"shared","tier":"agent"},"value":"audit-export-synthetic-value"}]}`))

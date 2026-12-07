@@ -36,10 +36,8 @@ type auditBurst struct {
 	stops        []func()
 	done         chan int
 	launched     atomic.Int32
-	maintain     atomic.Bool
 	cancel       context.CancelFunc
 	workers      sync.WaitGroup
-	bad          atomic.Int32
 	Active       []int
 }
 
@@ -84,22 +82,6 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays 
 					go func(slot int) {
 						defer b.workers.Done()
 						b.done <- read(ctx, slot, b.Since, b.Until)
-						if !b.maintain.Load() {
-							return
-						}
-						ticker := time.NewTicker(600 * time.Millisecond)
-						defer ticker.Stop()
-						for {
-							select {
-							case <-ctx.Done():
-								return
-							case <-ticker.C:
-							}
-							status := read(ctx, slot, b.Since, b.Until)
-							if status != 200 && ctx.Err() == nil {
-								b.bad.Add(1)
-							}
-						}
 					}(slot)
 				}
 				return pgrelay.Steering{HoldAnswer: b.release}
@@ -176,10 +158,7 @@ func (b *auditBurst) statusesReceived() ([]int, error) {
 	return out, nil
 }
 
-// Maintain keeps three real readers per broker running after the initial four-active
-// observation. Each worker starts at most one request per 600ms, within the account's admitted
-// five-per-second rate and burst20. StopLoad ends those readers after the measured drain.
-func (b *auditBurst) Maintain() { b.maintain.Store(true) }
+// StopLoad lets the held readers go and ends any still running, once the test is done with them.
 func (b *auditBurst) StopLoad() { b.Release(); b.cancel(); b.workers.Wait() }
 func resourceLogSQL(sql string) bool {
 	return strings.Contains(sourceSQL(sql), "left join enrollments e on e.id = a.enrollment_id")

@@ -63,7 +63,7 @@ func resourceGate(observed bool, unobserved string, ok bool) (auditStatus, strin
 // resourceDrain is what one measured drain did, read whatever properties the run selected.
 type resourceDrain struct {
 	Complete bool     `json:"complete"`         // every published fixture reached every reader's archive
-	Served   bool     `json:"served"`           // every ordinary release and admitted grant-log page succeeded
+	Served   bool     `json:"served"`           // every ordinary release succeeded
 	OOM      bool     `json:"oom"`              // a measured reader's container was OOM-killed
 	Causes   []string `json:"causes,omitempty"` // properties whose observed causal refusal ended the drain
 }
@@ -346,9 +346,9 @@ const (
 	readerExitUnknown                            // its log stream ended and docker could not say
 )
 
-// resourceReaderStateOf decides a reader's state from whether its `docker logs --follow` stream
-// ended and, once it has, the exit code and output of `docker inspect --format
-// {{.State.Running}}`.
+// resourceReaderStateOf decides a reader's state from whether the follow of its container's log
+// ended (followContainerLog) and, once it has, whether the daemon answered the inspection of its
+// state (inspectExit 0) and the State.Running that inspection read, as text.
 func resourceReaderStateOf(streamEnded bool, inspectExit int, running string) resourceReaderState {
 	switch {
 	case !streamEnded:

@@ -34,8 +34,8 @@ names, and every control without it; a scenario but schema whose check has no co
 the manifest is UNKNOWN. A --checks list of export, export-large and reader-resources checks
 alone also skips what only other modes read: the source-invariant test, the architecture
 inputs, the previous serving broker's extraction and the release captures.
-backfill runs psql, pg_dump and pg_restore of the server's PostgreSQL major version:
-inside the container AUDIT_PG_SERVICE_CONTAINER names, or else from PATH.
+backfill runs psql, pg_dump and pg_restore of the server's PostgreSQL major version: in a
+container of the image of the container AUDIT_PG_SERVICE_CONTAINER names, or else from PATH.
 architecture needs no database, BASELINE_SHA or previous broker. It runs the unchanged
 architecture-check binary and its test binary's coverage helper, which a full build
 makes from the head with the go list package inventory, and takes the driver and the

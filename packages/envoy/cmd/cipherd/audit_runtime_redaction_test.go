@@ -123,8 +123,8 @@ func (f auditFieldsRun) redaction(t *testing.T) bool {
 	if a.Record == nil {
 		t.Fatal("signed fixture made no canonical record")
 	}
-	status, _ = r.api(http.MethodPost, "/v1/credential-requests/"+*a.Record+"/approve", map[string]string{"approver": ada})
-	writerStatus(t, status, 200)
+	// The approval page is where a person decides a secret request; the API route refuses it.
+	r.decide(a, true)
 	before := fieldsReadAuthority(r, a.ID)
 	sum := sha256.Sum256([]byte(before.Body))
 	original := before.Reason == "signed reason "+text && strings.Contains(before.Body, "request: "+signed+"\n") && hex.EncodeToString(sum[:]) == before.RecordID

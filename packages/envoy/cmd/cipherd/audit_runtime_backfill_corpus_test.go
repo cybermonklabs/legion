@@ -473,41 +473,24 @@ func bfrExpandCorpus(t *testing.T, r *writerRig, p pod, a writerAsk, templates [
 
 func bfrLogicalCopy(t *testing.T, source, destination string) (int64, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "scenario-prior-schema.dump")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal("create scenario-owned logical dump")
-	}
-	dump := bfrPGCommand(t, source, "pg_dump", "--format=custom", "--compress=1", "--no-owner", "--no-privileges")
-	var stderr bytes.Buffer
-	dump.cmd.Stdout = file
-	dump.cmd.Stderr = &stderr
-	err = dump.cmd.Run()
-	closeErr := file.Close()
-	if err != nil || closeErr != nil {
+	// The dump is a file of the scenario's own directory, which the client writes and then reads.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scenario-prior-schema.dump")
+	if code, _ := bfrPG(t, source, dir, true, "pg_dump", "--format=custom", "--compress=1", "--no-owner", "--no-privileges", "--file="+path); code != 0 {
 		t.Fatal("PG18 logical pg_dump failed (database URL and payload withheld)")
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal("stat scenario logical dump")
 	}
-	input, err := os.Open(path)
-	if err != nil {
-		t.Fatal("open scenario logical restore")
-	}
-	defer input.Close()
-	restore := bfrPGCommand(t, destination, "pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", "--dbname="+bfrDatabaseName(t, destination))
-	restore.cmd.Stdin = input
-	restore.cmd.Stderr = &stderr
-	if restore.cmd.Run() != nil {
+	if code, _ := bfrPG(t, destination, dir, false, "pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", "--dbname="+bfrDatabaseName(t, destination), path); code != 0 {
 		t.Fatal("PG18 logical pg_restore failed (payload withheld)")
 	}
-	version := bfrPGCommand(t, source, "pg_dump", "--version")
-	out, err := version.cmd.Output()
-	if err != nil {
+	code, out := bfrPG(t, source, "", false, "pg_dump", "--version")
+	if code != 0 {
 		t.Fatal("read logical copy tool version")
 	}
-	return info.Size(), strings.TrimSpace(string(out))
+	return info.Size(), strings.TrimSpace(out)
 }
 
 func bfrDatabaseName(t *testing.T, dsn string) string {

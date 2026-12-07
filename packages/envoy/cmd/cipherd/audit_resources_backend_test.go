@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/testcontainers/testcontainers-go"
+
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 )
 
@@ -26,8 +27,9 @@ type backendOperation struct {
 	MemoryContexts, TemporaryBytes           int64
 }
 type backendResources struct {
-	t          *testing.T
-	container  string
+	t *testing.T
+	// service is the PostgreSQL service container (auditPGService), nil when it cannot be read.
+	service    testcontainers.Container
 	mu         sync.Mutex
 	operations []backendOperation
 	current    map[uint32]int
@@ -37,13 +39,22 @@ type backendResources struct {
 	done       chan struct{}
 	db         *pgx.Conn
 	dbMu       sync.Mutex
-	since      time.Time
+	// logFrom is the length of the service's log when the rig started: Report reads only what the
+	// log gained after it, as `docker logs --since` that moment would.
+	logFrom    int
 	tempBefore int64
 }
 
 func startBackendResources(t *testing.T, ctx context.Context, dsn string, relay *pgrelay.Relay) *backendResources {
 	t.Helper()
-	r := &backendResources{t: t, container: os.Getenv("AUDIT_PG_SERVICE_CONTAINER"), current: map[uint32]int{}, since: time.Now()}
+	r := &backendResources{t: t, current: map[uint32]int{}}
+	if service, err := auditPGService(); err != nil {
+		r.fail(err.Error())
+	} else if log, err := containerLog(ctx, service); err != nil {
+		r.fail("PostgreSQL service logs unavailable")
+	} else {
+		r.service, r.logFrom = service, len(log)
+	}
 	ctx, r.cancel = context.WithCancel(ctx)
 	r.done = make(chan struct{})
 	conn, e := pgx.Connect(ctx, dsn)
@@ -100,18 +111,16 @@ func (r *backendResources) fail(why string) {
 // test's, so each reports what it could not observe through fail, which Report answers, and none
 // fails r.t.
 func (r *backendResources) begin(pid uint32) {
-	if r.container == "" {
-		r.fail("AUDIT_PG_SERVICE_CONTAINER is missing")
+	if r.service == nil {
+		// startBackendResources recorded why.
 		return
 	}
-	script := fmt.Sprintf("echo 5 > /proc/%d/clear_refs; printf 'reset=%%s\\n' \"$?\"", pid)
-	args := r.postgresExec("sh", "-c", script)
-	raw, code, err := auditDockerRun(args...)
+	raw, code, command, err := r.postgresExec("sh", "-c", fmt.Sprintf("echo 5 > /proc/%d/clear_refs; printf 'reset=%%s\\n' \"$?\"", pid))
 	if err != nil {
 		r.fail(err.Error())
 		return
 	}
-	r.capture("pg-backend-clear-refs.txt", args, raw, code)
+	r.capture("pg-backend-clear-refs.txt", command, raw, code)
 	ok := code == 0 && parseAuditClearRefs(raw)
 	r.mu.Lock()
 	index := len(r.operations)
@@ -130,20 +139,22 @@ func (r *backendResources) begin(pid uint32) {
 	}
 }
 
-// postgresExec is the docker argv that runs argv in the PostgreSQL service container as postgres.
-func (r *backendResources) postgresExec(argv ...string) []string {
-	return append([]string{"exec", "--user", "postgres", r.container}, argv...)
+// postgresExec runs argv in the PostgreSQL service container as postgres (containerExec), and
+// answers with its output and status the command a capture of it records. A hook runs it, so it
+// has no test's context: like the docker exec it replaces, it ends when the process does.
+func (r *backendResources) postgresExec(argv ...string) (raw string, code int, command []string, err error) {
+	raw, code, err = containerExec(context.Background(), r.service, "postgres", argv...)
+	return raw, code, containerCommand(r.service, "exec", append([]string{"--user", "postgres"}, argv...)...), err
 }
 
-// capture keeps a hook's first docker output as the capture name, under the command that ran.
-func (r *backendResources) capture(name string, args []string, raw string, code int) {
-	if err := auditFixtureRecord(name, append([]string{"docker"}, args...), raw, code); err != nil {
+// capture keeps a hook's first output as the capture name, under the command that ran.
+func (r *backendResources) capture(name string, command []string, raw string, code int) {
+	if err := auditFixtureRecord(name, command, raw, code); err != nil {
 		r.fail("keep the " + name + " capture: " + err.Error())
 	}
 }
 func (r *backendResources) status(pid uint32) (procStatus, bool) {
-	args := r.postgresExec("cat", "/proc/"+strconv.FormatUint(uint64(pid), 10)+"/status")
-	raw, code, err := auditDockerRun(args...)
+	raw, code, command, err := r.postgresExec("cat", "/proc/"+strconv.FormatUint(uint64(pid), 10)+"/status")
 	if err != nil {
 		r.fail(err.Error())
 		return procStatus{}, false
@@ -152,7 +163,7 @@ func (r *backendResources) status(pid uint32) (procStatus, bool) {
 		r.fail("owned source backend status became unavailable")
 		return procStatus{}, false
 	}
-	r.capture("pg-backend-status.txt", args, raw, code)
+	r.capture("pg-backend-status.txt", command, raw, code)
 	p, e := parseAuditProcStatus(raw)
 	if e != nil || p.needs("VmRSS", "VmHWM", "RssAnon", "RssShmem") != nil {
 		r.fail("backend VmRSS/VmHWM/RssAnon/RssShmem unavailable")
@@ -171,7 +182,7 @@ func (r *backendResources) observe(pid uint32, p procStatus) {
 	}
 }
 func (r *backendResources) sample(pid uint32) {
-	if r.container == "" {
+	if r.service == nil {
 		return
 	}
 	if p, ok := r.status(pid); ok {
@@ -222,10 +233,14 @@ func (r *backendResources) Report(ctx context.Context) (map[string]any, error) {
 	}
 	// Retain only these backend resource records. Server errors, statements and parameter values
 	// never leave the PostgreSQL log through this fixture.
-	raw, code := auditDocker(r.t, "logs", "--since", r.since.UTC().Format(time.RFC3339Nano), r.container)
-	if code != 0 {
+	log, err := containerLog(ctx, r.service)
+	if err != nil {
 		return nil, fmt.Errorf("PostgreSQL service logs unavailable")
 	}
+	if len(log) < r.logFrom {
+		return nil, fmt.Errorf("the PostgreSQL service log is shorter than when this rig started")
+	}
+	raw := log[r.logFrom:]
 	var safe []string
 	for line := range strings.Lines(raw) {
 		if strings.Contains(line, "temporary file:") || strings.Contains(line, "logging memory contexts of PID") || strings.Contains(line, "Grand total:") {
@@ -233,7 +248,7 @@ func (r *backendResources) Report(ctx context.Context) (map[string]any, error) {
 		}
 	}
 	capture := strings.Join(safe, "")
-	auditFixtureCapture(r.t, "pg-log-resources.txt", []string{"docker", "logs", "--since", r.since.UTC().Format(time.RFC3339Nano), r.container, "[retain only temporary-file, memory PID and Grand total records]"}, capture, code)
+	auditFixtureCapture(r.t, "pg-log-resources.txt", containerCommand(r.service, "logs", "--from-byte", strconv.Itoa(r.logFrom), "[retain only temporary-file, memory PID and Grand total records]"), capture, 0)
 	logs, e := parseAuditPGLogs(capture)
 	if e != nil {
 		return nil, e
@@ -309,9 +324,11 @@ func (r *backendResources) Report(ctx context.Context) (map[string]any, error) {
 		return nil, e
 	}
 	auditFixtureCapture(r.t, "pg-ls-tmpdir.json", []string{"SQL", "select coalesce(json_agg(t),'[]') from pg_ls_tmpdir() t"}, string(tmp), 0)
-	args := r.postgresExec("sh", "-c", `cat /proc/sys/net/ipv4/tcp_retries2 /proc/sys/net/ipv4/tcp_keepalive_time /proc/sys/net/ipv4/tcp_keepalive_intvl /proc/sys/net/ipv4/tcp_keepalive_probes; df -Pk "$PGDATA"; cat /sys/fs/cgroup/memory.max`)
-	kernel, code := auditDocker(r.t, args...)
-	auditFixtureCapture(r.t, "pg-kernel-and-headroom.txt", append([]string{"docker"}, args...), kernel, code)
+	kernel, code, command, err := r.postgresExec("sh", "-c", `cat /proc/sys/net/ipv4/tcp_retries2 /proc/sys/net/ipv4/tcp_keepalive_time /proc/sys/net/ipv4/tcp_keepalive_intvl /proc/sys/net/ipv4/tcp_keepalive_probes; df -Pk "$PGDATA"; cat /sys/fs/cgroup/memory.max`)
+	if err != nil {
+		return nil, fmt.Errorf("database kernel/headroom observations unavailable: %w", err)
+	}
+	auditFixtureCapture(r.t, "pg-kernel-and-headroom.txt", command, kernel, code)
 	if code != 0 {
 		return nil, fmt.Errorf("database kernel/headroom observations unavailable")
 	}

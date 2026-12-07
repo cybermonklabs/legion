@@ -142,8 +142,9 @@ jobs:
       - name: Two-process tests of the secrets broker
         env:
           # The job's own PostgreSQL service container: TestAuditRuntimeBackfill runs psql, pg_dump
-          # and pg_restore of the server's own release there, with no credential in their arguments,
-          # and the export and reader-resources rigs route their measured relays to its address.
+          # and pg_restore of the server's own release in a container of its image, with no
+          # credential in their arguments, and the export and reader-resources rigs route their
+          # measured relays to its address.
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           BASELINE_SHA=$(cat "$RUNNER_TEMP/baseline-sha")

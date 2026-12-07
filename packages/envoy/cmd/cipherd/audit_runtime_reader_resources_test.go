@@ -8,7 +8,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -126,6 +125,8 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		if in.label == "head" {
 			fs = append(fs, auditFixtureLegacyLarger())
 		}
+		// An 8-MiB row, the admitted record budget, exported with the large rows.
+		fs = append(fs, auditFixture{Name: "admitted-page", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("wide", fixtureString(auditFixturePart{"w", 8 << 20})))})
 	}
 	if selected["archive-v1-immutable"] {
 		fs = append(fs, auditFixture{Name: "backfill-independent", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("payload", fixtureText("immutable inline source")))})
@@ -206,13 +207,10 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	if _, err := r.admin.Exec(r.ctx, "begin"); err != nil {
 		t.Fatal(err)
 	}
-	var burst *auditBurst
-	if heavy {
-		burst = startAuditBurst(t, r.ctx, r.admin, r.relays, func(ctx context.Context, slot int, since, until time.Time) int {
-			return resourceHTTPLog(ctx, r, slot, since, until, 1)
-		})
-		burst.Maintain()
-	}
+	// The measured window holds the export and the ordinary releases c-reader-resources names, and
+	// no other load: a grant-log reader of an 8-MiB row would add its own copies of that row to the
+	// reader's VmHWM and its CPU to the fills' duration. Admitted grant-log pages saturating the
+	// work pool are the connections group's admitted-burst proof, on readers of their own.
 	for _, f := range fs {
 		p := publishAuditFixture(t, r.ctx, r.admin, f.Name)
 		published = append(published, p)
@@ -221,10 +219,6 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 				t.Fatal(err)
 			}
 		}
-	}
-	if burst != nil {
-		fs = append(fs, auditFixture{Name: "admitted-page", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("wide", fixtureString(auditFixturePart{"w", 8 << 20})))})
-		published = append(published, burst.Fixture)
 	}
 	if _, err := r.admin.Exec(r.ctx, "commit"); err != nil {
 		t.Fatal(err)
@@ -248,19 +242,6 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		}
 	}()
 	defer func() { stopReleases(); <-releaseDone }()
-	// pagesOK is whether every admitted grant-log page answered 200, read for the drain's serving
-	// whatever this run selected.
-	pagesOK := true
-	if burst != nil {
-		active := burst.AwaitFourActive()
-		burst.Release()
-		statuses := burst.Statuses()
-		pagesOK = len(statuses) == 3*len(r.brokers)
-		for _, s := range statuses {
-			pagesOK = pagesOK && s == http.StatusOK
-		}
-		resourceJudge(e, selected, "admitted-burst", "measured-reader-load", active && pagesOK, "four active work backends per broker with successful real admitted grant-log pages", map[string]any{"active": burst.Active, "statuses": statuses})
-	}
 	// Observe both source lifetime and serving availability while storage itself is held.
 	_ = testwait.Holds(testwait.Bounded(t, 3*time.Minute, time.Second), 100*time.Millisecond, func() bool {
 		select {
@@ -308,12 +289,6 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		}
 	}
 	casOnce.Do(func() { close(casRelease) })
-	failedPages := int32(0)
-	if burst != nil {
-		burst.StopLoad()
-		failedPages = burst.bad.Load()
-		resourceJudge(e, selected, "ordinary-releases-continue", "admitted-grant-log-serving", failedPages == 0, "every real admitted grant-log request succeeds throughout the measured drain", map[string]any{"failed_pages": failedPages})
-	}
 	stopReleases()
 	<-releaseDone
 	released, failedReleases := r.releaseCounts()
@@ -322,7 +297,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	// Whether the drain completed and served is read whatever this run selected, so a control that
 	// judges a few properties never counts a drain that broke for another reason as its catch. An
 	// OOM-killed reader answers nothing more: its state is read before any request is sent to it.
-	drain := resourceDrain{Complete: complete, Served: releaseOK && failedReleases == 0 && pagesOK && failedPages == 0}
+	drain := resourceDrain{Complete: complete, Served: releaseOK && failedReleases == 0}
 	isolations := make([]containerIsolation, len(r.brokers))
 	for i, b := range r.brokers {
 		isolations[i] = b.Isolation(t)
