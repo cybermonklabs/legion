@@ -41,14 +41,17 @@ interface LinkHarness {
   readonly moveSession: (sessionId: string) => void
   readonly calls: ModCallName[]
   readonly close: () => void
+  readonly setConnected: (next: boolean) => void
 }
 
 function fakeLink(): LinkHarness {
   const queued: ModEvent[] = []
   const listeners: ((sessionId: string) => void)[] = []
+  const connectedListeners: (() => void)[] = []
   const calls: ModCallName[] = []
   let waiter: PromiseWithResolvers<void> | undefined
   let ended = false
+  let connected = true
   let sessionId: string | undefined = SESSION
 
   const events = (async function* (): AsyncGenerator<ModEvent> {
@@ -78,10 +81,10 @@ function fakeLink(): LinkHarness {
       ended = true
       waiter?.resolve()
     },
-    connected: () => !ended,
+    connected: () => connected && !ended,
     events,
     onSessionId: (listener) => void listeners.push(listener),
-    onConnected: () => undefined,
+    onConnected: (listener) => void connectedListeners.push(listener),
     request: <N extends ModCallName>(
       call: N,
       _args: ModCallArguments[N],
@@ -105,10 +108,17 @@ function fakeLink(): LinkHarness {
     moveSession: (next) => {
       sessionId = next
       for (const listener of listeners) listener(next)
+      queued.push({ kind: "session-id", sessionId: next })
+      waiter?.resolve()
     },
     push: (...events_) => {
       queued.push(...events_)
       waiter?.resolve()
+    },
+    setConnected: (next) => {
+      const reconnected = next && !connected
+      connected = next
+      if (reconnected) for (const listener of connectedListeners) listener()
     },
   }
 }
@@ -130,7 +140,12 @@ export interface Running {
 export function running(
   admitted?: (session: string) => Promise<void>,
   sessionId = SESSION,
-  options?: Partial<Pick<AgentStreamOptions, "followsSessionId" | "now" | "tagFor" | "transcript">>,
+  options?: Partial<
+    Pick<
+      AgentStreamOptions,
+      "followsSessionId" | "isPane" | "liveView" | "now" | "tagFor" | "transcript" | "turnStop"
+    >
+  >,
 ): Running {
   const nats = new FakeNats()
   const mod = fakeLink()

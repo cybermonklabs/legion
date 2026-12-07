@@ -318,20 +318,24 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	// wait's keys are read off this one (servedKeys' elsewhere).
 	mergedAt := projectedAt.Add(-3 * time.Hour)
 	nextLook := projectedAt.Add(time.Hour)
+	// The singular term is a copy of the list's first check; only the list serves the opening.
+	opened := mergedAt.Add(time.Minute)
+	productionHold := record.WaitProduction{State: "open", Generation: 3, MergeSHA: "c0ffee", OpenedAt: &opened, NextLookAt: &nextLook, Since: mergedAt}
 	const waiting = "LEGION-502"
 	waitingIssue := withStoredWait(t, record.Issue{
 		Key: waiting, Tree: waiting, Project: "OTHER", Phase: phase.Verifying, Generation: 3, Status: "testing",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		CloseWaitSince: &mergedAt, NextChanges: 2,
 	}, record.StoredWait{
-		Entered:      mergedAt,
-		Checks:       []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},
-		Production:   &record.WaitProduction{State: "open", Generation: 3, MergeSHA: "c0ffee", NextLookAt: &nextLook, Since: mergedAt},
-		Beneath:      []record.WaitIssue{{Key: "LEGION-503", Status: "in_progress", Since: mergedAt}},
-		OpenChildren: []record.WaitIssue{{Key: "LEGION-504", Status: "backlog", Since: mergedAt}},
-		Defects:      []record.WaitReason{{ID: 7, Kind: record.DefectKindDefect, Text: "the retry never stops", Role: claim.RoleMerger, Since: mergedAt}},
-		Unread:       &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
-		Unapproved:   &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
+		Entered:          mergedAt,
+		Checks:           []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},
+		Production:       &productionHold,
+		ProductionChecks: []record.WaitProduction{productionHold},
+		Beneath:          []record.WaitIssue{{Key: "LEGION-503", Status: "in_progress", Since: mergedAt}},
+		OpenChildren:     []record.WaitIssue{{Key: "LEGION-504", Status: "backlog", Since: mergedAt}},
+		Defects:          []record.WaitReason{{ID: 7, Kind: record.DefectKindDefect, Text: "the retry never stops", Role: claim.RoleMerger, Since: mergedAt}},
+		Unread:           &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
+		Unapproved:       &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
 	})
 
 	// An issue at step, the step of checker, a role the deployment defines, whose view carries the
