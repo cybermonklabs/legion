@@ -19,6 +19,7 @@ import (
 // reaches the outbox executor. That success must not turn a queued retry, or a terminal failure,
 // into a delivery in the durable records endpoint.
 func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T) {
+	t.Parallel()
 	for _, final := range []bool{false, true} {
 		t.Run(fmt.Sprintf("final_copy_%t", final), func(t *testing.T) {
 			ctx := context.Background()
