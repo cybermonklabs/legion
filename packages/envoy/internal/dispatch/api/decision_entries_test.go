@@ -1433,7 +1433,7 @@ type staleFixture struct {
 
 func newStaleFixture(t *testing.T, words string) *staleFixture {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "CORE")
 	fixture := &staleFixture{t: t, handler: handler}
 	fixture.issue = createSpecIssue(t, handler, "CORE", ":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n")

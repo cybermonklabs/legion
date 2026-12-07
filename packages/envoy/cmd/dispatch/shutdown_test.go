@@ -196,14 +196,8 @@ const inFlightSettleDelay = 400 * time.Millisecond
 // through internal/testwait with no bound of its own: for the title change's backend behind the
 // lock; for the timer's settlement beside it, which fails at once if that settlement committed
 // before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
-// stopped it short of the lock. The create leaves its spec's block index owed and wakes the
-// block-index reconciliation (docs.BlockIndexOwedChannel), whose tick takes the issue's owner lock
-// to index and window the spec (docs' indexOwedDocument and windowDocument, lockArtifactOwner).
-// A tick that runs after the edit finds the edit's own version indexed and its windows owed, and
-// queues behind the row's lock to write them, where the count below would read it as the timer's
-// settlement; so the row waits for the create's tick to finish with the spec before it edits. The
-// row logs the time from the edit to the title change queued behind the lock, which sizes
-// inFlightSettleDelay.
+// stopped it short of the lock. The row logs the time from the edit to the title change queued
+// behind the lock, which sizes inFlightSettleDelay.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
 	// Not parallel: the test must take the issue's lock before the edit's timer fires,
 	// inFlightSettleDelay after the edit, and load could stretch the steps between past that.
@@ -214,7 +208,6 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	})
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
-	waitForCreatedSpecIndexed(t, database, artifactID)
 	process.editOwingSettlement(t, database, artifactID)
 	edited := time.Now()
 
@@ -2333,30 +2326,6 @@ func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID strin
 	testwait.Until(t, "the document's pending-settlement row to be "+map[bool]string{true: "there", false: "gone"}[owed], func() (bool, bool) {
 		held := settlementOwed(t, database, artifactID)
 		return held, held == owed
-	})
-}
-
-// waitForCreatedSpecIndexed waits for the block-index reconciliation to leave the created spec
-// owing it nothing: version 1 indexed with the create's debt and this build's mark cleared, and its
-// windows written. The create commits that debt and wakes the reconciliation, and the tick that
-// wake starts takes the issue's owner lock to index the spec (indexOwedDocument) and, in the same
-// tick, to window it (windowDocument). Once it has, the reconciliation's next tick comes at its
-// backstop interval (docs.BlockIndexReconcileInterval): this row's database fills no batch and no
-// other create wakes it. So the edit's version, which the edit indexes in its own request and
-// whose windows it leaves owed, is not windowed while the row holds the lock for a few seconds.
-func waitForCreatedSpecIndexed(t *testing.T, database *store.Store, artifactID string) {
-	t.Helper()
-	testwait.Until(t, "the block-index reconciliation to index and window the created spec "+artifactID, func() (string, bool) {
-		var version int
-		var storeOwed, createOwed, windowsOwed bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select coalesce(version, 0), store_owed_at is not null, create_owed_at is not null, windows_owed_at is not null
-			from document_block_versions where artifact_id = $1
-		`, artifactID).Scan(&version, &storeOwed, &createOwed, &windowsOwed); err != nil {
-			t.Fatalf("read the created spec's block index: %v", err)
-		}
-		state := fmt.Sprintf("version %d (0 for none), store mark %v, create debt %v, windows owed %v", version, storeOwed, createOwed, windowsOwed)
-		return state, version == 1 && !storeOwed && !createOwed && !windowsOwed
 	})
 }
 

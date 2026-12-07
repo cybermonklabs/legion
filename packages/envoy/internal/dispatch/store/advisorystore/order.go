@@ -459,12 +459,15 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
 // lock before any owner lock (delivery.UpsertPullRequestHead); the decisions step's restore lock
 // comes right after the step's own, which a pass gives back before it takes the restore lock on the
-// same connection (docs' takeRestoreLock); and the priority members' lock comes after every lock a
-// transaction takes, since the deferred triggers that take it, those of priority_members and
-// issue_resolved and events_session_title, take it at the commit in either mode, and each boot
-// fill's batch takes no other.
+// same connection (docs' takeRestoreLock); the lens catalogue's kind lock comes first, since its one
+// writer (graphstore.AddLensKind, which `envoy-dispatch lens-kind-add` runs in a transaction of its
+// own) takes it before any other lock and takes no other advisory lock after it; and the priority
+// members' lock comes after every lock a transaction takes, since the deferred triggers that take
+// it, those of priority_members and issue_resolved and events_session_title, take it at the commit
+// in either mode, and each boot fill's batch takes no other.
 // dispatch-store.md states it between its order markers (TestTheStoreNoteStatesThePublishedOrder).
 var Order = []string{
+	LensKind.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
 	PersonMarks.Name,
@@ -492,7 +495,7 @@ var Order = []string{
 	SessionOwner.Name,
 	TestHook.Name,
 	DashboardAssets.Name,
-	DeployRepository.Name,
+	DeployProgram.Name,
 	DeliverySessionGroups.Name,
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,

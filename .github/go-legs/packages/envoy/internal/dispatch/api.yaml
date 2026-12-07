@@ -7,6 +7,7 @@
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
 # Times: throwaway run 45782644966 on ubuntu-24.04-arm at main 3ebc542c (after #5634), the lane's go test -json -race: jobs 139781577470 and 139781577002, each test's longer of the two.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 8: group 1 357 s, group 2 357 s, group 3 357 s.
+# Added after that run: TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce in group 2, at its time in an issue pod without -race (its line), which models group 2 at 364 s. It is in group 2 because leg 2 alone installs the PostgreSQL client it runs (`.github/scripts/ci_job_reads.py#RACE_API_RESTORE_LEG`).
 1:
   - TestABearerMayReadTheSocket  # 0.3 s
   - TestABearersRequestIsNamedByItsSessionAndCarriesNoToken  # 0.2 s
@@ -54,10 +55,6 @@
   - TestAConfigurationWarningIsLoggedOnceAcrossServers  # 0.2 s
   - TestACreateRacingItsParentsCloseIsRefusedEitherWay  # 0.5 s
   - TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt  # 1.0 s
-  - TestADecisionAfterAQuotedHeadingOfItsNameStaysKeptAcrossARendererChange  # 0.4 s
-  - TestADecisionKeptBeforeARendererChangeWaitsOnceItsContentChanges  # 0.4 s
-  - TestADecisionKeptInsideOrOutsideATypedBlockStaysKeptAcrossARendererChange  # 1.1 s
-  - TestADecisionKeptRunningPastItsCalloutsClosingLineWaitsAcrossARendererChange  # 1.1 s
   - TestADefaultRepositoryThatIsNoRepositoryIsRefused  # 0.3 s
   - TestADeleteEndsAKeptAnswerWhateverTimeItBegan  # 1.5 s
   - TestADeletedNewestReplyStillDecidesTheAsksTurn  # 1.0 s
@@ -527,7 +524,6 @@
   - TestDoneIssueAllowsOnlyAStatusReopen  # 0.7 s
   - TestDoneIssueRejectsEveryMutation  # 2.1 s
   - TestEachCloseAndReopenWithdrawsAndRestoresOnce  # 2.4 s
-  - TestEachDecisionAroundOrInsideATypedBlockStaysKeptAcrossARendererChangeUnlessItRunsPastIt  # 0.5 s
   - TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract  # 1.6 s
   - TestEditAndDeleteOfAPostOfAClosedIssue  # 1.0 s
   - TestEditAskAllowsHumanEditor  # 0.7 s
@@ -979,14 +975,9 @@
   - TestAContentFreeCreateTakesNoDocumentRole  # 1.1 s
   - TestACreateNamingNobodyTakesTheDefault  # 1.4 s
   - TestADaemonsWriteRecordsNoScopeAnActCannotCarry  # 0.5 s
-  - TestADecisionAfterAListItemOpeningWithCodeMarksItsLinkOnceItsContentChanges  # 0.4 s
-  - TestADecisionAfterAQuotedHeadingOfItsNameMarksItsLinkOnceItsContentChanges  # 0.4 s
   - TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered  # 4.0 s
   - TestADecisionBlockIsRefusedInABodyTheParserRefuses  # 2.9 s
-  - TestADecisionKeptBeforeARendererChangeStaysKept  # 0.7 s
-  - TestADecisionKeptBeforeItMovedIntoAListItemWaitsBesideADecisionOfItsName  # 0.3 s
   - TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved  # 1.6 s
-  - TestADecisionsViewParsesEachStoredVersionOnce  # 0.4 s
   - TestADefaultRepositoryUnderARenamedNameIsStoredUnderItsNewName  # 0.3 s
   - TestADeleteFindsAnAcceptedVersionNoLinkNamesByTheAcceptsTime  # 0.9 s
   - TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished  # 1.0 s
@@ -1069,6 +1060,7 @@
   - TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck  # 1.3 s
   - TestAParkedLanesTimerStartsOnceNoGoroutineServesIt  # 0.4 s
   - TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling  # 0.5 s
+  - TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce  # 56.1 s, from an issue pod's run without -race, not from the run the Times line names
   - TestAPatchThatWaitedNeverMovesUpdatedAtBackward  # 1.1 s
   - TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn  # 2.1 s
   - TestAPersonPageDecidesAndListsInOneSnapshot  # 0.7 s
@@ -1168,7 +1160,6 @@
   - TestAStepReturnedToRetroKeepsPlaceZero  # 0.6 s
   - TestAStepWriteRefusesItsBadValues  # 0.7 s
   - TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen  # 1.0 s
-  - TestAStoredVersionCutsEachDecisionAsTheViewShowsIt  # 56.3 s
   - TestASubscriberGetsTheGETBodyAsItsSnapshot  # 0.5 s
   - TestASubscriptionsContextEndsWhenItsSocketEnds  # 0.5 s
   - TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan  # 1.1 s
@@ -1402,7 +1393,6 @@
   - TestDashboardBuildsNamesTheEntryChunksOfTheLiveProcesses  # 1.6 s
   - TestDecisionBlockCheckAnswersTheEditsNewBlock  # 1.7 s
   - TestDecisionBlockChecksPastFiveAreNotMade  # 2.6 s
-  - TestDecisionsDocumentTakesItsRoleFromItsName  # 1.4 s
   - TestDeleteCommentIsAuthorOnlyAndFinal  # 0.8 s
   - TestDeleteMessageFailsEachPendingSend  # 0.6 s
   - TestDeleteSessionGroup  # 0.3 s
@@ -1529,7 +1519,6 @@
   - TestIssueCreateIgnoresAMemberItDoesNotDeclare  # 0.8 s
   - TestIssueCreateNamesWhatItsSpecCited  # 0.7 s
   - TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt  # 0.7 s
-  - TestIssueDecisionsReadsEachDecisionOfTheDocument  # 1.9 s
   - TestIssueDetailOpenAsksCarryLastReply  # 1.0 s
   - TestIssueDetailPreservesHistoricalNullCreator  # 0.8 s
   - TestIssueDocumentsTakeTheirRoleFromTheirName  # 1.4 s
@@ -1543,7 +1532,6 @@
   - TestIssueRepoIsRefusedOnAClosedIssue  # 0.9 s
   - TestIssueRepoRidesTheClaimEvents  # 0.6 s
   - TestIssueTitlesAreCappedOnCreateAndRetitle  # 0.8 s
-  - TestKeepRecordsAgreementUntilTheDecisionChanges  # 3.3 s
   - TestKnownSessionsLongestIDIsTheLongestAReferenceNames  # 0.0 s
   - TestKnownSessionsReadsTheWholeBatchInOneStatement  # 0.4 s
   - TestKnownSessionsRefusesAQueryOutsideItsRule  # 0.3 s
@@ -1913,9 +1901,6 @@
   - TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize  # 3.0 s
   - TestADPoPPresentationWithoutABrokerIsRefusedAsItAlwaysWas  # 0.2 s
   - TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt  # 1.8 s
-  - TestADecisionCutStandsAloneUnlessItHoldsOneFenceOfATypedBlock  # 0.0 s
-  - TestADecisionKeptAsFootnoteShapedTextWaitsOnceItCitesTheFootnote  # 0.4 s
-  - TestADecisionKeptBeforeARendererChangeWaitsOnceItsKeepsVersionHoldsNoSuchHeading  # 0.4 s
   - TestADeclinedAskReadsDeclinedAndWritesNoAnswer  # 2.4 s
   - TestADeleteRenamesNoVersionWhenTwoCarryTheAcceptsTime  # 1.1 s
   - TestADeleteRenamesTheVersionItsAcceptRecordedWhereAnotherCarriesTheAcceptsTime  # 1.0 s
@@ -1954,7 +1939,6 @@
   - TestAHookNotificationNamingMorePartsThanAnyCallIsDropped  # 0.3 s
   - TestAHumanAddsAndRemovesAnyFollower  # 0.9 s
   - TestAJobsPublicTokenWritesEveryProjectAndTheDeployment  # 1.2 s
-  - TestAKeptDecisionWaitsForReviewAgainWhenABlockLeavesOrJoinsIt  # 1.7 s
   - TestAKeptRefusalListingAPostThatIsThenDeletedIsReplayedAsKept  # 0.6 s
   - TestAKeptRefusalRepeatedAfterTheDeleteOfThePostItNamesIsTheSameRefusal  # 0.8 s
   - TestAKeyBelongsToItsLogin  # 0.2 s
@@ -1969,7 +1953,6 @@
   - TestALegionIssueViewNamesItsIssueAndNothingElse  # 0.0 s
   - TestALegionSettingRoundTripsAndIsRemoved  # 0.2 s
   - TestALinkInAnOptionStartsAtThatOption  # 0.9 s
-  - TestALinkWhoseVersionTheParserRefusesStaysAsItIs  # 0.3 s
   - TestAListOfAnOwnerNoRowHoldsKeepsNothing  # 0.2 s
   - TestAListWithARepeatedIDIsRefused  # 0.0 s
   - TestAListWithoutTheHeaderCarriesNoTree  # 0.0 s
@@ -2351,8 +2334,6 @@
   - TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer  # 2.4 s
   - TestDashboardBuildsWithNothingLive  # 0.2 s
   - TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut  # 2.5 s
-  - TestDecisionCutsReadCodeFencesAsTheParserDoes  # 0.0 s
-  - TestDecisionLinksGoStaleWithTheDecisionAndClearWithTheirBlock  # 1.6 s
   - TestDecisionsNameTheCallerNeverTheBrowsersApprover  # 1.0 s
   - TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere  # 1.2 s
   - TestDeleteCommentClearsEveryCopyOfItsBody  # 0.8 s
@@ -2781,7 +2762,6 @@
   - TestTheDeleteOfAnAcceptedSuggestionNamesTheVersionItRenamed  # 1.1 s
   - TestTheDeliverySweepResumesAnAttemptWithTheUrgencyItRecorded  # 0.6 s
   - TestTheDeliverySweepSendsTheAttemptItFoundOwed  # 1.6 s
-  - TestTheDocumentCutMemoKeepsTheMostRecentlyUsedCutsWithinItsBound  # 0.0 s
   - TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb  # 0.0 s
   - TestTheEarlyStopPrintsWhatWholeTextJudgingPrints  # 161.6 s
   - TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolderDies  # 1.4 s
@@ -2839,7 +2819,6 @@
   - TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled  # 1.2 s
   - TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransactionID  # 0.8 s
   - TestTheUnreadFlagFollowsTheReadMark  # 0.5 s
-  - TestTheVersionCutReadsTheSameDecisionsAsTheBlockWalk  # 3.0 s
   - TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem  # 0.0 s
   - TestTheWindowReturnsEveryUnreadConversationBesideTheFiftyMostActive  # 0.8 s
   - TestTwoAgentViewsShareOneSocket  # 0.5 s

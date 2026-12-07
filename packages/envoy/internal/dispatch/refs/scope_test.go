@@ -468,6 +468,8 @@ type queuedDocument struct {
 	asks     []PendingBlockAsk
 }
 
+func (q queuedDocument) PendingIssue(string) bool { return false }
+
 func (q queuedDocument) PendingArtifact(string) (string, string, bool) { return "", "", false }
 
 func (q queuedDocument) PendingMarkdown(artifactID string) (string, bool) {

@@ -52,6 +52,7 @@ type InputTransform uint8
 const (
 	LowerBTrim             InputTransform = iota + 1 // PostgreSQL lower(btrim(input))
 	LowerRepoAndPullNumber                           // PostgreSQL lower(repo) || '#' || number::text
+	RepoAndProgram                                   // PostgreSQL repo || ':' || program
 )
 
 // Key has one bigint part, or two int4 parts when Second is nonzero.
@@ -149,12 +150,13 @@ const (
 		from (select min(p) as p, hashtext('issue-rank:' || p)::bigint as k
 			from unnest($1::text[]) as p group by k order by k offset 0) as keys`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
+	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
 	personMarksExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	testHookSQL              = `select pg_try_advisory_lock($1, $2)`
 	dashboardAssetsShared    = `select pg_advisory_xact_lock_shared(hashtext($1))`
 	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
-	deployRepositorySQL      = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`
+	deployProgramSQL         = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
@@ -182,6 +184,7 @@ const (
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
 	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
+	logPullRequestChangeSQL  = `select delivery_change_log('pull_request', null::text, $1::text, $2::integer::text, $3::timestamptz, $3::timestamptz)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 	// pullRequestLinkReadKey is a pull request's link-read key, over the repository $1 and a
@@ -274,6 +277,14 @@ var (
 		Guards: "The term list of a spec root against concurrent updates.", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, specTermsSQL}},
 	}
+	LensKind = Row{
+		Name: "lens-kind", Key: single(hashInput("lens-kind:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The add of one kind to the lens catalogue (graphstore.AddLensKind): its read of whether the catalogue holds the kind's id and its write of the lens_kind node, its source's constraint and the constrained_by between them.",
+		Why:           "The catalogue holds each id once, with one source; two adds of one id at once would each read it absent, so the second must read after the first commits and be refused for the id the first wrote.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "5e25760c",
+		Statements:    []Statement{{Exclusive, Transaction, lensKindSQL}},
+	}
 	PersonMarks = Row{
 		Name: "person-marks", Key: pair(literal(int64(PersonMarksNamespace)), hashInput("")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A person's Inbox read and dismissal marks against changes that read or clear them.", ChanceMeeting: chance32,
@@ -290,10 +301,13 @@ var (
 		Why:        "Builds share assets; a prune must not delete an asset between any publish's existence check and its link.",
 		Statements: []Statement{{Exclusive, Transaction, dashboardAssetsExclusive}, {Shared, Transaction, dashboardAssetsShared}},
 	}
-	DeployRepository = Row{
-		Name: "deploy-repository", Key: single(extendedHash("deploy:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Deploy writes and the generation assigned within a repository.", ChanceMeeting: chance64,
-		Statements: []Statement{{Exclusive, Transaction, deployRepositorySQL}},
+	DeployProgram = Row{
+		Name: "deploy-program", Key: single(KeyPart{Form: ExtendedHashInput, Text: "deploy:", Transform: RepoAndProgram}),
+		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The deploy writes of one program of a repository and the generation assigned within that program.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "87ea56b8",
+		Statements:    []Statement{{Exclusive, Transaction, deployProgramSQL}},
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -431,8 +445,8 @@ var (
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
-	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
-	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
+	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &LensKind, &PersonMarks, &TestHook, &DashboardAssets,
+	&DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
 	&DecisionRestore, &ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill,
 	&PriorityRank, &ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,

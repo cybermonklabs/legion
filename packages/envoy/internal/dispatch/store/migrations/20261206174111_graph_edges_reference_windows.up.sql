@@ -3,6 +3,14 @@
 -- graph_edges restated with a document block's links answered by an arm of their own, driven by
 -- block_refs, so a reader's source_seq window is applied before the arm probes the store for a link.
 --
+-- Its base is 20261206134540's definition: 20261126050007's, the restatement that holds every
+-- change made to the view since 20261109215947 - the tuple arm's class `store`, tested first and
+-- consulting no projection row, the sub-select's filter of the kinds the arm renders, and the
+-- `lens_block` arm after the tuple arm - with the tuple arm's block_refs probe answering a
+-- document block's link its block_refs row's source_seq. This migration's one change is the arm
+-- of a document block's links below; every other arm, the column list and the order of the arms
+-- are that base's, and the new arm comes last.
+--
 -- 20261206134540 reads a document-block link's source_seq from its block_refs row, through a
 -- lateral probe that the store's tuple arm runs after its graph_nodes join. A reader's window on
 -- source_seq (refs.Edges' Since and Through, the v1 since= and v2 after= feeds) therefore filters
@@ -11,17 +19,25 @@
 -- of them it answers.
 --
 -- Here the tuple arm no longer answers a document block's links. It keeps, before its
--- `distinct on`, a block's in_document (rendered as its part_of), a comment's and an ask's
--- anchored_to and owned_by, an ask's followed_by and an ask's shaped, with every probe and test of
--- 20261125163554 for those rows: the shaped row still needs its block_refs row and still answers
--- its tuple's legacy_source_seq. Its sub-select states those five kinds as a list beside the test
--- over each tuple's from_kind and kind, a list that test implies, so a read keyed on one end of an
--- edge can read the store's indexes for those kinds alone: graph_tuples_as_of_in by
--- (to_kind, to_id, kind) for a node's inbound tuples, and graph_tuples_current for a node's
--- outbound ones, whose predicate (`kind <> 'delivered_to'`) the list implies.
+-- `distinct on`, the class `store` - a changed_by_run, has_kind, triggered_by, constrained_by or
+-- prevented_by out of any node but a finding of a lens, and a part_of or authored_by out of an
+-- interaction, a lens, a risk or a constraint - tested first and answered with no projection row,
+-- as 20261126050007 answers it: a requirement block's constrained_by has no block_refs row, so
+-- the new arm never answers it, and this one must. It keeps too a block's in_document (rendered
+-- as its part_of), a comment's and an ask's anchored_to and owned_by, an ask's followed_by and an
+-- ask's shaped, with every probe and test of 20261206134540 for those rows: the shaped row still
+-- needs its block_refs row and still answers its tuple's legacy_source_seq. Its sub-select states
+-- those twelve kinds as a list beside the test over each tuple's from_kind, from_id and kind, a
+-- list that test implies, so a read keyed on one end of an edge can read the store's indexes for
+-- those kinds alone: graph_tuples_as_of_in by (to_kind, to_id, kind) for a node's inbound tuples,
+-- and graph_tuples_current for a node's outbound ones, whose predicate
+-- (`kind <> 'delivered_to'`) the list implies. The `lens_block` arm follows it as 20261126050007
+-- wrote it.
 --
 -- The new last arm answers every other relation a block states, the rows the tuple arm answered
--- with 20261206134540's block_refs probe, from the block_refs rows that name a block's node:
+-- with 20261206134540's block_refs probe, from the block_refs rows that name a block's node. No
+-- block_refs row projects a kind of the class `store` (refs' held_document_blocks.go), so this arm
+-- and the tuple arm answer no relation twice:
 --
 --   - It keeps one row of each (node_address, kind, to_kind, to_id), the greatest source_seq,
 --     nulls last, then the least artifact_id. Two rows of one edge come from two documents that
@@ -50,12 +66,12 @@
 --     not of seq, sorted by seq. Each of the two probes is gated on the link's kind, a test of the
 --     outer row alone that the executor makes before it reads an index, so it reads one of the two.
 --
--- The view keeps its seven columns and their types, and every other arm is 20261206134540's. A
--- row is answered as 20261206134540 answers it, but a block's link that two block_refs rows
--- carry, which 20261206134540 stamped with either row's source_seq. The tuples keep their causes:
--- nothing here writes a tuple. Re-stating the view holds graph_edges ACCESS EXCLUSIVE for the
--- migration's short transaction, so a reference read waits behind it; it reads, refuses and
--- rewrites no stored row, and creates no index, table or function.
+-- The view keeps its seven columns and their types, and every other arm is 20261206134540's, the
+-- `lens_block` arm among them. A row is answered as 20261206134540 answers it, but a block's link
+-- that two block_refs rows carry, which 20261206134540 stamped with either row's source_seq. The
+-- tuples keep their causes: nothing here writes a tuple. Re-stating the view holds graph_edges
+-- ACCESS EXCLUSIVE for the migration's short transaction, so a reference read waits behind it; it
+-- reads, refuses and rewrites no stored row, and creates no index, table or function.
 -- kept for one release: asks-arms
 set local lock_timeout = '5s';
 set local statement_timeout = '1min';
@@ -159,9 +175,10 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   from messages m where m.replies_to_block is not null
   union all
   -- The store's own arm, but a document block's links. Its sub-select keeps only the kinds the arm
-  -- renders before the `distinct on` sorts the tuples; both tests are over columns of the
-  -- `distinct on` key, so they keep or drop whole relations and change no newest tuple. The
-  -- shaped row is an ask's, so its block_refs probe is the one pointer this arm still tests.
+  -- renders before the `distinct on` sorts the tuples, the class `store` first; both tests are over
+  -- columns of the `distinct on` key, so they keep or drop whole relations and change no newest
+  -- tuple. The class `store` consults no projection row, and the shaped row is an ask's, so its
+  -- block_refs probe is the one pointer this arm still tests.
   select edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq
   from (
     select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id)
@@ -175,6 +192,10 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
            tuple.kind as stated,
            tuple.asserted,
            case
+             when not (tuple.from_kind = 'block' and tuple.from_id like 'lens/%')
+               and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+                    or (tuple.kind in ('part_of', 'authored_by')
+                        and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))) then 'store'
              when tuple.from_kind = 'block' and tuple.kind = 'in_document' then 'block'
              when tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by') then 'comment'
              when tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by') then 'ask'
@@ -183,8 +204,13 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
            end as projects
     from graph_tuples tuple
     where tuple.to_kind <> 'value'
-      and tuple.kind in ('in_document', 'anchored_to', 'owned_by', 'followed_by', 'shaped')
-      and ((tuple.from_kind = 'block' and tuple.kind = 'in_document')
+      and tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by', 'part_of',
+                         'authored_by', 'in_document', 'anchored_to', 'owned_by', 'followed_by', 'shaped')
+      and ((not (tuple.from_kind = 'block' and tuple.from_id like 'lens/%')
+            and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+                 or (tuple.kind in ('part_of', 'authored_by')
+                     and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))))
+           or (tuple.from_kind = 'block' and tuple.kind = 'in_document')
            or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by'))
            or (tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by'))
            or (tuple.from_kind = 'ask' and tuple.kind = 'followed_by')
@@ -196,6 +222,7 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
     and (edge.projects <> 'block_ref'
          or block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id))
     and case edge.projects
+          when 'store' then true
           when 'block' then exists (
             select 1 from document_blocks projected
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
@@ -220,6 +247,26 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
               and projected.session_id = edge.to_id
             offset 0)
         end
+  union all
+  select 'lens_block', finding.from_id, finding.kind, finding.to_kind, finding.to_id, finding.created_at, finding.source_seq
+  from (
+    select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id)
+           tuple.from_kind,
+           tuple.from_id,
+           tuple.kind,
+           tuple.to_kind,
+           tuple.to_id,
+           tuple.at as created_at,
+           tuple.legacy_source_seq as source_seq,
+           tuple.asserted
+    from graph_tuples tuple
+    where tuple.from_kind = 'block' and tuple.from_id like 'lens/%'
+      and tuple.kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+      and tuple.to_kind <> 'value'
+    order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
+  ) finding
+  join graph_nodes node on node.kind = finding.from_kind and node.id = finding.from_id
+  where finding.asserted and node.state <> 'gone'
   union all
   -- A document block's links: one block_refs row of each edge, windowed before the probes of the
   -- store, which run once for each row the window keeps.

@@ -173,7 +173,7 @@ select pg_advisory_xact_lock(hashtext('issue-rank:' || :'project')) \g /dev/null
 select 'issue-rank', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/store/advisorystore/rows.go:145-147 (issueRanksSQL), for one project
+-- internal/dispatch/store/advisorystore/rows.go:149-151 (issueRanksSQL), for one project
 begin;
 select pg_try_advisory_xact_lock(hashtext('issue-rank:' || :'project')::bigint) \g /dev/null
 select 'issue-rank', 'tried', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
@@ -212,12 +212,6 @@ rollback;
 begin;
 select pg_advisory_xact_lock(hashtext('dispatch-dashboard-assets')) \g /dev/null
 select 'dashboard-assets', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
--- internal/dispatch/delivery/deploys.go:69
-begin;
-select pg_advisory_xact_lock(hashtextextended('deploy:' || :'repo', 0)) \g /dev/null
-select 'deploy-repository', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
 rollback;
 
 -- internal/dispatch/delivery/groups.go:147
@@ -382,4 +376,23 @@ select pg_try_advisory_lock(0x44524553544F5245) \g /dev/null
 \echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:282)'
 select 'decision-restore', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
+
+-- 87ea56b8 internal/dispatch/delivery/deploys.go:79, the repository-and-program key that
+-- replaced the repository-only deploy lock.
+prepare fixture_deploy_program as
+select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0));
+begin;
+execute fixture_deploy_program(:'repo', 'delivery') \g /dev/null
+\echo '# captured at 87ea56b8 (internal/dispatch/delivery/deploys.go:79)'
+select 'deploy-program', 'exclusive', 'transaction', 'repo=' || :'repo' || ';program=delivery', * from fixture_advisory_locks;
+rollback;
+
+-- 5e25760c internal/dispatch/graphstore/lens_catalogue.go:84, the lock of one lens kind's id that
+-- graphstore.AddLensKind takes before it reads whether the catalogue holds the id.
+prepare fixture_lens_kind as select pg_advisory_xact_lock(hashtext('lens-kind:' || $1));
+begin;
+execute fixture_lens_kind('pre-mortem') \g /dev/null
+\echo '# captured at 5e25760c (internal/dispatch/graphstore/lens_catalogue.go:84)'
+select 'lens-kind', 'exclusive', 'transaction', 'kind=pre-mortem', * from fixture_advisory_locks;
+rollback;
 \endif

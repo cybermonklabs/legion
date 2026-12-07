@@ -413,8 +413,8 @@ const (
 
 // decideNewChildP0 checks a create that inherits its parent's priority (J2 of dispatch://INFRA-5793).
 // If it inherits P0, the writer needs the p0 scope, the written project's controller authority,
-// or the parent's architect exception. The architect is the session in the parent's own
-// issue_role_holders row with the role architect, which the daemon of the parent's project
+// or the parent's architect exception. The architect is a session in one of the parent's own
+// issue_role_session_holders rows with the role architect, which the daemon of the parent's project
 // publishes, in whatever project the parent is: the architect of an issue
 // further above does not count, and neither does a session that holds another role of parent or
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on

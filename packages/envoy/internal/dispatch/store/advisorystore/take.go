@@ -61,6 +61,18 @@ func (t *Take) triesEachKey() bool {
 	return t.statement.Mode == Tried && (t.owners || t.row == &IssueRank)
 }
 
+// ExecMode returns a copy of the take whose args lead with pgx.QueryExecModeExec. pgx reads that
+// leading argument as the statement's mode and sends the take's own args after it, so the statement
+// goes unnamed, in one round trip, and is cached in no statement cache of its connection. A caller
+// uses it on a connection whose statement cache a reset empties, where a cached statement would be
+// prepared again at each run. Run the copy with Try, PollTry, Scan, Exec or Query, or with its
+// Unlock's Try, which carries the same args and so sends the unlock in exec mode too. Never read it
+// with SQL, rebind it with Embed or queue it in a batch: the mode is no argument of the SQL.
+func (t Take) ExecMode() Take {
+	t.args = append([]any{pgx.QueryExecModeExec}, t.args...)
+	return t
+}
+
 // HasAdvisoryBuiltin reports whether normalized SQL mentions a PostgreSQL advisory
 // lock or unlock builtin. A statement classifier strips comments and string literals first.
 func HasAdvisoryBuiltin(sql string) bool {
@@ -151,6 +163,10 @@ func TryLockIssueRanks(projects []string) Take {
 
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
 
+// LockLensKind orders the adds of the lens kind id to the catalogue (graphstore.AddLensKind), so a
+// second add of one id reads the first's lens_kind node.
+func LockLensKind(id string) Take { return take(&LensKind, Exclusive, Transaction, id, id) }
+
 func LockPersonMarks(login string, mode Mode) Take {
 	return take(&PersonMarks, mode, Transaction, login, PersonMarksNamespace, login)
 }
@@ -163,8 +179,10 @@ func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
 }
 
-func LockDeployRepository(repo string) Take {
-	return take(&DeployRepository, Exclusive, Transaction, repo, repo)
+// LockDeployProgram orders the deploy writes of program of repo; two programs of one repository
+// take two keys.
+func LockDeployProgram(repo, program string) Take {
+	return take(&DeployProgram, Exclusive, Transaction, repo+":"+program, repo, program)
 }
 
 func LockDeliverySessionGroups() Take {
@@ -179,6 +197,14 @@ func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64
 	var moved int64
 	err := q.QueryRow(ctx, deliveryChangesDrainSQL, limit).Scan(&moved)
 	return moved, err
+}
+
+// LogPullRequestChange calls delivery_change_log for the pull request number of repo, which takes
+// the change log's lock in SQL, untimed, and logs a change of the pull request's delivery row whose
+// time before and after is mergedAt. Pass the transaction of the write the change records.
+func LogPullRequestChange(ctx context.Context, q Execer, repo string, number int, mergedAt time.Time) error {
+	_, err := q.Exec(ctx, logPullRequestChangeSQL, repo, number, mergedAt)
+	return err
 }
 
 func LockLegionObservations() Take {

@@ -25,7 +25,6 @@ person-marks|shared|transaction|login=alice|advisory|1296126539|791529341|2|Shar
 test-hook|tried|session|pid=27724|advisory|1213157195|27724|2|ExclusiveLock
 dashboard-assets|shared|transaction||advisory|4294967295|4083964795|1|ShareLock
 dashboard-assets|exclusive|transaction||advisory|4294967295|4083964795|1|ExclusiveLock
-deploy-repository|exclusive|transaction|repo=example/acme|advisory|1612981276|3702359805|1|ExclusiveLock
 delivery-session-groups|exclusive|transaction||advisory|4294967295|4073764988|1|ExclusiveLock
 conditional-edit-queue|exclusive|transaction|artifact=00000000-0000-4000-8000-000000000001|advisory|1364542805|3631464925|2|ExclusiveLock
 project-copies|exclusive|transaction|project=ACME|advisory|1129271385|3154950384|2|ExclusiveLock
@@ -60,3 +59,7 @@ priority-members|shared|transaction||advisory|263301502|0|2|ShareLock
 decision-restore|exclusive|session||advisory|1146242387|1414484549|1|ExclusiveLock
 # captured at e8ab7618 (internal/dispatch/docs/decision_step.go:282)
 decision-restore|tried|session||advisory|1146242387|1414484549|1|ExclusiveLock
+# captured at 87ea56b8 (internal/dispatch/delivery/deploys.go:79)
+deploy-program|exclusive|transaction|repo=example/acme;program=delivery|advisory|2499962263|2975927496|1|ExclusiveLock
+# captured at 5e25760c (internal/dispatch/graphstore/lens_catalogue.go:84)
+lens-kind|exclusive|transaction|kind=pre-mortem|advisory|4294967295|2746637306|1|ExclusiveLock

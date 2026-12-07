@@ -18,6 +18,7 @@ import (
 // as `select public.priority_members_lock()`.
 func TestTheAdvisoryLockGuardRefusesACallOfEveryLockTakingSQLFunction(t *testing.T) {
 	t.Parallel()
+	serverPackages := advisoryLockServerPackages(t)
 	const handler = "internal/dispatch/api/handler.go"
 	names := make([]string, 0, len(advisorystore.SQLFunctions))
 	for name := range advisorystore.SQLFunctions {
@@ -32,7 +33,7 @@ func TestTheAdvisoryLockGuardRefusesACallOfEveryLockTakingSQLFunction(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := advisoryLockOffences(handler, moduleSource{file: file, positions: positions}); len(got) != 1 {
+			if got := advisoryLockOffences(serverPackages, handler, moduleSource{file: file, positions: positions}); len(got) != 1 {
 				t.Errorf("a handler's call of %s(), which takes the advisory lock of %s, gives offences %q, want one",
 					name, advisorystore.SQLFunctions[name][0].Name, got)
 			}

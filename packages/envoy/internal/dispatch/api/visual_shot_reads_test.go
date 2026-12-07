@@ -488,7 +488,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		agentSecretsURL:        broker.server.URL,
 		listenerRosterUncached: true,
 		identity:               cookies,
-		settleCreatedSpecs:     true,
 	})
 	corpus := buildShotCorpus(t, asShotPerson(t, handler, cookie))
 	paths := shotReadPaths(corpus)

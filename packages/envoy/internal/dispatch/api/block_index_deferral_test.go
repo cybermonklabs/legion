@@ -136,7 +136,7 @@ func TestADocumentUnderTheBlockBoundIsIndexedByItsOwnWrite(t *testing.T) {
 
 func TestAResultCanNameACheckBeforeItsVerificationBlockIndexSettles(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, settleCreatedSpecs: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "COV", "Record while the Verification index is owed", twoRequirements)
 	owner := "/api/v1/issues/" + issue.Key
 	target := "dispatch://" + issue.Key + "/spec#b-r1"
@@ -240,7 +240,7 @@ func TestAResultWaitsForTheIndexWhenTheVerificationTreeDoesNotRenderAsItsVersion
 // results read must not say they did, before the index settles or after it.
 func TestAResultRecordedBeforeItsVerificationIndexSettlesIsNotReadAsMoved(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, settleCreatedSpecs: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "COV", "Read a result while the Verification index is owed", twoRequirements)
 	owner := "/api/v1/issues/" + issue.Key
 	target := "dispatch://" + issue.Key + "/spec#b-r1"

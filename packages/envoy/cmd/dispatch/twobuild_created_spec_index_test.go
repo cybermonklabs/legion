@@ -16,13 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The current build's create with DISPATCH_CREATE_INDEX_DEFERRAL=on leaves its spec's create debt
+// owed while the previous build indexes the version first, and a current process booted with the
+// setting off, as a release rolled back to off would boot, still pays that debt and appends its
+// settlement event: the setting gates only the deferral, never a debt's payment.
 func TestNewCreateKeepsIndexSettlementOwedAfterThePreviousBuildIndexesIt(t *testing.T) {
 	builds := newTwoBuilds(t)
 	ctx := testwait.Context(t)
 	unhold := holdWorkerLeases(t, "created spec index", builds.database, []string{docs.BlockIndexLease})
 	defer unhold()
 	previous := builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	current := builds.startCurrent(t, map[string]string{"DISPATCH_CREATE_INDEX_DEFERRAL": "on"})
 	project := uniqueProjectKey(t, "SETL")
 	previous.createProject(t, project, "Two builds settle spec references")
 	target, _ := previous.createIssueIn(t, project, "The target issue", "Context.")
@@ -86,6 +90,7 @@ func TestNewCreateKeepsIndexSettlementOwedAfterThePreviousBuildIndexesIt(t *test
 		return log
 	}
 	beforeSettlement := tupleLog()
+	// Booted with the setting unset, off: the debt the create left is paid all the same.
 	current = builds.startCurrent(t, nil)
 	testwait.Eventually(t, "the current build to clear the mark and report the reference", func() bool {
 		version, owed, _ := state(spec)

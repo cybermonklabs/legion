@@ -46,7 +46,7 @@ func TestSeedTextChecksThePreparedPointersAndChecksAlone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the seed transaction: %v", err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			before := len(trace.Statements())

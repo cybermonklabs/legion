@@ -168,14 +168,12 @@ func rankLaneBoard(t *testing.T, ctx context.Context, database *store.Store, pro
 	return cards
 }
 
-func seedRankLane(t *testing.T, server *dispatchProcess, database *store.Store, project string) [4]string {
+func seedRankLane(t *testing.T, server *dispatchProcess, project string) [4]string {
 	t.Helper()
 	server.createProject(t, project, "Rank order")
 	var keys [4]string
 	for i := range keys {
-		var spec string
-		keys[i], spec = server.createIssueIn(t, project, fmt.Sprintf("Board card %d", i+1), "A spec.\n")
-		waitForCreatedSpecIndexed(t, database, spec)
+		keys[i], _ = server.createIssueIn(t, project, fmt.Sprintf("Board card %d", i+1), "A spec.\n")
 		if want := fmt.Sprintf("%s-%d", project, i+1); keys[i] != want {
 			t.Fatalf("seeded issue %s, want %s", keys[i], want)
 		}
@@ -190,13 +188,13 @@ func TestTwoRankMovesOfOneIssueOnEachBuildEndWholeWithNoDuplicateRank(t *testing
 	database := builds.database
 	ctx := testwait.Context(t)
 	probeProject := uniqueProjectKey(t, "ORDER")
-	probe := seedRankLane(t, current, database, probeProject)
+	probe := seedRankLane(t, current, probeProject)
 	if !rankLaneOwnerFirst(t, ctx, database, current, currentApplication, probeProject, probe[0], probe[1]) {
 		t.Fatal("current PATCH takes the rank lock before its issue owner lock")
 	}
 	ownerFirst := rankLaneOwnerFirst(t, ctx, database, previous, previousApplication, probeProject, probe[1], probe[0])
 	project := uniqueProjectKey(t, "RANK")
-	keys := seedRankLane(t, current, database, project)
+	keys := seedRankLane(t, current, project)
 	a, b, c, d := keys[0], keys[1], keys[2], keys[3]
 	before := rankLaneBoard(t, ctx, database, project)
 	if len(before) != len(keys) {
@@ -317,7 +315,7 @@ func TestALastReleaseCreateAndARankMoveNamingItsKeyAndAReadMarkAllFinish(t *test
 			previous := builds.startNamed(t, true, previousApplication)
 			current := builds.startNamed(t, false, currentApplication)
 			database, ctx := builds.database, testwait.Context(t)
-			seedRankLane(t, current, database, rankLaneProject)
+			seedRankLane(t, current, rankLaneProject)
 			before := rankLaneBoard(t, ctx, database, rankLaneProject)
 			create := crossBuildWrite{previous, http.MethodPost, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"New board card","force":true}`, rankLaneProject)}
 			move := crossBuildWrite{current, http.MethodPatch, "/api/v1/issues/" + rankLaneMoved, row.body}

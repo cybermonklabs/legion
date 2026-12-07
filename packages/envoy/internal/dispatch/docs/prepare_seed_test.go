@@ -106,20 +106,25 @@ func TestPrepareSeedRefusesAnUpdatePastTheItemCap(t *testing.T) {
 func TestPrepareSeedRetainsItsTypedNodesAndAskInputs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, markdown string
-		typed          bool
-		asks           int
+		name, markdown    string
+		typed, blockNodes bool
+		asks              int
 	}{
-		{"empty", "", false, 0},
-		{"ordinary typed block", ":::requirement{#r1}\nOne.\n:::\n", false, 0},
-		{"decision", ":::decision{#d1}\nChoose one.\n:::\n", true, 0},
-		{"reading", "::::decision{#d1}\nChoose one.\n\n:::reading{#g1}\nRead as one.\n:::\n::::\n", true, 0},
-		{"ask", ":::ask{#a1}\nWho owns it?\n\n- One: The first owner\n- Two: The second owner\n:::\n", true, 1},
+		{"empty", "", false, false, 0},
+		{"paragraph", "A paragraph no pass writes a node of.\n", false, false, 0},
+		{"requirement", ":::requirement{#r1}\nOne.\n:::\n", false, true, 0},
+		{"check", ":::check{#c1 serves=\"dispatch://CORE-1/spec#b-r1\"}\nRun it.\n:::\n", false, true, 0},
+		{"plan task", ":::plan_task{#t1 serves=\"dispatch://CORE-1/spec#b-r1\"}\nDo it.\n:::\n", false, true, 0},
+		{"decision", ":::decision{#d1}\nChoose one.\n:::\n", true, false, 0},
+		{"reading", "::::decision{#d1}\nChoose one.\n\n:::reading{#g1}\nRead as one.\n:::\n::::\n", true, false, 0},
+		{"ask", ":::ask{#a1}\nWho owns it?\n\n- One: The first owner\n- Two: The second owner\n:::\n", true, false, 1},
+		{"decision and requirement", ":::requirement{#r1}\nOne.\n:::\n\n:::decision{#d1}\nChoose one.\n:::\n", true, true, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed := mustPrepareSeed(t, row.markdown)
-			if got := seed.holdsTypedNodes(); got != row.typed || len(seed.asks) != row.asks {
-				t.Fatalf("prepared typed=%t asks=%d, want typed=%t asks=%d", got, len(seed.asks), row.typed, row.asks)
+			if seed.typed != row.typed || seed.blockNodes != row.blockNodes || len(seed.asks) != row.asks {
+				t.Fatalf("prepared typed=%t blockNodes=%t asks=%d, want typed=%t blockNodes=%t asks=%d",
+					seed.typed, seed.blockNodes, len(seed.asks), row.typed, row.blockNodes, row.asks)
 			}
 			if len(seed.asks) > 0 {
 				ask := seed.asks[0]
@@ -127,7 +132,7 @@ func TestPrepareSeedRetainsItsTypedNodesAndAskInputs(t *testing.T) {
 					t.Fatalf("prepared ask input = %+v, want a1's question and both options from its tree", ask)
 				}
 			}
-			if !row.typed {
+			if !row.typed && !row.blockNodes {
 				// No writer or service exists here: touching the database before the Go
 				// guard would fail, and even a queued statement violates the fast path.
 				ledger := &Ledger{}

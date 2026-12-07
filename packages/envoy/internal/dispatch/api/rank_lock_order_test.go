@@ -504,7 +504,7 @@ func assertCreateParentChecks(t *testing.T, tx []storetest.TracedStatement, requ
 	if _, explicit := request.body["priority"]; !explicit {
 		parentCheck("read parent priority chain", "with recursive subjects as (select $1::text as key),")
 		if request.controllerRead {
-			parentCheck("read parent's architect role", "select role from issue_role_holders where issue_key = $1 and session = $2")
+			parentCheck("read parent's architect role", "select role from issue_role_session_holders where issue_key = $1 and session = $2")
 		}
 	}
 	parentCheck("read parent depth", "with recursive up as (")

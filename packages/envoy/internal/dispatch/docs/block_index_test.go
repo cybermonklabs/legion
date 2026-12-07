@@ -267,7 +267,7 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 		}
 	}
 	holder := holderOf(t, service, spec, "dispatch://CORE-2")
-	seq := indexSettlementEvent(t, database, spec)
+	seq := int64(7)
 	want := []blockPair{{BlockID: holder, ToKind: "issue", ToID: "CORE-2", CreatedVersion: 1, CreatedAt: written, SourceSeq: &seq}}
 	if pairs := blockPairsOf(t, database, spec); len(pairs) != 1 || pairs[0].BlockID != holder || pairs[0].ToID != "CORE-2" ||
 		!pairs[0].CreatedAt.Equal(written) || pairs[0].SourceSeq == nil || *pairs[0].SourceSeq != seq {
@@ -674,7 +674,7 @@ func indexedSpec(t *testing.T, database *store.Store, service *Service) string {
 
 // A version a build without the block index writes during a roll is indexed by the next tick, with
 // no command run: the trigger on artifact_versions marked the document owed. The mention the version
-// added is dated by the version and stamped by the index settlement.
+// added is dated by the version and the event that recorded it.
 func TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -691,14 +691,10 @@ func TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand(t *testing.T) {
 		t.Fatalf("blocks indexed at %v, want version %d", indexed, version.Number)
 	}
 	holder := holderOf(t, service, spec, "dispatch://CORE-2")
-	stamp := indexSettlementEvent(t, database, spec)
-	if stamp <= eventID {
-		t.Fatalf("settlement event %d did not follow version event %d", stamp, eventID)
-	}
 	pairs := blockPairsOf(t, database, spec)
 	if len(pairs) != 1 || pairs[0].BlockID != holder || pairs[0].ToID != "CORE-2" || pairs[0].CreatedVersion != version.Number ||
-		!pairs[0].CreatedAt.Equal(version.CreatedAt) || pairs[0].SourceSeq == nil || *pairs[0].SourceSeq != stamp {
-		t.Fatalf("block_refs = %#v, want the mention from %s created by version %d at %s, settlement event %d", pairs, holder, version.Number, version.CreatedAt, stamp)
+		!pairs[0].CreatedAt.Equal(version.CreatedAt) || pairs[0].SourceSeq == nil || *pairs[0].SourceSeq != eventID {
+		t.Fatalf("block_refs = %#v, want the mention from %s created by version %d at %s, event %d", pairs, holder, version.Number, version.CreatedAt, eventID)
 	}
 	var changed int
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -708,21 +704,9 @@ func TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand(t *testing.T) {
 	}
 }
 
-func indexSettlementEvent(t *testing.T, database *store.Store, artifactID string) int64 {
-	t.Helper()
-	var id int64
-	if err := database.Pool.QueryRow(t.Context(), `
-		select id from events where type = $1 and payload->>'artifact_id' = $2
-		order by id desc limit 1
-	`, ReferencesIndexedEvent, artifactID).Scan(&id); err != nil {
-		t.Fatalf("read the index settlement event of %s: %v", artifactID, err)
-	}
-	return id
-}
-
-// Since reads see the new block reference even when their cursor has already passed the
-// version event that wrote the document-wide mention.
-func TestAReconciledLinkAppearsAfterItsVersionEventInSince(t *testing.T) {
+// The link a tick moves from the document onto its block keeps its place in an incremental read:
+// GET /api/v1/references?since= lists it past the event before its version's, and not past its own.
+func TestAReconciledLinkKeepsItsPlaceInSince(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
@@ -733,21 +717,21 @@ func TestAReconciledLinkAppearsAfterItsVersionEventInSince(t *testing.T) {
 	}
 	holder := holderOf(t, service, spec, "dispatch://CORE-2")
 
-	stamp := indexSettlementEvent(t, database, spec)
-	edges, err := refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &eventID})
+	before := eventID - 1
+	edges, err := refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &before})
 	if err != nil {
-		t.Fatalf("read the references to CORE-2 since %d: %v", eventID, err)
+		t.Fatalf("read the references to CORE-2 since %d: %v", before, err)
 	}
 	if len(edges) != 1 || edges[0].Node.Kind != "block" || edges[0].Node.ID != "CORE-1/spec#"+holder ||
-		edges[0].SourceSeq == nil || *edges[0].SourceSeq != stamp {
-		t.Fatalf("references to CORE-2 since %d = %#v, want the block %s's mention from settlement event %d", eventID, edges, holder, stamp)
+		edges[0].SourceSeq == nil || *edges[0].SourceSeq != eventID {
+		t.Fatalf("references to CORE-2 since %d = %#v, want the block %s's mention from event %d", before, edges, holder, eventID)
 	}
-	edges, err = refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &stamp})
+	edges, err = refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &eventID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(edges) != 0 {
-		t.Fatalf("references to CORE-2 since the settlement event %d = %#v, want none", stamp, edges)
+		t.Fatalf("references to CORE-2 since its own event %d = %#v, want none", eventID, edges)
 	}
 }
 

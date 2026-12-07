@@ -105,8 +105,7 @@ func TestAWriteNamingABlockIDPastTheBoundIsWritten(t *testing.T) {
 			}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			documents, handler, database := browserDocumentService(t)
-			handler = withSettledSpecIndexes(t, handler, database, documents)
+			_, handler, database := browserDocumentService(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Long block id", "Context paragraph.\n")
 
 			artifactID := test.write(t, handler, issue.Key, issue.PrimaryArtifactID)
@@ -140,7 +139,6 @@ func TestADocumentHoldingABlockIDPastTheBoundTakesUnrelatedWrites(t *testing.T) 
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Held long block id", "Context paragraph.\n")
-	runCreatedSpecIndexPass(t, documentService)
 	long := randomBlockID(t, 3200)
 	writeBrowserDocument(t, documentService, issue.PrimaryArtifactID, boundCallout(long)+"\nContext paragraph.\n")
 	versions := func() int {

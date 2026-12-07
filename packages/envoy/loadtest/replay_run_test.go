@@ -40,7 +40,7 @@ func TestTheReplayScrapesMetricsBeforeItsFirstActionAndAfterItsLast(t *testing.T
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
-				fmt.Fprintf(w, "%s %d\n", counter, answered.Load())
+				_, _ = fmt.Fprintf(w, "%s %d\n", counter, answered.Load())
 			})
 			mux.HandleFunc("POST /test-action", func(w http.ResponseWriter, r *http.Request) {
 				answered.Add(1)
@@ -54,7 +54,7 @@ func TestTheReplayScrapesMetricsBeforeItsFirstActionAndAfterItsLast(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			srv.Listener.Close()
+			_ = srv.Listener.Close()
 			srv.Listener = l
 			srv.Start()
 			t.Cleanup(srv.Close)

@@ -114,8 +114,6 @@ func TestEachResolverFollowsAMove(t *testing.T) {
 	const askQuestion = "Which store holds the corpus?"
 	askBlock := ":::ask{#the-ask urgency=\"med\" multiple=\"false\"}\n" + askQuestion + "\n:::"
 	issue := createSpecIssue(t, handler, "CORE", shipIt("Ship it.")+"\n\n"+holdIt+"\n\n"+askBlock+"\n\nOther paragraph.\n")
-	// A move reaches a document_blocks row, not just an ask opened by settlement.
-	settleCreatedSpecIndex(t, database, documents, issue.PrimaryArtifactID)
 	askID := settledDecisionBlocks(t, handler, documents, issue.Key, issue.PrimaryArtifactID, map[string]string{"the-ask": askQuestion})["the-ask"]
 	askAddress := "dispatch://" + issue.Key + "/ask/" + askID
 	specKey := issue.Key + "/spec"

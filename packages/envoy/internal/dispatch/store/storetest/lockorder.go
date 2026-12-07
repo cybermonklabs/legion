@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +31,26 @@ func RankTrySQL() string {
 	return ""
 }
 
+// sqlCall matches each function call of a statement and captures the function's name.
+var sqlCall = regexp.MustCompile(`\b([a-z_][a-z0-9_]*)\s*\(`)
+
+// rankTryFunction is the one advisory builtin the registered equal-path statement calls, as the
+// registry's own classifier names it (advisorystore.HasAdvisoryBuiltin), so the plan check reads
+// the try call by the name the registry wrote rather than by a name spelled here.
+func rankTryFunction(t testing.TB) string {
+	t.Helper()
+	var names []string
+	for _, call := range sqlCall.FindAllStringSubmatch(RankTrySQL(), -1) {
+		if advisorystore.HasAdvisoryBuiltin(call[1]) && !slices.Contains(names, call[1]) {
+			names = append(names, call[1])
+		}
+	}
+	if len(names) != 1 {
+		t.Fatalf("the registered equal-path statement calls the advisory builtins %q, want exactly one: %s", names, RankTrySQL())
+	}
+	return names[0]
+}
+
 // RequireRankTryKeyOrder inspects PostgreSQL's plan of the registered equal-path statement.
 // The volatile try call must consume numeric keys after sorting and deduplication.
 func RequireRankTryKeyOrder(t testing.TB, ctx context.Context, q advisorystore.RowQuerier, projects []string) {
@@ -45,6 +66,7 @@ func RequireRankTryKeyOrder(t testing.TB, ctx context.Context, q advisorystore.R
 // which is what a control reads (explaintest.RequireControlFails).
 func CheckRankTryKeyOrder(t testing.TB, ctx context.Context, q advisorystore.RowQuerier, sql string, projects []string) bool {
 	t.Helper()
+	try := rankTryFunction(t)
 	var raw json.RawMessage
 	if err := q.QueryRow(ctx, "explain (verbose, format json) "+sql, projects).Scan(&raw); err != nil {
 		t.Fatal(err)
@@ -69,13 +91,13 @@ func CheckRankTryKeyOrder(t testing.TB, ctx context.Context, q advisorystore.Row
 			return len(terms) == 1 && strings.Contains(terms[0], "hashtext(") &&
 				strings.Contains(terms[0], advisorystore.IssueRank.Key.First.Text) && strings.Contains(terms[0], "::bigint")
 		}
-		if strings.Count(strings.Join(root.Output, " "), "pg_try_advisory_xact_lock") == 1 && len(keys.Plans) == 1 {
+		if strings.Count(strings.Join(root.Output, " "), try) == 1 && len(keys.Plans) == 1 {
 			child := keys.Plans[0]
 			// PostgreSQL can group already sorted keys, or sort the result of hash grouping.
 			valid = keys.Type == "Aggregate" && keys.Strategy == "Sorted" && numeric(keys.GroupKey) &&
 				child.Type == "Sort" && slices.Equal(keys.GroupKey, child.SortKey) ||
 				keys.Type == "Sort" && numeric(keys.SortKey) && child.Type == "Aggregate" && slices.Equal(keys.SortKey, child.GroupKey)
-			valid = valid && !strings.Contains(strings.Join(keys.Output, " ")+strings.Join(child.Output, " "), "pg_try_advisory_xact_lock")
+			valid = valid && !strings.Contains(strings.Join(keys.Output, " ")+strings.Join(child.Output, " "), try)
 		}
 	}
 	if !valid {

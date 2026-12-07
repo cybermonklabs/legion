@@ -1,5 +1,9 @@
-// A new issue's spec can cite the issue and document the create committed. Its settlement
-// stores and reports those references without putting them on issue.created.
+// issue_create_self_reference_test.go holds what a new issue's spec stores and counts when it
+// cites the issue being created. With the create's index deferral off, the create plans the
+// spec's references in its read phase, while the issues row and the spec's artifacts row are
+// queued for its write phase (INFRA-636), so what the plan reads of those two rows it reads from
+// what the transaction has queued. With it on, the spec's settlement after the commit stores and
+// reports those references, and issue.created names none of them.
 package api
 
 import (
@@ -46,10 +50,56 @@ func namesReference(references []model.ChangedReference, kind, id string) bool {
 	return false
 }
 
-// A spec can cite its own issue by key and its own document by address.
+// A spec written at issue creation can cite the issue it opens: its key bare, and its own
+// document's address. Both name rows this very transaction writes, so the edge the bare key
+// stores and the targets the issue.created event names are read from what it has queued.
 func TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database := newTestHandlerWithStore(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "TEST", "name": "Test project",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "TEST", "title": "An issue citing itself",
+		"spec": "Tracked by TEST-1, specified in dispatch://TEST-1/spec.\n",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, created)
+	if issue.Key != "TEST-1" {
+		t.Fatalf("created issue key = %q, want TEST-1", issue.Key)
+	}
+
+	var edges int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from refs
+		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2
+	`, issue.PrimaryArtifactID, issue.Key).Scan(&edges); err != nil {
+		t.Fatalf("count the spec's edges to its own issue: %v", err)
+	}
+	if edges != 1 {
+		t.Errorf("the spec's edges to its own issue %s = %d, want 1", issue.Key, edges)
+	}
+	references := createdIssueReferences(t, database, issue.Key)
+	if !namesReference(references, "issue", issue.Key) {
+		t.Errorf("the issue.created event names %v, want the issue %s among them", references, issue.Key)
+	}
+	if !namesReference(references, "artifact", issue.PrimaryArtifactID) {
+		t.Errorf("the issue.created event names %v, want the spec %s among them", references, issue.PrimaryArtifactID)
+	}
+}
+
+// With the create's index deferral on, a spec can cite its own issue by key and its own document
+// by address: its settlement stores both edges and names both targets, and issue.created none.
+func TestADeferredCreatesSpecCitingTheIssueItOpensIsStoredAndCountedByItsSettlement(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{createIndexDeferral: true})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -90,10 +140,11 @@ func TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt(t *testing.T) {
 	}
 }
 
-// The citing create starts before the predecessor commits. Its settlement must see both targets.
+// With the create's index deferral on, the citing create starts before the predecessor commits.
+// Its settlement must see both targets.
 func TestIssueCreateSpecCitesTheIssueThatCommitsAheadOfIt(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{createIndexDeferral: true})
 	const project = "CITING"
 	createAdviceProject(t, handler, project)
 	ctx := testwait.Context(t)
@@ -101,7 +152,7 @@ func TestIssueCreateSpecCitesTheIssueThatCommitsAheadOfIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer gate.Rollback(context.Background())
+	defer func() { _ = gate.Rollback(context.Background()) }()
 	if _, err := rankorder.Lock(ctx, gate, rankorder.Board(project)); err != nil {
 		t.Fatal(err)
 	}
