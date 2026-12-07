@@ -501,16 +501,10 @@ export async function runCodexEnvoyServer(): Promise<void> {
       // next prompt. It holds that session's transcript open, so the session's Envoy side starts
       // now and a Send accepted before the stop is reconciled without waiting for the person.
       const binding = new AbortController()
-      if (stopping.signal.aborted) binding.abort()
-      stopping.signal.addEventListener("abort", () => binding.abort())
+      const signal = AbortSignal.any([stopping.signal, binding.signal])
       const record = await Promise.race([
-        waitForRecord(recordFile, codexPid, binding.signal, endedNow),
-        waitForResumedSession(
-          codexPid,
-          codexProcessEnv(codexPid, process.env),
-          binding.signal,
-          endedNow,
-        ),
+        waitForRecord(recordFile, codexPid, signal, endedNow),
+        waitForResumedSession(codexPid, codexProcessEnv(codexPid, process.env), signal, endedNow),
       ])
       binding.abort()
       if (record === undefined) return
@@ -1321,13 +1315,12 @@ function startCodexThreadRuntime(
                 )
               },
               held: (messageId) => {
-                const current = record
-                if (current.transcript_path === null) throw new Error("no native transcript")
+                if (record.transcript_path === null) throw new Error("no native transcript")
                 return admissionHeld(
                   {
                     stateDirectory,
                     sessionId: id.id,
-                    transcriptPath: current.transcript_path,
+                    transcriptPath: record.transcript_path,
                   },
                   messageId,
                 )
