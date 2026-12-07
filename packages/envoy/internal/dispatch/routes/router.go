@@ -487,11 +487,12 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
 	const logout = "/auth/logout"
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	mux.HandleFunc("POST "+logout, accesslog.HandlerFunc(logout,
 		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, logout, r.authLogout))))
+	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath,
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, rumForwardPath, r.forwardRUM))))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
 	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix,
 		r.resolveWriteMountLogin(background.WrapWriteMount("", githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))))
@@ -679,7 +680,8 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 type writeMountLoginKey struct{}
 
 // resolveWriteMountLogin authenticates before an attempt. An issuer refresh or discovery
-// belongs to the request's identity, not to the logout or proxy work that might run again.
+// belongs to the request's identity, not to the logout, proxy or RUM forward work that might run
+// again.
 func (r *router) resolveWriteMountLogin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		email, ok := r.login(w, req)
