@@ -385,9 +385,11 @@ function ListedSection(): ReactNode {
 // list's own fetch, which TanStack pauses while the browser is offline, and no request deadline
 // runs while a fetch is paused. So Dismiss's hold through that read has a timer of its own, the
 // request deadline (`REQUEST_DEADLINE_MS`): Dismiss whose dismissal landed offline is let go
-// then, and the row says the list is not read yet and why. Once the network returns, the list is
-// read and the row goes.
-test("offline, Dismiss whose dismissal landed is let go at the request deadline, and the row says why", async () => {
+// then, and the row says the list is not read yet and why, beside a Retry that reads the list
+// again and never dismisses again. That read is paused offline too, so Retry is held, keeping the
+// focus and the line, under the same bound, which lets it go with the line still saying why. Once
+// the network returns, the list is read and the row goes.
+test("offline, Dismiss whose dismissal landed is let go at the request deadline, and the row says why with a Retry that reads the list again", async () => {
   const online = onlineManager.isOnline();
   const getPending = spyOn(api, "getCredentialPending").mockResolvedValue({
     pending: [expiredSecretRow()],
@@ -399,6 +401,7 @@ test("offline, Dismiss whose dismissal landed is let go at the request deadline,
     return dismissal.promise;
   });
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidate = spyOn(client, "invalidateQueries");
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -407,6 +410,7 @@ test("offline, Dismiss whose dismissal landed is let go at the request deadline,
     </MemoryRouter>
   );
   const name = "Dismiss expired secret request DEEL_API_KEY";
+  const reason = "Couldn't load credential requests. Dispatch could not be reached.";
   const button = await screen.findByRole("button", { name });
   jest.useFakeTimers();
   try {
@@ -427,9 +431,31 @@ test("offline, Dismiss whose dismissal landed is let go at the request deadline,
     await tick(2_000);
     expect(button).not.toHaveAttribute("aria-disabled");
     const row = screen.getByText("DEEL_API_KEY").closest("li") as HTMLElement;
-    expect(within(row).getByText(/^Couldn't load credential requests\./).textContent).toBe(
-      "Couldn't load credential requests. Dispatch could not be reached."
+    expect(within(row).getByText(/^Couldn't load credential requests\./).textContent).toBe(reason);
+
+    const line = within(row).getByRole("alert");
+    const retry = within(line).getByRole("button", { name: "Retry" });
+    expect(retry).not.toHaveAttribute("aria-disabled");
+    invalidate.mockClear();
+    await user.click(retry);
+    await tick(0);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["credential-pending"] });
+    expect(retry, "Retry is not held while its read is out").toHaveAttribute(
+      "aria-disabled",
+      "true"
     );
+    expect(retry).not.toBeDisabled();
+    expect(retry).toHaveFocus();
+    expect(line.querySelector("p")?.textContent).toBe(reason);
+
+    // Retry's read began at its press, which is when its hold's timer started.
+    await tick(REQUEST_DEADLINE_MS - 1_000);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+
+    await tick(1_000);
+    expect(retry, "Retry is still held past the read bound").not.toHaveAttribute("aria-disabled");
+    expect(line.querySelector("p")?.textContent).toBe(reason);
+    expect(dismiss).toHaveBeenCalledTimes(1);
 
     act(() => onlineManager.setOnline(true));
     await tick(0);

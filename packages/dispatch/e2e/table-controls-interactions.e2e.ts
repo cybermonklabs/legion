@@ -67,6 +67,7 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { goOffline } from "./offline-writes";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -7213,8 +7214,7 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
   await page.route("**/api/v1/settings/delivery", async (route) => {
     if (route.request().method() !== "PUT") return route.fallback();
     const response = await route.fetch();
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
+    await goOffline(page);
     await route.fulfill({ response });
   });
   try {

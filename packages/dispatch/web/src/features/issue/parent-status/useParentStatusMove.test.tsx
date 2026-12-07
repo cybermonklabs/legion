@@ -1,4 +1,4 @@
-import { expect, jest, type Mock, mock, spyOn, test } from "bun:test";
+import { expect, jest, mock, spyOn, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -7,25 +7,33 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
+import { expectKeptInPendingChanges, renderBesideShell } from "../../../__tests__/beside-shell";
 import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
-import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
+import type { IssueDetails, StatusChangeAnswer } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { SendStoppedError } from "../../writes/keyed-write";
 import { refusedNote } from "../../writes/useKeyedWrite";
 import { ParentStatusDialog } from "./ParentStatusDialog";
 import {
+  answerBy,
   answerStatusChanges,
+  closeAcme4,
   fixtureAnswer,
   fixtureRefusal,
-  type StatusChangeAnswerer,
+  never,
+  refuse,
+  requests,
 } from "./status-change-fixtures";
 import {
+  type ChosenLanding,
   issueHasParentOrOpenChild,
   type ParentStatusMove,
   type StatusMove,
   type StatusMoveEnd,
+  stoppedStatusChangeNote,
   useParentStatusMove,
 } from "./useParentStatusMove";
 
@@ -34,43 +42,12 @@ import {
 // wrote (`status-change-fixtures.ts`): ACME-4 closed with a child in work (`conflict`), its
 // `include_children` dry run (`dry-run`), and so on.
 
-/** Which request of the route `input` is: the dry run of the move itself, the dry run of one
- *  option, or a write with one option. */
-function requestOf(input: StatusChangeInput): string {
-  const option = input.include_children
-    ? "include_children"
-    : input.unlink_children
-      ? "unlink_children"
-      : input.include_parent
-        ? "include_parent"
-        : "no option";
-  return `${input.dry_run === true ? "dry run" : "write"} of ${input.status} with ${option}`;
-}
-
-/** Answers each request of the route by `requestOf`; a request the table names no answer for
- *  fails the test. */
-function answerBy(table: Readonly<Record<string, () => Promise<StatusChangeAnswer>>>) {
-  const statusChanges = answerStatusChanges();
-  statusChanges.mockImplementation(async (_key, input) => {
-    const answer = table[requestOf(input)];
-    if (answer === undefined) throw new Error(`no answer for the ${requestOf(input)}`);
-    return answer();
-  });
-  return statusChanges;
-}
-
-/** Each request the route was sent, as `requestOf` names it, in order. */
-function requests(statusChanges: Mock<StatusChangeAnswerer>): string[] {
-  return statusChanges.mock.calls.map(([, input]) => requestOf(input));
-}
-
-const never = () => new Promise<StatusChangeAnswer>(() => {});
-const refuse = (refusal: ApiError) => () => Promise.reject(refusal);
-
 /** A surface that makes its status moves through the hook, as the issue header does, with the
  *  pending status, the refusal and the question drawn as the header draws them. It is drawn under
- *  a router, as every page is: `navigate` moves the page under it, as a link would. */
-function renderSurface() {
+ *  a router, as every page is: `navigate` moves the page under it, as a link would. With `shell`,
+ *  the shell's Pending changes is drawn beside it, and `leave` takes the surface away, as leaving
+ *  its page does, with the shell still drawn. */
+function renderSurface({ shell = false }: { readonly shell?: boolean } = {}) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -94,15 +71,10 @@ function renderSurface() {
     );
   }
   // The dialog's Escape is a binding of the page's keymap, which `KeymapProvider` listens for.
-  const view = render(
-    <MemoryRouter initialEntries={["/issues/ACME-4"]}>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <Surface />
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const { leave, view } = renderBesideShell(<Surface />, client, {
+    initialEntries: ["/issues/ACME-4"],
+    shell,
+  });
   const hook = (): ParentStatusMove => {
     if (current === undefined) throw new Error("the surface has not rendered");
     return current;
@@ -122,12 +94,7 @@ function renderSurface() {
       if (navigateTo === undefined) throw new Error("the surface has not rendered");
       void navigateTo(to);
     });
-  return { client, hook, navigate, start, unmount: view.unmount };
-}
-
-/** ACME-4, which has a child in work, picked for `done`. */
-function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch } {
-  return { key: "ACME-4", patch, related: true, status: "done" };
+  return { client, hook, leave, navigate, start, unmount: view.unmount };
 }
 
 const pendingStatus = () => screen.getByRole("status", { name: "Pending status" });
@@ -645,9 +612,12 @@ test("asking: a choice confirmed sends the status change with that option", asyn
         keyedAttempt
       )
     );
-    // While it is out, nothing else of the question can be pressed.
+    // While it is out, no choice can be pressed again, and Close stands in place of Keep as it is
+    // and Cancel, so the reader can close the question and reach Stop trying in Pending changes.
     expect(choice("Saving…")).toBeDisabled();
-    expect(choice("Cancel")).toBeDisabled();
+    expect(choice("Close")).toBeEnabled();
+    expect(within(question()).queryByRole("button", { name: "Keep as it is" })).toBeNull();
+    expect(within(question()).queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(move.patch).not.toHaveBeenCalled();
   } finally {
     surface.unmount();
@@ -742,6 +712,187 @@ test("writing: answered another refusal, the question shows it, writes nothing m
     ]);
     await user.click(choice("Cancel"));
     expect(await ended).toEqual({ kind: "kept" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  } finally {
+    surface.unmount();
+  }
+});
+
+// A chosen write the browser cannot send keeps trying under its key, and the shell's Pending
+// changes offers Stop trying for it, behind this question. The question must not keep the reader
+// from it, as the Decline dialog does not (`DeclineControl.tsx`): Escape and Close close the
+// question while the write is out, the write goes on, and a refusal it gets once the question
+// has closed is still shown, outside any dialog. A question whose Escape and Close do nothing
+// while the write is out stands over the Stop trying it hides.
+test("writing: while the chosen write is out, Escape closes the question, the write goes on, and its later refusal is still shown", async () => {
+  const refusal = fixtureRefusal("browser-only");
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": never,
+    "write of done with include_children": () => write.promise,
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface();
+  try {
+    await surface.start(closeAcme4());
+    await user.click(choice("Move them with it"));
+    await waitFor(() =>
+      expect(requests(statusChanges)).toContain("write of done with include_children")
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog"),
+        "the question stays open while the write is out"
+      ).not.toBeInTheDocument()
+    );
+    await act(async () => {
+      write.reject(refusal);
+      await settle();
+    });
+    const shown = await screen.findByRole("alert");
+    expect(shown.closest('[role="dialog"]')).toBeNull();
+    expect(shown).toHaveTextContent(refusal.message);
+    expect(requests(statusChanges).filter((request) => request.startsWith("write"))).toEqual([
+      "write of done with include_children",
+    ]);
+  } finally {
+    surface.unmount();
+  }
+});
+
+// The reader closed the question while a chosen write was out and then left the page, so no
+// surface is left to show the write's refusal: the shell's Pending changes shows it, in
+// Dispatch's words, with Retry and Discard. A write inline whether or not its surface is drawn
+// (`inline: true`) leaves that refusal for the store to let go of, with nothing left to say what
+// became of the write.
+test("writing: a chosen write refused once the question closed and the surface has gone stays in the shell's Pending changes", async () => {
+  const refusal = fixtureRefusal("browser-only");
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": never,
+    "write of done with include_children": () => write.promise,
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface({ shell: true });
+  try {
+    const { ended } = await surface.start(closeAcme4());
+    await user.click(choice("Move them with it"));
+    await user.keyboard("{Escape}");
+    expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
+    surface.leave();
+    expect(screen.queryByRole("status", { name: "Pending status" })).toBeNull();
+
+    await act(async () => {
+      write.reject(refusal);
+      await settle();
+    });
+    await waitFor(() =>
+      expectKeptInPendingChanges(`Not saved: ACME-4 set to Done — ${refusal.message}`)
+    );
+  } finally {
+    surface.unmount();
+  }
+});
+
+// The question closed while its chosen write was out, so the move ended as `writing`, and the
+// write goes on. The end hands on what that write comes to (`landing`), so the surface can still
+// finish the move once it lands, as a board gives up the card's place and says so, or say why it
+// did not, as a board says it on its own line: Dispatch's answer where it lands, the question's
+// words for the refusal where it is refused, the stopped note where the reader stops it - told
+// apart from a refusal, since a stopped write may have been made - and never a rejection.
+const answerOfTheWrite = fixtureAnswer("changed");
+const refusalOfTheWrite = fixtureRefusal("browser-only");
+const stopOfTheWrite = new SendStoppedError();
+const closedOnWrites: readonly (readonly [
+  string,
+  () => Promise<StatusChangeAnswer>,
+  ChosenLanding,
+])[] = [
+  [
+    "its answer once it lands",
+    async () => answerOfTheWrite,
+    { answer: answerOfTheWrite, kind: "landed" },
+  ],
+  [
+    "its words once it is refused",
+    refuse(refusalOfTheWrite),
+    { kind: "refused", reason: refusalOfTheWrite.message },
+  ],
+  [
+    "the stopped note once the reader stops it",
+    refuse(stopOfTheWrite),
+    { kind: "stopped", reason: stoppedStatusChangeNote() },
+  ],
+];
+for (const [name, answer, expected] of closedOnWrites) {
+  test(`writing: a chosen write the question closed on settles the end's landing with ${name}`, async () => {
+    const held = Promise.withResolvers<void>();
+    answerBy({
+      "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+      "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+      "dry run of done with unlink_children": never,
+      "write of done with include_children": async () => {
+        await held.promise;
+        return answer();
+      },
+    });
+    const user = userEvent.setup();
+    const surface = renderSurface();
+    try {
+      const { ended } = await surface.start(closeAcme4());
+      await user.click(choice("Move them with it"));
+      await user.keyboard("{Escape}");
+      const end = await ended;
+      if (end.kind !== "writing") throw new Error(`the move ended as ${end.kind}, not writing`);
+      let settled = false;
+      const landing = end.landing.finally(() => {
+        settled = true;
+      });
+      await act(() => settle());
+      expect(settled, "landing settled while the write was out").toBe(false);
+
+      await act(async () => {
+        held.resolve();
+        await settle();
+      });
+      expect(await landing).toEqual(expected);
+    } finally {
+      surface.unmount();
+    }
+  });
+}
+
+test("writing: while the chosen write is out, the question offers Close in place of Keep as it is and Cancel, and Close closes it with the write still out", async () => {
+  const statusChanges = answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": never,
+    "write of done with include_children": never,
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface();
+  try {
+    const { ended } = await surface.start(closeAcme4());
+    await user.click(choice("Move them with it"));
+    await waitFor(() =>
+      expect(requests(statusChanges)).toContain("write of done with include_children")
+    );
+    expect(
+      within(question()).queryByRole("button", { name: "Keep as it is" }),
+      "Keep as it is is offered while the write is out, which goes on once the question closes"
+    ).toBeNull();
+    expect(
+      within(question()).queryByRole("button", { name: "Cancel" }),
+      "Cancel is offered while the write is out, which goes on once the question closes"
+    ).toBeNull();
+    expect(choice("Close")).toBeEnabled();
+    await user.click(choice("Close"));
+    expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
     surface.unmount();

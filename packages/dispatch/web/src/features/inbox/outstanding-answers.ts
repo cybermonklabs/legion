@@ -34,6 +34,11 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
+  /** Whether this surface shows a refusal itself (`useKeyedWrite`'s `inline`): always, by default.
+   *  A surface that can go while its write is out says when, so a refusal that comes once it has
+   *  gone stays in the shell's Pending changes. The Inbox resolves this per press through
+   *  `surfaceOf`, as it resolves that press's callbacks. */
+  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean);
   /** Whether a press takes its ask's row out of the Inbox: false for one that leaves it alone.
    *  Read as each press goes - for its hold on the Inbox's reads, then for the removal, in the
    *  one step - so a refusal restores exactly what that press took out. Every press does by
@@ -72,8 +77,9 @@ export interface OutstandingAnswerWrite<TVariables> {
  * the row still in it. The Inbox lists the asks other people open, so the hold ends on the event
  * rather than wait out an answer that is late. A write that leaves the row alone - a change to a
  * recorded answer, a question back, a reply - takes nothing out and holds no read. The write is
- * inline: the surface shows a refusal itself, over what the reader wrote, so the shell's
- * indicator carries the write only while it is out.
+ * inline as the press's surface says (`inline`), always by default: the surface shows a refusal
+ * itself, over what the reader wrote, so the shell's indicator carries the write only while it
+ * is out. One refused once no such surface is drawn stays in the shell's Pending changes.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
@@ -85,7 +91,10 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
       keys: removes(press) ? [inboxQuery().queryKey] : [],
     }),
-    inline: true,
+    inline: (press, refusal) => {
+      const { inline = true } = surfaceOf(press);
+      return typeof inline === "function" ? inline(press, refusal) : inline;
+    },
     label: (press) => surfaceOf(press).label(press),
     method: (press) => surfaceOf(press).method,
     write: (press, bounds) => surfaceOf(press).write(press, bounds),

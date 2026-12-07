@@ -842,6 +842,9 @@ it belongs to: Space on its checked choice, for which this engine sends no click
 press on its control, whose press and click this engine orders by its own focus rule for a
 pressed button; and Outline pressed while its menu is open, the press taking no focus as
 Safari's takes none, so the sheet's Escape reads where this engine leaves the focus.
+Whether the engine fires `pagehide` on a reload, which the board's not-kept mark is made on
+because WebKit on iOS may not fire `beforeunload`: `parent-status-choice`'s row whose
+question was still open when the page reloaded.
 Without a `testMatch` the project would see every spec in this directory, so it names the
 same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
 clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore

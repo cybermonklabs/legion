@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
+import { readWithinBound } from "../../api/read-bound";
 import type {
   Artifact,
   CreateCommentInput,
@@ -223,25 +224,41 @@ export function changeAnchor(
 
 /** The anchor a Change of `decision` is sent with, read at the send: the text of the document the
  *  decision's block stands in (`documentId`), read once now, and the anchor `changeAnchor` counts
- *  over its reading. With no reading - the read failed - the anchor names no place, and where
- *  `changeAnchor` gives none it is `quote` alone, the words the Change quotes. */
+ *  over its reading. With no reading the anchor names no place, and where `changeAnchor` gives
+ *  none it is `quote` alone, the words the Change quotes. There is no reading where the read
+ *  failed, and where it has not settled within the read bound (`readWithinBound`): TanStack
+ *  pauses a fetch while the browser is offline, so the read alone would hold the send, and its
+ *  Send change, for as long as the browser is offline. Past the bound the Change goes as the
+ *  keyed write it is, which keeps trying and offers Stop trying as every write does. A fetch of
+ *  the text already out, the network's paused one included, is the one `fetchQuery` waits on
+ *  (TanStack's `Query.fetch` answers with its promise), and the bound runs over it. The anchor
+ *  is counted in the read's own chain, and the bound answers in its place only once it has ended,
+ *  so a read that settles within the bound answers in the same turn, and the send starts as
+ *  soon, as they would with no bound. */
 export function readChangeAnchor(
   queryClient: QueryClient,
   decision: Pick<DecisionEntry, "document" | "ref" | "text" | "text_tree">,
   documentId: string,
   quote: string
 ): Promise<ChangeAnchor> {
-  return queryClient
+  const anchorOver = (tree: DisplayTree | undefined): ChangeAnchor =>
+    changeAnchor(decision, tree) ?? { quote };
+  const anchored = queryClient
     .fetchQuery({
       queryFn: () => api.getArtifactText(documentId),
       queryKey: ["artifact", documentId, "text"],
       staleTime: 0,
     })
     .then(
-      (text) => text.markdown_tree,
-      () => undefined
-    )
-    .then((tree) => changeAnchor(decision, tree) ?? { quote });
+      (text) => anchorOver(text.markdown_tree),
+      () => anchorOver(undefined)
+    );
+  const { promise, reject, resolve } = Promise.withResolvers<ChangeAnchor>();
+  anchored.then(resolve, reject);
+  void readWithinBound(anchored).then((unsettled) => {
+    if (unsettled !== undefined) resolve(anchorOver(undefined));
+  });
+  return promise;
 }
 
 /** The comment a Change is: the issue's own, anchored to the decision's words (`anchor`) in the

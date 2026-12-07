@@ -33,8 +33,9 @@ import { DECISION_ACT_WORDS } from "./decision-card-words";
  * Change is a comment of the issue anchored to the decision's words in the document its block
  * stands in (`changeCommentInput`), as `DecisionActions.tsx` writes it: the send reads the
  * document's text once, and counts which of the quote's places is the decision's own over its
- * reading (`readChangeAnchor`). With no reading - the read failed - the anchor names no place.
- * `undefined` for a decision whose headings are all it holds, which has no words to anchor on.
+ * reading (`readChangeAnchor`). With no reading - the read failed, or did not settle within the
+ * read bound, as offline - the anchor names no place. `undefined` for a decision whose headings
+ * are all it holds, which has no words to anchor on.
  */
 export function useDecisionWrites({
   decision,
@@ -85,7 +86,9 @@ export function useDecisionWrites({
   });
   // Whether the send is reading the text of the document the decision's block stands in, which it
   // does before the comment goes out: Send change is off while it does, as it is while the comment
-  // is out.
+  // is out. That read ends at the read bound where it has not settled - offline TanStack pauses
+  // it - and the comment goes then (`readChangeAnchor`), a write that keeps trying and offers Stop
+  // trying as every write does.
   const [reading, setReading] = useState(false);
   return {
     change:

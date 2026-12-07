@@ -23,6 +23,7 @@ const REASONS = {
   10: "10. A refused or stopped send holds the box on its own target (the writer's `redirectedReplyTarget` and `keptOnTarget`), so the box keeps nothing away for that target and has no kept line whose way back can go; only a typed draft is kept for a target the box moved away from, the typed cells of the gone rows.",
   11: "11. Threads draws no box at the foot, at rest or with a held target (dispatch://INFRA-5704 R16): a record opened there has a box of its own. So under Threads the foot mounts no box, which ends the box's mount as leaving the issue does; the box drawn again once the reader leaves Threads is the one the issue-left rows draw again on return.",
   12: "12. On a phone the writer opens Details again for a landing in the history (`opensDetails`, decision 581): it does so once the send has landed, so the box holds no draft of that write, and Details is a sheet over the page, so the box stays mounted at the foot with its address and any draft typed since.",
+  13: "13. The edit line gives the composer's place to the line that says why the read after its save has not settled (`useEditReadHold`'s `saved`) only once the save has landed and its hold has answered, by when the composer has cleared its draft and keeps nothing for the comment (`MentionComposer`'s `keepNothing`), so this return takes no draft away; the edit ends once that read settles, as one whose read settled within its bound ends at once.",
 } as const;
 
 const WRITE_MOUNT = "WriteLine <MentionComposer mutationKey={writer.sendKey}>";
@@ -79,6 +80,9 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${EDITING} · a Reply on another row, then Edit again`),
     cells(`${EDITING} · Edit on another comment, then back`)
   ),
+  ...answers(`EditLine | ${EDIT_MOUNT} | early return | if (saved) return …`, {
+    reason: REASONS[13],
+  }),
   ...answers(
     `EditLine | ${EDIT_MOUNT} | address prop | mutationKey={mutationKey}`,
     cells(`${EDITING} · Edit on another comment, then back`),

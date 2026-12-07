@@ -5,14 +5,14 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { seenNow } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 
-/** The writes a signed-out page still keeps for their person: every one they can see that
- *  Dispatch has not made. A read mark is never shown. */
+/** The writes a signed-out page still keeps for their person: every one they can see now
+ *  (`seenNow`) that Dispatch has not made. A read mark is never shown, nor a board's not-kept mark
+ *  before its refusal. */
 function keptWrites(rows: readonly Write[]): readonly Write[] {
-  return rows.filter(
-    (row) => row.login !== undefined && row.presentation !== "quiet" && row.status !== "made"
-  );
+  return rows.filter((row) => row.login !== undefined && seenNow(row) && row.status !== "made");
 }
 
 /**

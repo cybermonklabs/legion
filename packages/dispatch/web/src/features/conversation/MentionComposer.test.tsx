@@ -68,6 +68,7 @@ import type {
 import { composerNameOf } from "./composer-names";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
+import type { HoldAfterSave } from "./send-request";
 import { unsentDraftsOf } from "./unsent-drafts";
 
 /** What each attempt of a send is held to, beside the request it carries: its deadline and the
@@ -146,6 +147,8 @@ interface ComposerOptions {
   box?: DispatchWritingBox;
   closed?: boolean;
   edit?: { body: string; id: string };
+  /** The host's hold after an edit's save landed (`MentionComposer`'s `holdAfterSave`). */
+  holdAfterSave?: HoldAfterSave;
   heldSend?: boolean;
   kind?: "ask" | "comment" | "suggestion";
   seedMentions?: readonly { target: string; title: string }[];
@@ -191,6 +194,7 @@ function renderComposer(options: ComposerOptions = {}) {
         box={props.box ?? boxFor(props)}
         closed={props.closed}
         edit={props.edit}
+        holdAfterSave={props.holdAfterSave}
         heldSend={props.heldSend}
         kind={props.kind}
         seedMentions={props.seedMentions}
@@ -2140,6 +2144,110 @@ test("editing a comment patches only its body and never creates a delivery", asy
     commentBlocks.mockRestore();
     editComment.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+// An edit's save answers as its write lands, so the held-send store lets the send go then, and
+// the host's hold through the read after it (`holdAfterSave`) keeps the editor as it was while
+// the save was out - the saved words in the field, Save busy, every control held - until that
+// hold answers; only then does the draft clear and `onSent` run. Past the send's deadline
+// (`SEND_DEADLINE_MS`), counted from the press, nothing says the landed save is late or offers
+// Stop trying.
+test("an edit its host holds after the save landed stays held, never late, until the hold answers", async () => {
+  const editComment = spyOn(api, "editComment").mockResolvedValue(createdComment);
+  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue(alphaBetaBlocks(false));
+  const hold = Promise.withResolvers<void>();
+  const holdAfterSave = jest.fn<HoldAfterSave>(() => hold.promise);
+  const onSent = jest.fn();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer({
+    edit: { body: "Original", id: "comment-1" },
+    holdAfterSave,
+    onSent,
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("Saved words");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await tick(0);
+    expect(editComment).toHaveBeenCalledTimes(1);
+    expect(holdAfterSave).toHaveBeenCalledTimes(1);
+    expect(holdAfterSave.mock.calls[0]?.[0]).toBe("comment-1");
+
+    // The write landed; the host holds the editor through its read.
+    expect(onSent).not.toHaveBeenCalled();
+    expect(field.value).toBe("Saved words");
+    expect(composerHeld()).toBe(true);
+    expect(screen.getByRole("button", { name: "Sending…" })).toBeTruthy();
+    expect(field.readOnly).toBe(true);
+    expect(field).toHaveAttribute("aria-disabled", "true");
+    await user.click(field);
+    await user.keyboard("x{Escape}{Control>}{Enter}{/Control}");
+    await user.click(screen.getByRole("button", { name: "Sending…" }));
+    await tick(0);
+    expect(field.value).toBe("Saved words");
+    expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
+    expect(editComment).toHaveBeenCalledTimes(1);
+
+    // Past the send's deadline the landed save is not late: no late words, no Stop trying.
+    await jump(SEND_DEADLINE_MS);
+    expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
+    expect(composerHeld()).toBe(true);
+    expect(onSent).not.toHaveBeenCalled();
+
+    // The hold answers: the draft clears and the host hears the save landed, once.
+    await act(async () => {
+      hold.resolve();
+      await settle();
+    });
+    expect(onSent).toHaveBeenCalledTimes(1);
+    expect(onSent).toHaveBeenCalledWith(createdComment);
+    expect(composerHeld()).toBe(false);
+    expect(field.value).toBe("");
+    expect(editComment).toHaveBeenCalledTimes(1);
+  } finally {
+    realClock();
+    view.unmount();
+    commentBlocks.mockRestore();
+    editComment.mockRestore();
+  }
+});
+
+// A read can answer after its editor goes. It clears no replacement draft and notifies no host,
+// as a send that lands after its composer unmounts does not.
+test("a saved edit's hold that answers after the editor unmounts calls no onSent", async () => {
+  const editComment = spyOn(api, "editComment").mockResolvedValue(createdComment);
+  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue(alphaBetaBlocks(false));
+  const hold = Promise.withResolvers<void>();
+  const holdAfterSave = jest.fn<HoldAfterSave>(() => hold.promise);
+  const onSent = jest.fn();
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    edit: { body: "Original", id: "comment-1" },
+    holdAfterSave,
+    onSent,
+  });
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(holdAfterSave).toHaveBeenCalledTimes(1));
+    expect(composerHeld()).toBe(true);
+    view.unmount();
+    await act(async () => {
+      hold.resolve();
+      await settle();
+    });
+    expect(onSent).not.toHaveBeenCalled();
+    expect(editComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    commentBlocks.mockRestore();
+    editComment.mockRestore();
   }
 });
 

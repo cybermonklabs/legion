@@ -1,10 +1,11 @@
-import type { Mock } from "bun:test";
+import { type Mock, mock } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { answerRoute } from "../../../__tests__/send-answers";
 import { ApiError, type WriteBounds } from "../../../api/client";
 import type { StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
+import type { StatusMove } from "./useParentStatusMove";
 
 /** One answer of `POST /api/v1/issues/{key}/status-change` as the real server wrote it: its status
  *  and its body. */
@@ -85,3 +86,44 @@ export type StatusChangeAnswerer = (
  *  one mock. */
 export const answerStatusChanges = (): Mock<StatusChangeAnswerer> =>
   answerRoute<StatusChangeAnswerer>("POST", "/api/v1/issues/*/status-change");
+
+/** Which request of the route `input` is: the dry run of the move itself, the dry run of one
+ *  option, or a write with one option. */
+export function requestOf(input: StatusChangeInput): string {
+  const option = input.include_children
+    ? "include_children"
+    : input.unlink_children
+      ? "unlink_children"
+      : input.include_parent
+        ? "include_parent"
+        : "no option";
+  return `${input.dry_run === true ? "dry run" : "write"} of ${input.status} with ${option}`;
+}
+
+/** Answers each request of the route by `requestOf`; a request the table names no answer for
+ *  fails the test. */
+export function answerBy(table: Readonly<Record<string, () => Promise<StatusChangeAnswer>>>) {
+  const statusChanges = answerStatusChanges();
+  statusChanges.mockImplementation(async (_key, input) => {
+    const answer = table[requestOf(input)];
+    if (answer === undefined) throw new Error(`no answer for the ${requestOf(input)}`);
+    return answer();
+  });
+  return statusChanges;
+}
+
+/** Each request the route was sent, as `requestOf` names it, in order. */
+export function requests(statusChanges: Mock<StatusChangeAnswerer>): string[] {
+  return statusChanges.mock.calls.map(([, input]) => requestOf(input));
+}
+
+/** An answer that never comes. */
+export const never = () => new Promise<StatusChangeAnswer>(() => {});
+
+/** An answer that refuses with `refusal`. */
+export const refuse = (refusal: Error) => () => Promise.reject(refusal);
+
+/** ACME-4, which has a child in work, picked for `done`. */
+export function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch } {
+  return { key: "ACME-4", patch, related: true, status: "done" };
+}

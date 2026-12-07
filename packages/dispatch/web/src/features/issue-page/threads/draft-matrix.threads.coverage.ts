@@ -12,12 +12,14 @@ const REASONS = {
   3: "3. A record's kind is its thread's, which never changes, so each of its boxes writes a reply to a comment, a reply on an ask or a message for as long as the record is drawn.",
   4: "4. The editor opens over the comment's words as the record holds them when Edit is pressed: a newer body that lands while it is open is the editor's own case, which the edit matrix holds (`conversation/draft-matrix.edit.test.tsx`).",
   5: "5. Whether a page or a lookup holds the record, the record the view drew last while its thread moves between pages, and the choice it opens under change neither the record drawn nor its key (`key={opened.id}`), so a box open in it stays mounted with its draft.",
+  6: "6. The edit box gives its place to the line that says why the read after its save has not settled (`useEditReadHold`'s `saved`) only once the save has landed and its hold has answered, by when the composer has cleared its draft and keeps nothing for the comment (`MentionComposer`'s `keepNothing`), so that return takes no draft away. `inAsk` and `onLeave` reach the census only through that hold, which decides the return: `inAsk` names the reads it holds through, and `onLeave` ends the box once they settle, so neither moves the edit's address or its draft.",
 } as const;
 
 const oneIssue = { reason: REASONS[1] };
 const openAsk = { reason: REASONS[2] };
 const oneKind = { reason: REASONS[3] };
 const oneRecord = { reason: REASONS[5] };
+const savedEdit = { reason: REASONS[6] };
 const goesFor = (kind: string) =>
   cells(`${HOST} · a reply box goes for another entry's, then opens again · ${kind}`, TYPED);
 const leaves = cells(`${HOST} · the reader leaves a reply box, then opens it again`, TYPED);
@@ -47,6 +49,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(`${EDIT} | address prop | mutationKey={mutationKey}`, editGoes, another("edit")),
   ...answers(`${EDIT} | address prop | owner={owner}`, oneIssue),
   ...answers(`${EDIT} | lifetime | <MentionComposer mutationKey={mutationKey}>`, reloaded("edit")),
+  ...answers(`${EDIT} | early return | if (saved) return …`, savedEdit),
 
   ...answers('OpenedRecord | CommentBox | conditional | !(record.kind === "message") ? …', oneKind),
   ...answers(
@@ -113,6 +116,11 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("OpenedRecord | CommentEditBox | address prop | id={post.id}", editGoes),
   ...answers("OpenedRecord | CommentEditBox | address prop | issueKey={issue.key}", oneIssue),
+  ...answers(
+    'OpenedRecord | CommentEditBox | address prop | inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}',
+    savedEdit
+  ),
+  ...answers("OpenedRecord | CommentEditBox | address prop | onLeave={leave}", savedEdit),
 
   ...answers("ThreadsView | OpenedRecord | key | <OpenedRecord key={opened.id}>", ...everyBox),
   ...answers(

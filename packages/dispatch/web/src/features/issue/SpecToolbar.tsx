@@ -76,14 +76,16 @@ export function SpecToolbar({
         triggerClassName={`min-h-11 min-w-0 max-w-48 rounded border px-2 py-2 text-left text-sm md:min-h-8 md:py-1 ${inputClasses(false)}`}
         value={shown}
       />
+      {/* Held, not disabled, while the version it names is saving (`isNamingVersion`): the
+          naming dialog gives the focus back to this button as it closes - while the save is out,
+          or in the commit before the page learns that the save has ended - which a disabled
+          button would drop onto the page's body (`ArtifactHeader`'s Name version holds so too).
+          The hold ends with the save, which the shell's Stop trying ends where Dispatch does not
+          answer. A closed issue's document takes no name at all. */}
       <button
         aria-label="Name version"
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
         disabled={isClosed}
-        // Held, not disabled, while the version it names is saving: the naming dialog gives the
-        // focus back to this button as it closes, in the commit before the page learns that the
-        // save has ended (`isNamingVersion`), and a disabled button there would drop that focus
-        // onto the page's body.
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >

@@ -8,7 +8,7 @@ import { expect, type Locator, type Page, type Request, type Response } from "@p
 
 import { routeUrl } from "../web/src/api/paths";
 import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
 import { baseUrl, e2eAgentToken, getIssue } from "./api";
@@ -23,13 +23,16 @@ import { settledState } from "./settled";
  * `putStepExperiment` and `putPlan`, the two writes of their seeds that `e2e/api.ts` has no
  * wrapper for; `referencesTo`, the read of what references a node that a seed waits on;
  * `daemonOf`, the Legion daemon of a project as their seed's writes name it;
- * `expectDashboardDrawn`, the check that the new page stands with Dashboard drawn in it; and
- * `expectHandoffLanded`, the check that Details stands at the handoff a page address names.
+ * `expectDashboardDrawn`, the check that the new page stands with Dashboard drawn in it;
+ * `expectHandoffLanded`, the check that Details stands at the handoff a page address names; and
+ * `commentsNotLoaded`, the line that says why the read of the comments after a write has not
+ * settled.
  *
  * This file is those rows' own, and the reading list's drivers of Details' history
  * (`e2e/reading-conversation.e2e.ts`) take its `historyItem`, `historyPanel` and `daemonOf`, as
  * part L's rows of the box do its `daemonOf` (`e2e/issue-page-l.ts`'s `seedHistoryTurns`) and its
- * `historyItem` (`e2e/issue-page-l.e2e.ts`), and Dashboard's press rows
+ * `historyItem` and `commentsNotLoaded` (`e2e/issue-page-l.e2e.ts`), the Threads rows its
+ * `commentsNotLoaded` (`e2e/issue-page-threads.e2e.ts`), and Dashboard's press rows
  * (`e2e/issue-page-dashboard.e2e.ts`) its `expectHandoffLanded` and `historyPanel`: it imports
  * the readers of `e2e/issue-page.ts`, `e2e/issue-page-g.ts` and `e2e/issue-page-i.ts`,
  * `settledState` of `e2e/settled.ts`, and `baseUrl`, `e2eAgentToken` and `getIssue` of
@@ -311,6 +314,17 @@ export async function focusedRowFacts(page: Page, id: string): Promise<Locator> 
  *  are there. */
 export function askFacts(page: Page, issueKey: string, askId: string): Promise<Locator> {
   return rowFacts(page, issueKey, askId);
+}
+
+/** The line in `within`, the focused row's facts, the box at the foot or an entry under Threads,
+ *  that says why the read of the comments after a write has not settled: the alert in the page's
+ *  words for that read failing, and its Retry beside it, in the one element that holds both
+ *  (`DetailsErrorLine`). */
+export function commentsNotLoaded(within: Locator): Locator {
+  return within
+    .getByRole("alert")
+    .filter({ hasText: STATE_LINES.comments_unreadable })
+    .locator("xpath=..");
 }
 
 /** The primary spec of issue `key`, read through `getIssue`; throws when the issue holds none. */

@@ -3,6 +3,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 
 import { api, type WriteBounds, type WriteMethod } from "../../api/client";
 import { isLiveQuery } from "../../api/query-refresh";
+import { unsettledLine } from "../../api/read-bound";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { pressOfWrite } from "../../components/focus-place";
@@ -54,7 +55,8 @@ interface RenameDraft {
 const NO_RENAME: RenameDraft = { draft: null, sent: null };
 
 /** The Delivery page's reads that hold the groups: its timeline, an entry per view
- *  (`deliveryTimelineQuery`). */
+ *  (`deliveryTimelineQuery`), which a Rename's answer is written into (`writeGroup`) and a
+ *  card's Retry reads again (`useHoldUntilDrawn`). */
 const GROUP_READS = { queryKey: ["delivery", "timeline"] };
 
 /** The later of two versions of a group, by when Dispatch wrote each (`updated_at`): `held`, as
@@ -110,7 +112,7 @@ const fieldClass = `h-8 min-w-0 flex-1 rounded border px-2 text-sm ${inputClasse
 
 /** What a group's card says before why the live update carrying its write is not drawn, once the
  *  hold for it ran out (`useHoldUntilDrawn`): the editor reads its groups from that update. */
-const SESSION_GROUPS_NOT_LOADED = "Couldn't load the session groups.";
+export const SESSION_GROUPS_NOT_LOADED = "Couldn't load the session groups.";
 
 /** One group: its name, renamable, its members, each removable, and the window's selected
  *  sessions to add, drawn as an item of the editor's list of groups, keyed by the group's id.
@@ -119,7 +121,8 @@ const SESSION_GROUPS_NOT_LOADED = "Couldn't load the session groups.";
  *  held until the update carrying it brings the group's new `updated_at` - a Rename's own answer,
  *  which the card writes into the page's groups reads (`writeGroup`), or Dispatch's live update -
  *  or takes the group away (`useHoldUntilDrawn`); a refusal lets them go at once. An update that
- *  never comes lets them go at the write deadline, and the card says why until it comes. The card
+ *  never comes lets them go at the write deadline, and the card says why until it comes, with a
+ *  Retry that reads the groups again and never makes the write again. The card
  *  and its buttons stay the same elements through that update. Rename with no new name and Add
  *  selected with no session to add are held as well. Every hold is by `aria-disabled`, not
  *  `disabled` (`heldPress`): a held button keeps its Tab stop and the focus the reader's press
@@ -127,8 +130,8 @@ const SESSION_GROUPS_NOT_LOADED = "Couldn't load the session groups.";
  *
  *  Its groups, in this order, each on a line of its own: Name (the name's field and Rename),
  *  Sessions (its members as chips, each with its ✕: the first ten, then "+N" for the rest) and
- *  Actions (Add selected, Delete group), then the line that says why an update is not drawn,
- *  while there is one. A chip shrinks to the list's width and its name wraps inside it
+ *  Actions (Add selected, Delete group), then the line that says why an update is not drawn, with
+ *  its Retry, while there is one. A chip shrinks to the list's width and its name wraps inside it
  *  (`AgentName`'s own `[overflow-wrap:anywhere]`). Below 1280 px, where a pointer of the device
  *  is coarse, the 44 px touch rule in `styles.css` makes the link `inline-flex`, and a cut line
  *  there would end in no ellipsis. */
@@ -185,7 +188,11 @@ function GroupCard({
     setLanded((before) => (before === undefined ? renamed : laterGroup(before, renamed)));
     setRename((now) => (now.sent?.press === press ? NO_RENAME : now));
   };
-  const [drawing, holdUntilDrawn, undrawn] = useHoldUntilDrawn(group.updated_at);
+  const {
+    held: drawing,
+    hold: holdUntilDrawn,
+    ...groupsRead
+  } = useHoldUntilDrawn(group.updated_at, GROUP_READS.queryKey);
   const held = pending || drawing;
   // The press's render hands its own `holdUntilDrawn`, so the hold is on the version pressed on,
   // and on the press the write began under (`pressOfWrite`), read here at that press. The hold is
@@ -202,6 +209,7 @@ function GroupCard({
   };
   const addable = selected.filter((session) => !(group.sessions ?? []).includes(session));
   const nothingToRename = name.trim() === "" || name.trim() === current.name;
+  const undrawn = unsettledLine(SESSION_GROUPS_NOT_LOADED, groupsRead);
   return (
     <fieldset aria-label={group.name} className={`grid gap-2 rounded border p-3 ${borderDefault}`}>
       <div className="flex items-center gap-2">
@@ -323,7 +331,9 @@ function GroupCard({
         </button>
       </div>
       {undrawn === undefined ? null : (
-        <QueryError message={`${SESSION_GROUPS_NOT_LOADED} ${undrawn}.`} />
+        // The update that carries the write is not drawn: Retry reads the groups again
+        // (`readAgain`), held while that read is out, and never makes the write again.
+        <QueryError {...undrawn} />
       )}
     </fieldset>
   );

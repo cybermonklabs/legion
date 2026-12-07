@@ -108,7 +108,7 @@ import {
   seedHostedDraft,
   withoutOpeningSeeds,
 } from "./composer-draft";
-import { createHeldSend, heldThroughAnswer } from "./composer-held-send";
+import { heldThroughAnswer, useComposerHeldSend } from "./composer-held-send";
 import {
   composerBodyLabel,
   composerFieldsetClass,
@@ -160,6 +160,7 @@ import { ReplyQuote } from "./ReplyQuote";
 import {
   type Address,
   addressWords,
+  type HoldAfterSave,
   heldSeeds,
   type SaveCommentEdit,
   SendMovedError,
@@ -680,6 +681,22 @@ interface MentionComposerProps {
    *  nothing of its own to show renders neither. */
   readonly frame?: string;
   readonly edit?: { readonly body: string; readonly id: string };
+  /**
+   * For an edit, the host's hold through the read that draws the saved comment
+   * (`useListReadBound`'s `holdThrough`), handed the comment the save edited and the press Save
+   * was pressed under (`pressOfWrite`): it holds through the read of the comments the save's
+   * landing set off (`held-sends.ts`'s `refreshAfter`), joined rather than asked again
+   * (`joinReadOut`), and answers once that read settles or its bound (`REQUEST_DEADLINE_MS`)
+   * ends, whichever is first. The wait lives here, outside the send, and not in `saveEdit`: the
+   * save answers as its write lands, so the held-send store lets the send go then, while a wait
+   * on the read inside the save would run on past the send's own deadline (`SEND_DEADLINE_MS`,
+   * counted from the press, where the read's bound is counted from the landing), and a save whose
+   * write landed would read as late, with Stop trying. Until the hold answers, the composer stays
+   * as it was while the save was out - the saved words in the field, Save busy, every control of
+   * the draft held - and then clears the draft and calls `onSent` with Dispatch's answer. With
+   * none, a landed save does that at once.
+   */
+  readonly holdAfterSave?: HoldAfterSave;
   /** The Inbox's draft survives changes of recipients. The field uses `starting` on mount and
    *  reports its text without the address it seeded itself. No separate unsent draft is kept. */
   readonly hostDraft?: HostDraft;
@@ -786,6 +803,7 @@ export function MentionComposer({
   finishing = false,
   frame,
   edit,
+  holdAfterSave,
   heldSend = false,
   hostDraft,
   seedMentions = [],
@@ -1008,7 +1026,17 @@ export function MentionComposer({
     standing,
   });
 
-  const { refusal, sending } = outgoing;
+  const { refusal } = outgoing;
+  const { heldFieldset, heldNow, landed, sending, startSend } = useComposerHeldSend({
+    clearDraft,
+    holdAfterSave,
+    inline,
+    keepNothing: () => keepNothing(),
+    onClose,
+    onSent,
+    outgoing,
+    outlined,
+  });
   // Release the focus hand-off when the send becomes late, without releasing the draft.
   useHeldThroughAnswer(heldThroughAnswer(heldSend, sending, outgoing.held));
   const refusedKind = isRefusedKind(closed, kind);
@@ -1027,7 +1055,7 @@ export function MentionComposer({
     onClose,
     outline,
     replacement,
-    sendingNow: outgoing.sendingNow,
+    sendingNow: heldNow,
     setConfirmingDiscard,
   });
   // The Escape listener (`useComposerEscape`) reads the latest callbacks from these refs.
@@ -1202,14 +1230,6 @@ export function MentionComposer({
     submitReason,
     outlineReason
   );
-  const { heldFieldset, landed } = createHeldSend({
-    clearDraft,
-    inline,
-    onClose,
-    onSent,
-    outgoing,
-    outlined,
-  });
   const commentAction = isIssueComment(owner, kind, edit ?? outline?.editing, replyTo)
     ? ISSUE_COMMENT_ACTION
     : undefined;
@@ -1217,10 +1237,12 @@ export function MentionComposer({
   /** Sends the draft as it stands, its whole request frozen here (`sentRequestOf`), so nothing
    *  done after this call can change where it goes. Until the server answers, one fieldset holds
    *  every control that could change or discard the draft; the held send covers that hold in this
-   *  task before React draws the fieldset held. From here on the held send keeps the draft, so the
-   *  unsent copy under the send name goes. A comment its host prepares goes as prepared, and not
-   *  at all while the host refuses it; the field's own text is what a refusal gives back. */
+   *  task before React draws the fieldset held, and the edit host's read keeps it held after a
+   *  save lands (`heldNow`). From here on the held send keeps the draft, so the unsent copy under
+   *  the send name goes. A comment its host prepares goes as prepared, and not at all while the
+   *  host refuses it; the field's own text is what a refusal gives back. */
   const send = (press: Event | undefined) => {
+    if (heldNow()) return;
     const visible = readBody();
     const prepared = visible === body ? preparedComment : prepareComment(visible);
     if (prepared !== undefined && prepared.refusal !== null) return;
@@ -1230,6 +1252,7 @@ export function MentionComposer({
         dismissDiscardPrompt();
         closePicker();
         forgetUnsent();
+        startSend();
         const request = sentRequestOf(
           hosted,
           refused,
@@ -1265,7 +1288,7 @@ export function MentionComposer({
     dropOffered,
     dismissDiscardPrompt,
     onClose,
-    sendingNow: outgoing.sendingNow,
+    sendingNow: heldNow,
   });
   discardNow.current = discard;
   const editing = edit !== undefined;

@@ -5,11 +5,12 @@ import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useListReadBound } from "../../api/read-bound";
+import { unsettledLine, useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LabelPill } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -108,7 +109,7 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
 
 /** What the section says when its list failed to load, and what an expired row says before why
  *  the list read after its dismissal has not settled. */
-const CREDENTIAL_REQUESTS_NOT_LOADED = "Couldn't load credential requests.";
+export const CREDENTIAL_REQUESTS_NOT_LOADED = "Couldn't load credential requests.";
 
 /** One expired request's lines: the summary a pending row shows, marked "Expired", with a Dismiss
  *  button, and when its deadline passed (the line says only that it passed when the broker names
@@ -123,13 +124,13 @@ const CREDENTIAL_REQUESTS_NOT_LOADED = "Couldn't load credential requests.";
  *  focus until the row goes; the submit guard drops a second press that lands before the hold is
  *  drawn. Every expired row's dismissal reads the one list again, so every row takes that list's
  *  one hold (`useListReadBound`): a later dismissal forgets why an earlier one's read had not
- *  settled, whichever row's it was, and a row says why that read has not settled only where its
- *  own dismissal made the latest one. */
+ *  settled, whichever row's it was, and a row says why that read has not settled, with a Retry
+ *  that reads the list again and never dismisses again, only where its own dismissal made the
+ *  latest one. */
 function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const [unsettledOf, holdThrough] = useListReadBound(credentialPendingQuery().queryKey);
-  const unsettled = unsettledOf(row.record_id);
+  const listRead = useListReadBound(credentialPendingQuery().queryKey, row.record_id);
   const label =
     `Dismiss expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
   // The row shows a refused dismissal itself, under its own line. The press carries the request
@@ -145,14 +146,15 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
     // Pending, and Dismiss held, through the read of the list that takes the row away. That read
     // settles either way, and a failed one lets the button go. A read that has not settled by the
     // request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets
-    // it go then, and the row says why the list is not read yet (`useListReadBound`), until it
-    // settles or another row's dismissal makes the next one.
+    // it go then, and the row says why the list is not read yet, with a Retry that reads it again
+    // and never dismisses again (`useListReadBound`), until it settles or another row's dismissal
+    // makes the next one.
     // The read waits on a fetch the network had already paused, which that deadline ends too
     // (`invalidateWaitingForPaused`). The hold is the press's the dismissal began under
     // (`pressOfWrite`).
     onMutate: pressOfWrite,
     onSuccess: (_result, { recordId }, press: WritePress) =>
-      holdThrough(
+      listRead.holdThrough(
         recordId,
         invalidateWaitingForPaused(queryClient, credentialPendingQuery().queryKey),
         press
@@ -160,6 +162,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
     method: "POST",
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
   });
+  const unsettled = unsettledLine(CREDENTIAL_REQUESTS_NOT_LOADED, listRead);
 
   return (
     <>
@@ -197,13 +200,11 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
             : apiErrorMessage(dismiss.error, "Could not dismiss this request.")}
         </p>
       ) : null}
-      {/* A list read that has not settled is said as the section says a list that failed to
-          load, in the same line. */}
-      {!dismiss.isError && unsettled !== undefined ? (
-        <p className={dangerText}>
-          {CREDENTIAL_REQUESTS_NOT_LOADED} {unsettled}.
-        </p>
-      ) : null}
+      {/* A list read that has not settled is said in the words the section says a list that
+          failed to load in: Retry reads the list again (`readAgain`), held while that read is
+          out, and never dismisses again. A refused dismissal's own words, above, are said in its
+          place. */}
+      {!dismiss.isError && unsettled !== undefined ? <QueryError {...unsettled} /> : null}
     </>
   );
 }

@@ -2,11 +2,15 @@ import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { myRepliesKey } from "../../../api/queries";
+import { invalidateWaitingForPaused, joinReadOut } from "../../../api/query-client";
+import { unsettledLine } from "../../../api/read-bound";
 import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
-import { saveCommentEdit } from "../../conversation/send-request";
 import { useReachedAgents } from "../../dashboard/ThreadItem";
+import { DetailsErrorLine } from "../details-error";
+import { STATE_LINES } from "../page-words";
+import { useEditReadHold } from "../useEditReadHold";
 
 /** Nothing to do where the composer would close: a box of Threads goes by its host's state. */
 const noClose = (): void => {};
@@ -94,11 +98,14 @@ export function CommentBox({
 /**
  * The reader's own comment opened to edit (R9): a `MentionComposer` over its words, in the new
  * page's palette (`palette="page"`) as `CommentBox`'s, which saves them with
- * `PATCH /api/v1/comments/{id}` (`saveCommentEdit`), as part L's edit line does
- * (`IssueComposer.tsx`'s `EditLine`), under this part's own box id (`threads-comment-edit` in
+ * `PATCH /api/v1/comments/{id}` (`saveCommentEdit`, the composer's own), as part L's edit line
+ * does (`IssueComposer.tsx`'s `EditLine`), under this part's own box id (`threads-comment-edit` in
  * `DISPATCH_WRITING_BOXES`). Once the save lands, the issue's comment reads (and, for a comment
  * inside an ask thread, its ask reads) are read again, which Threads' pages stand under, and the
- * box goes.
+ * box holds Save through them until they settle and the box goes, or until the request deadline
+ * (`REQUEST_DEADLINE_MS`) has passed since the save landed. Past it the box says, in the place
+ * of the comment's words, why the read has not settled, with a Retry that reads the comments
+ * again and never saves again, and goes once that read settles.
  */
 export function CommentEditBox({
   body,
@@ -112,29 +119,45 @@ export function CommentEditBox({
   /** Whether the comment stands inside an ask thread, whose pages are under `["asks", issueKey]`. */
   readonly inAsk?: boolean;
   readonly issueKey: string;
-  /** The box goes: the save landed, or the reader closed it. */
+  /** The box goes: the save landed and the reads after it settled, or the reader closed it. */
   readonly onLeave: () => void;
 }): ReactNode {
   const queryClient = useQueryClient();
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const edit = useMemo(() => ({ body, id }), [body, id]);
   const mutationKey = useMemo(() => ["threads-comment-edit", id], [id]);
+  // Every write of a comment reads the issue's comments again under that read's one hold, said
+  // on the row whose write made it alone (`useEditReadHold`): here the comment this box edits.
+  // The save's landing reads the comments again itself, and the box joins that read rather than
+  // ask it again (`joinReadOut`); the asks it reads itself, each waiting on a fetch the network
+  // has paused, under the one bound of the comments' hold.
+  const { holdAfterSave, onSent, saved, ...commentsRead } = useEditReadHold({
+    commentId: id,
+    issueKey,
+    leave: onLeave,
+    readAfterSave: () =>
+      Promise.all([
+        joinReadOut(queryClient, ["comments", issueKey]),
+        inAsk ? invalidateWaitingForPaused(queryClient, ["asks", issueKey]) : undefined,
+      ]),
+  });
+  if (saved) {
+    const unsettled = unsettledLine(STATE_LINES.comments_unreadable, commentsRead);
+    return unsettled === undefined ? null : <DetailsErrorLine {...unsettled} />;
+  }
   return (
     <MentionComposer
       box="threads-comment-edit"
       edit={edit}
+      // The save is the composer's own, the write alone, so the send's deadline counts nothing
+      // past its landing. The box holds Save from there through the reads after it (`saved`).
+      holdAfterSave={holdAfterSave}
       kind="comment"
       mutationKey={mutationKey}
       onClose={onLeave}
-      onSent={onLeave}
+      onSent={onSent}
       owner={owner}
       palette="page"
-      saveEdit={async (comment, words, carried, bounds) => {
-        const saved = await saveCommentEdit(comment, words, carried, bounds);
-        await queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-        if (inAsk) await queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
-        return saved;
-      }}
     />
   );
 }
