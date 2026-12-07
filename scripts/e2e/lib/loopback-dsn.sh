@@ -92,7 +92,7 @@
 # .github/dependabot.yml covers the github-actions ecosystem alone, so no automation raises pgx,
 # and no CI job runs `go mod tidy` or `go mod verify`. The one CI check that downloads every
 # module, .github/scripts/check-go-work-sum.sh, checks that each checksum is committed, not which
-# pgx version is in use. dispatch://INFRA-2338 tracks that gap. A raise is a deliberate edit of
+# pgx version is in use. A raise is a deliberate edit of
 # those files, and this comment is the one text that says what such a raise moves:
 # scripts/e2e/README.md and packages/daemon/internal/testpg/testdb/testdb_test.go point here
 # rather than write it again. Whoever raises pgx moves the safety of those four proofs, and of
