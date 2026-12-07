@@ -227,7 +227,10 @@ func interceptReport(next http.Handler) http.Handler {
 }
 
 // rigDaemonRequest is the request of `label-texts.sh daemon` (RigDaemonRequest in
-// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts).
+// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts). It names neither the run's
+// NATS nor its Postgres, whose URLs can carry a credential: the run keeps the request, and the
+// test takes them from its environment (RIG_TEXTS_NATS_URL, LEGION_TEST_PG_DSN). A request that
+// names either is refused by the field's name, as any field the test does not handle.
 type rigDaemonRequest struct {
 	Moment            string   `json:"moment"`
 	Role              string   `json:"role"`
@@ -239,8 +242,6 @@ type rigDaemonRequest struct {
 	DispatchTokenFile string   `json:"dispatchTokenFile"`
 	EnvoyURL          string   `json:"envoyUrl"`
 	EnvoyTokenFile    string   `json:"envoyTokenFile"`
-	NatsURL           string   `json:"natsUrl"`
-	PostgresURL       string   `json:"postgresUrl"`
 	GHLog             string   `json:"ghLog"`
 	Omp               string   `json:"omp"`
 	Home              string   `json:"home"`
@@ -273,7 +274,7 @@ func decodeRigDaemonRequest(data []byte) (rigDaemonRequest, error) {
 	fields := []struct{ name, value string }{
 		{"moment", req.Moment}, {"role", req.Role}, {"issue", req.Issue}, {"world", req.World}, {"dispatchUrl", req.DispatchURL},
 		{"dispatchTokenFile", req.DispatchTokenFile}, {"envoyUrl", req.EnvoyURL}, {"envoyTokenFile", req.EnvoyTokenFile},
-		{"natsUrl", req.NatsURL}, {"postgresUrl", req.PostgresURL}, {"ghLog", req.GHLog}, {"omp", req.Omp}, {"home", req.Home},
+		{"ghLog", req.GHLog}, {"omp", req.Omp}, {"home", req.Home},
 		{"profile", req.Profile}, {"paneLogs", req.PaneLogs}, {"paneDaemon", req.PaneDaemon}, {"runDir", req.RunDir},
 	}
 	for _, field := range fields {
@@ -1089,8 +1090,8 @@ func rigOwnRequest() map[string]any {
 	return map[string]any{
 		"moment": "retro", "role": "implementer", "issue": "ACME-1", "steps": []string{"implementer", "reviewer", "acceptance:owner"},
 		"world": "/work/run/case-world", "dispatchUrl": "http://127.0.0.1:4100", "dispatchTokenFile": "/work/run/dispatch-token",
-		"envoyUrl": "http://127.0.0.1:4200", "envoyTokenFile": "/work/services/envoy-token", "natsUrl": "nats://127.0.0.1:4222",
-		"postgresUrl": "postgres://ci@127.0.0.1:5432/postgres", "ghLog": "/work/run/calls.jsonl", "omp": "/work/bin/omp",
+		"envoyUrl": "http://127.0.0.1:4200", "envoyTokenFile": "/work/services/envoy-token",
+		"ghLog": "/work/run/calls.jsonl", "omp": "/work/bin/omp",
 		"home": "/work/run/home", "profile": "rig-label", "paneLogs": "/work/run/panes", "paneDaemon": "label", "runDir": "/work/run",
 	}
 }

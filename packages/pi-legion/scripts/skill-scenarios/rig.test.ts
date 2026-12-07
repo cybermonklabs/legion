@@ -8779,9 +8779,10 @@ const madeHead = "a".repeat(40);
  * passed (never when it is null), with a transcript and a subagent's under its sessionDir; each
  * status of `statuses` at its `afterMs`; with `assistantAfterMs`, an assistant message appended to
  * the pane's transcript at that time (the pane's first model turn); and at SIGTERM the plan's
- * `record`, the PASS line and the plan's `exit`. It records its arguments (stub-argv) and each
- * event with its epoch milliseconds (stub-events.jsonl). `build [--compile]` records its arguments
- * in $RIG_TEXTS_BIN/build-calls.
+ * `record`, the PASS line and the plan's `exit`. It records its arguments (stub-argv), the two URLs
+ * its environment names (stub-env: RIG_TEXTS_NATS_URL, then RIG_TEXTS_POSTGRES_URL, each `unset`
+ * when it is) and each event with its epoch milliseconds (stub-events.jsonl). `build [--compile]`
+ * records its arguments in $RIG_TEXTS_BIN/build-calls.
  */
 const STUB_ENTRY = String.raw`#!/usr/bin/env bash
 set -u
@@ -8795,6 +8796,7 @@ run=$(jq -r .runDir "$request")
 plan=$run/stub-plan.json
 event() { jq -cn --argjson at "$(date +%s%3N)" --arg e "$1" '{at: $at, event: $e}' >>"$run/stub-events.jsonl"; }
 printf '%s\n' "$*" >"$run/stub-argv"
+printf '%s\n' "${"$"}{RIG_TEXTS_NATS_URL-unset}" "${"$"}{RIG_TEXTS_POSTGRES_URL-unset}" >"$run/stub-env"
 term=0
 trap 'term=1' TERM
 start=$(date +%s%3N)
@@ -9155,9 +9157,13 @@ esac
 // and starts neither the daemon stand-in nor an Oh My Pi of its own.
 describe("a world with daemon: label", () => {
   // Catches: a label-daemon run that still starts daemon-standin.ts or Oh My Pi in RPC mode, so the
-  // agent's calls reach a stand-in and not the label's daemon, and a request that names another
-  // run's files.
+  // agent's calls reach a stand-in and not the label's daemon, a request that names another
+  // run's files, and a request that names the batch's NATS or Postgres, whose URLs can carry a
+  // credential into the run's directory and its stored pack.
   test("a world with daemon: label starts no daemon-standin and no Oh My Pi", () => {
+    // The batch's NATS (labelRun's services file) and Postgres (its own_dispatch).
+    const natsUrl = "nats://127.0.0.1:2";
+    const postgresUrl = "postgres://rig@127.0.0.1:1/postgres";
     const run = labelRun("label-world", { statuses: [{ afterMs: 500, status: ended }] });
     expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
     expect(existsSync(path.join(run.R, "logs/daemon.log"))).toBe(false);
@@ -9166,6 +9172,13 @@ describe("a world with daemon: label", () => {
     expect(run.read("stub-argv")).toBe(
       `daemon ${run.R}/daemon-request.json ${run.R}/ready.json ${run.R}/status.json ${run.R}/record.json\n`
     );
+    // The entry gets both URLs in its environment, and the request the run keeps names neither.
+    expect(run.read("stub-env")).toBe(`${natsUrl}\n${postgresUrl}\n`);
+    const stored = run.read("daemon-request.json");
+    expect({
+      keys: Object.keys(JSON.parse(stored)).filter((key) => /^(natsUrl|postgresUrl)$/.test(key)),
+      urls: [natsUrl, postgresUrl].filter((url) => stored.includes(url)),
+    }).toEqual({ keys: [], urls: [] });
     expect(run.calls).toBe(
       [
         `own_dispatch  ${run.co}`,
@@ -9185,8 +9198,6 @@ describe("a world with daemon: label", () => {
       dispatchUrl: "http://127.0.0.1:1",
       dispatchTokenFile: `${run.work}/services/dispatch-token`,
       envoyUrl: "http://127.0.0.1:1",
-      natsUrl: "nats://127.0.0.1:2",
-      postgresUrl: "postgres://rig@127.0.0.1:1/postgres",
       ghLog: `${run.R}/calls.jsonl`,
       omp: run.omp,
       home: `${run.R}/home`,
@@ -9641,7 +9652,7 @@ describe("a world with daemon: label", () => {
       mkdirSync(path.join(R, "pinned-omp"));
       writeFileSync(path.join(R, "pinned-omp", digest), `${sha256(omp)}\n`);
       const result = bash(
-        `${defs("fail", "pinned_omp", "pinned_omp_sha256", "rig_omp", "service_value", "daemon_request")}\nR=$1 work=$1 services_env=$2 pin=github:example/oh-my-pi@1.2.3-4 pin_sha256=$4 profile=skills-head dispatch_port=1 pg_url=postgres://p\ndaemon_request "$3"`,
+        `${defs("fail", "pinned_omp", "pinned_omp_sha256", "rig_omp", "service_value", "daemon_request")}\nR=$1 work=$1 services_env=$2 pin=github:example/oh-my-pi@1.2.3-4 pin_sha256=$4 profile=skills-head dispatch_port=1\ndaemon_request "$3"`,
         [R, services, world, digest],
         { SKILL_SCENARIOS_OMP: omp, ...env }
       );

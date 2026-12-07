@@ -286,7 +286,15 @@ test("build --compile makes the binaries and runs no test", () => {
   expect(argv.slice(-3)).toEqual(["./internal/workflow", "./internal/daemon", "./internal/api"]);
 });
 
-/** A label whose built daemon binary is the planted text daemon, and the four files of its run. */
+// The run's two URLs, which the daemon verb takes from its environment alone: the request names
+// neither, since either can carry a credential and the rig keeps the request with the run.
+const DAEMON_URLS = {
+  RIG_TEXTS_NATS_URL: "nats://rig-nats.invalid:4222",
+  RIG_TEXTS_POSTGRES_URL: "postgres://rig@rig-pg.invalid:5432/postgres",
+} as const;
+
+/** A label whose built daemon binary is the planted text daemon, and the four files of its run.
+ * `verb` runs the daemon verb with DAEMON_URLS in its environment, but for each name in `unset`. */
 function daemonRun(daemon: string) {
   const { label, script, env, commit } = committedLabel();
   const texts = directory("texts");
@@ -300,14 +308,13 @@ function daemonRun(daemon: string) {
     status: path.join(work, "status.json"),
     record: path.join(work, "record.json"),
   };
-  writeFileSync(
-    files.request,
-    `${JSON.stringify({ postgresUrl: "postgres://rig@127.0.0.1:5432/postgres" })}\n`
-  );
-  const verb = () =>
-    run(
+  writeFileSync(files.request, "{}\n");
+  const verb = (unset: readonly (keyof typeof DAEMON_URLS)[] = []) => {
+    const given: Environment = { ...env, RIG_TEXTS_BIN: texts, ...DAEMON_URLS };
+    for (const name of unset) delete given[name];
+    return run(
       label,
-      { ...env, RIG_TEXTS_BIN: texts },
+      given,
       "bash",
       script,
       "daemon",
@@ -316,20 +323,22 @@ function daemonRun(daemon: string) {
       files.status,
       files.record
     );
+  };
   return { files, verb };
 }
 
 // The planted daemon binary of a whole run: it writes the three files, each holding what the
-// entry handed it (the database server, its argv, the request's path), and prints its PASS line.
+// entry handed it (the database server and the NATS, its argv, the request's path), and prints its
+// PASS line.
 const WHOLE_RUN = `#!/bin/sh
-printf '%s\\n' "$LEGION_TEST_PG_DSN" >"$RIG_TEXTS_READY"
+printf '%s\\n' "$LEGION_TEST_PG_DSN" "$RIG_TEXTS_NATS_URL" >"$RIG_TEXTS_READY"
 printf '%s\\n' "$*" >"$RIG_TEXTS_STATUS"
 printf '%s\\n' "$RIG_TEXTS_REQUEST" >"$RIG_TEXTS_RECORD"
 echo "--- PASS: TestRigDaemonLive (0.01s)"
 `;
 
 test("the daemon verb needs the PASS line and its three files", () => {
-  requireHostTools("bash", "git", "jq");
+  requireHostTools("bash", "git");
 
   const whole = daemonRun(WHOLE_RUN);
   const passed = whole.verb();
@@ -338,7 +347,9 @@ test("the daemon verb needs the PASS line and its three files", () => {
     stderr: "",
   });
   expect(passed.stdout).toContain("--- PASS: TestRigDaemonLive (");
-  expect(readFileSync(whole.files.ready, "utf8")).toBe("postgres://rig@127.0.0.1:5432/postgres\n");
+  expect(readFileSync(whole.files.ready, "utf8")).toBe(
+    `${DAEMON_URLS.RIG_TEXTS_POSTGRES_URL}\n${DAEMON_URLS.RIG_TEXTS_NATS_URL}\n`
+  );
   expect(readFileSync(whole.files.status, "utf8")).toBe("-test.run ^TestRigDaemonLive$ -test.v\n");
   expect(readFileSync(whole.files.record, "utf8")).toBe(`${realpathSync(whole.files.request)}\n`);
 
@@ -357,13 +368,30 @@ test("the daemon verb needs the PASS line and its three files", () => {
   expect(unpassed.stderr).toContain("printed no '--- PASS: TestRigDaemonLive' line");
 });
 
+// The request names neither URL, so a run without either variable has no server to run on: the
+// verb refuses it before the binary starts, naming the variable and printing no URL.
+test("the daemon verb refuses a run with RIG_TEXTS_NATS_URL or RIG_TEXTS_POSTGRES_URL unset", () => {
+  requireHostTools("bash", "git");
+  for (const name of ["RIG_TEXTS_NATS_URL", "RIG_TEXTS_POSTGRES_URL"] as const) {
+    const lacking = daemonRun(WHOLE_RUN);
+    const refused = lacking.verb([name]);
+    expect({ name, status: refused.status, ran: existsSync(lacking.files.ready) }).toEqual({
+      name,
+      status: 2,
+      ran: false,
+    });
+    expect(refused.stderr).toContain(`label-texts: ${name} is unset`);
+    for (const url of Object.values(DAEMON_URLS)) expect(refused.stderr).not.toContain(url);
+  }
+});
+
 // The planted daemon binary refuses each request key it does not handle, naming it, as
 // TestRigDaemonLive does; the row shows the entry hands the binary the request's own path and
 // passes the refusal on.
 test("a request with an unknown field fails naming the field", () => {
   requireHostTools("bash", "git", "jq");
   const refusing = daemonRun(`#!/bin/sh
-extra=$(jq -r 'keys - ["postgresUrl"] | first // empty' "$RIG_TEXTS_REQUEST")
+extra=$(jq -r 'keys | first // empty' "$RIG_TEXTS_REQUEST")
 if [ -n "$extra" ]; then
   echo "the daemon request $RIG_TEXTS_REQUEST: json: unknown field \\"$extra\\""
   echo "--- FAIL: TestRigDaemonLive (0.00s)"
@@ -372,7 +400,7 @@ fi
 ${WHOLE_RUN.split("\n").slice(1).join("\n")}`);
   writeFileSync(
     refusing.files.request,
-    `${JSON.stringify({ postgresUrl: "postgres://rig@127.0.0.1:5432/postgres", planGuidanceFile: "/rig/guidance.md" })}\n`
+    `${JSON.stringify({ planGuidanceFile: "/rig/guidance.md" })}\n`
   );
 
   const refused = refusing.verb();

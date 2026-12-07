@@ -3183,11 +3183,15 @@ forward_holds() {
 
 # daemon_request WORLD_DIR prints the request of `label-texts.sh daemon` (RigDaemonRequest):
 # the world's moment, role, issue and steps, the world's directory,
-# the run's own Dispatch, the batch's listener, NATS, Postgres and Envoy bearer, the gh stand-in's
+# the run's own Dispatch, the batch's listener and Envoy bearer, the gh stand-in's
 # log, the pinned Oh My Pi, the run's HOME and the label's profile, the directory of the panes' own
 # output, and the run's directory, whose bin/ goes first on the real pane's PATH. paneDaemon is
 # `label`, and `intercept-report` only for the path check's control
 # (SKILL_SCENARIOS_PATH_CONTROL=intercept).
+# The request names neither the batch's NATS nor its Postgres: either URL can carry a credential,
+# and the request stays in the run's directory and its stored pack (store_scored_run). run_forward
+# gives both to the entry in its environment alone, as RIG_TEXTS_NATS_URL and
+# RIG_TEXTS_POSTGRES_URL.
 daemon_request() {
   local omp pane_daemon=label
   case ${SKILL_SCENARIOS_PATH_CONTROL:-} in
@@ -3202,14 +3206,14 @@ daemon_request() {
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   jq -n --slurpfile w "$1/world.json" --arg world "$1" --arg dispatch "http://127.0.0.1:$dispatch_port" \
     --arg dispatchToken "$work/services/dispatch-token" --arg envoy "$(service_value ENVOY_URL)" \
-    --arg nats "$(service_value ENVOY_NATS_URL)" --arg postgres "$pg_url" --arg ghLog "$R/calls.jsonl" \
+    --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
     --arg caseRepository "${case_repository:-}" \
     --arg paneDaemon "$pane_daemon" --arg runDir "$R" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" '
     $w[0] as $w
     | {moment: $w.moment, role: $w.role, issue: $w.issue, steps: $w.steps, world: $world,
-       dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, envoyUrl: $envoy, natsUrl: $nats,
-       postgresUrl: $postgres, ghLog: $ghLog, omp: $omp, home: $home, profile: $profile,
+       dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, envoyUrl: $envoy,
+       ghLog: $ghLog, omp: $omp, home: $home, profile: $profile,
        paneLogs: $paneLogs, paneDaemon: $paneDaemon, runDir: $runDir, envoyTokenFile: $envoyToken}
     | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'
 }
@@ -3472,7 +3476,10 @@ run_forward() {
   mkdir -p "$R/panes"
   route_scored_model "$1" "$bound"
   daemon_request "$dir" >"$R/daemon-request.json"
-  start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
+  # The two URLs go in the entry's environment alone, never in its argv, which every user of this
+  # machine reads, nor in the request, which the run keeps (daemon_request).
+  RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
+    start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
   # The label daemon writes ready only after its walk reached the case's moment.
@@ -3894,7 +3901,9 @@ batch_case_cell() {
 # directory named secrets (the daemon stand-in's boot token, the owner's Envoy token and gh
 # configuration), every directory named home (the label's HOME, copied, and the owner's
 # state/home), pane.env and the launch's texts/launch-request.json and texts/launch-answer.json,
-# which can carry the batch's NATS URL with its credential. The scorer reads none of them.
+# which can carry the batch's NATS URL with its credential. The scorer reads none of them. The
+# pack keeps daemon-request.json, which the scorer reads: it names neither the batch's NATS nor
+# its Postgres, which the label's entry gets in its environment alone (daemon_request).
 
 # store_scored_run NAME stores the run NAME, when RT_STORE is set: the directory the map names NAME
 # ($maps/runs/NAME, a link to the run's directory under $work/runs, map_run), packed under NAME,

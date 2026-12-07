@@ -24,11 +24,14 @@
 #       it does not handle, naming the field.
 #   label-texts.sh daemon <request> <ready> <status> <record>
 #       Runs TestRigDaemonLive (internal/daemon) the same way, with the four absolute paths in
-#       RIG_TEXTS_REQUEST, RIG_TEXTS_READY, RIG_TEXTS_STATUS and RIG_TEXTS_RECORD. It also sets
-#       LEGION_TEST_PG_DSN to the request's postgresUrl, because the binary makes its template
-#       database on that server before the test reads the request. The test serves until it gets
-#       SIGTERM, which this script passes on to it. The run passes only with the test's own
-#       `--- PASS: TestRigDaemonLive` line and the three files.
+#       RIG_TEXTS_REQUEST, RIG_TEXTS_READY, RIG_TEXTS_STATUS and RIG_TEXTS_RECORD. It needs the
+#       run's NATS URL in RIG_TEXTS_NATS_URL and its Postgres URL in RIG_TEXTS_POSTGRES_URL, its
+#       own environment, and the request names neither: either can carry a credential, and the
+#       rig keeps the request with the run. The binary inherits RIG_TEXTS_NATS_URL, and gets the
+#       Postgres URL as LEGION_TEST_PG_DSN, because it makes its template database on that server
+#       before the test reads the request. The test serves until it gets SIGTERM, which this script
+#       passes on to it. The run passes only with the test's own `--- PASS: TestRigDaemonLive` line
+#       and the three files.
 #
 # RIG_TEXTS_BIN, which every verb needs, is the directory the binaries are built in: an absolute
 # path outside the label's checkout, so that the build leaves the checkout as it was (git lists
@@ -43,7 +46,7 @@
 #      build has not made.
 #   2  a usage error, a label that lacks one of the five test files (each is named), a
 #      RIG_TEXTS_BIN that is unset, not absolute, or inside the label's checkout, or a daemon
-#      request that names no postgresUrl.
+#      verb with RIG_TEXTS_NATS_URL or RIG_TEXTS_POSTGRES_URL unset (each is named).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -176,15 +179,19 @@ run_test() {
 
 # run_daemon <request> <ready> <status> <record> runs the built daemon binary's TestRigDaemonLive
 # in its package's directory until it ends, passing SIGTERM and SIGINT on to it and its output on to
-# stderr as it prints it, and exits 1 unless it passed and wrote the three files.
+# stderr as it prints it, and exits 1 unless it passed and wrote the three files. It exits 2 naming
+# RIG_TEXTS_NATS_URL or RIG_TEXTS_POSTGRES_URL when either is unset; no message names their values.
 run_daemon() {
   local request=$1 ready=$2 status_file=$3 record=$4
-  local binary postgres log stream tee_pid pid status=0
+  local binary entry name server log stream tee_pid pid status=0
   binary=$(require_binary daemon)
-  if ! postgres=$(jq -er '.postgresUrl | strings | select(. != "")' "$request" 2>/dev/null); then
-    echo "label-texts: the daemon request $request names no postgresUrl" >&2
-    exit 2
-  fi
+  for entry in "RIG_TEXTS_NATS_URL NATS" "RIG_TEXTS_POSTGRES_URL Postgres"; do
+    read -r name server <<<"$entry"
+    if [ -z "${!name:-}" ]; then
+      echo "label-texts: $name is unset: the daemon verb takes the run's $server URL there, and the request names none" >&2
+      exit 2
+    fi
+  done
   rm -f -- "$ready" "$status_file" "$record"
   # The binary's output goes to stderr as the binary prints it, not once it has ended. The rig's
   # bounded stops (forward_ready, forward_wait and forward_end in rig.sh) end this script's whole
@@ -203,7 +210,7 @@ run_daemon() {
   (exec {stream}>&-
     cd "$daemon/internal/daemon" &&
     RIG_TEXTS_REQUEST=$request RIG_TEXTS_READY=$ready RIG_TEXTS_STATUS=$status_file RIG_TEXTS_RECORD=$record \
-      LEGION_TEST_PG_DSN=$postgres exec "$binary" -test.run '^TestRigDaemonLive$' -test.v) >&"$stream" 2>&1 &
+      LEGION_TEST_PG_DSN=$RIG_TEXTS_POSTGRES_URL exec "$binary" -test.run '^TestRigDaemonLive$' -test.v) >&"$stream" 2>&1 &
   # $! is the binary's pid, not tee's, so the status the waits below read is the binary's own.
   pid=$!
   exec {stream}>&-

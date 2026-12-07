@@ -8,9 +8,10 @@
 //
 // The run:
 //
-//  1. It reads the request (RIG_TEXTS_REQUEST) and the world's world.json, builds the pull
-//     request's recorded head and base in the pane's working directory and bare origin. It watches
-//     pushes for merge-forward and implementing worlds, and records passes at the initial head.
+//  1. It reads the request (RIG_TEXTS_REQUEST), the run's NATS URL (RIG_TEXTS_NATS_URL) and the
+//     world's world.json, builds the pull request's recorded head and base in the pane's working
+//     directory and bare origin. It watches pushes for merge-forward and implementing worlds, and
+//     records passes at the initial head.
 //  2. It boots the daemon over rigRuntime: the moment's claim goes to localRuntime once its real
 //     launch is due, and every other launch to the fake runtime, whose claims fake claimants work.
 //  3. It walks the fake steps and transfers the moment's claim (rigDaemon.transfer).
@@ -47,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -64,6 +66,12 @@ func TestRigDaemonLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The request names no NATS: its URL can carry a credential, and the run keeps the request.
+	// label-texts.sh daemon refuses a run without this variable, and no message names its value.
+	natsURL := os.Getenv("RIG_TEXTS_NATS_URL")
+	if natsURL == "" {
+		t.Fatal("RIG_TEXTS_NATS_URL is unset: TestRigDaemonLive takes the run's NATS URL from it, and the request names none")
+	}
 	data, err := os.ReadFile(files.request)
 	if err != nil {
 		t.Fatal(err)
@@ -80,9 +88,6 @@ func TestRigDaemonLive(t *testing.T) {
 		t.Fatalf("the request and world.json disagree on the issue, moment, role or steps: request %s %s %s %v; world %s %s %s %v",
 			req.Issue, req.Moment, req.Role, req.Steps, world.Issue, world.Moment, world.Role, world.Steps)
 	}
-	if req.PostgresURL != processDSN {
-		t.Fatal("the request's postgresUrl and this binary's LEGION_TEST_PG_DSN differ: label-texts.sh daemon sets the one from the other, and the databases of this run are made on LEGION_TEST_PG_DSN's server")
-	}
 	if req.CaseRepository == "" {
 		t.Fatal("the request must name caseRepository")
 	}
@@ -90,7 +95,7 @@ func TestRigDaemonLive(t *testing.T) {
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(stop)
 
-	l := newRigDaemonLive(t, req, world)
+	l := newRigDaemonLive(t, req, world, natsURL)
 	var person rigDispatch
 	if world.Child != nil || world.Moment == "retro-closed" {
 		person = l.dispatchPerson()
@@ -158,9 +163,9 @@ type rigDaemonLive struct {
 // newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,
 // built from this checkout, the local runtime under the request's HOME and Oh My Pi profile, the
 // pull request's head in the pane's working directory, the world's passes at that head, and the
-// daemon booted over rigRuntime with its gate on the issue's spec, which the person approved in
-// the run's Dispatch.
-func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *rigDaemonLive {
+// daemon booted over rigRuntime on the run's NATS, natsURL, with its gate on the issue's spec,
+// which the person approved in the run's Dispatch.
+func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, natsURL string) *rigDaemonLive {
 	t.Helper()
 	for _, tool := range []string{"git", "jj"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -174,7 +179,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	if err != nil {
 		t.Fatalf("read the Dispatch token file: %v", err)
 	}
-	proof := rigLiveProof(t, req)
+	proof := rigLiveProof(t, req, natsURL)
 	if err := os.MkdirAll(req.PaneLogs, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -348,25 +353,34 @@ func (l *rigDaemonLive) awaitMomentRole() {
 	})
 }
 
-// rigLiveProof is newLiveProofOn over the run's NATS: the stream the daemon consumes is the run's
-// own, which its Envoy listener has made already and may hold the run's messages, so it is made
-// only where it is missing. The daemon publishes its notices to the run's listener with the run's
-// Envoy bearer, and reads the run's Dispatch with the agent's bearer.
-func rigLiveProof(t *testing.T, req rigDaemonRequest) liveProof {
+// rigLiveProof is newLiveProofOn over the run's NATS, natsURL: the stream the daemon consumes is
+// the run's own, which its Envoy listener has made already and may hold the run's messages, so it
+// is made only where it is missing. The daemon publishes its notices to the run's listener with the
+// run's Envoy bearer, and reads the run's Dispatch with the agent's bearer. natsURL can carry a
+// credential, so the test's own client dials it through natsauth.Connect, whose refusal and
+// failure name no part of the URL; testnats.Connect's failure would print it whole into the
+// output the run keeps.
+func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof {
 	t.Helper()
 	cfg := testConfig(t)
-	cfg.NatsURLs = []string{req.NatsURL}
+	cfg.NatsURLs = []string{natsURL}
 	cfg.DispatchTokenFile = req.DispatchTokenFile
 	cfg.EnvoyURL, cfg.EnvoyTokenFile = req.EnvoyURL, req.EnvoyTokenFile
 	p := liveProof{t: t, cfg: cfg, records: record.NewStore()}
-	p.js = workflowJetStream(t, req.NatsURL)
+	conn, err := natsauth.Connect(cfg.NatsURLs, "", t.Name())
+	if err != nil {
+		t.Fatalf("connect to the run's NATS, RIG_TEXTS_NATS_URL: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	if p.js, err = jetstream.New(conn); err != nil {
+		t.Fatalf("open JetStream on the run's NATS: %v", err)
+	}
 	ctx := context.Background()
 	if _, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS"); errors.Is(err, jetstream.ErrStreamNotFound) {
 		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	} else if err != nil {
 		t.Fatalf("read the stream ENVOY_NOTIFICATIONS of the run's NATS: %v", err)
 	}
-	var err error
 	if p.st, err = store.Open(ctx, cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

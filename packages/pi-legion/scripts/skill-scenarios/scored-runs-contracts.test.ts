@@ -904,8 +904,6 @@ const RIG_DAEMON_REQUEST = {
   dispatchTokenFile: "/work/run/dispatch-token",
   envoyUrl: "http://127.0.0.1:4200",
   envoyTokenFile: "/work/services/envoy-token",
-  natsUrl: "nats://127.0.0.1:4222",
-  postgresUrl: "postgres://ci@127.0.0.1:5432/rig",
   ghLog: "/work/run/gh.jsonl",
   omp: "/work/bin/omp",
   home: "/work/run/home",

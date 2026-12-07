@@ -766,7 +766,10 @@ export type CellLine = z.infer<typeof CellLine>;
  * (read for a merge it answered as merged), `omp` the pinned Oh My Pi, `home` the run's own HOME
  * copied from the label's profile, `profile` the label's Oh My Pi profile with its model route,
  * and `paneLogs` the directory each pane's own output is written under. `paneDaemon` is `label`
- * for every scored run; `intercept-report` serves the path check's one control. */
+ * for every scored run; `intercept-report` serves the path check's one control. It names neither
+ * the run's NATS nor its Postgres, whose URLs can carry a credential and which the entry takes from
+ * its environment (RIG_TEXTS_NATS_URL, RIG_TEXTS_POSTGRES_URL): the run's directory and its stored
+ * pack keep the request, and a request that names either is refused by the field's name. */
 export const RigDaemonRequest = z.strictObject({
   moment: z.enum([
     "retro",
@@ -790,8 +793,6 @@ export const RigDaemonRequest = z.strictObject({
   // The run's Envoy bearer file. The run's listener takes no request without it: the label daemon
   // publishes its notices with it, and the real pane's Envoy plugin reads it as ENVOY_TOKEN_FILE.
   envoyTokenFile: z.string(),
-  natsUrl: z.string(),
-  postgresUrl: z.string(),
   ghLog: z.string(),
   omp: z.string(),
   home: z.string(),
