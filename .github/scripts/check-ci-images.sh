@@ -98,6 +98,9 @@
 #      names its Dockerfile and .github/workflows/browser-image.yaml instead: that build runs
 #      in the push that adds the Dockerfile, and the row carrying the digest it pushed lands in
 #      a later push.
+#      A row ghcr.io gave no answer for is refused too, as a row this mode could not read and
+#      never as one the package lacks: "CHECKS 9 AND 10 AND THE NETWORK" below says which tries
+#      are made again, and for how long.
 #  10. a `built` row whose published image was built from another build recipe than the one
 #      this tree holds. THE RECIPE IS NOT THE DOCKERFILE ALONE: it is the row's own Dockerfile
 #      path, every file of the build context directory that Dockerfile sits in, and
@@ -132,7 +135,9 @@
 # two spellings the repository uses, and a third would be in no list.
 #
 # A REFERENCE in those files is one of:
-#   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped;
+#   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped.
+#     Only a service may use the exact `${{ matrix.<name>.<flag> && '<image>' || '' }}` form:
+#     the nonempty image is a literal, checked just like an unconditional image;
 #   * a buildx `driver-opts` `image=` value;
 #   * each line of `with.images` on a step that calls `./.github/actions/pull-test-images`,
 #     unless the entire input is an expression whose source IMAGE_FROM records;
@@ -180,17 +185,46 @@
 # would hold a row to the label of an image this repository never built. A read that fails for
 # any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
 # refusal naming what failed, never a pass.
+# Each of those reads, the token request, a HEAD and rule 10's `crane config`, makes five
+# bounded attempts, the waits between them 10, 20, 40 and 80 seconds, so the fifth starts 150 s
+# after the first (dispatch://INFRA-1545, R1): one loop, read_ghcr, makes them for all three, in
+# this check's own idiom rather than through .github/scripts/ci-retry.sh, which is shell this
+# Python cannot source, and it waits through the `sleep` command as that helper does. A try
+# that ends in a transport error — a timeout, a refused or reset connection, a body cut off
+# mid-answer, any other OSError that is not an HTTP answer, or an HTTP 429 or 5xx — is made
+# again: such an error says ghcr.io did not answer that try, and nothing about what the package
+# holds. Any other answer, a 404 among them, and a failure that is no transport error are taken
+# at the try that got them: a 404 says the package does not hold that digest, which is rule 9's
+# whole question, and retrying it would add 150 s for every row the package lacks. The label read
+# runs for a digest the HEAD above just found, so every non-zero exit of that crane, and a
+# `crane config` its own 120-second timeout ended, is a registry that would not answer, and is
+# made again. A row whose every try ended that way is refused as a row this mode could not read,
+# naming the errors and the tries, never as a row the package lacks. A urllib try is bounded at
+# 30 seconds (urlopen's timeout, which bounds each socket operation rather than a whole try, and
+# a name lookup has none), so one read's ladder is 5 x 30 + 150 = 300 s, and the label read's
+# 5 x 120 + 150 = 750 s; the step that runs this mode in ci.yaml's ci-images job sums them over
+# the rows and carries that limit (.github/workflows/ci-job-ci-images.yaml), so a registry that
+# stops answering ends the step at its limit rather than in a retry that never stops.
 # CI_IMAGES_MANIFEST_HEAD is the seam both reads hang on: when it is set, this check runs
-# `"$CI_IMAGES_MANIFEST_HEAD" <digest>` once per row instead of reaching ghcr.io or running
-# crane, and reads what the command prints on stdout — the HTTP status code of the HEAD (200 =
-# the package holds the digest, 404 = it does not), and after it the image's
-# legion.browser-image.source-sha256 label. A stand-in that prints a status alone answers for
-# the manifest and not for a label, and rule 10 refuses a `built` row answered that way rather
-# than passing it over: a seam that could turn a rule off is a seam that hides what the rule
-# would have said. check-ci-images.test.sh sets the seam to a small script of its own, which
-# prints the label its rule 10 cases drive the comparison with, and mirror-ci-images.test.sh
-# drives rule 9 with it over the repository's own rows, so no case of either test reaches the
-# network.
+# `"$CI_IMAGES_MANIFEST_HEAD" <digest>` once per try of a row's read instead of reaching ghcr.io
+# or running crane, and reads what the command prints on stdout. Where its first word is an HTTP
+# status code, that is the HEAD's status (200 = the package holds the digest, 404 = it does not,
+# 429 or a 5xx = a transport error), and the word after it is the image's
+# legion.browser-image.source-sha256 label. Otherwise its first line names the transport error
+# the try ended in, as `TimeoutError: The read operation timed out` does; a stand-in that prints
+# nothing is refused at its first try. The seam's tries go through the network's own retry, with
+# its five tries and its waits of 10, 20, 40 and 80 seconds, so a test counts the tries CI makes,
+# and a test's stand-in `sleep` on PATH records the waits and spends none of them. The seam reads
+# no pull token. A stand-in that prints a status alone answers for the
+# manifest and not for a label, and rule 10 refuses a `built` row answered that way rather than
+# passing it over: a seam that could turn a rule off is a seam that hides what the rule would
+# have said.
+# check-ci-images.test.sh sets the seam to small scripts of its own, one printing the label its
+# rule 10 cases drive the comparison with and one answering a row's tries from a list, in every
+# case but its proxy case, which leaves the seam unset and reads through urllib behind a proxy
+# on 127.0.0.1 that answers for ghcr.io itself and forwards nothing; mirror-ci-images.test.sh
+# drives rule 9 with the seam over the repository's own rows. So no case of either test reaches
+# the network.
 #
 # Run from anywhere: .github/scripts/check-ci-images.sh tree
 #                    .github/scripts/check-ci-images.sh package
@@ -215,14 +249,16 @@ export CI_IMAGES_MODE="$1"
 # beside this script in the repository it checks, which PYTHONPATH names.
 # PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
-import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -327,6 +363,12 @@ ACCEPT = ",".join(
         "application/vnd.docker.distribution.manifest.v2+json",
     )
 )
+
+# How this mode reads ghcr.io. "CHECKS 9 AND 10 AND THE NETWORK" in the header says which tries
+# are made again, and why these waits and these timeouts bound each read.
+READ_TIMEOUT = 30
+RETRY_WAITS = (10, 20, 40, 80)
+CRANE_TIMEOUT = 120
 
 # Every file a CI job runs that names a container image. Each entry is a file: a directory would
 # grow a file this check never read.
@@ -634,88 +676,10 @@ def verdict(what: str, summary: str) -> None:
 
 
 # ---------------------------------------------------------------- rules 9 and 10: the package
-# The three reads this section makes of ghcr.io retry, in this check's own idiom rather than
-# through .github/scripts/ci-retry.sh, which is shell this Python cannot source: five attempts,
-# waits of 10, 20, 40 and 80 seconds between them, so the fifth starts 150 s after the first,
-# each attempt bounded by the timeout that read already carried (dispatch://INFRA-1545, R1).
-# One loop makes those attempts for all three, `retrying` below; each caller hands it the
-# attempt to make and what counts as retryable, so this check holds one copy of the ladder as
-# the shell side holds one. Two of the reads are urllib's, the pull token and a row's manifest
-# HEAD, and read_retrying holds them at the 30 s they carried: nothing there measures larger,
-# since both ask for one small answer. The third is the `crane config` of a built row's label,
-# which rule 10 reads, and run_retrying holds it at the 120 s that read carried.
-#
-# An answer carrying a status is an answer, not a fault: a 404 says the package does not hold
-# that digest, which is rule 9's whole question, so only a 5xx and a failure with no status at
-# all — a reset, a timeout, a name that does not resolve — are retried. Retrying a 404 would add
-# 150 s for every row the package lacks, which are the rows this rule exists to name. The label
-# read has no such answer to tell apart: it runs for a digest the HEAD above just found, so a
-# crane that exits non-zero there is a registry that would not answer, and every one of those
-# exits is retried.
-RETRY_WAITS = (10, 20, 40, 80)
-
-
-def retrying(attempt, retryable):
-    """What `attempt()` answers, retried over RETRY_WAITS. `retryable` is handed what the
-    attempt returned, or the exception it raised, and answers the reason to print before the
-    next attempt, or "" where that outcome is the answer. The last attempt's value is returned
-    and its exception raised, so each caller keeps the handling it had."""
-    for wait in (*RETRY_WAITS, None):
-        try:
-            answer = attempt()
-        except Exception as error:  # noqa: BLE001 - which failures stand is `retryable`'s call
-            reason = retryable(error)
-            if not reason or wait is None:
-                raise
-        else:
-            reason = retryable(answer)
-            if not reason or wait is None:
-                return answer
-        print(f"ghcr.io: {reason}; next attempt in {wait}s", file=sys.stderr)
-        time.sleep(wait)
-    raise AssertionError("retrying ran out of attempts without raising")
-
-
-def read_fault(outcome) -> str:
-    """Why a urllib read's outcome is one to try again, or "" where it is the answer this check
-    reads: a status is an answer, so a 4xx stands and the retry is for a 5xx and for a failure
-    carrying no status at all."""
-    if isinstance(outcome, urllib.error.HTTPError):
-        return f"HTTP {outcome.code}" if outcome.code >= 500 else ""
-    if isinstance(outcome, Exception):
-        return f"{type(outcome).__name__}: {one_line(outcome)}"
-    return ""
-
-
-def read_retrying(request):
-    """The answer to `request`, a Request or a URL, read with the retry above and each attempt
-    bounded at the 30 s both urllib reads carry. Raises the last attempt's error, so each caller
-    keeps the handling it had."""
-    return retrying(lambda: urllib.request.urlopen(request, timeout=30), read_fault)
-
-
-def run_fault(outcome) -> str:
-    """Why a run's outcome is one to try again, or "" where it is the answer. The label read
-    runs for a digest the manifest HEAD just found, so there is no answer here to tell apart and
-    every non-zero exit is a registry that would not answer."""
-    if isinstance(outcome, Exception):
-        return f"{type(outcome).__name__}: {one_line(outcome)}"
-    return "" if outcome.returncode == 0 else f"exit {outcome.returncode}"
-
-
-def run_retrying(command: list[str]) -> subprocess.CompletedProcess:
-    """`command`'s run, with the retry above and each attempt bounded by the 120 s the label
-    read carries. Raises the last attempt's error, and returns the last attempt's result where
-    every attempt exited non-zero, so the caller keeps the handling it had."""
-    return retrying(
-        lambda: subprocess.run(command, capture_output=True, text=True, check=False, timeout=120),
-        run_fault,
-    )
-
-
 class PackageRead(NamedTuple):
     """What this mode read about one row's digest. `status` is the HTTP status of the manifest
-    HEAD rule 9 reads. `label` is the SOURCE_LABEL the image at that digest carries, which rule
+    HEAD rule 9 reads, and `unread`, where no try of that HEAD got an answer from ghcr.io, says
+    why there is none. `label` is the SOURCE_LABEL the image at that digest carries, which rule
     10 holds the row's build recipe to, and `trouble` says why a read that was made gave no
     label. For a `built` row the package holds, one of the two is always set: a read that gave
     no label is a read rule 10 refuses on, never one it passes over."""
@@ -723,6 +687,7 @@ class PackageRead(NamedTuple):
     status: str
     label: str
     trouble: str
+    unread: str = ""
 
 
 def source_label(digest: str) -> tuple[str, str]:
@@ -735,20 +700,11 @@ def source_label(digest: str) -> tuple[str, str]:
     of an image no build of this repository pushed."""
     reference = f"{REGISTRY}@{digest}"
     call = " ".join((*CRANE_CONFIG, reference))
+    reply, unread = read_ghcr(f"`{call}`", partial(crane_once, [*CRANE_CONFIG, reference]))
+    if reply is None:
+        return "", f"{unread}; {CRANE_ACTION} is what puts crane on PATH before this mode runs"
     try:
-        done = run_retrying([*CRANE_CONFIG, reference])
-    except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
-        return "", (
-            f"`{call}` would not run ({type(error).__name__}: {one_line(error)}), and "
-            f"{CRANE_ACTION} is what puts crane on PATH before this mode runs"
-        )
-    if done.returncode != 0:
-        return "", (
-            f"`{call}` exited {done.returncode} "
-            f"({one_line(done.stderr) or 'saying nothing on stderr'})"
-        )
-    try:
-        config = json.loads(done.stdout)
+        config = json.loads(reply.value)
     except ValueError as error:
         return "", f"`{call}` answered what is not an image config ({one_line(error)})"
     labels = (config.get("config") or {}).get("Labels") if isinstance(config, dict) else None
@@ -758,28 +714,123 @@ def source_label(digest: str) -> tuple[str, str]:
     return one_line(carried), ""
 
 
+class Reply(NamedTuple):
+    """One try of a read of ghcr.io. `status` is the HTTP status it answered and `value` what
+    came with it; where the try got no HTTP answer, `error` names the transport error it ended
+    in."""
+
+    status: str
+    value: str
+    error: str
+
+
+def ghcr_once(
+    url: str, headers: dict[str, str], method: str, take: Callable[..., str] | None = None
+) -> Reply:
+    """One try of a read of ghcr.io, `take` reading the answer's body. The request is built
+    here, once per try, because urllib's proxy handler rewrites the request it is handed, and a
+    retry must not inherit that rewrite of an earlier try. An OSError that is not an HTTP
+    answer, and a body cut off mid-answer, which http.client raises as IncompleteRead and not as
+    an OSError, are transport errors wherever they are raised, in the read of the body as in
+    urlopen: a registry that stops answering mid-body has answered no more than one that never
+    accepted the connection."""
+    request = urllib.request.Request(url, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=READ_TIMEOUT) as answer:
+            return Reply(str(answer.status), take(answer) if take else "", "")
+    except urllib.error.HTTPError as error:
+        return Reply(str(error.code), "", "")
+    except (OSError, http.client.IncompleteRead) as error:
+        return Reply("", "", f"{type(error).__name__}: {one_line(error)}")
+
+
+HTTP_STATUS = re.compile(r"[0-9]{3}")
+
+
+def seam_once(command: str, digest: str) -> Reply:
+    """One try of the read CI_IMAGES_MANIFEST_HEAD stands in for, read as the header's seam
+    paragraph says: a status and the label after it, or else a line naming a transport error."""
+    done = subprocess.run([command, digest], capture_output=True, text=True, check=False)
+    words = done.stdout.split()
+    if not words:
+        raise ValueError(
+            f"the CI_IMAGES_MANIFEST_HEAD stand-in {one_line(command)} printed nothing"
+        )
+    if HTTP_STATUS.fullmatch(words[0]):
+        return Reply(words[0], words[1] if len(words) > 1 else "", "")
+    return Reply("", "", one_line(done.stdout.strip().splitlines()[0]))
+
+
+def crane_once(command: list[str]) -> Reply:
+    """One try of rule 10's label read. It runs for a digest the manifest HEAD just found, so a
+    crane that exits non-zero, or that its CRANE_TIMEOUT ends, is a registry that would not
+    answer, a transport error read_ghcr makes again; a crane that will not start at all raises,
+    which read_ghcr takes at that try. `value` is the image config crane printed."""
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, check=False, timeout=CRANE_TIMEOUT
+        )
+    except subprocess.TimeoutExpired as error:
+        return Reply("", "", f"TimeoutExpired: {one_line(error)}")
+    if done.returncode != 0:
+        stderr = one_line(done.stderr) or "saying nothing on stderr"
+        return Reply("", "", f"exit {done.returncode} ({stderr})")
+    return Reply("0", done.stdout, "")
+
+
+def read_ghcr(what: str, once: Callable[[], Reply]) -> tuple[Reply | None, str]:
+    """The reply of the first of `once`'s five tries that ghcr.io answered, else None and the
+    clause that says why there is none. A try that ends in a transport error, or in an HTTP 429
+    or 5xx, is made again after the next of RETRY_WAITS, which the `sleep` command waits out, as
+    .github/scripts/ci-retry.sh waits, so a test's stand-in `sleep` records the waits and spends
+    none; any other reply, a 404 among them, is returned at the try that got it, and a failure
+    that is no transport error ends the read there."""
+    errors: list[str] = []
+    for wait in (*RETRY_WAITS, None):
+        try:
+            reply = once()
+        except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
+            return None, (
+                f"{what} ended in {type(error).__name__}: {one_line(error)}, which is not a "
+                f"transport error, so it was not tried again"
+            )
+        if reply.error:
+            errors.append(reply.error)
+        elif reply.status == "429" or reply.status.startswith("5"):
+            errors.append(f"HTTP {reply.status}")
+        else:
+            return reply, ""
+        if wait is not None:
+            print(f"ghcr.io: {what}: {errors[-1]}; next attempt in {wait}s", file=sys.stderr)
+            subprocess.run(["sleep", str(wait)], check=True)
+    return None, (
+        f"{what} ended in a transport error at each of its {len(errors)} tries "
+        f"({'; '.join(dict.fromkeys(errors))})"
+    )
+
+
 def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
     """What the package says about each row, by digest. CI_IMAGES_MANIFEST_HEAD stands in for
-    both reads, so a test drives this mode without the network."""
+    both reads, so a test drives this mode without the network, and its tries go through
+    read_ghcr as the network's do."""
     command = os.environ.get("CI_IMAGES_MANIFEST_HEAD", "")
     if command:
         out = {}
         for row in rows:
-            done = subprocess.run(
-                [command, row.digest], capture_output=True, text=True, check=False
-            )
+            reply, unread = read_ghcr("a manifest HEAD", partial(seam_once, command, row.digest))
+            if reply is None:
+                out[row.digest] = PackageRead("", "", "", unread=unread)
+                continue
             # The stand-in prints the status, and after it the label the image at that digest
             # carries. A stand-in that prints a status alone has answered for the manifest and
             # not for the label, and that is trouble rather than silence: this seam stands in
             # for the whole of the package read, so a half-answer it passed over would turn
             # rule 10 off and no run would say so.
-            words = done.stdout.split()
-            label = words[1] if len(words) > 1 else ""
             out[row.digest] = PackageRead(
-                words[0] if words else "no status",
-                label,
+                reply.status,
+                reply.value,
                 ""
-                if label
+                if reply.value
                 else (
                     f"the CI_IMAGES_MANIFEST_HEAD stand-in {one_line(command)} printed a "
                     f"status and no {SOURCE_LABEL} label after it, so it answered for the "
@@ -789,47 +840,50 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
                 ),
             )
         return out
-    try:
-        with read_retrying(
-            f"https://ghcr.io/token?scope=repository:{REPOSITORY}:pull&service=ghcr.io"
-        ) as answer:
-            token = json.load(answer)["token"]
-    except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
+    reply, unread = read_ghcr(
+        "the pull token request",
+        partial(
+            ghcr_once,
+            f"https://ghcr.io/token?scope=repository:{REPOSITORY}:pull&service=ghcr.io",
+            {},
+            "GET",
+            lambda answer: json.load(answer)["token"],
+        ),
+    )
+    if reply is not None and reply.status != "200":
+        unread = f"the pull token request answered HTTP {reply.status}"
+    if reply is None or unread:
         problems.append(
-            f"{CI_IMAGES}:1: ghcr.io would not issue a pull token for {REPOSITORY} "
-            f"({type(error).__name__}: {one_line(error)}), so this check cannot tell which rows "
-            f"the package holds."
+            f"{CI_IMAGES}:1: ghcr.io would not issue a pull token for {REPOSITORY}: {unread}, "
+            f"so this check cannot tell which rows the package holds."
         )
         return {}
+    token = reply.value
     out = {}
     for row in rows:
-        request = urllib.request.Request(
-            f"https://ghcr.io/v2/{REPOSITORY}/manifests/{row.digest}", method="HEAD"
+        head_once = partial(
+            ghcr_once,
+            f"https://ghcr.io/v2/{REPOSITORY}/manifests/{row.digest}",
+            {"Authorization": f"Bearer {token}", "Accept": ACCEPT},
+            "HEAD",
         )
-        request.add_header("Authorization", f"Bearer {token}")
-        request.add_header("Accept", ACCEPT)
-        try:
-            with read_retrying(request) as answer:
-                status = str(answer.status)
-        except urllib.error.HTTPError as error:
-            status = str(error.code)
-        except Exception as error:  # noqa: BLE001
-            status = f"{type(error).__name__}: {one_line(error)}"
+        head, unread = read_ghcr("a manifest HEAD", head_once)
+        status = head.status if head else ""
         # The label is read for a `built` row alone, and only where the package holds the
-        # digest: rule 9 already names a digest the package lacks, and an image that is not
-        # there has no config to read.
+        # digest: rule 9 already refuses a digest the package lacks or ghcr.io did not answer
+        # for, and an image that is not there has no config to read.
         label, trouble = "", ""
         if row.kind == BUILT and status == "200":
             label, trouble = source_label(row.digest)
-        out[row.digest] = PackageRead(status, label, trouble)
+        out[row.digest] = PackageRead(status, label, trouble, unread=unread)
     return out
 
 
 if MODE == PACKAGE:
     # Rule 1, a row's own shape, is the tree mode's, and that mode reads every change. A row
     # this mode cannot read is one it asks ghcr.io nothing about, so this mode names the rows
-    # the package lacks, and the built rows the package holds at other bytes than this tree's,
-    # and nothing else.
+    # the package lacks, the rows ghcr.io gave no answer for, and the built rows the package
+    # holds at other bytes than this tree's, and nothing else.
     problems = []
     held = 0
     compared = 0
@@ -841,6 +895,15 @@ if MODE == PACKAGE:
                 continue
             if read.status == "200":
                 held += 1
+            elif read.unread:
+                # Every try ended in a transport error, or a try failed in another way: neither
+                # says what the package holds, so the row is unverified rather than missing, and a
+                # re-run is what reads it.
+                problems.append(
+                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) could not be read: "
+                    f"{read.unread}, so this check cannot tell whether the package holds it. "
+                    f"Re-run {MIRROR_JOB} once ghcr.io answers."
+                )
             elif kind == UPSTREAM:
                 problems.append(
                     f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the copy of "
@@ -1271,6 +1334,11 @@ def scan_source(path: Path, lines: list[str]) -> None:
                 note(path, number, value, "this string")
 
 
+SERVICE_IMAGE_IF = re.compile(
+    r"\$\{\{ matrix\.[A-Za-z_][A-Za-z0-9_-]*\.[A-Za-z_][A-Za-z0-9_-]* && '([^'{}\s]+)' \|\| '' \}\}"
+)
+
+
 def scan_workflow(path: Path, lines: list[str]) -> None:
     """Rules 4–7 over a workflow or a composite action: runner and service images, buildx
     driver-opts image=, pull-test-images inputs, and run: scripts."""
@@ -1301,7 +1369,9 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
             for name, service in services.items():
                 how = f"the {name} service's image"
                 if isinstance(service, dict):
-                    images.append((key_line(service, "image"), service.get("image"), how))
+                    image = service.get("image")
+                    conditional = SERVICE_IMAGE_IF.fullmatch(image) if isinstance(image, str) else None
+                    images.append((key_line(service, "image"), conditional[1] if conditional else image, how))
                 else:
                     images.append((key_line(services, name), service, how))
         for line, image, how in images:

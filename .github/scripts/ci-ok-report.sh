@@ -239,6 +239,7 @@ if ! classes=$("$script_dir/ci-ok-classes.sh" "$workflow"); then
 fi
 selected_by=$(jq -c .selected_by <<<"$classes")
 pull_request_only=$(jq -c .pull_request_only <<<"$classes")
+merge_group_only=$(jq -c .merge_group_only <<<"$classes")
 always_run=$(jq -c .always_run <<<"$classes")
 
 read -r -d '' program <<'JQ' || true
@@ -295,7 +296,8 @@ needs=$(jq --arg job "$JOB" --arg status "$JOB_STATUS" '.[$job].result = $status
 summary="$work/summary"
 status=0
 verdict=$(NEEDS=$needs EVENT=$EVENT SELECTED_BY=$selected_by ALWAYS_RUN=$always_run \
-  PULL_REQUEST_ONLY=$pull_request_only "$script_dir/ci-ok.sh" 2>&1) || status=$?
+  PULL_REQUEST_ONLY=$pull_request_only MERGE_GROUP_ONLY=$merge_group_only \
+  "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict" >&2
 if [ "$status" -eq 0 ]; then
   conclusion=success

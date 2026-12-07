@@ -51,7 +51,8 @@ pool, below.
   named by the go-licenses version and the host's Go version, not by the GOOS or GOARCH the
   packages target, so the second call finds the first call's build and fetches nothing, and the
   step waits for one ladder. That step measured 37 s at most (the same job), so
-  37 + 1050 = 1087 s -> 19 min.
+  37 + 1050 = 1087 s -> 19 min. Main's #7133 queues the step's script in the harness pool, so its
+  limit is the entry's own bound, `start --minutes`, as the `units` part's is.
 
 Both jobs keep `main`'s limits (`envoy-go-checks`: 33 minutes; `envoy-go-build`: 15 minutes;
 `.github/ci-budgets.md#the-budgets-note`), and each retried step takes its limit by that note's step
@@ -70,8 +71,10 @@ than compiling it.
 
 ## The base the edited-migrations check compares with
 
-envoy-go-build's step "Check that no migration a database may have run is edited without its
-replaces line". A migration a database may already have run must keep its identity, or accept
+envoy-go-build's step "Write the migration base the edited-migrations check and the pmdoc
+differential compare with", and the step after it, "Check that no migration a database may have
+run is edited without its replaces line". A migration a database may already have run must keep
+its identity, or accept
 what such a database records of it, its first identity, the base's text and every identity and
 text the base's replaces lines name, in `-- replaces:` lines that begin with the base's, in their
 order, then one naming the base's file itself: each runner refuses a database whose version table
@@ -94,9 +97,9 @@ run again by hand with a base GitHub serves, the newest commit of main the queue
 push, as
 `gh workflow run ci.yaml --ref main -f migration-base=<that commit>`. The assignment of the base
 is a line of its own, so under bash -e the script's exit, 2 included, is the step's. The step
-writes the base to its `base` output, which the pmdoc differential reads. The command is built
-and then run, not run through `go run`, which turns its exit 2, a check that could not be taken,
-into an exit 1.
+writes the base to its `base` output, which the edited-migrations check and the pmdoc differential
+read. The check's command is built and then run, not run through `go run`, which turns its exit 2,
+a check that could not be taken, into an exit 1.
 
 ## The pmdoc differential and the modules it builds
 
@@ -104,7 +107,7 @@ envoy-go-build's step "Compare pmdoc's reading with the browser editor's" runs
 `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`: Go's reading of pmdoc's corpus
 against the browser editor's, the base against the head, and the head's display reads against the
 editor's read-only engine. A nonzero GATE count fails the step. It runs in envoy-go-build because
-Bun is installed there and the edited-migrations step fetches the base and passes it as its
+Bun is installed there and the migration-base step fetches the base and passes it as its
 `base` output. Both builds compile pmdoc and its dependencies cold, and GOWORK=off makes each use
 packages/envoy's own module versions, which differ from the workspace's (golang.org/x/sys,
 google.golang.org/grpc and others stand lower in packages/envoy/go.mod than in
@@ -117,7 +120,7 @@ differential's builds would fetch the modules at packages/envoy's own versions i
 builds", just before it, fetches them first through `.github/scripts/ci-retry.sh` at the module
 bound (the Retries note of `.github/ci-budgets.md`): `GOWORK=off go mod download` in packages/envoy
 for the head, and the same over the base's packages/envoy/go.mod and go.sum, which `git archive`
-takes from the base the edited-migrations step fetched, for the base build. Each is one ladder of
+takes from the base the migration-base step fetched, for the base build. Each is one ladder of
 5 x 180 + 150 = 1050 s, giving 2 x 1050 = 2100 s -> 36 min as the step's
 own arithmetic; in `envoy-go-build` (which keeps `main`'s 15-minute limit), the step is cut to
 7 minutes, the most that fits inside 15 minutes less the job's other measured work.
@@ -136,3 +139,89 @@ env, which the go-envoy-darwin-vet family holds (.github/workflows/ci-caches.yam
 on every push to main): restored from nothing, the vet compiled the standard library and every
 dependency for darwin on every run, 137.9 s of job 137308591036 and 172 s at the median of 550
 pull request runs. It is kept out of go-envoy, whose entry every envoy job downloads.
+
+## envoy-go-build's runner and its limit
+
+envoy-go-build runs on ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's
+listener archives on. The pack step builds those archives as the release does, with no
+CGO_ENABLED, and Go turns cgo on for a native build where gcc is present and off for a cross build:
+on this runner that gives the release's own pair, an amd64 listener linked against glibc and a
+static arm64 one. On ubuntu-24.04-arm the same step built the reverse pair (measured on run
+44082892660's artifact), so a failure of the release's build mode would pass the pull request and
+fail the release after the merge. The job therefore stays on the x86_64 pool, which changes
+nothing a release ships.
+
+The builds download the envoy module's dependencies and compile ./cmd/listener for each release
+architecture, so the job restores go-envoy, the family whose entry holds that same listener build
+(.github/workflows/ci-caches.yaml fills it on a push to main). Without it the pack step would
+recompile the set per architecture from nothing on every push, which is the runner time this
+change exists to cut. The steps of envoy-go-checks but its script tests took 5.9 min at the
+median, 6.8 at p90 and 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again
+is 15. That still leaves room for the pmdoc differential's 3-minute limit after the longest run.
+
+## The two composite actions that check the notes and the spec files
+
+envoy-go-build's step "Check this repository's architecture notes with the composite action" runs
+the composite action other repositories call over this repository's own .dispatch/architecture
+(its default path), so every part of it is exercised here before another repository relies on it:
+its setup-go, its removal of setup-go's `go` problem matcher, its path resolved against the
+workspace, its cache restore, and its count output, which the next step reads. In a pull request
+and a merge group it restores its cache and saves nothing
+(.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, "Caches").
+It runs right after the checkout, before the job's own setup-go, which adds setup-go's `go`
+problem matcher back for every later step of the job: the placement "before the Go setup of the
+job" of the action's README.md, "The Go toolchain". The checkout removes the problem matcher it
+adds before it ends, so no matcher of an earlier step reads the check's lines (README.md, "What
+the runner reads from the check's lines"). A refused note set fails the job before its other
+checks run. Its own retry arithmetic, which is the action's: the Go modules at the module bound,
+5 x 180 + 150 = 1050 s, beside the 13 s it measured on a cache miss in run 43553309875, before its
+fetch was split out of its build; the split fetch is `go list -deps` of the command, which fetches
+only the two modules that build fetched itself, so that 13 s holds the same work (the fetch alone
+took 6 s on an empty cache in a pod).
+
+The step "Check this repository's spec files with the composite action" runs the spec-file action
+over this repository's own .dispatch/spec (its default path) for the same reasons and in the same
+place: every part of it is exercised here, and it runs before the job's own setup-go. Its own
+setup-go adds the `go` matcher again and it removes it again. Main holds no spec file yet, so the
+directory does not exist and allow-empty reads it as the empty tree; a pull request that adds a
+spec file is judged by every rule. A refused tree fails the job before its other checks run. Its
+own retry arithmetic, which is the action's, through the build script both actions run
+(.github/scripts/build-envoy-command.sh): the Go modules at the module bound,
+5 x 180 + 150 = 1050 s, beside the 47 s the fetch and the build took on empty caches in a 2-CPU pod
+(9 s and 38 s, that script's header), since no CI run has measured this step yet.
+
+## The checks of envoy-go-build that need no database
+
+"Check the web app's display-tree fixture is up to date": the fixture the web app's view tests
+draw (pmdoc/web_fixtures_test.go). A corpus text whose display reading changed and a fixture
+nobody regenerated fails here rather than leaving a view's test asserting against a stale tree.
+This is the one run of that test, TestWebDisplayFixture, and of
+TestTheWebFixtureFindsItsFilesFromAnyDirectory, which stats the same file: without `--check` the
+first writes the fixture instead of checking it, so envoy-go's unit step skips both by the same
+names, both texts built from WEB_FIXTURE_TESTS in .github/scripts/ci_job_reads.py.
+
+"Test pmdoc's tables in a build without inlining": pmdoc's readers on tables in a build made
+without inlining, the mode of every debugger build. The table tests read through the block
+reader, and the display fixture test reads the display corpus, whose tables go through the display
+reader. goldmark builds both readers while pmdoc's package variables are initialized, and it calls
+into pmdoc there through the goldmark.Extender interface (lazyAwareTable.Extend,
+internal/dispatch/pmdoc/table.go), which Go's initialization order does not look through. So a
+reader that copied a variable of pmdoc there could be handed nil in a build without inlining,
+where inlining set the same variable at link time in every other build: each table then failed to
+read in the first build and read in the second. No other step builds pmdoc without inlining.
+
+"Test the listener's wire package, its clients and wirecheck": listenerwire's tests and
+wirecheck's need no database, and listenerwire's clients test type-checks the daemon's listener
+clients, so they run here, their one run, and a change to only those daemon packages starts this
+job rather than envoy-go's: envoy-go's unit legs leave both packages out, .github/go-legs.yaml
+naming them under `elsewhere`, which ci_job_reads.py holds to this step's package list, built from
+LISTENERWIRE_PACKAGES in .github/scripts/ci_job_reads.py. It is queued right after the build entry
+of the services, whose cache entries its clients test reads.
+
+"Check that no CI file of this repository compares the spec files": no CI job compares the spec
+files with the approved spec, since R2 of The Spec gives that comparison at each push to Dispatch.
+The guard reads every file under .github/workflows, .github/actions, .github/scripts and scripts
+as text, names each place where the command's name and then the word compare follow each other, a
+comment or a quoted text too, and fails on it. It does not find a command that an expansion, an
+escape or an alias builds, or one with another word between the two. It fails when it read no
+workflow.

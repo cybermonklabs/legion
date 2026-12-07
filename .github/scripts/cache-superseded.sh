@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a fill of
-# .github/workflows/ci-caches.yaml or ci-caches-changes.yaml superseded, keeping the one it names.
-# The fills' *-superseded jobs run it, each in a job of its own so the token that may delete caches
-# is in no job that builds code (.github/ci-notes/ci-caches.md#the-refill-superseded-job).
+# cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a newer save superseded,
+# keeping the one it names: a fill of .github/workflows/ci-caches.yaml or ci-caches-changes.yaml,
+# or codeql.yaml's save of the Go module cache. The fills' *-superseded jobs and codeql.yaml's
+# gomod-superseded run it, each in a job of its own so the token that may delete caches is in no
+# job that builds or analyses code (.github/ci-notes/ci-caches.md#the-refill-superseded-job).
 #
 #   commit <family>  refill-superseded and ci-caches-changes.yaml's superseded job: KEEP is the key
 #                    a fill saved, the readers' key followed by `-$SHA`. Deletes every entry of REF
@@ -11,10 +12,10 @@
 #                    every other one goes. ci-caches-changes.yaml's runs can overlap, and there the
 #                    entry saved last stays, whichever commit it is: the one the readers' restore
 #                    picks, as it takes the newest entry by prefix.
-#   hash <family>    envoy-infra-superseded: KEEP is a key holding a 64-hex hash of module files.
-#                    Deletes every other entry of REF of the family whose key is KEEP but for that
-#                    hash, whatever its age: the same runner and Go, other module files, the
-#                    hashless key included.
+#   hash <family>    envoy-infra-superseded and codeql.yaml's gomod-superseded: KEEP is a key
+#                    holding a 64-hex hash of module files. Deletes every other entry of REF of the
+#                    family whose key is KEEP but for that hash, whatever its age: the same runner
+#                    and Go, other module files, the hashless key included.
 #   version <family> bun-superseded: KEEP is the key a leg of the bun job saved or restored, the
 #                    family, the runner's OS and architecture, a build variant where there is one
 #                    and a dotted version: bun-Linux-X64-1.4.4, bun-Linux-X64-baseline-1.4.4.
