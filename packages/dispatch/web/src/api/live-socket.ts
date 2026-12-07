@@ -4,7 +4,7 @@
 // Dispatch answers each with a snapshot, the matching GET route's body, and from then on sends only
 // what changed, and this client writes both into the query cache with `setQueryData`, so the page
 // renders them as any read. A list view - the agents roster, the reader's own credential requests
-// or Inbox (`subscribeList`, INFRA-7334) - is answered in the same frames under a key of its own,
+// or Inbox (`subscribeList`) - is answered in the same frames under a key of its own,
 // and each frame is handed to its kind's projection (`api/live-list-projection.ts`), which writes
 // the read the view replaces. A scoped `agents` view whose set changed moves to the new set with a
 // resume of the rows it holds, under a sub of its own (`subscribeList`'s `slot`), and one let go
@@ -49,7 +49,6 @@ import { reachable, unreachable } from "./reachability";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
-  DeliveryLiveResume,
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
@@ -103,9 +102,9 @@ const CALLER_GONE = 1008;
 /** The code the page closes a socket with before it opens another: a silent one, or one whose
  *  process refused a frame of a subscription the page holds. */
 const REPLACED = 4000;
-/** How long a tab stays hidden before it lets its list views go (INFRA-7334, R8): the 15 s poll
- *  the views replace, after which a hidden tab sent no poll either. A tab hidden for a moment keeps
- *  its views and pays no resume. */
+/** How long a tab stays hidden before it lets its list views go: the 15 s poll the views replace,
+ *  after which a hidden tab sent no poll either. A tab hidden for a moment keeps its views and pays
+ *  no resume. */
 const LIST_HIDDEN_MS = 15_000;
 
 /** The status the matching GET route answers each error frame's code with, so the page's error
@@ -229,7 +228,7 @@ export interface AgentHandlers {
   onUnavailable(code: string, message: string): void;
 }
 
-/** A list view (INFRA-7334): the agents roster, the reader's own credential requests or Inbox.
+/** A list view: the agents roster, the reader's own credential requests or Inbox.
  *  Dispatch answers it in a delivery view's frames, and the page resumes it as one, but its `seq`
  *  counts its own subscription's frames and it reads no change log. */
 export type LiveListView = AgentsLiveView | CredentialRequestsLiveView | InboxLiveView;
@@ -253,8 +252,9 @@ export interface LiveListHandlers {
   /** Each snapshot and delta the subscription takes, once the body it leaves is written under the
    *  subscription's key. */
   onFrame(frame: DeliveryLiveSnapshot | DeliveryLiveDelta): void;
-  /** A process refused the subscription (`INVALID_FRAME`), the first time since Dispatch last took
-   *  it: once for each run of such refusals in a row. */
+  /** A process of an older build refused a list view on the subscription's socket
+   *  (`INVALID_FRAME`), this one or another, the first time since Dispatch last took this one:
+   *  once for each run of such refusals in a row. */
   onRefused(): void;
   /** How many rows the read the body is projected into holds now. */
   projectedRows(): number;
@@ -280,11 +280,11 @@ export interface LiveSocket {
    *  hands each frame of it to `handlers` once the body it leaves is written there. Resolves with
    *  the snapshot's body. A view Dispatch refused for a scope the credential lacks
    *  (`OAUTH_SCOPE_REQUIRED`) is refused again at once, and nothing is sent. Where `slot` names a
-   *  subscription of another key - a scoped `agents` view whose set changed (INFRA-7334,
-   *  decision 15) - the new one takes over its `seq`, its revisions and its body: it is sent with
-   *  that resume, the old one is unsubscribed after it, and each frame of the old one that comes
-   *  later is dropped; it resolves with the body the resume's delta leaves. Where the slot holds
-   *  no subscription, the one let go there last left its cursor, and the new one resumes from it. */
+   *  subscription of another key - a scoped `agents` view whose set changed - the new one takes
+   *  over its `seq`, its revisions and its body: it is sent with that resume, the old one is
+   *  unsubscribed after it, and each frame of the old one that comes later is dropped; it resolves
+   *  with the body the resume's delta leaves. Where the slot holds no subscription, the one let go
+   *  there last left its cursor, and the new one resumes from it. */
   subscribeList(
     queryKey: QueryKey,
     view: LiveListView,
@@ -373,8 +373,14 @@ interface ListSubscription {
   /** Let go while the tab is hidden (`LIST_HIDDEN_MS`): Dispatch holds it no more, and it keeps
    *  its seq, revs and body for the subscribe that resumes it when the tab shows. */
   asleep: boolean;
-  /** Whether a process refused it (`INVALID_FRAME`) since Dispatch last took it. */
+  /** Whether it is in a run of refusals: a process of an older build refused it, or another list
+   *  view on its socket (`INVALID_FRAME`), since Dispatch last took it. */
   refused: boolean;
+  /** Dispatch's refusals of it with any other code in a row since it last took a frame: the
+   *  backoff of its next send. */
+  refusals: number;
+  /** Cancels the send a refusal scheduled, while one waits. */
+  cancelRetry: (() => void) | undefined;
   /** The place of a scoped `agents` view among the page's chunks, which a subscription of the
    *  chunk's next set takes over (`subscribeList`'s `slot`); undefined for every other view. */
   readonly slot: string | undefined;
@@ -401,6 +407,9 @@ type Subscription =
   | EventsSubscription
   | AgentSubscription;
 
+/** A subscription Dispatch answers with snapshots and deltas of a body. */
+type ViewSubscription = DeliverySubscription | ListSubscription;
+
 /** The live route on this page's own origin, as the document socket builds its own, naming the
  *  page's build where it has one. */
 function liveSocketUrl(): string {
@@ -417,29 +426,19 @@ function after(ms: number, fn: () => void): () => void {
   return () => clearTimeout(handle);
 }
 
-/** The wait before an events subscription Dispatch refused or ended unstarted is sent again, the
- *  `refusals`-th in a row: 1 s doubling to 30 s, give or take a quarter, so pages Dispatch refused
- *  together do not all ask again at the same moment. The socket is still open, so this is not a
- *  reconnect and keeps no first-attempt spread. */
+/** The wait before an events or list subscription Dispatch refused, or an events subscription it
+ *  ended unstarted, is sent again, the `refusals`-th in a row: 1 s doubling to 30 s, give or take
+ *  a quarter, so pages Dispatch refused together do not all ask again at the same moment. The
+ *  socket is still open, so this is not a reconnect and keeps no first-attempt spread. */
 function resubscribeDelayMs(refusals: number): number {
   const ceiling = Math.min(BASE_RECONNECT_DELAY_MS * 2 ** refusals, MAX_RECONNECT_DELAY_MS);
   return ceiling * (0.75 + Math.random() * 0.5);
 }
 
-/** The resume a delivery or list subscription is sent with: the seq and revisions of the last
- *  frame it took, once a snapshot arrived, which Dispatch answers with one delta of what changed;
- *  none before, which Dispatch answers with a snapshot. The two kinds resume alike, with a
- *  `DeliveryLiveResume`, so both of their subscribes take it from here. */
-function deliveryResume(sub: DeliverySubscription | ListSubscription): {
-  readonly resume?: DeliveryLiveResume;
-} {
-  return sub.seq !== null && sub.revs !== null ? { resume: { seq: sub.seq, revs: sub.revs } } : {};
-}
-
 export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const cache = queryClient.getQueryCache();
   const subs = new Map<string, Subscription>();
-  const byHash = new Map<string, DeliverySubscription | ListSubscription>();
+  const byHash = new Map<string, ViewSubscription>();
   const listeners = new Set<(state: LiveSocketState) => void>();
   let roundTrip: MeasuredSocketRoundTrip | undefined;
   let current: LiveSocketState = {
@@ -495,16 +494,25 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
 
   const subscribeFrame = (sub: Subscription): LiveSubscribe => {
     switch (sub.kind) {
+      // A delivery or list view resumes from the last frame it took, once a snapshot arrived,
+      // which Dispatch answers with one delta of what changed; before that it sends no resume,
+      // which Dispatch answers with a snapshot.
       case "delivery":
-        return { type: "subscribe", sub: sub.id, view: sub.view, ...deliveryResume(sub) };
+      case "list":
+        return sub.seq === null || sub.revs === null
+          ? { type: "subscribe", sub: sub.id, view: sub.view }
+          : {
+              type: "subscribe",
+              sub: sub.id,
+              view: sub.view,
+              resume: { seq: sub.seq, revs: sub.revs },
+            };
       case "events": {
         const since = sub.handlers.since();
         return since === null
           ? { type: "subscribe", sub: sub.id, view: { kind: "events" } }
           : { type: "subscribe", sub: sub.id, view: { kind: "events" }, resume: { since } };
       }
-      case "list":
-        return { type: "subscribe", sub: sub.id, view: sub.view, ...deliveryResume(sub) };
       case "agent":
         return {
           type: "subscribe",
@@ -515,18 +523,19 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   /** Sends `sub` when a socket is open; otherwise the next open sends it. A list view the hidden tab
-   *  let go waits for the tab to show. */
+   *  let go waits for the tab to show. A send that a refusal's backoff waits for goes now. */
   const sendSubscribe = (sub: Subscription) => {
     if (socket === null || !isOpen || (sub.kind === "list" && sub.asleep)) return;
     socket.send(JSON.stringify(subscribeFrame(sub)));
-    if (sub.kind !== "events") return;
+    if (sub.kind !== "events" && sub.kind !== "list") return;
     sub.cancelRetry?.();
     sub.cancelRetry = undefined;
-    sub.started = false;
+    if (sub.kind === "events") sub.started = false;
   };
 
-  /** Sends `sub` again once the backoff of its refusals and ends in a row (`refusals`) is over. */
-  const resendLater = (sub: EventsSubscription) => {
+  /** Sends `sub` again once the backoff of its refusals in a row (`refusals`), and of an event
+   *  feed's ends with no start, is over. */
+  const resendLater = (sub: EventsSubscription | ListSubscription) => {
     sub.cancelRetry?.();
     sub.cancelRetry = after(resubscribeDelayMs(sub.refusals), () => {
       sub.cancelRetry = undefined;
@@ -557,15 +566,20 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (changedAt !== current.changedAt) update({ changedAt });
   };
 
-  /** A snapshot or delta of list subscription `sub`: the body it leaves is written under the
-   *  subscription's key, then handed to its kind's projection. Dispatch took the subscription, so
-   *  a run of refusals of it is over. A frame of a subscription the hidden tab let go was in
-   *  flight when it did, and is dropped. It moves no change time (`noteChange`): a list view reads
-   *  no change log, and its `seq` counts its own frames. The delta that answers the resume of a
-   *  subscription that took another over applies to the body it took, and is its first load's
-   *  answer. */
-  const onListFrame = (sub: ListSubscription, frame: DeliveryLiveSnapshot | DeliveryLiveDelta) => {
-    if (sub.asleep) return;
+  /** The body `sub` holds: its key's, or for a list subscription that took another over or resumed
+   *  a slot's cursor, the body its resume's delta applies to until that delta lands. */
+  const heldBody = (sub: ViewSubscription): DeliveryLiveBody | undefined =>
+    queryClient.getQueryData<DeliveryLiveBody>(sub.queryKey) ??
+    (sub.kind === "list" ? sub.resumeBody : undefined);
+
+  /** Lands a snapshot or delta of `sub`: the body it leaves, a snapshot's or the held body with the
+   *  delta applied (`heldBody`), is written under the subscription's key and answers its first
+   *  load, and its seq and revisions move. False for a delta that came before any snapshot, which
+   *  holds nothing to apply to. */
+  const applyViewFrame = (
+    sub: ViewSubscription,
+    frame: DeliveryLiveSnapshot | DeliveryLiveDelta
+  ): boolean => {
     let body: DeliveryLiveBody | undefined;
     if (frame.type === "snapshot") {
       sub.revs = frame.revs;
@@ -573,67 +587,55 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     } else {
       if (sub.revs === null) {
         console.error("live socket: a delta arrived before its subscription's snapshot", frame);
-        return;
+        return false;
       }
-      const held = queryClient.getQueryData<DeliveryLiveBody>(sub.queryKey) ?? sub.resumeBody;
+      const held = heldBody(sub);
       body = held === undefined ? undefined : applyDelta(held, frame);
       sub.revs = applyRevs(sub.revs, frame.revs);
     }
-    sub.resumeBody = undefined;
+    sub.seq = frame.seq;
     if (body !== undefined) {
       queryClient.setQueryData(sub.queryKey, body);
       sub.pending?.resolve(body);
       sub.pending = null;
     }
-    sub.seq = frame.seq;
-    sub.refused = false;
-    sub.handlers.onFrame(frame);
-    reportListViews();
+    return true;
   };
 
-  /** The delivery subscription a snapshot or delta is of, or undefined once the frame is done
-   *  with here: one of a list subscription is handed to `onListFrame`, and one of a subscription
-   *  the page dropped was in flight when it did (`held`). Either kind may hold the sub a snapshot
-   *  or a delta names, so both handlers start here. */
-  const heldDelivery = (
-    frame: DeliveryLiveSnapshot | DeliveryLiveDelta
-  ): DeliverySubscription | undefined => {
-    const list = subs.get(frame.sub);
-    if (list?.kind === "list") {
-      onListFrame(list, frame);
-      return undefined;
-    }
-    return held(frame.sub, "delivery");
-  };
-
-  const onSnapshot = (frame: DeliveryLiveSnapshot) => {
-    const sub = heldDelivery(frame);
+  /** A snapshot or delta, landed (`applyViewFrame`), then each kind's own steps. A delivery view's
+   *  moves the change time, and a run it changed whose drill-down is open reads again. A list
+   *  view's is handed to its kind's projection: Dispatch took the subscription, so a run of
+   *  refusals of it is over, and it moves no change time, since a list view reads no change log
+   *  and its `seq` counts its own frames. A frame of a list subscription the hidden tab let go,
+   *  and one of a subscription the page dropped, was in flight when it did. */
+  const onViewFrame = (frame: DeliveryLiveSnapshot | DeliveryLiveDelta) => {
+    const sub = subs.get(frame.sub);
     if (sub === undefined) return;
-    sub.seq = frame.seq;
-    sub.revs = frame.revs;
-    queryClient.setQueryData(sub.queryKey, frame.body);
-    sub.pending?.resolve(frame.body);
-    sub.pending = null;
-    noteChange(frame.seq, frame.changed_at);
-  };
-
-  const onDelta = (frame: DeliveryLiveDelta) => {
-    const sub = heldDelivery(frame);
-    if (sub === undefined) return;
-    if (sub.revs === null) {
-      console.error("live socket: a delta arrived before its subscription's snapshot", frame);
-      return;
-    }
-    queryClient.setQueryData<DeliveryLiveBody>(
-      sub.queryKey,
-      (data: DeliveryLiveBody | undefined) => (data === undefined ? data : applyDelta(data, frame))
-    );
-    sub.seq = frame.seq;
-    sub.revs = applyRevs(sub.revs, frame.revs);
-    noteChange(frame.seq, frame.changed_at);
-    // A run that changed may be one whose drill-down is open; only an open one reads again.
-    for (const run of frame.items.runs?.upsert ?? []) {
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["delivery", "run", run.id] });
+    switch (sub.kind) {
+      case "delivery":
+        if (!applyViewFrame(sub, frame)) return;
+        noteChange(frame.seq, frame.changed_at);
+        if (frame.type === "snapshot") return;
+        for (const run of frame.items.runs?.upsert ?? []) {
+          void queryClient.invalidateQueries({
+            exact: true,
+            queryKey: ["delivery", "run", run.id],
+          });
+        }
+        return;
+      case "list":
+        if (sub.asleep || !applyViewFrame(sub, frame)) return;
+        sub.resumeBody = undefined;
+        sub.refused = false;
+        sub.refusals = 0;
+        sub.handlers.onFrame(frame);
+        reportListViews();
+        return;
+      default:
+        console.error(
+          `live socket: a ${frame.type} frame for a ${sub.kind} subscription`,
+          frame.sub
+        );
     }
   };
 
@@ -662,10 +664,13 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       // after it is sent - waits out the backoff a refusal does rather than going again at once.
       if (!sub.started) return resendLater(sub);
     }
+    // Any other goes again at once, a delivery or list view with its resume, which Dispatch
+    // answers as it answers a reconnect's: a list view whose reader's access it could not judge
+    // again is judged afresh.
     sendSubscribe(sub);
   };
 
-  const failView = (sub: DeliverySubscription | ListSubscription, frame: LiveError) => {
+  const failView = (sub: ViewSubscription, frame: LiveError) => {
     const failure = refusal(frame);
     if (sub.pending !== null) {
       sub.pending.reject(failure);
@@ -719,14 +724,21 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
           remove(sub, false);
           failView(sub, frame);
         } else if (frame.code === "INVALID_FRAME") {
-          // An older build's process: the view stays, for the next socket to send, its first load
-          // still waiting, and its kind reads the route the view replaces once for the run.
-          if (!sub.refused) {
-            sub.refused = true;
-            sub.handlers.onRefused();
+          // A process of an older build: the socket closes below, so the refusal of each other
+          // list view on it would be dropped. Each list view the socket carries stays, for the
+          // next socket to send, its first load still waiting, and its kind reads the route the
+          // view replaces now, once for the run. One the hidden tab let go rides no socket.
+          for (const list of subs.values()) {
+            if (list.kind !== "list" || list.asleep || list.refused) continue;
+            list.refused = true;
+            list.handlers.onRefused();
           }
         } else {
+          // Dispatch holds no list view it refused, as it holds no event feed it refused: the page
+          // sends it again after a backoff of its own, and it reads as a failed refetch meanwhile,
+          // keeping its rows (`failView`).
           failView(sub, frame);
+          resendLater(sub);
         }
         break;
       case "agent":
@@ -781,9 +793,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         roundTrip.record(frame.round_trip_ms);
         return;
       case "snapshot":
-        return onSnapshot(frame);
       case "delta":
-        return onDelta(frame);
+        return onViewFrame(frame);
       case "freshness":
         return update({ verdict: { freshness: frame.freshness, stale: frame.stale } });
       case "events_start": {
@@ -1048,7 +1059,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       // cost of a lookup rather than of a walk of every revision.
       let rows = 0;
       if (sub.revs !== null) {
-        const body: unknown = queryClient.getQueryData(sub.queryKey) ?? sub.resumeBody;
+        const body: unknown = heldBody(sub);
         const lists = body as Readonly<Record<string, readonly unknown[] | null>> | undefined;
         for (const list of Object.keys(sub.revs.items)) rows += lists?.[list]?.length ?? 0;
       }
@@ -1100,7 +1111,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
    *  with the read that body is projected into. One with no snapshot yet leaves none. */
   const park = (sub: ListSubscription) => {
     if (sub.slot === undefined || slots.get(sub.slot) !== sub) return;
-    const body = queryClient.getQueryData<DeliveryLiveBody>(sub.queryKey) ?? sub.resumeBody;
+    const body = heldBody(sub);
     if (sub.seq === null || sub.revs === null || body === undefined) {
       parked.delete(sub.slot);
       return;
@@ -1123,7 +1134,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       if (sub.slot !== undefined && slots.get(sub.slot) === sub) slots.delete(sub.slot);
       listsChanged();
     }
-    if (sub.kind === "events") sub.cancelRetry?.();
+    if (sub.kind === "events" || sub.kind === "list") sub.cancelRetry?.();
     if ((sub.kind === "delivery" || sub.kind === "list") && byHash.get(sub.hash) === sub) {
       byHash.delete(sub.hash);
     }
@@ -1227,19 +1238,13 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       const hash = hashKey(queryKey);
       const previous = byHash.get(hash);
       if (previous !== undefined) remove(previous, true);
-      // The slot's subscription of the set before, whose rows this one resumes where it holds a
-      // body; one with none yet is only let go. Where the slot holds none, the cursor the last one
-      // there left when it was let go.
+      // The slot's subscription of the set before leaves its cursor in the slot, as the one let go
+      // there last did; one with no body yet leaves none, and is only let go. This one resumes
+      // from the slot's cursor.
       const from = slot === undefined ? undefined : slots.get(slot);
-      const kept = from === undefined && slot !== undefined ? parked.get(slot) : undefined;
+      if (from !== undefined) park(from);
+      const kept = slot === undefined ? undefined : parked.get(slot);
       if (slot !== undefined) parked.delete(slot);
-      const resumeBody =
-        from === undefined
-          ? kept?.body
-          : (queryClient.getQueryData<DeliveryLiveBody>(from.queryKey) ?? from.resumeBody);
-      const seq = from === undefined ? (kept?.seq ?? null) : from.seq;
-      const revs = from === undefined ? (kept?.revs ?? null) : from.revs;
-      const resumes = seq !== null && revs !== null && resumeBody !== undefined;
       const pending = Promise.withResolvers<DeliveryLiveBody>();
       const sub: ListSubscription = {
         kind: "list",
@@ -1249,9 +1254,11 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         pending,
         queryKey,
         refused: false,
-        resumeBody: resumes ? resumeBody : undefined,
-        revs: resumes ? revs : null,
-        seq: resumes ? seq : null,
+        refusals: 0,
+        cancelRetry: undefined,
+        resumeBody: kept?.body,
+        revs: kept?.revs ?? null,
+        seq: kept?.seq ?? null,
         slot,
         view,
         // One the tab subscribes once it has let its list views go waits for the tab to show.
@@ -1300,7 +1307,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     },
     close() {
       stopCache();
-      for (const sub of subs.values()) if (sub.kind === "events") sub.cancelRetry?.();
+      for (const sub of subs.values()) {
+        if (sub.kind === "events" || sub.kind === "list") sub.cancelRetry?.();
+      }
       const heldLists = projectedReads.size > 0;
       subs.clear();
       reportAgentSubscriptions();

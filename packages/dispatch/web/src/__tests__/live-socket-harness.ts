@@ -1,10 +1,18 @@
 import { spyOn } from "bun:test";
-import type { AgentsLiveBody, CredentialRequestsLiveBody, InboxLiveBody } from "@legion/contracts";
+import type {
+  Agent,
+  AgentsLiveBody,
+  AgentsLiveView,
+  CredentialRequestsLiveBody,
+  CredentialRequestsLiveView,
+  InboxLiveBody,
+  InboxLiveView,
+} from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 
 import type { LiveList } from "../api/live-list-projection";
-import { RECONNECT_SPREAD_MS } from "../api/live-socket";
+import { type LiveListBody, type LiveListView, RECONNECT_SPREAD_MS } from "../api/live-socket";
 import { deliveryRunQuery, deliveryTimelineQuery } from "../api/queries";
 import type {
   AgentStateRow,
@@ -25,7 +33,7 @@ import type {
   LiveView,
 } from "../api/types";
 import { KEYS, ORDERS } from "../features/delivery/lib/applyDelta";
-import { type ServedAgents, servedAgents } from "./agents-live";
+import { agentsLiveBody } from "./agents-live";
 
 type Listener = (event: Event) => void;
 
@@ -380,8 +388,9 @@ export function inboxTestList(fallback: InboxRow[] = []): {
 }
 
 /** What Dispatch holds for one list view a page's test stands in for, and the frames it sends of
- *  it (`serveListViews`). `Held` is what the view's body says: the rows, or for the credential
- *  requests `null` where Dispatch has no broker. */
+ *  it (`serveListViews`). `Held` is what the view's body is made of: the rows, the listener's
+ *  sessions for the agents roster, or for the credential requests `null` where Dispatch has no
+ *  broker. */
 export interface ServedList<Held> {
   /** What Dispatch holds from now on: what the next subscribe of the view is answered with, and
    *  each frame `send` sends. A function is read each time, so a test's own record of what
@@ -390,18 +399,21 @@ export interface ServedList<Held> {
   /** What Dispatch holds now. */
   served(): Held;
   /** Dispatch reads the view again, holding `held` from now on where it is given: each
-   *  subscription of the view on an open socket gets one delta of the rows that came or changed
-   *  since the last frame it was sent and the ids that left - none where nothing moved - inside
-   *  `act`, which waits for the frame's landing. */
+   *  subscription of the view on an open socket gets one delta of what differs from the last
+   *  frame it was sent - the rows that came or changed, the ids that left, the map entries and
+   *  the whole fields that moved - and none where nothing moved, inside `act`, which waits for
+   *  the frame's landing. */
   send(held?: Held): Promise<void>;
-  /** Dispatch cuts the view's list at its first `rows` from now on, as it cuts the Inbox's at 500,
-   *  and the body's `total` counts every row it holds. Sends no frame. */
+  /** Dispatch cuts the view's list at its first `rows` from now on, as it cuts the Inbox's at 500
+   *  and a view of every session at 5,000, and the body's `total` counts every row it holds. A
+   *  scoped `agents` view is never cut. Sends no frame. */
   bound(rows: number): void;
   /** Dispatch answers nothing of the view from now on, as a read of it still out: a subscribe
    *  waits, and `send` sends nothing, until `release`. */
   hold(): void;
   /** Dispatch answers what `hold` held back, as it holds now: each subscribe that waited gets its
-   *  snapshot, and each other subscription the delta `send` sends, inside `act`. */
+   *  snapshot, or its resume's delta, and each other subscription the delta `send` sends, inside
+   *  `act`. */
   release(): Promise<void>;
   /** Every subscribe of the view the page sent, across its sockets, in order. */
   subscribes(): LiveSubscribe[];
@@ -417,7 +429,18 @@ export interface ServedCredentials extends ServedList<readonly CredentialPending
   brokerUnavailable(unavailable: boolean): void;
 }
 
-/** Dispatch's two list views on every socket a page opens (`serveListViews`). */
+/** The agents roster as Dispatch holds it (`serveListViews`): a `ServedList` of the listener's
+ *  sessions, of which each view's body holds its scope's state rows (`agentsLiveBody`), and what
+ *  the body says of the listener's answer. */
+export interface ServedAgents extends ServedList<readonly Agent[]> {
+  /** Whether the answer withheld none of a view's sessions (`complete`), from now on. Sends no
+   *  frame. */
+  complete(value: boolean): void;
+  /** What the listener's last answer said (`listener`), from now on. Sends no frame. */
+  listener(value: AgentsLiveBody["listener"]): void;
+}
+
+/** Dispatch's list views on every socket a page opens (`serveListViews`). */
 export interface ServedListViews {
   readonly sockets: FakeLiveSockets;
   readonly agents: ServedAgents;
@@ -428,146 +451,221 @@ export interface ServedListViews {
   restore(): void;
 }
 
-/** One list view's subscription Dispatch answers: the socket it is on, the `seq` of the last frame
- *  it was sent, and what that frame left the page holding - each row's JSON by its id, whether the
- *  body's list was `null`, and the body's other fields as JSON. */
-interface ServedSubscription {
-  readonly socket: FakeLiveSocket;
-  readonly sub: string;
-  seq: number;
-  sent: Map<string, string>;
-  none: boolean;
-  fields: string;
+/** A list kind's classes as Dispatch's `listLiveKinds` names them: its list, the maps it sends
+ *  entry by entry, and the fields it sends whole. */
+interface ListClasses {
+  readonly list: keyof ListRows;
+  readonly maps: readonly string[];
+  readonly whole: readonly string[];
 }
 
-/** One served list view's own side: its kind, its list, its body for what it holds, and the
- *  frames and subscriptions it answers. */
-function servedList<L extends keyof ListRows>(
-  kind: "inbox" | "credential_requests",
-  list: L,
-  bodyOf: (rows: ListRows[L][] | null, total: number) => CredentialRequestsLiveBody | InboxLiveBody
+const LIST_CLASSES: Readonly<Record<LiveListView["kind"], ListClasses>> = {
+  agents: {
+    list: "agents",
+    maps: ["last_seen", "last_activity", "open_asks", "tmux_place"],
+    whole: ["total", "complete", "listener"],
+  },
+  credential_requests: { list: "pending", maps: [], whole: ["total", "broker"] },
+  inbox: { list: "asks", maps: [], whole: ["total"] },
+};
+
+/** A revision as Dispatch makes one: a hash of the value's encoding, at a revision's width. */
+function revisionOf(value: unknown): string {
+  return Bun.hash(JSON.stringify(value)).toString(16).padStart(16, "0");
+}
+
+/** The revisions a page holds of `body`, the body of a view of `classes`: each row of its list,
+ *  each entry of each of its maps and each field it sends whole. */
+function revsOf(classes: ListClasses, body: Readonly<Record<string, unknown>>): DeliveryLiveRevs {
+  const key = KEYS[classes.list] as (row: unknown) => string;
+  const rows = (body[classes.list] as readonly unknown[] | null) ?? [];
+  return {
+    items: {
+      [classes.list]: Object.fromEntries(rows.map((row) => [key(row), revisionOf(row)])),
+    } as DeliveryLiveRevs["items"],
+    maps: Object.fromEntries(
+      classes.maps.map((name) => [
+        name,
+        Object.fromEntries(
+          Object.entries(body[name] as Readonly<Record<string, unknown>>).map(([id, value]) => [
+            id,
+            revisionOf(value),
+          ])
+        ),
+      ])
+    ) as DeliveryLiveRevs["maps"],
+    counts: {},
+    fields: Object.fromEntries(classes.whole.map((name) => [name, revisionOf(body[name])])),
+  };
+}
+
+/** What a delta carries to bring a page that holds `held` to `next`, the revisions of `body`, as
+ *  Dispatch's diff writes one (`diffDeliveryBody`): each row whose revision differs, whole and in
+ *  the body's order, and the ids that left; each map entry that differs, null for one that left;
+ *  and each whole field that differs. Undefined where nothing differs. */
+function changesOf(
+  classes: ListClasses,
+  held: DeliveryLiveRevs,
+  next: DeliveryLiveRevs,
+  body: Readonly<Record<string, unknown>>
+): Pick<DeliveryLiveDelta, "set" | "items" | "maps" | "counts" | "revs"> | undefined {
+  const { list } = classes;
+  const key = KEYS[list] as (row: unknown) => string;
+  const heldRows = held.items[list] ?? {};
+  const nextRows = next.items[list] ?? {};
+  const items: Record<string, { readonly upsert: unknown[]; readonly remove: string[] }> = {};
+  const itemRevs: Record<string, Record<string, string | null>> = {};
+  const upsert = ((body[list] as readonly unknown[] | null) ?? []).filter(
+    (row) => heldRows[key(row)] !== nextRows[key(row)]
+  );
+  const remove = Object.keys(heldRows)
+    .filter((id) => nextRows[id] === undefined)
+    .sort();
+  if (upsert.length + remove.length > 0) {
+    items[list] = { upsert, remove };
+    itemRevs[list] = Object.fromEntries([
+      ...upsert.map((row) => [key(row), nextRows[key(row)] ?? null]),
+      ...remove.map((id) => [id, null]),
+    ]);
+  }
+  const heldMaps = held.maps as Readonly<Record<string, Readonly<Record<string, string>>>>;
+  const nextMaps = next.maps as Readonly<Record<string, Readonly<Record<string, string>>>>;
+  const maps: Record<string, Record<string, unknown>> = {};
+  const mapRevs: Record<string, Record<string, string | null>> = {};
+  for (const name of classes.maps) {
+    const before = heldMaps[name] ?? {};
+    const after = nextMaps[name] ?? {};
+    const values = body[name] as Readonly<Record<string, unknown>>;
+    const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
+      (id) => before[id] !== after[id]
+    );
+    if (changed.length === 0) continue;
+    maps[name] = Object.fromEntries(changed.map((id) => [id, values[id] ?? null]));
+    mapRevs[name] = Object.fromEntries(changed.map((id) => [id, after[id] ?? null]));
+  }
+  const set: Record<string, unknown> = {};
+  const fieldRevs: Record<string, string> = {};
+  for (const name of classes.whole) {
+    const revision = next.fields[name];
+    if (revision === undefined || held.fields[name] === revision) continue;
+    set[name] = body[name];
+    fieldRevs[name] = revision;
+  }
+  if (Object.keys(items).length + Object.keys(maps).length + Object.keys(set).length === 0) {
+    return undefined;
+  }
+  return {
+    set,
+    items: items as DeliveryLiveDelta["items"],
+    maps: maps as DeliveryLiveDelta["maps"],
+    counts: {},
+    revs: { items: itemRevs, maps: mapRevs, fields: fieldRevs } as DeliveryLiveDelta["revs"],
+  };
+}
+
+/** The delta that answers the resume of a page that holds what Dispatch holds. */
+const NO_CHANGES: Pick<DeliveryLiveDelta, "set" | "items" | "maps" | "counts" | "revs"> = {
+  set: {},
+  items: {},
+  maps: {},
+  counts: {},
+  revs: {},
+};
+
+/** One list view's subscription Dispatch answers: the socket it is on, its view, the `seq` of the
+ *  last frame it was sent, the revisions the page holds - those that frame left, or its resume's
+ *  until the resume is answered, and none before its snapshot - and whether its subscribe still
+ *  waits for its answer. */
+interface ServedSubscription<V extends LiveListView> {
+  readonly socket: FakeLiveSocket;
+  readonly view: V;
+  readonly sub: string;
+  seq: number;
+  revs: DeliveryLiveRevs | undefined;
+  due: boolean;
+}
+
+/** One list view of `kind` as Dispatch's list hub answers it (`serveListViews`): its body is
+ *  `bodyOf` what Dispatch holds, as each subscription's view names it and cut at the view's bound.
+ *  A subscribe is answered with a snapshot, a resume with one delta against the revisions it
+ *  names, and each read again with a delta where anything differs: a revision is its value's
+ *  encoding's (`revsOf`), so a resume gets only the rows and the entries that differ from what
+ *  the page holds. */
+function servedList<Item, V extends LiveListView>(
+  kind: V["kind"],
+  bodyOf: (held: readonly Item[] | null, view: V, bound: number) => LiveListBody
 ) {
-  const key = KEYS[list] as (row: ListRows[L]) => string;
-  const order = ORDERS[list] as (a: ListRows[L], b: ListRows[L]) => number;
-  type Held = readonly ListRows[L][] | null;
+  type Held = readonly Item[] | null;
+  const classes = LIST_CLASSES[kind];
   let source: () => Held = () => [];
   let bound = Number.POSITIVE_INFINITY;
+  let holding = false;
   let frames = 0;
-  const subscriptions: ServedSubscription[] = [];
   const subscribes: LiveSubscribe[] = [];
-  const sorted = () => {
-    const held = source();
-    return held === null ? null : [...held].sort(order).slice(0, bound);
+  const subscriptions: ServedSubscription<V>[] = [];
+  /** Sends each subscription on an open socket, or `only`, what brings it to what Dispatch holds:
+   *  a subscribe its snapshot, a resume its one delta, and any other a delta where anything
+   *  differs. Nothing while Dispatch holds its answers back (`hold`). */
+  const sendFrames = (only?: ServedSubscription<V>) => {
+    if (holding) return;
+    for (const subscription of subscriptions) {
+      if (only !== undefined && subscription !== only) continue;
+      if (subscription.socket.readyState !== 1) continue;
+      const body = bodyOf(source(), subscription.view, bound);
+      const fields = body as unknown as Readonly<Record<string, unknown>>;
+      const next = revsOf(classes, fields);
+      const held = subscription.revs;
+      const changes = held === undefined ? undefined : changesOf(classes, held, next, fields);
+      if (held !== undefined && changes === undefined && !subscription.due) continue;
+      subscription.seq += 1;
+      subscription.revs = next;
+      subscription.due = false;
+      frames += 1;
+      const { sub } = subscription;
+      const seq = String(subscription.seq);
+      subscription.socket.receive(
+        held === undefined
+          ? { type: "snapshot", sub, seq, changed_at: null, body, revs: next }
+          : { type: "delta", sub, seq, changed_at: null, ...(changes ?? NO_CHANGES) }
+      );
+    }
   };
-  const sentOf = (rows: ListRows[L][] | null) =>
-    new Map((rows ?? []).map((row) => [key(row), JSON.stringify(row)]));
   const serve = (held: Held | (() => Held)) => {
     if (typeof held === "function") {
       source = held;
-    } else {
-      const rows = held === null ? null : [...held];
-      source = () => rows;
-    }
-  };
-  /** The body's fields beside its list, which a delta sends whole. */
-  const fieldsOf = (body: Record<string, unknown>) =>
-    Object.fromEntries(Object.entries(body).filter(([field]) => field !== list));
-  /** The delta that brings `subscription` from what it was last sent to what Dispatch holds,
-   *  `all` sending every row held whether it moved or not (a resume's answer); undefined where
-   *  nothing moved. */
-  const deltaFor = (subscription: ServedSubscription, all: boolean) => {
-    const rows = sorted();
-    const upsert = (rows ?? []).filter(
-      (row) => all || subscription.sent.get(key(row)) !== JSON.stringify(row)
-    );
-    const ids = new Set((rows ?? []).map(key));
-    const remove = [...subscription.sent.keys()].filter((id) => !ids.has(id));
-    const toggled = (rows === null) !== subscription.none;
-    const body = bodyOf(rows, source()?.length ?? 0) as unknown as Record<string, unknown>;
-    const fields = fieldsOf(body);
-    const moved =
-      toggled ||
-      upsert.length > 0 ||
-      remove.length > 0 ||
-      JSON.stringify(fields) !== subscription.fields;
-    if (!all && !moved) return undefined;
-    subscription.seq += 1;
-    subscription.sent = sentOf(rows);
-    subscription.none = rows === null;
-    subscription.fields = JSON.stringify(fields);
-    frames += 1;
-    // A broker that came or went replaces the list whole.
-    return listDeltaFrame(subscription.sub, String(subscription.seq), list, {
-      upsert: rows === null ? [] : upsert,
-      remove,
-      set: toggled ? body : fields,
-    });
-  };
-  let holding = false;
-  const waiting: { readonly socket: FakeLiveSocket; readonly frame: LiveSubscribe }[] = [];
-  /** Answers the page's subscribe `frame` on `socket`: a resume with one delta against the rows
-   *  the page holds, as Dispatch answers every one, and else a snapshot. */
-  const answer = (socket: FakeLiveSocket, frame: LiveSubscribe) => {
-    if (frame.resume !== undefined && "revs" in frame.resume) {
-      const resumed = frame.resume.revs.items?.[list] ?? {};
-      const subscription: ServedSubscription = {
-        socket,
-        sub: frame.sub,
-        seq: Number(frame.resume.seq),
-        sent: new Map(Object.keys(resumed).map((id) => [id, ""])),
-        none: false,
-        fields: "",
-      };
-      subscriptions.push(subscription);
-      const delta = deltaFor(subscription, true);
-      if (delta !== undefined) socket.receive(delta);
       return;
     }
-    const rows = sorted();
-    const body = bodyOf(rows, source()?.length ?? 0);
-    subscriptions.push({
-      socket,
-      sub: frame.sub,
-      seq: 1,
-      sent: sentOf(rows),
-      none: rows === null,
-      fields: JSON.stringify(fieldsOf(body as unknown as Record<string, unknown>)),
-    });
-    frames += 1;
-    socket.receive(listSnapshotFrame(frame.sub, body));
-  };
-  /** Each subscription on an open socket gets the delta that brings it to what Dispatch holds. */
-  const sendDeltas = () => {
-    for (const subscription of subscriptions) {
-      if (subscription.socket.readyState !== 1) continue;
-      const delta = deltaFor(subscription, false);
-      if (delta !== undefined) subscription.socket.receive(delta);
-    }
+    const rows = held === null ? null : [...held];
+    source = () => rows;
   };
   return {
-    /** A frame of the page's on `socket`: a subscribe of this view is answered, an unsubscribe
-     *  forgets its subscription. */
+    /** A frame of the page's on `socket`: a subscribe of this view is answered, replacing one of
+     *  the same sub, and an unsubscribe ends its subscription. */
     heard(socket: FakeLiveSocket, frame: LiveClientFrame) {
-      if (frame.type === "unsubscribe") {
-        const at = subscriptions.findIndex((one) => one.socket === socket && one.sub === frame.sub);
-        if (at !== -1) subscriptions.splice(at, 1);
-        const held = waiting.findIndex(
-          (one) => one.socket === socket && one.frame.sub === frame.sub
-        );
-        if (held !== -1) waiting.splice(held, 1);
-        return;
-      }
-      if (frame.type !== "subscribe" || frame.view.kind !== kind) return;
+      if (frame.type === "subscribe" && frame.view.kind !== kind) return;
+      const at = subscriptions.findIndex((one) => one.socket === socket && one.sub === frame.sub);
+      if (at !== -1) subscriptions.splice(at, 1);
+      if (frame.type === "unsubscribe") return;
       subscribes.push(frame);
-      if (holding) waiting.push({ frame, socket });
-      else answer(socket, frame);
+      const resume =
+        frame.resume !== undefined && "revs" in frame.resume ? frame.resume : undefined;
+      const subscription: ServedSubscription<V> = {
+        socket,
+        view: frame.view as V,
+        sub: frame.sub,
+        seq: Number(resume?.seq ?? "0"),
+        revs: resume?.revs,
+        due: true,
+      };
+      subscriptions.push(subscription);
+      sendFrames(subscription);
     },
     served: (): Held => source(),
     serve,
     async send(held?: Held) {
       if (held !== undefined) serve(held);
       if (holding) return;
-      await act(async () => sendDeltas());
+      await act(async () => sendFrames());
     },
     bound: (rows: number) => {
       bound = rows;
@@ -577,12 +675,7 @@ function servedList<L extends keyof ListRows>(
     },
     async release() {
       holding = false;
-      await act(async () => {
-        for (const { frame, socket } of waiting.splice(0)) {
-          if (socket.readyState === 1) answer(socket, frame);
-        }
-        sendDeltas();
-      });
+      await act(async () => sendFrames());
     },
     subscribes: () => [...subscribes],
     frames: () => frames,
@@ -600,20 +693,31 @@ export function restoreServedListViews(): void {
 
 /**
  * Dispatch's list views as a page's test stands in for Dispatch: every socket the page opens
- * opens a moment after it is made, and each `inbox` or `credential_requests` subscribe is answered
- * with a snapshot of what Dispatch holds then (`ServedList.serve`), in Dispatch's order; a resume
- * with one delta. `send` is Dispatch reading a view again after a write. Until `restore`.
+ * opens a moment after it is made, and each list view's subscribe is answered with a snapshot of
+ * what Dispatch holds then (`ServedList.serve`), in Dispatch's order and as its view's scope
+ * names it; a resume with one delta of what differs from the rows it holds. `send` is Dispatch
+ * reading a view again after a write. Until `restore`.
  */
 export function serveListViews(): ServedListViews {
   if (activeViews !== undefined) return activeViews;
-  const inbox = servedList("inbox", "asks", (rows, total) => ({ asks: rows ?? [], total }));
-  let brokerDown = false;
-  const credentials = servedList("credential_requests", "pending", (rows, total) => ({
-    pending: rows,
-    total,
-    broker: rows === null ? "none" : brokerDown ? "unavailable" : "answered",
+  const inbox = servedList<InboxRow, InboxLiveView>("inbox", (held, _view, bound) => ({
+    asks: [...(held ?? [])].sort(ORDERS.asks).slice(0, bound),
+    total: held?.length ?? 0,
   }));
-  const agents = servedAgents();
+  let brokerDown = false;
+  const credentials = servedList<CredentialPendingRow, CredentialRequestsLiveView>(
+    "credential_requests",
+    (held, _view, bound) => ({
+      pending: held === null ? null : [...held].sort(ORDERS.pending).slice(0, bound),
+      total: held?.length ?? 0,
+      broker: held === null ? "none" : brokerDown ? "unavailable" : "answered",
+    })
+  );
+  let complete = true;
+  let listener: AgentsLiveBody["listener"] = "answered";
+  const agents = servedList<Agent, AgentsLiveView>("agents", (held, view, bound) =>
+    agentsLiveBody(held ?? [], view, { complete, listener }, bound)
+  );
   // Agent-stream tests drive opening and reconnecting themselves. Attach these list kinds to
   // their existing fake socket rather than silently replacing the socket they control.
   const ownsSockets = activeSockets === undefined;
@@ -630,7 +734,15 @@ export function serveListViews(): ServedListViews {
   });
   activeViews = {
     sockets,
-    agents,
+    agents: {
+      ...(agents as ServedList<readonly Agent[]>),
+      complete: (value) => {
+        complete = value;
+      },
+      listener: (value) => {
+        listener = value;
+      },
+    },
     inbox: inbox as ServedList<readonly InboxRow[]>,
     credentials: {
       ...(credentials as ServedList<readonly CredentialPendingRow[] | null>),

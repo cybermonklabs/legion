@@ -26,6 +26,7 @@ import {
   installFakeLiveSockets,
   listDeltaFrame,
   listSnapshotFrame,
+  serveListViews,
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
 import type { SocketRoundTrip } from "../lib/timing-contract";
@@ -2200,10 +2201,10 @@ test("the connection pill holds its value through a delta with a new change time
   }
 });
 
-// A list view's subscription, its state table (INFRA-7334, decision 12). Each row holds a test kind
-// of the `credential_requests` or the `inbox` view on the client's one socket, as a page's holder
-// holds it (`listViewQuery`), and reads the read it is projected into (`projectedReadQuery`), as a
-// page's reader does. Their frames are Dispatch's own (`packages/contracts/fixtures/live`).
+// A list view's subscription, its state table. Each row holds a test kind of the
+// `credential_requests` or the `inbox` view on the client's one socket, as a page's holder holds it
+// (`listViewQuery`), and reads the read it is projected into (`projectedReadQuery`), as a page's
+// reader does. Their frames are Dispatch's own (`packages/contracts/fixtures/live`).
 
 const credentialSnapshotFrame = credentialRequestsSnapshot as unknown as DeliveryLiveSnapshot;
 const credentialDeltaFrame = credentialRequestsDelta as unknown as DeliveryLiveDelta;
@@ -2576,6 +2577,47 @@ test("INVALID_FRAME reads the route once for a run of refusals in a row", async 
   }
 });
 
+// An older build serves no list view, so it refuses each one the page sent, in order; the page
+// closes the socket at the first refusal, and every later one comes on a socket it has let go.
+test("INVALID_FRAME of one list view reads the route of every list view on its socket, once for the run", async () => {
+  jest.useFakeTimers();
+  // Each reconnect waits its draw of its delay: 1,250 ms of the first's 2 s spread.
+  const random = spyOn(Math, "random").mockReturnValue(0.625);
+  const credentials = credentialTestList({ pending: credentialAfter.pending });
+  const inbox = inboxTestList([...inboxBody.asks]);
+  const stops = [holdList(credentials.list), holdList(inbox.list)];
+  const routeReads = () => [credentials.routeReads(), inbox.routeReads()];
+  try {
+    const socket = await openedLists();
+    const credentialSub = socket.subscribed("credential_requests").sub;
+    const inboxSub = socket.subscribed("inbox").sub;
+    await deliver(
+      socket,
+      errorFrame(credentialSub, "INVALID_FRAME", "view kind credential_requests is unknown"),
+      errorFrame(inboxSub, "INVALID_FRAME", "view kind inbox is unknown")
+    );
+    expect(socket.closedWith).toBe(4000);
+    expect(routeReads(), "route reads of the credential requests and the Inbox").toEqual([1, 1]);
+    expect(queryClient.getQueryData<CredentialRead>(credentials.list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+    expect(queryClient.getQueryData<InboxRow[]>(inbox.list.readQuery.queryKey)).toEqual(
+      inboxBody.asks
+    );
+
+    // The next socket reaches an older build again, whose first refusal is the Inbox's.
+    jest.advanceTimersByTime(1_250);
+    const second = sockets.latest();
+    second.open();
+    await deliver(second, errorFrame(inboxSub, "INVALID_FRAME", "view kind inbox is unknown"));
+    expect(second.closedWith).toBe(4000);
+    expect(routeReads(), "route reads in one run of refusals").toEqual([1, 1]);
+  } finally {
+    random.mockRestore();
+    letListsGo(...stops);
+  }
+});
+
 test("a list view Dispatch takes after its refusals ends their run", async () => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.625);
@@ -2687,5 +2729,138 @@ test("a list frame leaves the change time as it was", async () => {
     expect(shared.state().verdict).toBeNull();
   } finally {
     letListsGo(stop, stopDelivery);
+  }
+});
+
+// Dispatch that cannot read the reader's viewer refuses a list view's resume with another code and
+// holds nothing of it, as it holds nothing of an event feed it refused.
+test("a list view's resume Dispatch refuses reads as failed and is sent again after a backoff", async () => {
+  jest.useFakeTimers();
+  // The backoff's draw at its middle: 1 s for the first refusal, 2 s for a second in a row.
+  const random = spyOn(Math, "random").mockReturnValue(0.5);
+  const { list, routeReads } = credentialTestList();
+  const stop = holdList(list);
+  const refusal = (sub: string) =>
+    errorFrame(sub, "INTERNAL_ERROR", "the viewer of the socket's credential could not be read");
+  try {
+    const socket = await openedLists();
+    await deliver(socket, {
+      ...credentialSnapshotFrame,
+      sub: socket.subscribed("credential_requests").sub,
+    });
+    // A tab hidden 15 s lets the view go, and shown again resumes it.
+    setHidden(true);
+    jest.advanceTimersByTime(15_000);
+    setHidden(false);
+    const resumed = socket.subscribed("credential_requests");
+    expect(resumed.resume).toEqual({ seq: "1", revs: credentialSnapshotFrame.revs });
+
+    await deliver(socket, refusal(resumed.sub));
+    const waiting = queryClient.getQueryState<LiveListBody>(list.bodyQuery.queryKey);
+    expect(waiting?.status, "the view's state while its send waits").toBe("error");
+    expect(waiting?.error).toMatchObject({ status: 500, code: "INTERNAL_ERROR" });
+    expect(waiting?.data, "the rows the view holds").toEqual(credentialBody);
+    const sent = socket.subscribes().length;
+    jest.advanceTimersByTime(999);
+    expect(socket.subscribes(), "sends before the backoff is over").toHaveLength(sent);
+    jest.advanceTimersByTime(1);
+    expect(socket.subscribes()).toHaveLength(sent + 1);
+    expect(socket.subscribes().at(-1)).toEqual(resumed);
+
+    // A second refusal in a row waits twice as long.
+    await deliver(socket, refusal(resumed.sub));
+    jest.advanceTimersByTime(1_999);
+    expect(socket.subscribes()).toHaveLength(sent + 1);
+    jest.advanceTimersByTime(1);
+    expect(socket.subscribes()).toHaveLength(sent + 2);
+    expect(socket.subscribes().at(-1)).toEqual(resumed);
+
+    // Dispatch answers the retry with the resume's one delta.
+    await deliver(socket, { ...credentialDeltaFrame, sub: resumed.sub });
+    expect(queryClient.getQueryState(list.bodyQuery.queryKey)?.status).toBe("success");
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+    expect(routeReads()).toBe(0);
+    // The socket itself stayed throughout.
+    expect(sockets.sockets).toHaveLength(1);
+    expect(socket.closedWith).toBeUndefined();
+  } finally {
+    random.mockRestore();
+    letListsGo(stop);
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+});
+
+// Dispatch that cannot judge a reader's access again after it changed drops that reader's view.
+test("an ended list view is subscribed again at once with its resume", async () => {
+  const { list, routeReads } = credentialTestList();
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    await deliver(socket, { ...credentialSnapshotFrame, sub });
+    const before = socket.subscribes().length;
+
+    await deliver(socket, { type: "ended", sub, reason: "dropped" });
+    expect(socket.subscribes().slice(before)).toEqual([
+      {
+        type: "subscribe",
+        sub,
+        view: { kind: "credential_requests" },
+        resume: { seq: "1", revs: credentialSnapshotFrame.revs },
+      },
+    ]);
+    expect(socket.closedWith).toBeUndefined();
+    await deliver(socket, { ...credentialDeltaFrame, sub });
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+    expect(routeReads()).toBe(0);
+  } finally {
+    letListsGo(stop);
+  }
+});
+
+// The harness's Dispatch (`serveListViews`) answers a resume as Dispatch's list hub does, for
+// every kind: one delta of the rows whose revision differs from those the page holds.
+test("a served list view answers a resume with only the rows that differ", async () => {
+  jest.useFakeTimers();
+  const views = serveListViews();
+  const asks = [...inboxBody.asks];
+  const requests = [...(credentialBody.pending ?? [])];
+  views.inbox.serve(asks);
+  views.credentials.serve(requests);
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [holdList(credentials.list), holdList(inbox.list)];
+  try {
+    const socket = await openedLists();
+    await settle();
+    const changedAsk = { ...asks[1], question: "Which region takes the replica second?" };
+    const changedRequest = { ...requests[1], reason: "push the release branch" };
+    views.inbox.serve(asks.map((ask) => (ask.id === changedAsk.id ? changedAsk : ask)));
+    views.credentials.serve(
+      requests.map((request) =>
+        request.record_id === changedRequest.record_id ? changedRequest : request
+      )
+    );
+
+    restart(socket);
+    const again = sockets.latest();
+    const received = spyOn(again, "receive");
+    again.open();
+    const answer = (kind: "inbox" | "credential_requests") =>
+      received.mock.calls
+        .map(([frame]) => frame)
+        .find((frame) => frame.type === "delta" && frame.sub === again.subscribed(kind).sub);
+    expect(answer("inbox")).toMatchObject({
+      items: { asks: { upsert: [changedAsk], remove: [] } },
+    });
+    expect(answer("credential_requests")).toMatchObject({
+      items: { pending: { upsert: [changedRequest], remove: [] } },
+    });
+  } finally {
+    letListsGo(...stops);
   }
 });
