@@ -1468,14 +1468,16 @@ hold_plugin_pack_tests()
 # alone. The package's untagged tests stay the daemon-go race step's (the TAG_RUNS entry of the
 # job's gate file).
 STEP_MODELS_CHAIN_TESTS = ["TestStepModelsLive", "TestTheStandInGivesEachResponseItsOwnID"]
-# The unit tests of the live proofs' stand-ins: the gh stand-in's recorded merge-queue case and its
-# world mode, the conflict verdict over their records, the role-scratch gh stand-in's role files,
-# and the scratch world's task match. They carry the e2e tag because the stand-ins they test do,
-# and they start no harness, so they ride on this step's -run, the one run of that tag ci.yaml
-# makes, in place of a job of their own.
+# The unit tests of the live proofs' stand-ins and helpers: the gh stand-in's recorded merge-queue
+# case and its world mode, the conflict verdict over their records, the role-scratch gh stand-in's
+# role files, the scratch world's task match, the role-profile proof's reading of a Claude Code
+# skill list, and the approved-version-news proof's base-arm check. They carry the e2e tag because
+# the code they test does, and they start no harness, so they ride on this step's -run, the one run
+# of that tag ci.yaml makes, in place of a job of their own.
 STANDIN_UNIT_TESTS = ["TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue", "TestQueuedConflictVerdictRejectsAgentDequeues",
                       "TestQueuedConflictDequeueBeforeARefusalIsNotRetried", "TestQueuedWorldCompletesTheChecksOfAPushedHead",
-                      "TestScratchGitHubServesPinnedRepositoryRoleFiles", "TestScratchWorldMatchesOnlyTheCurrentTask"]
+                      "TestScratchGitHubServesPinnedRepositoryRoleFiles", "TestScratchWorldMatchesOnlyTheCurrentTask",
+                      "TestClaudeSkillListsKeepEveryExternalSkill", "TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText"]
 STEP_MODELS_CHAIN_PACKAGE = "internal/daemon"
 STEP_MODELS_CHAIN_JOB = "step-models-chain"
 STEP_MODELS_CHAIN_STEP = "Run the step-models chain on the real harnesses"
