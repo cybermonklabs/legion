@@ -84,6 +84,64 @@ describe("the fake Dispatch answers a route as its operation declares it", () =>
     );
   });
 
+  test("a route whose operation declares a non-JSON type answers with that type and the text's own bytes, as a fetch and over HTTP", async () => {
+    const path = "/api/v1/going/requests/request-1/stream";
+    const text = "event: end\ndata: {}\n\n";
+    const options = { routes: { [path]: text } };
+    const wanted = {
+      status: 200,
+      contentType: "text/event-stream",
+      bytes: Buffer.from(text).toString("base64"),
+    };
+    const { fetchImpl } = fakeDispatchFetch(options);
+    const server = startFakeDispatch(options);
+    servers.push(server);
+    const responses = [
+      ["injected fetch", await fetchImpl(`${BASE}${path}`)],
+      ["loopback HTTP", await fetch(`${server.url}${path}`)],
+    ] as const;
+    const actual = await Promise.all(
+      responses.map(async ([mode, answer]) => {
+        return {
+          mode,
+          status: answer.status,
+          contentType: answer.headers.get("content-type"),
+          bytes: Buffer.from(await answer.arrayBuffer()).toString("base64"),
+        };
+      })
+    );
+    expect(actual, `GET ${path}`).toEqual([
+      { mode: "injected fetch", ...wanted },
+      { mode: "loopback HTTP", ...wanted },
+    ]);
+    const refused = fakeDispatchFetch({ routes: { [path]: { event: "end" } } });
+    await expect(refused.fetchImpl(`${BASE}${path}`)).rejects.toThrow(
+      "text/event-stream: the answer is no text"
+    );
+  });
+
+  test("a route whose operation declares JSON and other types answers a body as the first type that takes it", async () => {
+    const path = "/api/v1/artifacts/artifact-1/versions/4";
+    const version = routeAnswer("GET /api/v1/artifacts/{id}/versions/{number}", {
+      number: 4,
+      markdown: "# Spec\n",
+    });
+    const json = fakeDispatchFetch({ routes: { [path]: version } });
+    expect(await served(await json.fetchImpl(`${BASE}${path}`))).toEqual({
+      status: 200,
+      contentType: "application/json;charset=utf-8",
+      body: JSON.stringify(version),
+    });
+    // A text is no ArtifactVersionText, so application/json refuses it, and
+    // application/octet-stream, the first of the other two types in order, takes it.
+    const text = fakeDispatchFetch({ routes: { [path]: "# Spec\n" } });
+    expect(await served(await text.fetchImpl(`${BASE}${path}`))).toEqual({
+      status: 200,
+      contentType: "application/octet-stream",
+      body: "# Spec\n",
+    });
+  });
+
   test("a canned answer its route's schema refuses fails the call, naming the route and the member", async () => {
     const { author: _author, ...withoutAuthor } = HANDOFF as Record<string, unknown>;
     const { fetchImpl } = fakeDispatchFetch({

@@ -379,8 +379,7 @@ function expectFile(file: string, key: string, wanted: readonly { name: string }
   const read = readFileSync(file, "utf8");
   const committed = (JSON.parse(read) as Record<string, unknown[]>)[key] ?? [];
   const differs = wanted.findIndex(
-    (entry, index) =>
-      !Bun.deepEquals(joinFixtureParts(committed[index]), joinFixtureParts(entry))
+    (entry, index) => !Bun.deepEquals(joinFixtureParts(committed[index]), joinFixtureParts(entry))
   );
   if (differs !== -1) {
     expect(

@@ -9,7 +9,10 @@
 // The route table answers only what Dispatch declares: each route's canned answer is held to the
 // status and the schema its operation declares in the /api/v1 document, through the shared
 // `answer` of `@legion/test-fixtures/contracts` (F-contracts-233 and F-contracts-234), so a stub
-// cannot serve an answer Dispatch cannot give.
+// cannot serve an answer Dispatch cannot give. It is served as the media type `answer` held it to:
+// a JSON type's as JSON, and any other type's, such as a stream's `text/event-stream`, as the text
+// itself. A `handler` is not held to the document, so a test can serve a legacy or malformed
+// answer on purpose.
 //
 // Two stand-ins of their own sit beside them, each for one call a package makes of Dispatch and
 // neither over the route table:
@@ -28,7 +31,7 @@ import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_KEY_REUSED,
 } from "@legion/contracts";
-import { answer, routeOf } from "@legion/test-fixtures/contracts";
+import { answer, isJson, routeOf } from "@legion/test-fixtures/contracts";
 import type { ServerWebSocket } from "bun";
 import {
   DispatchServiceError,
@@ -57,8 +60,9 @@ export interface FakeDispatchCall {
 }
 
 /**
- * Each route's canned answer, by pathname: a JSON body, or `null` for a route whose operation
- * answers with no body (204). A pathname no route names is a 404.
+ * Each route's canned answer, by pathname: a JSON body; a text, for a route whose operation
+ * declares a type that is not JSON, such as a stream's `text/event-stream`; or `null` for a route
+ * whose operation answers with no body (204). A pathname no route names is a 404.
  */
 export type FakeDispatchRoutes = Readonly<Record<string, unknown>>;
 
@@ -75,8 +79,10 @@ export interface FakeDispatchOptions {
    * the /api/v1 document: 200 where it declares one, else its lowest 2xx (201, or 204 with no
    * body). The answer must be one the document declares for that status: a body its schema
    * refuses, or a route of no operation the document declares for the call's method, fails the
-   * call, naming the route and the member. A pathname no route names is `404 {code:"NOT_FOUND",
-   * error:<pathname>}`, as Dispatch's own router answers one.
+   * call, naming the route and the member. It is served as the first of the status's media types,
+   * in sorted order, that takes it: a JSON type's answer as JSON, and any other type's as the text
+   * itself, with that type as its `content-type`. A pathname no route names is `404
+   * {code:"NOT_FOUND", error:<pathname>}`, as Dispatch's own router answers one.
    */
   readonly routes?: FakeDispatchRoutes;
 }
@@ -150,7 +156,8 @@ function declaredStatus(paths: DispatchDocument["paths"], method: string, pathna
 }
 
 /** `call`'s answer: the catch-all, else the route's canned answer with the status its operation
- *  declares, held to the /api/v1 document, else Dispatch's own no-route 404. */
+ *  declares, held to the /api/v1 document and served as the media type it holds to, else
+ *  Dispatch's own no-route 404. */
 async function answerFor(options: FakeDispatchOptions, call: FakeDispatchCall): Promise<Response> {
   if (options.handler !== undefined) return await options.handler(call);
   const { pathname } = call.url;
@@ -160,14 +167,18 @@ async function answerFor(options: FakeDispatchOptions, call: FakeDispatchCall): 
   }
   const declared = dispatchDocument();
   const status = declaredStatus(declared.paths, call.method, pathname);
+  let mediaType: string | undefined;
   try {
-    answer(declared, call.method, pathname, status, body);
+    mediaType = answer(declared, call.method, pathname, status, body);
   } catch (error) {
     throw new Error(
       `the fake Dispatch's route ${pathname} answers ${call.method} ${pathname} with an answer the /api/v1 document does not declare: ${error instanceof Error ? error.message : String(error)}`
     );
   }
-  return body === null ? new Response(null, { status }) : Response.json(body, { status });
+  if (mediaType === undefined) return new Response(null, { status });
+  if (isJson(mediaType)) return Response.json(body, { status });
+  // `answer` holds a body to a type that is not JSON only where the body is a text.
+  return new Response(String(body), { headers: { "content-type": mediaType }, status });
 }
 
 /**

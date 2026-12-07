@@ -154,6 +154,35 @@ describe("answer, on the fixture contract", () => {
     expect(refusal(document, "GET", "/things/first", 200, "a note")).toContain("application/json");
   });
 
+  // The fixture contract with an application/json answer beside the note's text/plain. A Thing
+  // holds to the JSON type alone, and a text, which is no Thing, to the text one; a text that
+  // both types take holds to application/json, the first of the two in sorted order.
+  test("returns the media type the body holds to, the first in sorted order that takes it", () => {
+    const thing = { id: "first", count: 1, state: "new" };
+    expect(answer(document, "GET", "/things/first", 200, thing)).toBe("application/json");
+    expect(answer(document, "GET", "/things/first/note", 200, "a note")).toBe("text/plain");
+    expect(answer(document, "DELETE", "/things/first", 204, null)).toBeUndefined();
+    type Paths = Record<
+      string,
+      Record<string, { responses: Record<string, { content: Record<string, unknown> }> }>
+    >;
+    const withNoteAlso = (json: unknown) => {
+      const derived = structuredClone(document) as { paths: Paths };
+      const note = derived.paths["/things/{id}/note"]?.["get"]?.responses["200"];
+      if (note === undefined) throw new Error("the fixture contract holds no note");
+      note.content["application/json"] = json;
+      return derived;
+    };
+    const { paths } = document as { paths: Paths };
+    const withThing = withNoteAlso(
+      paths["/things/{id}"]?.["get"]?.responses["200"]?.content["application/json"]
+    );
+    expect(answer(withThing, "GET", "/things/first/note", 200, thing)).toBe("application/json");
+    expect(answer(withThing, "GET", "/things/first/note", 200, "a note")).toBe("text/plain");
+    const withText = withNoteAlso({ schema: { type: "string" } });
+    expect(answer(withText, "GET", "/things/first/note", 200, "a note")).toBe("application/json");
+  });
+
   test("fails on an unknown operation, naming it", () => {
     for (const [method, path] of [
       ["PUT", "/things/first"],

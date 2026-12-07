@@ -133,8 +133,16 @@ A concrete path is on the template that declares the method, a literal segment b
 The answer is the one the operation declares at the status, else at the status's range (`2XX`), else at `default`, and an operation or a status the document does not declare fails, naming the method, the path and the status.
 A response with no content takes no body, empty bytes in Go and `null` in TypeScript.
 A response with content takes a body that holds to one of its media types: a JSON type is read as JSON, a `text/*` type as text, and any other type as its bytes, each held to the schema the type declares; so a `text/plain` answer is checked as text, and is no answer with no content.
+The TypeScript `answer` returns the media type the body holds to, the first of the response's types in sorted order that takes it, and `undefined` for a response with no content; `isJson` of the same module says whether a type is JSON.
 The schemas are JSON Schema 2020-12, with the formats they name asserted, but `int32`, `int64`, `float`, `double` and `base64`, which take any value, as the readers' checks take them.
 The `TestAnswer*` rows of `packages/envoy/contracttest` and the `answer` rows of `packages/test-fixtures/src/contracts.test.ts` hold these on the fixture contract.
+
+The v1 fake Dispatch, `fakeDispatchFetch` and `startFakeDispatch` in `packages/envoy-client/test/fake-dispatch.ts`, is such a stand-in.
+It answers a route of its table with the status the route's operation declares, 200 where it declares one and else its lowest 2xx, and fails the call, naming the route and the member, where `answer` refuses the route's canned answer at that status.
+It serves the answer as the media type `answer` held it to: a JSON type's as JSON, and any other type's as the text's own bytes, with that type as its `content-type`, as the `text/event-stream` of `GET /api/v1/going/requests/{id}/stream`.
+A pathname no route names is Dispatch's own no-route answer, `404 {code:"NOT_FOUND", error:<pathname>}`.
+A test that must serve a legacy or malformed answer on purpose, such as an older Dispatch's answer or a proxy's error page, gives the fake a `handler`, whose answer the fake serves as it is and holds to no document.
+The rows of `packages/envoy-client/test/fake-dispatch.test.ts` hold these.
 
 ## Readers check what they read
 

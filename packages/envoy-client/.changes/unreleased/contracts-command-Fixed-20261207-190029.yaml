@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The test fake Dispatch (`fakeDispatchFetch` and `startFakeDispatch` of `test/fake-dispatch.ts`)
+  serves a route whose operation declares a media type that is not JSON, such as the
+  `text/event-stream` of `GET /api/v1/going/requests/{id}/stream`, as the canned text's own bytes
+  with that type as its `content-type`. It sent the text JSON-encoded as `application/json`. Where
+  the operation declares several types, the fake serves the first, in sorted order, that the
+  canned answer holds to: `answer` of `@legion/test-fixtures/contracts` returns that type, and
+  `isJson` says whether a type is JSON. A JSON answer and a `handler`'s answer are served as before.
+time: 2026-12-07T19:00:29Z
+custom:
+  Issue: contracts-command

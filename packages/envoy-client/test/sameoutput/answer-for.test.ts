@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { answer, routeOf } from "@legion/test-fixtures/contracts";
+import { answer, isJson, routeOf } from "@legion/test-fixtures/contracts";
 import fc from "fast-check";
 import { callOf, type FakeDispatchOptions, fakeDispatchFetch } from "../fake-dispatch";
 import { answersOf, instance, type Schema } from "../route-answers";
@@ -290,12 +290,16 @@ function generatedInputs(): Input[] {
 
 /** What the row reads of an input before either copy answers it. A call the route table answers
  * has its `route`: the status the row says its operation declares, whether that status declares
- * content, and, where the document does not declare the canned answer there, why not, as the
- * shared `answer` words it. A handler's call and a call to a pathname no route names have none. */
+ * content, the canned answer, and either the media type the shared `answer` holds the canned
+ * answer to there, none where the status declares no content, or, where the document does not
+ * declare the canned answer there, why not, as `answer` words it. A handler's call and a call to a
+ * pathname no route names have none. */
 interface Verdict {
   readonly route?: {
     readonly status: number;
     readonly content: boolean;
+    readonly canned: unknown;
+    readonly mediaType?: string;
     readonly refused?: string;
   };
 }
@@ -309,11 +313,13 @@ function verdictOf(input: Input): Verdict {
   const status = template === undefined ? 200 : declaredStatus(input.method, template);
   const content = template !== undefined && mediaTypes(input.method, template, status).length > 0;
   try {
-    answer(DOCUMENT, input.method, pathname, status, canned);
-    return { route: { status, content } };
+    const mediaType = answer(DOCUMENT, input.method, pathname, status, canned);
+    return {
+      route: { status, content, canned, ...(mediaType === undefined ? {} : { mediaType }) },
+    };
   } catch (error) {
     const refused = error instanceof Error ? error.message : String(error);
-    return { route: { status, content, refused } };
+    return { route: { status, content, canned, refused } };
   }
 }
 
@@ -376,6 +382,27 @@ const ALLOWED: readonly AllowedDifference[] = [
       answered(old)?.status === 200 &&
       "failed" in now &&
       now.failed.includes(route.refused),
+  },
+  {
+    names: NAMES,
+    inputs:
+      "a call to a route whose operation declares a media type that is not JSON, as text/event-stream for GET /api/v1/going/requests/{id}/stream, with a canned text that type takes: the old copy sent the text JSON-encoded with 200 and application/json, and the replacement sends the text's own bytes with the declared status and that media type",
+    allows: ({ route }, old, now) => {
+      const before = answered(old);
+      const after = answered(now);
+      if (route === undefined || route.refused !== undefined) return false;
+      const { canned, mediaType } = route;
+      if (mediaType === undefined || isJson(mediaType) || typeof canned !== "string") return false;
+      // An outcome holds its bytes as base64.
+      return (
+        before?.status === 200 &&
+        before.contentType === "application/json;charset=utf-8" &&
+        before.bytes === Buffer.from(JSON.stringify(canned)).toString("base64") &&
+        after?.status === route.status &&
+        after.contentType === mediaType &&
+        after.bytes === Buffer.from(canned).toString("base64")
+      );
+    },
   },
 ];
 

@@ -87,8 +87,9 @@ export function routeOf(paths: JsonObject, method: string, path: string): string
   return best?.template;
 }
 
-/** Whether `mediaType` names JSON: `application/json`, or a type ending `+json`. */
-function isJson(mediaType: string): boolean {
+/** Whether `mediaType` names JSON: `application/json`, or a type ending `+json`. A stand-in serves
+ * a body `answer` holds to such a type as JSON, and a body it holds to any other type as its text. */
+export function isJson(mediaType: string): boolean {
   const type = (mediaType.split(";", 1)[0] ?? "").trim();
   return type === "application/json" || type.endsWith("+json");
 }
@@ -115,10 +116,14 @@ function described(error: ErrorObject): string {
  * of `status` (`2XX`), else at `default`; where none is declared, `answer` throws naming the
  * method, the path and the status. A response that declares no content takes only no body, `null`.
  * A response that declares content takes a body that holds to one of its media types: a JSON type
- * (`application/json`, or a type ending `+json`) takes the JSON value the body is, and any other
- * type the body as text, a string, each held to the schema the type declares, if any. So a
- * `text/plain` answer is checked as text, and is no answer with no content: it takes no `null`.
+ * (`application/json`, or a type ending `+json`, `isJson`) takes the JSON value the body is, and
+ * any other type the body as text, a string, each held to the schema the type declares, if any. So
+ * a `text/plain` answer is checked as text, and is no answer with no content: it takes no `null`.
  * This is Go's `contracttest.Answer`, whose body is bytes and whose no body is empty bytes.
+ *
+ * It returns the media type the body holds to, the first of the response's types in sorted order
+ * that takes it, so a stand-in serves the body as that type; and `undefined` where the response
+ * declares no content.
  */
 export function answer(
   document: object,
@@ -126,22 +131,14 @@ export function answer(
   path: string,
   status: number,
   body: unknown
-): void {
-  const problem = answerProblem(document, method.toUpperCase(), path, status, body);
-  if (problem !== undefined) throw new Error(problem);
-}
-
-function answerProblem(
-  document: object,
-  method: string,
-  path: string,
-  status: number,
-  body: unknown
 ): string | undefined {
+  method = method.toUpperCase();
   const paths = Reflect.get(document, "paths");
   const template = routeOf(isObject(paths) ? paths : {}, method, path);
   if (template === undefined || !isObject(paths)) {
-    return `the document declares no operation ${method} ${path}, so it declares no answer ${status} of it`;
+    throw new Error(
+      `the document declares no operation ${method} ${path}, so it declares no answer ${status} of it`
+    );
   }
   const request = `${method} ${path} (${method} ${template} in the document)`;
   const operations = paths[template];
@@ -151,19 +148,23 @@ function answerProblem(
     (candidate) => isObject(responses) && candidate in responses
   );
   if (code === undefined || !isObject(responses)) {
-    return `${request} declares no answer ${status}`;
+    throw new Error(`${request} declares no answer ${status}`);
   }
   const response = responses[code];
   const content = isObject(response) ? response["content"] : undefined;
   const mediaTypes = isObject(content) ? Object.keys(content).sort() : [];
   if (mediaTypes.length === 0) {
     if (body !== null) {
-      return `${request} answers ${status} with no content, and the answer has a body: ${JSON.stringify(body)}`;
+      throw new Error(
+        `${request} answers ${status} with no content, and the answer has a body: ${JSON.stringify(body)}`
+      );
     }
     return undefined;
   }
   if (body === null) {
-    return `${request} answers ${status} with ${mediaTypes.join(" or ")}, and the answer has no body`;
+    throw new Error(
+      `${request} answers ${status} with ${mediaTypes.join(" or ")}, and the answer has no body`
+    );
   }
   const problems: string[] = [];
   for (const mediaType of mediaTypes) {
@@ -172,7 +173,7 @@ function answerProblem(
       problems.push(`${mediaType}: the answer is no text: ${JSON.stringify(body)}`);
       continue;
     }
-    if (!isObject(declared) || !("schema" in declared)) return undefined;
+    if (!isObject(declared) || !("schema" in declared)) return mediaType;
     // Each token of a JSON pointer escapes `~` and `/` (RFC 6901).
     const pointer = [
       "paths",
@@ -191,10 +192,12 @@ function answerProblem(
     if (validate === undefined) {
       throw new Error(`the document holds no schema at /${pointer}/schema`);
     }
-    if (validate(body)) return undefined;
+    if (validate(body)) return mediaType;
     problems.push(`${mediaType}: ${(validate.errors ?? []).map(described).join("; ")}`);
   }
-  return `the answer ${status} of ${request} holds to no media type the document declares there:\n${problems.join("\n")}`;
+  throw new Error(
+    `the answer ${status} of ${request} holds to no media type the document declares there:\n${problems.join("\n")}`
+  );
 }
 
 /** The repository's root: the first directory holding `.git` or `.jj`, found by climbing out of
