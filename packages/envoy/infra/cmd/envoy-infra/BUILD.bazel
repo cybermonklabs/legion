@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "envoy-infra_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/infra/render",
+        "//packages/envoy/infra/routes",
+        "//packages/envoy/infra/seed",
+    ],
+)
+
+go_binary(
+    name = "envoy-infra",
+    embed = [":envoy-infra_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "envoy-infra_test",
+    srcs = ["main_test.go"],
+    embed = [":envoy-infra_lib"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/routes",
+        "//packages/envoy/infra/seed",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "model",
+    srcs = [
+        "deploys.go",
+        "display_tree.go",
+        "model.go",
+        "spec.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/fold",
+    ],
+)
+
+go_test(
+    name = "model_test",
+    srcs = [
+        "actor_proven_test.go",
+        "anchor_test.go",
+        "canonical_login_test.go",
+        "event_body_test.go",
+        "reference_changes_test.go",
+    ],
+    embed = [":model"],
+    deps = ["//packages/envoy/internal/contracts"],
+)

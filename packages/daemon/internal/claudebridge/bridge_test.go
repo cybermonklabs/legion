@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -192,6 +193,10 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 //     recorded boundaries and for the test's "stop-result" release before the result;
 //   - anything else: an assistant message "done".
 func fakeClaude() int {
+	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
+	// it runs once TEST_TIMEOUT is set, a copy started here included) catches SIGTERM and does
+	// nothing with it; the fake, like Claude Code, ends on it.
+	signal.Reset(syscall.SIGTERM)
 	record, err := os.OpenFile(os.Getenv("FAKE_CLAUDE_RECORD"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

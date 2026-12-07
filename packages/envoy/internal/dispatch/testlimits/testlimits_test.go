@@ -1,7 +1,5 @@
 package testlimits
 
-//ci:reads packages/daemon/docker/legion-testpg TestLegionTestPGAllowsServerConnections os.ReadFile (legionTestPG, ../../../../daemon/docker/legion-testpg): its max_connections literal must equal testlimits.ServerConnections plus Postgres's default superuser reserve, and TestTheDocumentsStateTheTestServersListenQueue holds the listen queue its comment states (twice that max_connections) to the same sum through docnumbers.Check under ../../../../..
-
 import (
 	"os"
 	"path/filepath"
@@ -66,7 +64,7 @@ func TestLegionTestPGAllowsServerConnections(t *testing.T) {
 // legion-testpg's own comment states it as a number. It is held to the size the test above holds
 // the script to, so a change to ServerConnections or to the reserve fails here until that comment
 // is changed with it. docs/kubernetes.md names the queue as twice max_connections and states no
-// number, so this job's filter need not run on that page's every change.
+// number.
 func TestTheDocumentsStateTheTestServersListenQueue(t *testing.T) {
 	docnumbers.Check(t, filepath.Join("..", "..", "..", "..", ".."), []docnumbers.Stated{
 		{File: "packages/daemon/docker/legion-testpg", Pattern: `2 x max_connections = ` + docnumbers.Number,

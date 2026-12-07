@@ -84,8 +84,7 @@
 # only on a push to main that changes a file release.yaml's `paths` names, so a merge that changed
 # none has none. Pass as `--control`, by digest, main's image of the newest commit at or below the
 # base that has one, where no commit after it up to the base changes a file the image build reads:
-# a file that .github/workflows/ci.yaml's `worker_image` filter matches, which
-# .github/ci-gates/worker-image.py declares. That image was built from the base's own image
+# its Bazel target's data. That image was built from the base's own image
 # inputs. Its digest is in that commit's `Release Packages` run (.github/workflows/release.yaml),
 # whose `worker_image / build` job logs it as `pushing manifest for
 # ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of the commit>@sha256:<digest>`:
@@ -204,7 +203,7 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
   --image         the worker image to prove, by digest; the first positional argument too.
   --control       main's image of the base the change merges onto, by digest: the image of the
                   newest commit at or below the base that has one, where no commit after it
-                  changes a file of the worker_image filter (.github/ci-gates/worker-image.py),
+                  changes a file the worker image's build reads (its Bazel target's data),
                   whose digest that commit's Release Packages run logs in its `worker_image /
                   build` job (`pushing manifest for <image>:sha-<12 hex>@sha256:<digest>`). It is
                   driven as the negative control: every case gets the head's verdict on it but

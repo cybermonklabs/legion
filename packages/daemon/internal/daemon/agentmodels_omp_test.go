@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // agentModelPlugin lays out a pi-legion under dir whose one skill dispatches three task agents
@@ -157,7 +159,9 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 // testEnvoyPlugin, so the two roots together ship every skill the prompts load.
 func shippedPromptPlugin(t *testing.T, dir, envoyRoot string) string {
 	t.Helper()
-	repository := filepath.Join("..", "..", "..", "..")
+	// The checkout's (testcheckout): a runfiles tree's files are links, which the staging's cp -R
+	// copies as links, so the staged plugin would hold no file of its own.
+	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	root := testPlugin(t, dir, nil)
 	copyDir(t, filepath.Join(repository, "packages", "pi-legion", "agents"), filepath.Join(root, "agents"))
 	stageSkills(t, repository, "@sjawhar/pi-legion", filepath.Join(root, "dist", "skills"))

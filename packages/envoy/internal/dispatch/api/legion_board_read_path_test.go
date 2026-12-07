@@ -1,10 +1,5 @@
 package api
 
-//ci:reads packages/envoy/internal/dispatch/legion/*.go !**/*_test.go TestNoCodeOnTheBoardsReadPathComputesAFact lists the Legion package.
-//ci:reads packages/envoy/internal/dispatch/legionfacts/*.go !**/*_test.go TestNoCodeOnTheBoardsReadPathComputesAFact scans the stored facts reads and the computation used as a control.
-//ci:reads packages/envoy/internal/dispatch/legion/metrics/grow.go TestNoCodeOnTheBoardsReadPathComputesAFact scans the stored row's growth rule.
-//ci:reads packages/envoy/internal/dispatch/legion/legiontest/legiontest.go TestNoCodeOnTheBoardsReadPathComputesAFact scans the fixture's elapsed-time calculation as a control.
-
 import (
 	"context"
 	"encoding/json"
