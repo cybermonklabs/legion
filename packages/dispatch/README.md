@@ -281,11 +281,12 @@ it. `e2e/forced-colours-focus.e2e.ts` holds the rule on real controls under Play
 `forcedColors: 'active'`: each shared control of `web/src/components/control-names.ts`, every
 control a key reaches in its bars, menus, panels, lists and tables, both shapes of `TableShell`, a
 `badge-select` list over its badge, the issue's status select over its pill, a field marked by its
-border colour and a row marked by its background. For each one it requires no focus fallback at
-rest, an outline with the keyboard's focus, and a padded shot that changes when the focus arrives.
+border colour, a row marked by its background, and an agent's live pane, which fills an area that
+clips what is drawn past its edges. For each one it requires no focus fallback at rest, an outline
+with the keyboard's focus, and a padded shot that changes when the focus arrives.
 The one exception at rest is a declared pressed mark: the issue page's pressed pill draws its
-outline at rest, and its shot with the focus must differ from that mark. It prints how many
-controls it focused and fails on none. Controls that no seeded
+outline at rest, and with the focus its outline must differ from that mark in style or width. It
+prints how many controls it focused and fails on none. Controls that no seeded
 page draws come from `e2e/forced-colours-fixture-page.tsx`, real components that
 `e2e/forced-colours-fixture.ts` builds with Vite and serves on the app's own origin. Run it with
 `bun run e2e -- e2e/forced-colours-focus.e2e.ts --project=chromium --workers=1 --retries=0`.

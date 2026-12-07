@@ -22,11 +22,7 @@ import {
   useState,
 } from "react";
 
-import {
-  focusVisibleRing,
-  secondaryButtonCompact,
-  workspaceDropTarget,
-} from "../../theme/shell-classes";
+import { secondaryButtonCompact, workspaceDropTarget } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -141,9 +137,12 @@ function LivePane({
     <section
       aria-hidden={visible ? undefined : true}
       aria-label={pane === undefined ? undefined : PANE_LABELS[pane]}
+      // The pane fills the area, which clips whatever is drawn past the pane's edges, and its own
+      // children cover a shadow drawn inside it, so its focus is an outline inside its box: an
+      // outline is painted above the content, in ordinary and in forced colours alike.
       className={
         visible
-          ? `flex min-h-0 min-w-0 flex-col rounded focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
+          ? `flex min-h-0 min-w-0 flex-col rounded focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
           : "invisible fixed inset-0"
       }
       data-active-pane={visible && workspace.active === pane ? "true" : undefined}

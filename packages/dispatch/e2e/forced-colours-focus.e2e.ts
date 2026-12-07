@@ -1,8 +1,9 @@
-/** @stack real the row opens the Inbox, a project's List and an issue's page over what it seeds,
- *  narrows, selects and opens there, and serves a fixture of the components no page draws on the
- *  app's own origin */
+/** @stack real the row opens the Inbox, a project's List, an issue's page and an agent's live view
+ *  over what it seeds, narrows, selects and opens there, and serves a fixture of the components no
+ *  page draws on the app's own origin */
 import { CONTROL, type ControlName } from "../web/src/components/control-names";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { pane as agentPane, expectPane, liveAddress, seedWorkspaceAgents } from "./agent-workspace";
 import { createIssue } from "./api";
 import {
   control,
@@ -40,13 +41,21 @@ const BADGE_SELECT = "a wrapper ring: badge-select's list trigger over its badge
 const NATIVE_OVERLAY = "a wrapper ring: a native select laid over its pill";
 const BORDER_FIELD = "a field marked by its border colour";
 const ROW = "a row marked by its background";
+const CLIPPED_FILL = "a focus mark on an element that a clipping container fills";
 type Kind =
   | typeof SHARED
   | typeof BADGE_SELECT
   | typeof NATIVE_OVERLAY
   | typeof BORDER_FIELD
-  | typeof ROW;
-const OTHER_KINDS: readonly Kind[] = [BADGE_SELECT, NATIVE_OVERLAY, BORDER_FIELD, ROW];
+  | typeof ROW
+  | typeof CLIPPED_FILL;
+const OTHER_KINDS: readonly Kind[] = [
+  BADGE_SELECT,
+  NATIVE_OVERLAY,
+  BORDER_FIELD,
+  ROW,
+  CLIPPED_FILL,
+];
 
 /** What a part list holds of the elements a key reaches: every element a press or a key can
  *  focus, each kept only where it is drawn, enabled and in the order of Tab or arrow keys
@@ -294,7 +303,7 @@ async function readPart(page: Page, part: Part): Promise<boolean> {
   return true;
 }
 
-// SLOW(>=2s): three seeded pages and a built fixture, and every control a key reaches in their
+// SLOW(>=2s): four seeded pages and a built fixture, and every control a key reaches in their
 // bars, menus, panels, lists and tables, each shot at rest and with the keyboard's focus.
 test("c-forced-colours-focus: under forced colours each shared control, each part of one the keyboard reaches, and one control of each other kind draws an outline while it has the keyboard's focus and none at rest, and a pressed chip's focus is painted apart from its pressed mark", async ({
   page,
@@ -495,6 +504,29 @@ test("c-forced-colours-focus: under forced colours each shared control, each par
       kind: ROW,
       target: treeRow,
       what: "a row of the issue's outline",
+    },
+  ]);
+
+  // An agent's live view: its left pane fills the area the panes share, and that area clips
+  // whatever is drawn past its edges, so a ring or an outline drawn outside the pane's box is not
+  // seen. The agent is seeded once the issue's page is read, so the pages above read the seed
+  // alone.
+  const [agent] = await seedWorkspaceAgents(1);
+  await page.goto(liveAddress(agent));
+  const leftPane = agentPane(page, "left");
+  await expectPane(leftPane, agent);
+  await expectForcedColours(page, "the agent's live view");
+  await walk([
+    {
+      carrier: leftPane,
+      control: null,
+      kind: CLIPPED_FILL,
+      // The reader's `h`, which the live view binds to focus its left pane: the pane is no Tab
+      // stop, and a focus a page script gives in answer to a key is the keyboard's
+      // (`:focus-visible`).
+      reach: () => page.keyboard.press("h"),
+      target: leftPane,
+      what: "the left pane of an agent's live view, which fills the area that clips it",
     },
   ]);
 
