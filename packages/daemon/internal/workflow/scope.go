@@ -485,7 +485,7 @@ func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Tok
 
 // completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
 // route named (fact.Task); for a fact that names none, the task of the step the claim runs now
-// (record.Issue.StepOfClaimAgent), else the task of the latest phases row that names the claim,
+// (record.Issue.StepOfClaimAgent), else the task of the latest phases row whose worker is the claim,
 // ordered by the moment its entry was raised and then its entry (record.PhaseRow.RaisedAfter).
 // Entries of different roles have separate counters, so the highest entry need not be latest.
 // Next is the held or stopped task whose step at its place is the role's (heldOrStoppedOf),
@@ -509,16 +509,25 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return TaskScope{}, false, err
 		}
-		// A row names the claim its completion carried (handoff writes it) or the claim its entry
-		// wrote (enter), so either reading of the fact's claim finds its row; of those, a row that
-		// names a step and whose entry was raised (Entry above 0) is read. One claim's rows can be of
-		// two roles, a key's agent on a step of each, whose entries each role numbers apart, so the
-		// latest is the row raised last, not the row of the highest entry.
+		// A row's worker is the claim WorkerClaimOfRow reads off it (rowWorker), the one rule every
+		// reader of a row's worker reads by (record.LatestStepTask among them): the claim it names,
+		// whether its completion carried it (handoff writes it) or its entry wrote it (enter), and
+		// the role's own token where it names none, as the entry of a step the role's own claim runs
+		// writes it (claimNamed). Of those rows, one that names a step and whose entry was raised
+		// (Entry above 0) is read. One claim's rows can be of two roles, a key's agent on a step of
+		// each, whose entries each role numbers apart, so the latest is the row raised last, not the
+		// row of the highest entry.
 		var latest *record.PhaseRow
 		for at := range rows {
 			row := &rows[at]
-			named := row.Claim == token || fact.Claim != "" && row.Claim == fact.Claim
-			if named && row.StepTask != "" && row.Entry > 0 && (latest == nil || row.RaisedAfter(*latest)) {
+			if row.StepTask == "" || row.Entry == 0 {
+				continue
+			}
+			worker, err := rowWorker(issue, row.Role, *row)
+			if err != nil {
+				return TaskScope{}, false, err
+			}
+			if worker == token && (latest == nil || row.RaisedAfter(*latest)) {
 				latest = row
 			}
 		}
