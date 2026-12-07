@@ -26,6 +26,12 @@ import (
 // bound still lists and deletes, and still reads while its get fits: a store serves it or skips it,
 // and a reaper removes it.
 //
+// A write the server answers "no response from stream" while the bucket's stream is there is sent
+// again within its bound (writtenOn, sentAgainWhileNoStream), since a stream whose leader has just
+// taken the lead answers so until it serves: a legacy write (Put, PutString, Create, Update,
+// Delete, Purge) for up to the handle's noStreamWait, and a write under its caller's context
+// (CreateWithin, UpdateWithin, PutWithin) within that and its caller's context too.
+//
 // Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
 // nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
 // history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead, and so do the
@@ -72,6 +78,9 @@ type KeyValue struct {
 	// built (clientOwning), whose record of the server's refusals the handle's calls read
 	// (refusedOn, refusedAfterOn, watchRefused); nil on a connection no client owns.
 	owner *Client
+	// noStreamWait is how long a write the server answers "no response from stream" is sent again
+	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
+	noStreamWait time.Duration
 }
 
 // RequestTimeout bounds a JetStream request or call where its caller sets it: one send of a
@@ -86,7 +95,9 @@ type KeyValue struct {
 // the client that owns the connection (WithClock, clientOwning), through clock.WithShownTimeout so
 // nats.go still reads a deadline, and on the wall clock for a connection no client owns. A client
 // that set WithBucketReadTimeout bounds each such send by that bound instead
-// (ownBucketReadTimeout).
+// (ownBucketReadTimeout). The one exception is the span a write no stream took is sent again over
+// (noStreamWait, writtenOn), which RequestTimeout sets too: the bus arms it on the wall clock,
+// where the legacy handle's own wait runs, whatever clock the owning client holds.
 const RequestTimeout = 10 * time.Second
 
 // WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, for one send of
@@ -817,7 +828,7 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Put(key, value) })
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Put(key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -825,7 +836,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.PutString(key, value) })
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.PutString(key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -839,7 +850,7 @@ func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Create(key, value) })
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Create(key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -855,7 +866,7 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err)))
 }
 
@@ -902,21 +913,22 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 // Get's: the jetstream package's Create is the legacy one's, a write at revision 0 and, when the
 // stream refuses it, a read of the key and a write over its delete or purge marker at the
 // marker's revision (nats.go@v1.55.0 jetstream/kv.go:1063-1094), and each of its requests ends
-// with ctx. Its checks and answers are Create's: the write bound on key, a value the bus refuses
-// for its size named ErrTooLarge (tooLarge), and a key holding a live value refused with
-// nats.ErrKeyExists under either wrong-last-sequence code, 10071 or 10164 (legacyAnswer), which
-// IsCASConflict reads. A handle that reads every key from the stream's leader (readsFromLeader)
-// reads the marker from the leader instead (createFromLeader), as its legacy Create does
-// (streamMessageReads.Create).
+// with ctx: noStreamMargin before ctx's deadline, or when ctx is canceled, and a create no stream
+// took is sent again within that bound and the handle's noStreamWait (writtenWithin). Its checks and
+// answers are Create's: the write bound on key, a value the bus refuses for its size named
+// ErrTooLarge (tooLarge), and a key holding a live value refused with nats.ErrKeyExists under
+// either wrong-last-sequence code, 10071 or 10164 (legacyAnswer), which IsCASConflict reads. A
+// handle that reads every key from the stream's leader (readsFromLeader) reads the marker from
+// the leader instead (createFromLeader), as its legacy Create does (streamMessageReads.Create).
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	create := func() (uint64, error) { return kv.watch.Create(ctx, key, value) }
+	create := func(sends context.Context) (uint64, error) { return kv.watch.Create(sends, key, value) }
 	if kv.readsFromLeader() {
-		create = func() (uint64, error) { return kv.createFromLeader(ctx, key, value) }
+		create = func(sends context.Context) (uint64, error) { return kv.createFromLeader(sends, key, value) }
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), create)
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), create)
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
 }
 
@@ -944,26 +956,30 @@ func (kv KeyValue) createFromLeader(ctx context.Context, key string, value []byt
 // UpdateWithin is Update under ctx, made through the bucket's jetstream handle as GetWithin is
 // Get's: a write of value under key only while the key's newest entry is the one at revision last,
 // and at last 0 only while the key has no entry at all (the jetstream package's Update sends
-// Nats-Expected-Last-Subject-Sequence for every revision, 0 included, as the legacy one does). Its
-// checks and answers are Update's: the write bound on key, a value the bus refuses for its size
-// named ErrTooLarge, and a refusal matching nats.ErrKeyExists and nats.ErrKeyRevisionMismatch
-// whichever wrong-last-sequence code the stream sent.
+// Nats-Expected-Last-Subject-Sequence for every revision, 0 included, as the legacy one does),
+// sent again while no stream takes it within ctx and the handle's noStreamWait, each send under a
+// context that ends noStreamMargin before ctx's deadline (writtenWithin). Its checks and answers are
+// Update's: the write bound on key, a value the bus refuses for its size named ErrTooLarge, and a
+// refusal matching nats.ErrKeyExists and nats.ErrKeyRevisionMismatch whichever wrong-last-sequence
+// code the stream sent.
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.watch.Update(ctx, key, value, last) })
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) { return kv.watch.Update(sends, key, value, last) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
 }
 
 // PutWithin is Put under ctx, made through the bucket's jetstream handle as GetWithin is Get's: a
 // write of value under key whatever the key holds, held to the write bound, and a value the bus
-// refuses for its size named ErrTooLarge (tooLarge).
+// refuses for its size named ErrTooLarge (tooLarge). A put no stream took is sent again within
+// ctx and the handle's noStreamWait, each send under a context that ends noStreamMargin before
+// ctx's deadline (writtenWithin).
 func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.watch.Put(ctx, key, value) })
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) { return kv.watch.Put(sends, key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
 }
 
@@ -1066,7 +1082,7 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := refusedAfterOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })
+	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })
 	return kvAnswer(key, err)
 }
 
@@ -1164,7 +1180,7 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := refusedAfterOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) })
+	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) })
 	return kvAnswer(key, err)
 }
 

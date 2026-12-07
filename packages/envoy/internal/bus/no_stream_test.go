@@ -288,9 +288,9 @@ func keyUnserved(t *testing.T, js nats.JetStreamContext, config *nats.KeyValueCo
 	}
 }
 
-// awaitSent waits, until the test binary's deadline less 30 s, until conn has sent n messages
-// since before, and returns what it has sent.
-func awaitSent(t *testing.T, conn *nats.Conn, before, n uint64, what string) uint64 {
+// awaitMessagesSent waits, until the test binary's deadline less 30 s, until conn has sent n
+// messages since before, and returns what it has sent.
+func awaitMessagesSent(t *testing.T, conn *nats.Conn, before, n uint64, what string) uint64 {
 	t.Helper()
 	return testwait.Until(t, what, func() (uint64, bool) {
 		sent := conn.Stats().OutMsgs - before
@@ -298,20 +298,20 @@ func awaitSent(t *testing.T, conn *nats.Conn, before, n uint64, what string) uin
 	})
 }
 
-// A put through a handle given its caller's context (Within) goes through the jetstream handle and
-// is sent again by the bus as one without it is: here the stream does not take the key until the
-// first send has drawn "no response from stream" (nats.go's three requests and the bus's read of
-// the stream, four messages), and the put, sent again, is stored.
+// A put under its caller's context (PutWithin) goes through the jetstream handle and is sent again
+// by the bus as a legacy put is: here the stream does not take the key until the first send has
+// drawn "no response from stream" (nats.go's three requests and the bus's read of the stream, four
+// messages), and the put, sent again, is stored.
 func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_bound_put_test")
 	serve := keyUnserved(t, js, config)
 	before := legacy.conn.Stats().OutMsgs
 	put := make(chan error, 1)
 	go func() {
-		_, err := kv.Within(untilTheRowsEnd(t)).Put("key", []byte("value"))
+		_, err := kv.PutWithin(untilTheRowsEnd(t), "key", []byte("value"))
 		put <- err
 	}()
-	awaitSent(t, legacy.conn, before, 4, "the put's first send and the read of the stream after it")
+	awaitMessagesSent(t, legacy.conn, before, 4, "the put's first send and the read of the stream after it")
 	if err := serve(); err != nil {
 		t.Fatalf("move the bucket's stream back onto its keys: %v", err)
 	}
@@ -327,9 +327,9 @@ func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	}
 }
 
-// A put its caller gave up on (Bounded, Within) sends nothing after the caller has: here the stream
-// does not take the key, the caller gives up during nats.go's own sends again, then the stream
-// takes the key again and the caller's next write deletes it, and the key stays deleted once the
+// A put its caller gave up on (PutWithin) sends nothing after the caller has: here the stream does
+// not take the key, the caller gives up during nats.go's own sends again, then the stream takes
+// the key again and the caller's next write deletes it, and the key stays deleted once the
 // given-up put has answered. The legacy handle's put went on sending after its caller gave up and
 // could land after that delete.
 func TestAPutWhoseCallerGaveUpLandsNothingAfterItsNextWrite(t *testing.T) {
@@ -340,10 +340,10 @@ func TestAPutWhoseCallerGaveUpLandsNothingAfterItsNextWrite(t *testing.T) {
 	before := legacy.conn.Stats().OutMsgs
 	gaveUp := make(chan error, 1)
 	go func() {
-		_, err := kv.Within(caller).Put("key", []byte("given up"))
+		_, err := kv.PutWithin(caller, "key", []byte("given up"))
 		gaveUp <- err
 	}()
-	awaitSent(t, legacy.conn, before, 2, "the put's first request and nats.go's first send again")
+	awaitMessagesSent(t, legacy.conn, before, 2, "the put's first request and nats.go's first send again")
 	giveUp()
 	if err := serve(); err != nil {
 		t.Fatalf("move the bucket's stream back onto its keys: %v", err)
@@ -359,17 +359,18 @@ func TestAPutWhoseCallerGaveUpLandsNothingAfterItsNextWrite(t *testing.T) {
 	}
 }
 
-// A put through a handle given its caller's context sends nothing when the caller's deadline is
-// within noStreamMargin: the jetstream handle sends under a context that ends noStreamMargin
-// before the caller's deadline, so with that deadline 99 ms away the put is refused before it
-// leaves, and answers a timeout. Without the margin it would go out and be stored.
+// A put under its caller's context (PutWithin) sends nothing when the caller's deadline is within
+// noStreamMargin: the jetstream handle sends under a context that ends noStreamMargin before the
+// caller's deadline, so with that deadline 99 ms away the put is refused before it leaves, and
+// answers that context's end, context.DeadlineExceeded, as PutWithin answers a context that has
+// ended. Without the margin it would go out and be stored.
 func TestAPutWhoseCallerHasLessThanTheMarginLeftSendsNothing(t *testing.T) {
 	kv, legacy, _, _ := countedBucket(t, "envoy_no_stream_margin_test")
 	before := legacy.conn.Stats().OutMsgs
-	_, err := kv.Within(&nearDeadline{Context: context.Background()}).Put("key", []byte("value"))
+	_, err := kv.PutWithin(&nearDeadline{Context: context.Background()}, "key", []byte("value"))
 	sent := legacy.conn.Stats().OutMsgs - before
-	if !errors.Is(err, nats.ErrTimeout) || sent != 0 || legacy.sends.Load() != 0 {
-		t.Fatalf("a put whose caller's deadline is 99 ms away = %v after %d messages (%d through the legacy handle), want nats.ErrTimeout and none", err, sent, legacy.sends.Load())
+	if !errors.Is(err, context.DeadlineExceeded) || sent != 0 || legacy.sends.Load() != 0 {
+		t.Fatalf("a put whose caller's deadline is 99 ms away = %v after %d messages (%d through the legacy handle), want context.DeadlineExceeded and none", err, sent, legacy.sends.Load())
 	}
 	if entry, err := kv.Get("key"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("read the key = %v, %v; want it not stored", entry, err)
@@ -398,11 +399,14 @@ func TestAConflictingUpdateIsSentOnce(t *testing.T) {
 
 // countedPublisher is a client's JetStream context that counts each publish the stored path sends
 // through it and the messages the connection sent during it, and calls after, when set, with the
-// publish's number and answer before it returns.
+// publish's number and answer before it returns, and read, when set, with the number of publishes
+// made so far once a read of a stream through it (StreamInfo, the stored path's read after a send
+// no stream took) is answered.
 type countedPublisher struct {
 	nats.JetStreamContext
 	conn  *nats.Conn
 	after func(n int, err error)
+	read  func(sent int)
 	mu    sync.Mutex
 	sent  []uint64
 }
@@ -418,6 +422,14 @@ func (p *countedPublisher) Publish(subject string, data []byte, opts ...nats.Pub
 		p.after(n, err)
 	}
 	return ack, err
+}
+
+func (p *countedPublisher) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	info, err := p.JetStreamContext.StreamInfo(stream, opts...)
+	if p.read != nil {
+		p.read(len(p.messages()))
+	}
+	return info, err
 }
 
 func (p *countedPublisher) messages() []uint64 {
@@ -472,20 +484,23 @@ var offSubjectEnvelope = contracts.Envelope{
 // loop's, which stops before a send once the publish's context has ended. nats.go's own loop sends
 // again with a context that ended in its pause and answers the context's error, which the stored
 // path reads as a send that may have stored the message. Here the stream is there and does not
-// take the subject, and the second send ends the context: the publish fails with "no response from
-// stream", without ErrUnacknowledged, after two sends of one message each.
+// take the subject, and the read of the stream after the second send ends the context: the publish
+// fails with "no response from stream", without ErrUnacknowledged, after two sends of one message
+// each. The context ends after the second send has answered, not inside it: a send runs under the
+// publish's context (Bounded), so a context that ended inside a send could answer that send with
+// its own end, a send that may have stored the message.
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
 	client, counted, _ := offSubjectClient(t)
 	ctx, end := context.WithCancel(untilTheRowsEnd(t))
 	defer end()
-	counted.after = func(n int, _ error) {
-		if n == 2 {
+	counted.read = func(sent int) {
+		if sent == 2 {
 			end()
 		}
 	}
 	_, err := client.PublishStoredAck(ctx, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
 	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
-		t.Fatalf("a publish no stream took, its context ended at the second send = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
+		t.Fatalf("a publish no stream took, its context ended after the second send = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
 	}
 	if sent := counted.messages(); !slices.Equal(sent, []uint64{1, 1}) {
 		t.Fatalf("messages the connection sent during each publish = %v, want [1 1]: one request a send, two sends", sent)

@@ -12,20 +12,25 @@ import (
 
 // sentAgainWhileNoStream is what send, one write to a stream (a key's put, create, update, delete
 // or purge, or a publish to the notification stream), answers, sent again while that answer is
-// nats.ErrNoStreamResponse, the stream is still there (gone answers false) and ctx lasts. Its
-// callers are the bucket handle's writes (writtenOn) and the stored publish path (sendStored).
+// "no response from stream", the stream is still there (gone answers false) and ctx lasts. Its
+// callers are the bucket handle's writes (writtenOn, writtenWithin) and the stored publish path
+// (sendStored).
 //
-// That answer is nats.go's for a publish the server answered "no responders" (nats.go v1.55.0
-// js.go:597-623): no subscription in the account took the message, so no stream stored it, and
-// sending it again cannot store it twice. A stream that is there answers so for a moment after it
-// gets a leader: its Raft group names the leader at once (nats-server v2.15.1 server/raft.go:6307),
-// which is what a start waits for (awaitStreamLeader), but the member leads only once its first
-// entries are processed (raft.go:1603-1613), its stream subscribes to its subjects after that
-// (stream.go:1479), and every other member learns of the subscription over its route. A start that
-// answered on a slow first election, its create's resend answered while the election ran, handed
-// its caller a stream whose first write drew that answer: "nats: no response from stream".
-// nats.go's own sends again exist for such a blip in a lead and end after half a second; these go
-// on while the stream is there, until ctx, the write's own bound, ends.
+// That answer is nats.go's for a publish the server answered "no responders":
+// nats.ErrNoStreamResponse from the legacy handle and the stored path (nats.go v1.55.0
+// js.go:597-623), and jetstream.ErrNoStreamResponse from the jetstream handle a write under its
+// caller's context goes through (jetstream/publish.go:280-291). No subscription in the account
+// took the message, so no stream stored it, and sending it again cannot store it twice. A stream
+// that is there answers so for a moment after its leader takes the lead. A start waits until the
+// stream's leader reports the moment it took the lead, a read's Cluster.LeaderSince
+// (awaitStreamLeader, leaderNotServing), which the leader stores as it applies its first entries
+// as leader (nats-server v2.15.1 server/raft.go:1611). The stream subscribes to its subjects only
+// after that, when its monitor reads the change of lead and hands the stream the lead
+// (mset.setLeader, server/jetstream_cluster.go:6224), and every other member learns of that
+// subscription over its route. A write sent in between, a start's caller's first write among
+// them, draws that answer: "nats: no response from stream". nats.go's own sends again exist for
+// such a blip in a lead and end after half a second; these go on while the stream is there, until
+// ctx, the write's own bound, ends.
 //
 // A stream that is gone answers the same, so after each such answer the stream is read (gone):
 // when the read is answered that the stream is not there, the answer is returned at once, as it
@@ -36,21 +41,23 @@ import (
 // client a recovering cluster has made wait do not all come back at once. No send again starts
 // once ctx is canceled or within noStreamMargin of its deadline (nearEnd), and the last send's
 // answer is returned then. For the stored path that is nats.ErrNoStreamResponse itself, so a
-// caller still reads that the stream stored nothing. A bucket write through a handle given its
-// caller's context (writtenOn) sends under a context that ends noStreamMargin earlier, so a send
-// of it that runs into that end answers a timeout, or a cancel, and that is the answer returned:
-// a write no stream takes until its bound usually ends so. That is why this loop is the bus's and
-// not nats.go's RetryAttempts(-1): nats.go's loop sends again with a ctx that ended in its pause
-// and answers ctx's error (js.go:598-618), which the stored path must read as a send that may have
-// stored the message (sendUnanswered); the bucket's legacy writes take no publish options at all;
-// and a delete's options (nats.DeleteOpt) cannot be read outside nats.go to build the publish here.
-// Any other answer is returned at once. A send already in flight when the bound ends is answered
-// by its own wait, which the stored path reads as a send that may have stored the message, as it
-// did before writes were sent again.
+// caller still reads that the stream stored nothing. A bucket write under its caller's context
+// (CreateWithin, UpdateWithin, PutWithin; writtenWithin) sends under a context that ends
+// noStreamMargin earlier, so a send of it that runs into that end answers the context's end, a
+// deadline or a cancel, and that is the answer returned: a write no stream takes until its bound
+// usually ends so. That is why this loop is the bus's and not nats.go's RetryAttempts(-1):
+// nats.go's loop sends again with a ctx that ended in its pause and answers ctx's error
+// (js.go:598-618), which the stored path must read as a send that may have stored the message
+// (sendUnanswered); the bucket's legacy writes take no publish options at all; and a delete's
+// options (nats.DeleteOpt) cannot be read outside nats.go to build the publish here. Any other
+// answer is returned at once.
+// A send already in flight when the bound ends is answered by its own wait, which the stored path
+// reads as a send that may have stored the message, as it did before writes were sent again.
 func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), gone func(context.Context) bool) (T, error) {
 	for sent := 1; ; sent++ {
 		value, err := send()
-		if !errors.Is(err, nats.ErrNoStreamResponse) || gone(ctx) {
+		noStream := errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
+		if !noStream || gone(ctx) {
 			return value, err
 		}
 		if nearEnd(ctx) || pause(ctx, noStreamPause(sent, rand.Int64N)) != nil || nearEnd(ctx) {
@@ -61,7 +68,7 @@ func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), 
 
 // noStreamMargin is how long before its context's deadline a write no stream took is no longer
 // sent again (nearEnd), and how much earlier than its caller's context a bucket write the jetstream
-// handle sends ends (writtenOn). A deadline's context reports its end only when its timer fires,
+// handle sends ends (writtenWithin). A deadline's context reports its end only when its timer fires,
 // which runs late under load: a probe of the stored path at 490 bounds on a loaded box sent again
 // after the deadline, its context not yet ended, in 5 and 11 of them, and in none with a 100 ms
 // margin.
