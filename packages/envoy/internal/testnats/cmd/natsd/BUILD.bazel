@@ -26,6 +26,11 @@ go_test(
         "main_test.go",
     ],
     embed = [":natsd_lib"],
+    # natsd claims its loopback address in the claim registry under /tmp
+    # (testport.ClaimDir), which keeps two stacks on one machine apart only where both see it. A
+    # sandboxed action has a /tmp of its own and the host's network, so the tests run on the host,
+    # as every other target that claims does.
+    tags = ["no-sandbox"],  # keep
     deps = [
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/logtest",

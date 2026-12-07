@@ -23,6 +23,10 @@ go_test(
         "testport_test.go",
     ],
     embed = [":testport"],
+    # The claim tests use the claim registry under /tmp (ClaimDir), which keeps two stacks on one
+    # machine apart only where both see it. A sandboxed action has a /tmp of its own and the host's
+    # network, so the tests run on the host, as every other target that claims does.
+    tags = ["no-sandbox"],  # keep
     deps = [
         "//packages/envoy/testparallel",
     ] + select({
