@@ -377,6 +377,8 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 
 `admissionClaims` (`e2e/background-read-fixture.ts`) reuses one native Web Worker per document.
 Repeated observations use `Worker.evaluate` to avoid page DOM snapshots while reading fresh native held and pending admission claims.
+Each reading is a message from the worker to its page, whose main thread runs the lock query between its tasks and posts the held and queued lists back.
+A tab ends one claim and requests the next within one task, so this query never falls between the two; a query on the worker's own thread could, and would count no claim.
 The parity row in `e2e/background-read-observer.e2e.ts` compares worker and page lock lists,
 including client IDs and queued claims, across two pages and checks disposal, reload and close.
 

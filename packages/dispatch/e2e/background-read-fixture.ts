@@ -252,7 +252,8 @@ export async function settledTransit(phase: TransitPhase): Promise<void> {
 
 const admissionObservers = new WeakMap<Page, Promise<PlaywrightWorker>>();
 
-/** One native observer per document; only its setup, not each query, evaluates in the page. */
+/** One native observer per document; only its setup, not each query, calls `page.evaluate`.
+ *  The setup also installs the page's listener that answers the observer's lock queries. */
 function createAdmissionObserver(page: Page): Promise<PlaywrightWorker> {
   const marker = `#dispatch-admission-probe-${randomUUID()}`;
   const observer: Promise<PlaywrightWorker> = (async () => {
@@ -268,17 +269,36 @@ function createAdmissionObserver(page: Page): Promise<PlaywrightWorker> {
         );
         try {
           const worker = new Worker(`${url}${marker}`, { name: "dispatch-admission-probe" });
+          const entries = (locks: readonly LockInfo[] = []) =>
+            locks.map(({ name, mode, clientId }) => ({ name, mode, clientId }));
+          // The query starts in the task that delivers the worker's request, so no other page
+          // task is half done.
+          const answer = async ({ data }: MessageEvent) => {
+            if (data === "ready") {
+              // The ready message proves loading finished before the Blob URL is revoked.
+              URL.revokeObjectURL(url);
+              return;
+            }
+            const { id } = data;
+            try {
+              const { held, pending } = await navigator.locks.query();
+              worker.postMessage({ id, held: entries(held), pending: entries(pending) });
+            } catch (error) {
+              // A failed query fails the read rather than leaving the worker waiting.
+              worker.postMessage({ id, error: String(error) });
+            }
+          };
           let disposed = false;
           const dispose = () => {
             if (disposed) return;
             disposed = true;
+            worker.removeEventListener("message", answer);
             worker.terminate();
             URL.revokeObjectURL(url);
             Reflect.deleteProperty(window, key);
             window.removeEventListener("pagehide", dispose);
           };
-          // The ready message proves loading finished before the Blob URL is revoked.
-          worker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true });
+          worker.addEventListener("message", answer);
           worker.addEventListener("error", dispose, { once: true });
           window.addEventListener("pagehide", dispose, { once: true });
           Reflect.set(window, key, { dispose });
@@ -301,7 +321,10 @@ function createAdmissionObserver(page: Page): Promise<PlaywrightWorker> {
 
 /** Read only the browser's own lock state: the active claim and the claims queued behind it.
  *  Each query runs through a worker so it takes no DOM snapshot.
- *  The query does not wait for the page's main thread. */
+ *  The worker asks the page, whose main thread runs the query between its tasks, as a
+ *  `page.evaluate` does. A tab ends one claim and requests the next in one task, so such a
+ *  query never falls between them. A query on the worker's own thread can fall between them
+ *  and count no claim. */
 export async function admissionClaims(page: Page): Promise<number> {
   let observer = admissionObservers.get(page);
   let canRetry = observer !== undefined;
@@ -313,13 +336,22 @@ export async function admissionClaims(page: Page): Promise<number> {
     }
     try {
       const worker = await observer;
+      // Each request carries its own id, so concurrent samples on one page take their own answers.
+      const request = { id: randomUUID(), name: admissionLock };
       // Direct Worker.evaluate is essential: JSHandle.evaluate would enable DOM snapshots again.
-      return await worker.evaluate(async (name) => {
-        const locks = await navigator.locks.query();
-        return [...(locks.held ?? []), ...(locks.pending ?? [])].filter(
-          (lock) => lock.name === name
-        ).length;
-      }, admissionLock);
+      return await worker.evaluate(async ({ id, name }) => {
+        const reply = Promise.withResolvers<{ held: LockInfo[]; pending: LockInfo[] }>();
+        const take = ({ data }: MessageEvent) => {
+          if (data?.id !== id) return;
+          self.removeEventListener("message", take);
+          if (data.error === undefined) reply.resolve(data);
+          else reply.reject(new Error(data.error));
+        };
+        self.addEventListener("message", take);
+        self.postMessage({ id });
+        const locks = await reply.promise;
+        return [...locks.held, ...locks.pending].filter((lock) => lock.name === name).length;
+      }, request);
     } catch (error) {
       if (admissionObservers.get(page) === observer) admissionObservers.delete(page);
       if (!canRetry) throw error;
