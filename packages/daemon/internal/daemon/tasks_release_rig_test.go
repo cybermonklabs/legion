@@ -219,11 +219,13 @@ func releaseBeforeContract(t *testing.T) int {
 // the project's default steps at version 0, with the task running at its place and each step of it
 // named for its role (the release before's plan_steps.agent); its branch on GitHub, with the work
 // its implementer pushed once the task is past the implementer and its open pull request, which
-// the store records at that head, and at main before that; the phases row of each step before the
-// place, completed, and of the step at the place, at entry 1 with the task that release composed
-// for it (releaseBeforeTask); and the claims of the architect and of that step's role, each
-// with the session it recorded, whose file is on the pod's disk, launching for the boot to resume
-// them, but the step's of a held issue, which failed.
+// the store records at that head, and at main before that (the work is a file named for the issue
+// and its task, <KEY>-<task>.txt, which no walk's task writes, each writing <task>.txt (workOf), so
+// its merge onto main meets no other issue's work there, such as the joined case's a.txt, merged
+// first); the phases row of each step before the place, completed, and of the step at the place,
+// at entry 1 with the task that release composed for it (releaseBeforeTask); and the claims of the
+// architect and of that step's role, each with the session it recorded, whose file is on the pod's
+// disk, launching for the boot to resume them, but the step's of a held issue, which failed.
 func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 	t := r.t
 	t.Helper()
@@ -273,7 +275,7 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 
 	branch, head := claim.IssueBranch(key), ""
 	if left.place > 1 {
-		head = r.repo.Commit(t, branch, map[string]string{left.task + ".txt": "the work of task " + left.task + "\n"},
+		head = r.repo.Commit(t, branch, map[string]string{key + "-" + left.task + ".txt": "the work of task " + left.task + " of " + key + "\n"},
 			key+": the work of task "+left.task+" before the release")
 		var opened struct {
 			Number int `json:"number"`
