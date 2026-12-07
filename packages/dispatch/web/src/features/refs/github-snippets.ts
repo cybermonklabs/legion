@@ -64,6 +64,9 @@ export interface GitHubLineLink {
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
 /** A whole commit id, which names its commit for good. */
 const COMMIT = /^[0-9a-fA-F]{40}$/;
+/** The one query a line link may carry, GitHub's own, which shows a file's source rather than its
+ *  rendering, built as `URL` writes a query so that it compares with `url.search` as it stands. */
+const PLAIN_SOURCE_QUERY = `?${new URLSearchParams({ plain: "1" })}`;
 
 /** One name of a ref or a path, unescaped (`decodedSegment`), or undefined for one that names
  *  nothing a repository holds: one that does not decode, an empty one, one with a control
@@ -96,7 +99,7 @@ export function parseGitHubLineLink(href: string): GitHubLineLink | undefined {
     url.port !== "" ||
     url.username !== "" ||
     url.password !== "" ||
-    (url.search !== "" && url.search !== "?plain=1")
+    (url.search !== "" && url.search !== PLAIN_SOURCE_QUERY)
   ) {
     return undefined;
   }
