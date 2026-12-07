@@ -393,16 +393,13 @@ async function setHidden(page: Page, hidden: boolean): Promise<void> {
   }, hidden);
 }
 
-// Five complete traced production runs took 222,628 ms, 294,778 ms, 272,325 ms,
-// 264,599 ms and 256,008 ms.
-// Playwright's list reporter printed 5.6 minutes for a sixth complete run at the merged code.
-// At whole-millisecond precision, that is between 333,000 ms and 338,999 ms.
-// No JSON report or trace holds that run's exact duration.
-// The sixth run took the longest of the six.
-// Multiplying its 333,000 ms inclusive and 339,000 ms exclusive bounds by 1.15 gives
-// 382,950 ms to 389,850 ms.
-// Rounding either end up to a whole minute gives 7 minutes.
-const PRODUCTION_QUESTION_MAP_ROW_TIMEOUT_MS = 420_000;
+// This row's production guard is the longest complete traced run times 1.15, rounded up to a
+// whole minute.
+// Complete runs took 222,628 ms, 294,778 ms, 272,325 ms, 264,599 ms, 256,008 ms,
+// between 333,000 ms and 338,999 ms (Playwright's list reporter printed 5.6 minutes),
+// 246,559 ms, 250,640 ms, 240,946 ms and 371,909 ms.
+// The longest took 371,909 ms, which times 1.15 is 427,695 ms and rounds up to 8 minutes.
+const PRODUCTION_QUESTION_MAP_ROW_TIMEOUT_MS = 480_000;
 
 // SLOW(>=2s): the shape's issue is seeded through the API (24 comments at `ci`), the page loads
 // it, and each of the twelve windows of the six classes at `ci` and the hidden and shown steps
