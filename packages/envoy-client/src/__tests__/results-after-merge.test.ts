@@ -5,7 +5,7 @@ import type {
   CheckResult,
   IssueCheckResults,
 } from "@legion/contracts";
-import { formatCheckResults } from "../dispatch-commands/render-results";
+import { formatCheckResults } from "../dispatch-commands/check-results";
 
 const repo = "acme/widgets";
 const merge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -176,7 +176,7 @@ test("an excluded result says why it counts for nothing", () => {
       ],
     })
   ).toContain(
-    "It counts for nothing: it was recorded before the current deploy of the program this check reads."
+    "It counts for nothing: it was recorded before the current deploy of the program this check reads"
   );
 });
 
@@ -307,7 +307,7 @@ test("escapes control characters and line separators so free text cannot forge a
       detail: "",
       state: "pass",
     },
-    results: [{ ...pass, role: "ci", observed: "pass\nforged" }],
+    results: [{ ...pass, id: "ci-run:1", role: "ci", observed: "pass\nforged" }],
   });
   const ciLines = ciOutput.split("\n");
   expect(ciLines.some((line) => line.startsWith("- c-z"))).toBe(false);
@@ -356,7 +356,7 @@ test("escapes a stored repo, deploy commit and learned time so none prints a lin
   );
 });
 
-test("prints each result in two to four lines: its own line, retraction, counts-for-nothing, and reading", () => {
+test("prints each result in two to four lines: its own line, retraction, reading, and counts-for-nothing", () => {
   const retraction = {
     actor: { kind: "user" as const, id: "alice" },
     reason: "stale run",
@@ -440,19 +440,19 @@ test("prints each result in two to four lines: its own line, retraction, counts-
       expect(retractionLine, `${who}: retraction line`).toBe(wantRetraction);
       nextIndex++;
     }
+    const readingLine = resultLines[nextIndex] ?? "";
+    const wantReading = `    Reading: ${result.observed}`;
+    expect(readingLine, `${who}: reading line`).toBe(wantReading);
+    nextIndex++;
+
     if (result.not_counted !== undefined && result.not_counted !== "") {
       expect(own, `${who}: counts-for-nothing joined own line`).not.toContain(
         "It counts for nothing:"
       );
       const notCountedLine = resultLines[nextIndex] ?? "";
-      const wantNotCounted = `    It counts for nothing: ${result.not_counted}.`;
+      const wantNotCounted = `    It counts for nothing: ${result.not_counted}`;
       expect(notCountedLine, `${who}: counts-for-nothing line`).toBe(wantNotCounted);
-      nextIndex++;
     }
-
-    const readingLine = resultLines[nextIndex] ?? "";
-    const wantReading = `    Reading: ${result.observed}`;
-    expect(readingLine, `${who}: reading line`).toBe(wantReading);
   }
 
   const allLines = linesAfterWords(
