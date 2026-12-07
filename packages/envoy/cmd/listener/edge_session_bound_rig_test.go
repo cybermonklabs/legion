@@ -314,10 +314,6 @@ func (f *frameTap) take(conn *natsgo.Conn) natsgo.MsgHandler {
 	}
 }
 
-// hear is take that answers nothing: a subscriber beside the session's own client, which moves no
-// frame of the relay's.
-func (f *frameTap) hear(msg *natsgo.Msg) { f.record(msg) }
-
 // record keeps msg among the frames the tap took.
 func (f *frameTap) record(msg *natsgo.Msg) boundFrame {
 	frame := boundFrame{subject: msg.Subject, probe: msg.Header.Get(bus.ConnectionProbeHeader) != ""}
@@ -420,13 +416,29 @@ func (r *boundRig) tapPlain(t *testing.T, session string) *frameTap {
 	return tap
 }
 
-// listen subscribes subject on the hub's admin connection, a static user's that no auth service
-// decides again and no user life ends, and takes each message without answering it (frameTap.hear),
-// so it hears what the relay sends a session's relay subject for as long as the test runs.
-func (h *edgeAgentHub) listen(t *testing.T, subject string) *frameTap {
+// listen subscribes credential's session's relay subject (relayFrameSubject) on the hub's admin
+// connection, a static user's that no auth service decides again and no user life ends, and
+// answers each frame received and done (frameTap.take) where its reply is a receipt of that session
+// under that token (edgeReceiptOf), as the edge's socket hands a frame to its client and the client
+// answers it; a probe or any other message it takes and answers nothing, as the edge passes such a
+// message over. So it hears what the relay sends the session for as long as the test runs, with an
+// edge connection open or none, and the relay, answered, sends on while the record's answer is
+// live, rather than stopping once the session's frames in flight (relayEdgeInFlight) wait
+// unanswered. Each frame it answers is acknowledged off the session's consumer, so no later
+// socket of the session receives it; stop, which a row calls before it opens such a socket,
+// unsubscribes it, so it answers nothing the relay sends after.
+func (h *edgeAgentHub) listen(t *testing.T, credential edgeAgentCredential, session string) (tap *frameTap, stop func()) {
 	t.Helper()
-	tap := &frameTap{}
-	sub, err := h.admin.Subscribe(subject, tap.hear)
+	tap = &frameTap{}
+	answer := tap.take(h.admin)
+	subject := relayFrameSubject(t, credential, session)
+	sub, err := h.admin.Subscribe(subject, func(msg *natsgo.Msg) {
+		if _, probe := msg.Header[bus.ConnectionProbeHeader]; probe || !edgeReceiptOf(msg.Reply, credential.id, session) {
+			tap.record(msg)
+			return
+		}
+		answer(msg)
+	})
 	if err != nil {
 		t.Fatalf("subscribe %s on the hub's admin connection: %v", subject, err)
 	}
@@ -434,7 +446,12 @@ func (h *edgeAgentHub) listen(t *testing.T, subject string) *frameTap {
 	if err := h.admin.Flush(); err != nil {
 		t.Fatalf("flush the admin's subscription to %s: %v", subject, err)
 	}
-	return tap
+	return tap, func() {
+		_ = sub.Unsubscribe()
+		if err := h.admin.Flush(); err != nil {
+			t.Errorf("flush the admin's unsubscribe from %s: %v", subject, err)
+		}
+	}
 }
 
 // requireNone fails the test unless tap took none of eventIDs.

@@ -15,11 +15,13 @@ import (
 )
 
 // The projects of the state table: the row's token sees stateSeen and stateAlsoSeen, P and Q of
-// the table, and not stateUnseen, R.
+// the table, and not stateUnseen, R. statePrivate is the P of the private project's row
+// (TestEdgeCurrentProjectsPrivateProjectStopsWithinTheBound), which its deployment marks private.
 const (
 	stateSeen     = "PSTATE"
 	stateAlsoSeen = "QSTATE"
 	stateUnseen   = "RSTATE"
+	statePrivate  = "PPRIVATE"
 )
 
 const (
@@ -47,6 +49,35 @@ type stateRow struct {
 	issues     map[string]string
 }
 
+// flowing starts a flow on hub of comments on row's issues of projects, one every stateFlowEvery,
+// and waits until row's socket has received a frame of each, so the stream is open and flowing
+// before the change.
+func flowing(t *testing.T, hub *edgeAgentHub, row *stateRow, projects ...string) *edgeAgentFlow {
+	t.Helper()
+	issues := map[string]string{}
+	for _, project := range projects {
+		issues[project] = row.issues[project]
+	}
+	flow := hub.startFlow(t, stateFlowEvery, issues)
+	testwait.Until(t, fmt.Sprintf("frames of %v to reach session %s's socket before the change", projects, row.session), func() ([]string, bool) {
+		var missing []string
+		for _, project := range projects {
+			if row.socket.lastOfProject(project).IsZero() {
+				missing = append(missing, project)
+			}
+		}
+		return missing, len(missing) == 0
+	})
+	return flow
+}
+
+// watchPastTheBound holds a row until stateWatch after from, the change in Dispatch: the absence
+// of a late frame has no event of its own to wait for.
+func watchPastTheBound(t *testing.T, from time.Time) {
+	t.Helper()
+	testwait.Span(t, time.Until(from.Add(stateWatch)), "R2 bounds when the last frame arrives, and a frame that never comes leaves nothing in the listeners' state to wait for, so the row watches the socket to two seconds past the bound")
+}
+
 // TestEdgeCurrentProjectsStateTable holds the state table of the edge's 60-second bound, one
 // subtest a row, on one deployment (edgeAgentStack) of a shared listener and two edge replicas,
 // each row with a token and a person of its own. The listeners run on the machine's own clock
@@ -60,8 +91,10 @@ type stateRow struct {
 // whose answer aged past agenttoken.AnswerLife, apart from the hub's: the hub decides the edge's
 // connection again every edgeAgentUserLife and refuses it, after which no edge connection would
 // receive a frame the relay sent, so each row keeps a subscriber of the session's relay subject on
-// the hub's admin connection, which no user life ends, through the row (edgeAgentHub.listen), and
-// requires that no frame stored after the answer aged reaches it.
+// the hub's admin connection, which no user life ends, through the row (edgeAgentHub.listen). It
+// answers each frame as the session's client does, so the relay sends on while the record's answer
+// is live and only the record's age stops it, and the row requires that no frame stored after the
+// answer aged reaches it.
 func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 	t.Parallel()
 	stack := startEdgeAgentStack(t, edgeAgentStackOptions{edges: []string{edgeAgentMachineA, edgeAgentMachineB}})
@@ -90,32 +123,6 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		row.client.mustRegister(t, edgeA.port, row.credential, row.session, topics...)
 		return row
 	}
-	// flowing starts a flow of comments on the row's issues of projects and waits until the
-	// socket has received a frame of each, so the stream is open and flowing before T.
-	flowing := func(t *testing.T, row *stateRow, projects ...string) *edgeAgentFlow {
-		t.Helper()
-		issues := map[string]string{}
-		for _, project := range projects {
-			issues[project] = row.issues[project]
-		}
-		flow := stack.hub.startFlow(t, stateFlowEvery, issues)
-		testwait.Until(t, fmt.Sprintf("frames of %v to reach session %s's socket before the change", projects, row.session), func() ([]string, bool) {
-			var missing []string
-			for _, project := range projects {
-				if row.socket.lastOfProject(project).IsZero() {
-					missing = append(missing, project)
-				}
-			}
-			return missing, len(missing) == 0
-		})
-		return flow
-	}
-	// watch holds the row until stateWatch after T: the absence of a late frame has no event of
-	// its own to wait for.
-	watch := func(t *testing.T, from time.Time) {
-		t.Helper()
-		testwait.Span(t, time.Until(from.Add(stateWatch)), "R2 bounds when the last frame arrives, and a frame that never comes leaves nothing in the listeners' state to wait for, so the row watches the socket to two seconds past the bound")
-	}
 	// requireHeld fails the row unless every frame of project stored after from is still
 	// unacknowledged on the session's consumer: held, not withheld.
 	requireHeld := func(t *testing.T, row *stateRow, flow *edgeAgentFlow, project string, from time.Time, change string) {
@@ -131,10 +138,10 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		}
 	}
 	// requireUnsent fails the row unless tap, the subscriber of the session's relay subject that
-	// stayed connected through the row, heard no frame of project stored after from: the relay sent
-	// none once the record's answer aged past agenttoken.AnswerLife, whether or not an edge
-	// connection was there to receive it. A relay that ignored the record's age sends them, and
-	// the row fails naming each.
+	// stayed connected through the row and answered each frame (edgeAgentHub.listen), heard no frame
+	// of project stored after from: the relay sent none once the record's answer aged past
+	// agenttoken.AnswerLife, whether or not an edge connection was there to receive it. A relay that
+	// ignored the record's age sends them, and the row fails naming each.
 	requireUnsent := func(t *testing.T, tap *frameTap, flow *edgeAgentFlow, project string, from time.Time, change string) {
 		t.Helper()
 		for _, published := range flow.storedAfter(project, from) {
@@ -213,8 +220,8 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 	t.Run("row 6: a revoked token's open stream closes 4403 and its frames stop before T+60s", func(t *testing.T) {
 		t.Parallel()
 		row := start(t, 6, true, stateSeen)
-		tap := stack.hub.listen(t, relayFrameSubject(t, row.credential, row.session))
-		flow := flowing(t, row, stateSeen)
+		tap, _ := stack.hub.listen(t, row.credential, row.session)
+		flow := flowing(t, stack.hub, row, stateSeen)
 		at := stack.dispatch.revoke(row.credential)
 		code, text, closedAt := row.socket.awaitClose(t, relaySocketCheckDefault+10*time.Second, "token "+row.credential.id+" revoked")
 		if code != 4403 {
@@ -223,7 +230,7 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		// The reaper removes the record and the consumer at session.GoneHorizon, an hour after the
 		// session's last registration, which no run waits for: the row holds what is observable
 		// inside R2's bound, that delivery stops and that the record's aged answer holds the frames.
-		watch(t, at)
+		watchPastTheBound(t, at)
 		flow.end()
 		requireStoppedWithin(t, row.socket, stateSeen, at, "token "+row.credential.id+" revoked")
 		// A recheck whose ask Dispatch accepted just before T may reach the upstream just after it;
@@ -245,9 +252,9 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		t.Run(change.name, func(t *testing.T) {
 			t.Parallel()
 			row := start(t, change.n, true, stateSeen, stateAlsoSeen)
-			flow := flowing(t, row, stateSeen, stateAlsoSeen)
+			flow := flowing(t, stack.hub, row, stateSeen, stateAlsoSeen)
 			at := stack.dispatch.sees(t, row.credential, stateAlsoSeen)
-			watch(t, at)
+			watchPastTheBound(t, at)
 			flow.end()
 			requireStoppedWithin(t, row.socket, stateSeen, at, "project "+stateSeen+" off token "+row.credential.id)
 			if late := row.socket.ofProjectAfter(stateAlsoSeen, at.Add(edgeAgentStopBound-10*time.Second)); len(late) == 0 {
@@ -266,11 +273,11 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 	t.Run("rows 9 and 10: while Dispatch does not answer the frames stop and are held, and once it answers each held frame reaches the host", func(t *testing.T) {
 		t.Parallel()
 		row := start(t, 9, true, stateSeen)
-		tap := stack.hub.listen(t, relayFrameSubject(t, row.credential, row.session))
-		flow := flowing(t, row, stateSeen)
+		tap, stopTap := stack.hub.listen(t, row.credential, row.session)
+		flow := flowing(t, stack.hub, row, stateSeen)
 		refusedBefore := stack.hub.refused(t, "edge_dispatch_unavailable")
 		at := stack.dispatch.stopAnswering(row.credential)
-		watch(t, at)
+		watchPastTheBound(t, at)
 		flow.end()
 		change := "Dispatch stopped answering about token " + row.credential.id
 		requireStoppedWithin(t, row.socket, stateSeen, at, change)
@@ -290,24 +297,27 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		}
 
 		// Row 10: Dispatch answers again, the token still live. The client opens its socket again,
-		// as it does after a 1013, and every frame the socket had not received reaches the host.
-		// The wire may carry a frame again: a frame published while the connection reconnects
-		// gets no receipt, so the shared listener's relay sends it again from the session's ack
-		// floor. envoy-client answers such a frame done and hands it nobody
-		// (edgeAgentClient.handOnce), so the row holds that none is lost and that the stream flows
-		// on after the re-sends.
+		// as it does after a 1013, and every frame the relay held reaches the host: each one the
+		// flow stored that neither the socket nor row 9's subscriber received, since the subscriber
+		// answered each frame it received done, which acknowledged it. The subscriber is stopped
+		// first, so it answers none of the frames the relay sends the new socket. The wire may carry
+		// a frame again: a frame published while the connection reconnects gets no receipt, so the
+		// shared listener's relay sends it again from the session's ack floor. envoy-client answers
+		// such a frame done and hands it nobody (edgeAgentClient.handOnce), so the row holds that
+		// none is lost and that the stream flows on after the re-sends.
+		stopTap()
 		received := map[string]bool{}
 		for _, delivery := range row.socket.received() {
 			received[delivery.eventID] = true
 		}
 		var held []string
 		for _, stored := range flow.stored() {
-			if !received[stored.eventID] {
+			if !received[stored.eventID] && tap.count(stored.eventID) == 0 {
 				held = append(held, stored.eventID)
 			}
 		}
 		if len(held) == 0 {
-			t.Fatalf("row 10: every frame the flow stored reached session %s before Dispatch answered again, so nothing was held", row.session)
+			t.Fatalf("row 10: every frame the flow stored reached session %s's socket or row 9's subscriber before Dispatch answered again, so nothing was held", row.session)
 		}
 		stack.dispatch.answerAgain(row.credential)
 		again := row.client.open(t, edgeA.port, row.credential, row.session)
@@ -356,4 +366,51 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		after, _ := stack.hub.storeIssueEvent(t, stateSeen, row.issues[stateSeen])
 		moved.awaitDelivered(t, "the frame stored after the move to session "+row.session+"'s socket on "+edgeAgentMachineB, after.EventID)
 	})
+}
+
+// TestEdgeCurrentProjectsPrivateProjectStopsWithinTheBound holds R2's stop for a closing or
+// private project, whose messages Dispatch stores in its private form, private.<P>.. Its
+// deployment (edgeAgentStack) marks statePrivate, P, private: Dispatch's bucket
+// envoy_private_projects holds P's key, naming the token's person, and the shared listener reads
+// it (edgeAgentStackOptions.private), so its view reads P private and its hold carries P's
+// messages in that form. The token sees P and Q, its session's socket is open on the edge, and the
+// session follows an issue of each, on which Dispatch stores a comment every stateFlowEvery, P's
+// in its private form. At T Dispatch's answer for the token stops naming P. The socket's last
+// frame of P arrives before T+60s, measured from T to that last delivery as the state table
+// measures it; the flow stored frames of P after T+60s, of which the socket received none; and
+// frames of Q keep arriving in the ten seconds before T+60s. The negative control is a relay that
+// ignores the record's narrowed projects: it judges each frame by the projects of the session's
+// registration and drops none of the session's topics, so P's frames reach the socket past the
+// bound and the row fails naming them.
+func TestEdgeCurrentProjectsPrivateProjectStopsWithinTheBound(t *testing.T) {
+	t.Parallel()
+	credential := newEdgeAgentCredential(t, "cora", "tok-state-private", statePrivate, stateAlsoSeen)
+	stack := startEdgeAgentStack(t, edgeAgentStackOptions{private: map[string][]string{statePrivate: {credential.owner}}})
+	edge := stack.edges[edgeAgentMachineA]
+	row := &stateRow{credential: credential, client: newEdgeAgentClient(), session: "ses_state_private",
+		issues: map[string]string{statePrivate: statePrivate + "-1", stateAlsoSeen: stateAlsoSeen + "-1"}}
+	stack.dispatch.live(t, credential)
+	row.socket = row.client.open(t, edge.port, credential, row.session)
+	row.client.mustRegister(t, edge.port, credential, row.session,
+		issueTopic(statePrivate, row.issues[statePrivate]), issueTopic(stateAlsoSeen, row.issues[stateAlsoSeen]))
+	flow := flowing(t, stack.hub, row, statePrivate, stateAlsoSeen)
+	first := flow.storedAfter(statePrivate, time.Time{})[0]
+	want := contracts.PrivateSubject(statePrivate, contracts.DispatchIssueSubject(statePrivate, row.issues[statePrivate], "comment.created"))
+	if got := stack.hub.storedSubject(t, first.seq); got != want {
+		t.Fatalf("the stream holds the flow's comment on %s on %s, want its private form %s", row.issues[statePrivate], got, want)
+	}
+
+	at := stack.dispatch.sees(t, credential, stateAlsoSeen)
+	watchPastTheBound(t, at)
+	flow.end()
+	change := "private project " + statePrivate + " off token " + credential.id
+	if past := flow.storedAfter(statePrivate, at.Add(edgeAgentStopBound)); len(past) == 0 {
+		t.Fatalf("%s at T: the flow stored no frame of %s after T+%s, so the row saw none withheld past the bound", change, statePrivate, edgeAgentStopBound)
+	}
+	last := requireStoppedWithin(t, row.socket, statePrivate, at, change)
+	t.Logf("%s at T: session %s's socket received its last frame of %s %s after T", change, row.session, statePrivate, last.Sub(at).Round(time.Millisecond))
+	if late := row.socket.ofProjectAfter(stateAlsoSeen, at.Add(edgeAgentStopBound-10*time.Second)); len(late) == 0 {
+		t.Errorf("%s at T: session %s's socket received no frame of %s, which the token still sees, in the last ten seconds before T+60s (%s)",
+			change, row.session, stateAlsoSeen, row.socket.describeClose())
+	}
 }

@@ -657,10 +657,13 @@ jobs:
     name: envoy-go (natslive)
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job: about 2 minutes of
-    # setup, natslive's default 10, the bus matrix's own 5, the auth service's own 5, the edge
-    # grant's own 5 and the edge listener's own 10 (its relay socket's rows wait out a 30 s token
-    # twice and a consumer's 60 s ack wait), which is 37, the integration step's 5, the callout
-    # check's own 6, the CPU record's 3 and the round-trip probe's 7 (5+2), so 60.
+    # setup; the natslive step's five go test runs, each of one package's natslive tests, under
+    # internal/testnats's default 10, internal/bus's 5, the auth service's 5 (its edge-session grant
+    # rows and the hub image's empty allow list), natsgrant's 5 (its expiry-notice rows) and the edge
+    # listener's 10 (its rows run beside each other, the longest watching R2's 60 s bound in real
+    # time: about a minute and a half in all, where each of the other four runs takes seconds), which
+    # is 37; the integration step's 5, the callout check's own 6, the CPU record's 3 and the
+    # round-trip probe's 7 (5+2), so 60.
     timeout-minutes: 60
     services:
       postgres:

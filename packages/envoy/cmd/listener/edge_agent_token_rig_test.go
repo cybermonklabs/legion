@@ -23,6 +23,13 @@ package main
 //     ENVOY_EDGE_UPSTREAM_URL, ENVOY_EDGE_UPSTREAM_TOKEN_FILE, ENVOY_AGENT_TOKEN_DISPATCH_URL,
 //     NATS_URLS and NATS_SERVICE_TOKEN_FILE. The edge's upstream is a recording proxy in front of
 //     the shared listener, so a row reads every request the edge forwarded.
+//   - Every project is public, and the shared listener is the auth service's listener, whose grant
+//     reads no envoy_private_projects, unless a row marks projects private
+//     (edgeAgentStackOptions.private): then Dispatch's bucket envoy_private_projects holds each
+//     one's key, the hub stores each one's events in its private form (edgeAgentHub.inForm), and
+//     the shared listener connects as a static user of the hub whose grant also reads that bucket
+//     and every project's private form (edgeAgentPrivateListener), so its view reads those
+//     projects private and its hold carries their messages in that form.
 //   - The client is a websocket and HTTP client of the edge presenting the agent token as its
 //     bearer, as packages/envoy-client does where a bearer opens the relay socket.
 //
@@ -75,6 +82,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // The settings the rows start the listeners with.
@@ -130,12 +138,18 @@ type edgeAgentHub struct {
 	// token file each machine's process presents, by machine.
 	services string
 	tokens   map[string]string
+	// bucket is envoy_private_projects, which the admin writes as Dispatch does once a row marks
+	// a project private (markPrivate), and private each project whose key it put there. Both are
+	// written before any listener starts and only read after.
+	bucket  natsgo.KeyValue
+	private map[string]bool
 }
 
 // startEdgeAgentHub starts the hub, listing a listener entry for each of shared and an
-// edge-session entry, edge-session/<machine>/*=<account>, for each of edges, and the stream this
-// build configures, created by the admin as Dispatch's server creates it.
-func startEdgeAgentHub(t *testing.T, dispatch *edgeAgentDispatch, shared, edges []string) *edgeAgentHub {
+// edge-session entry, edge-session/<machine>/*=<account>, for each of edges, with each of static
+// a user its own configuration admits beside the admin, and the stream this build configures,
+// created by the admin as Dispatch's server creates it.
+func startEdgeAgentHub(t *testing.T, dispatch *edgeAgentDispatch, shared, edges []string, static ...testnats.StaticUser) *edgeAgentHub {
 	t.Helper()
 	var entries []string
 	for _, machine := range shared {
@@ -144,7 +158,7 @@ func startEdgeAgentHub(t *testing.T, dispatch *edgeAgentDispatch, shared, edges 
 	for _, machine := range edges {
 		entries = append(entries, "edge-session/"+machine+"/*="+edgeAgentAccount(machine))
 	}
-	h := &edgeAgentHub{services: strings.Join(entries, " "), tokens: map[string]string{}, registry: metrics.New(), log: &logtest.Buffer{}}
+	h := &edgeAgentHub{services: strings.Join(entries, " "), tokens: map[string]string{}, registry: metrics.New(), log: &logtest.Buffer{}, private: map[string]bool{}}
 	listed, err := cipherconfig.ParseNATSServices(h.services)
 	if err != nil {
 		t.Fatalf("the auth service reads BROKER_NATS_SERVICES=%q: %v", h.services, err)
@@ -152,7 +166,8 @@ func startEdgeAgentHub(t *testing.T, dispatch *edgeAgentDispatch, shared, edges 
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	everything := []string{">"}
-	h.server, h.url = testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{NKey: adminKey, Publish: everything, Subscribe: everything})
+	h.server, h.url = testnats.StartWithCalloutServer(t, keys,
+		slices.Concat([]testnats.StaticUser{{NKey: adminKey, Publish: everything, Subscribe: everything}}, static)...)
 	dir := t.TempDir()
 	write := func(name, text string) string {
 		t.Helper()
@@ -254,21 +269,78 @@ func readEdgeAgentPlatformToken(raw string) (string, time.Time, time.Time, error
 }
 
 // storeIssueEvent stores, as Dispatch's outbox publishes it, a comment on issue of project
-// (dispatchCommentEnvelope), and returns the envelope with its stream sequence. Every project
-// travels in its public form: the hub admits the shared listener with a listener's grant, which
-// reads no envoy_private_projects, so its view holds no private project, and the edge's hold rests
-// on Dispatch's answer alone.
+// (dispatchCommentEnvelope), in the form Dispatch stores project's events in (inForm), and
+// returns the envelope with its stream sequence.
 func (h *edgeAgentHub) storeIssueEvent(t *testing.T, project, issue string) (contracts.Envelope, uint64) {
 	t.Helper()
 	item, err := dispatchCommentEnvelope(project, issue)
 	if err != nil {
 		t.Fatalf("encode a comment on %s: %v", issue, err)
 	}
-	ack, err := h.js.Publish(item.Topic, marshalListenerEnvelope(t, item))
+	ack, err := h.js.Publish(h.inForm(project, item.Topic), marshalListenerEnvelope(t, item))
 	if err != nil {
 		t.Fatalf("store a comment on %s: %v", issue, err)
 	}
 	return item, ack.Sequence
+}
+
+// markPrivate puts project's key in envoy_private_projects, naming people as those who see it, as
+// Dispatch puts the key of a project that turns closing or private, creating the bucket first as
+// its reconcile does; from then on the hub stores each of project's events in its private form
+// (inForm). The stack marks a row's projects before the shared listener starts
+// (startEdgeAgentStack), so the listener's first read of the bucket holds them.
+func (h *edgeAgentHub) markPrivate(t *testing.T, project string, people ...string) {
+	t.Helper()
+	if h.bucket == nil {
+		h.bucket = testnats.CreateKeyValueOn(t, h.admin, privatebucket.KeyValueConfig(1))
+	}
+	data, err := privatebucket.Encode(privatebucket.NewProject(project, nil, people, time.Now()), h.admin.MaxPayload())
+	if err != nil {
+		t.Fatalf("encode the key of %s: %v", project, err)
+	}
+	if _, err := h.bucket.Put(project, data); err != nil {
+		t.Fatalf("put the key of %s in %s: %v", project, privatebucket.Bucket, err)
+	}
+	h.private[project] = true
+}
+
+// inForm is subject, a notification subject of project in its public form, in the form Dispatch
+// stores project's events in: the private form, private.<project>.<subject>, for a project the row
+// marked private (markPrivate), the envelope's topic staying subject, and subject itself
+// otherwise.
+func (h *edgeAgentHub) inForm(project, subject string) string {
+	if h.private[project] {
+		return contracts.PrivateSubject(project, subject)
+	}
+	return subject
+}
+
+// storeMessageTo stores a message of project to session, as the shared listener's send route
+// stores a send that names project (sendHandler): from an agent, on the session's agent subject
+// in its old form, which names no project, in project's form (inForm), and returns the envelope
+// with its stream sequence.
+func (h *edgeAgentHub) storeMessageTo(t *testing.T, project, session string) (contracts.Envelope, uint64) {
+	t.Helper()
+	topic := contracts.LegacyAgentSubject(session)
+	item := newEnvelope("agent", topic, "a message of "+project+" to "+session)
+	ack, err := h.js.Publish(h.inForm(project, topic), marshalListenerEnvelope(t, item))
+	if err != nil {
+		t.Fatalf("store a message of %s to %s: %v", project, session, err)
+	}
+	return item, ack.Sequence
+}
+
+// edgeAgentPrivateListener is the static user of the hub the shared listener machine connects as
+// where a row marks projects private, named machine with machine as its password
+// (privateRigUser): a listener's grant with the reads of envoy_private_projects and every
+// project's private form (privateRigPermissions, listenerPrivateGrant), the grant a hub that holds
+// a private project gives a listener. The auth service's listener grant reads neither, and a
+// listener that connects by an nkey seed asks for no bucket (bus.Client.ConnectsBySeed), so the
+// hub's own configuration lists this user by its password.
+func edgeAgentPrivateListener(machine string) testnats.StaticUser {
+	grant := privateRigPermissions(listenerPrivateGrant, machine)
+	return testnats.StaticUser{User: machine, Password: machine, Publish: grant.Publish, Subscribe: grant.Subscribe,
+		PublishDeny: grant.PublishDeny, SubscribeDeny: grant.SubscribeDeny}
 }
 
 // dispatchCommentEnvelope is the envelope Dispatch's outbox publishes for a comment on issue of
@@ -305,6 +377,17 @@ func (h *edgeAgentHub) storeEvent(t *testing.T, source, subject string) (contrac
 // issueTopic is the topic a session follows to receive issue's events of project.
 func issueTopic(project, issue string) string {
 	return "notifications.dispatch.issue." + project + "." + issue + ".>"
+}
+
+// storedSubject is the subject the stream holds its message of sequence seq on, as the admin
+// reads it: where a row's message was stored, in a private or the public form.
+func (h *edgeAgentHub) storedSubject(t *testing.T, seq uint64) string {
+	t.Helper()
+	stored, err := h.js.GetMsg(bus.Stream, seq)
+	if err != nil {
+		t.Fatalf("read the stream's message at sequence %d: %v", seq, err)
+	}
+	return stored.Subject
 }
 
 // consumerOf is session's consumer as the stream holds it now.
@@ -550,6 +633,10 @@ type edgeAgentStackOptions struct {
 	sharedEnv []string
 	// noShared starts no shared listener: the upstream answers every forward itself.
 	noShared bool
+	// private marks each of its projects private, naming the people who see it (markPrivate),
+	// and has the shared listener connect as the hub's static user whose grant reads them
+	// (edgeAgentPrivateListener) in place of the auth service's listener.
+	private map[string][]string
 }
 
 func startEdgeAgentStack(t *testing.T, options edgeAgentStackOptions) *edgeAgentStack {
@@ -561,16 +648,28 @@ func startEdgeAgentStack(t *testing.T, options edgeAgentStackOptions) *edgeAgent
 		hop: newEdgeAgentHop(t), upstream: newEdgeAgentUpstream(t), edges: map[string]*listenerProcess{},
 		edgeEnv: map[string][]string{}, dir: t.TempDir()}
 	var shared []string
-	if !options.noShared {
+	var static []testnats.StaticUser
+	switch {
+	case options.noShared:
+	case len(options.private) > 0:
+		static = append(static, edgeAgentPrivateListener(edgeAgentShared))
+	default:
 		shared = []string{edgeAgentShared}
 	}
-	s.hub = startEdgeAgentHub(t, s.dispatch, shared, options.edges)
+	s.hub = startEdgeAgentHub(t, s.dispatch, shared, options.edges, static...)
+	for _, project := range slices.Sorted(maps.Keys(options.private)) {
+		s.hub.markPrivate(t, project, options.private[project]...)
+	}
 	if !options.noShared {
-		env := slices.Concat([]string{
-			"NATS_URLS=" + s.hub.url,
-			bus.ServiceTokenFileEnvVar + "=" + s.hub.tokens[edgeAgentShared],
-			"ENVOY_API_TOKEN=" + listenerTestToken,
-		}, s.hop.env(s.dispatch, options.edges...), options.sharedEnv)
+		// The shared listener's NATS credential: the auth service's listener's platform token, or,
+		// where projects are private, the static user's name and password in its URL, beside
+		// which it presents nothing (bus's credential is then none).
+		credential := []string{"NATS_URLS=" + s.hub.url, bus.ServiceTokenFileEnvVar + "=" + s.hub.tokens[edgeAgentShared]}
+		if len(options.private) > 0 {
+			credential = []string{"NATS_URLS=" + privateRigUser(t, s.hub.url, edgeAgentShared)}
+		}
+		env := slices.Concat(credential, []string{"ENVOY_API_TOKEN=" + listenerTestToken},
+			s.hop.env(s.dispatch, options.edges...), options.sharedEnv)
 		s.shared = startEdgeAgentProcess(t, s.binary, "the shared listener", edgeAgentShared, env...)
 		awaitReadyz(t, s.shared)
 		s.upstream.passTo(t, s.shared.port)
@@ -1026,7 +1125,8 @@ type edgeAgentFlow struct {
 }
 
 // startFlow stores a comment on issues[project] for each project every interval, from now until
-// the flow ends, failing the test (Errorf) on a store the stream refused.
+// the flow ends, each in the form Dispatch stores its project's events in (inForm), failing the
+// test (Errorf) on a store the stream refused.
 func (h *edgeAgentHub) startFlow(t *testing.T, interval time.Duration, issues map[string]string) *edgeAgentFlow {
 	t.Helper()
 	f := &edgeAgentFlow{stop: make(chan struct{}), done: make(chan struct{})}
@@ -1042,7 +1142,7 @@ func (h *edgeAgentHub) startFlow(t *testing.T, interval time.Duration, issues ma
 					t.Errorf("encode a comment on %s: %v", issues[project], err)
 					return
 				}
-				subject := item.Topic
+				subject := h.inForm(project, item.Topic)
 				data, err := json.Marshal(item)
 				if err != nil {
 					t.Errorf("encode a comment on %s: %v", issues[project], err)

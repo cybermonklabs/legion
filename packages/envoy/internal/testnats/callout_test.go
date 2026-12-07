@@ -3,7 +3,9 @@
 package testnats_test
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -29,6 +31,45 @@ func TestTheCalloutFixtureSendsUnknownClientsToTheService(t *testing.T) {
 		NKey: staticKey, Publish: []string{"example.>"}, Subscribe: []string{"example.>"},
 	})
 	requireCalloutRequests(t, url, keys, staticSeed)
+}
+
+// A static user that names itself and its password, as a process whose NATS URL carries them
+// connects, is admitted by the server alone and held to its deny list beside its allow list. No
+// auth service answers here, so a user the server sent to one would be refused at its
+// authorization timeout; and the server refuses the user's publish of the subject its deny list
+// holds back, reporting a permissions violation, and delivers its publish of one its allow list
+// names. It fails when the callout's auth_users does not list the user by its name, or when the
+// fixture renders no deny list.
+func TestTheCalloutFixtureAdmitsAPasswordUserHeldToItsDenyList(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	pass := "example-" + t.Name()
+	uri := testnats.StartWithCallout(t, keys, testnats.StaticUser{
+		User: "example-user", Password: pass,
+		Publish: []string{"example.>"}, PublishDeny: []string{"example.denied"}, Subscribe: []string{"example.>"},
+	})
+	named, err := url.Parse(uri)
+	require.NoError(t, err)
+	named.User = url.UserPassword("example-user", pass)
+	var violations atomic.Int32
+	conn, err := testnats.AwaitConnectSeed(t, named.String(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+		if errors.Is(err, natsgo.ErrPermissionViolation) {
+			violations.Add(1)
+		}
+	}))
+	require.NoError(t, err, "the server admits the static user by its name and password, asking no service")
+	defer conn.Close()
+	heard := make(chan string, 2)
+	_, err = conn.Subscribe("example.>", func(msg *natsgo.Msg) { heard <- msg.Subject })
+	require.NoError(t, err)
+	require.NoError(t, conn.Publish("example.denied", nil))
+	require.NoError(t, conn.Publish("example.allowed", nil))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	// One connection's publishes arrive in order, so a denied publish the server delivered would
+	// be heard first.
+	require.Equal(t, "example.allowed", testwait.Receive(t, "the user's publish its allow list names", heard),
+		"the server delivered the publish the user's deny list holds back")
+	testwait.Eventually(t, "the server's permissions violation for the denied publish", func() bool { return violations.Load() > 0 })
 }
 
 // Every member of a callout cluster sends the authorization of a client it has no static user for

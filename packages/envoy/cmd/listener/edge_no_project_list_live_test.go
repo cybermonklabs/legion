@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -178,18 +179,23 @@ func TestEdgeNoProjectListEveryConnectionIsTheAuthServices(t *testing.T) {
 }
 
 // TestEdgeNoProjectListPrivateMessageReachesOnlyItsTokensSession holds the third clause of R3 at
-// the edge: a message of project P reaches the session of token T1, which sees P, and no session
-// of token T2, which sees only Q, through the edge's connections. T2's registration following P
-// is refused topic_not_in_project, and its socket on T1's session is refused session_not_bound,
-// so T2 has no way to P's message. The hub's shared listener reads no envoy_private_projects (a
-// listener's grant), so P travels in its public form here; the row holds the reach of each token,
-// which the edge connection's grant (natsgrant.EdgeSession, held by natscallout's
-// TestEdgeSessionBoundGrantSpellsTheConnectingToken) bounds whatever the form. Control: T2's
-// session receives a comment on Q stored after P's message.
+// the edge for a private project's messages, which travel in its private form, private.<P>.. Its
+// deployment (edgeAgentStack) marks P private: Dispatch's bucket envoy_private_projects holds P's
+// key, naming T1's person, and the shared listener reads it (edgeAgentStackOptions.private), so its
+// view reads P private and its hold carries P's messages in that form. Token T1 sees P and token T2
+// sees only Q, and each one's session has its socket open on the edge through the row. T2's
+// registration following P is refused topic_not_in_project, and its socket on T1's session is
+// refused session_not_bound. Then Dispatch stores a comment on P's issue, which T1's session
+// follows, and a message of P to each session on its own agent subject, as the send route stores a
+// send that names P (storeMessageTo), each in P's private form, which the stream is read to hold:
+// T1's socket receives the comment and its message, and T2's socket, which receives a comment on Q
+// stored after them, receives no frame of P. The negative control is a hold that lets P's message
+// through to any token: a consumer filter that carries every project's private form for every
+// session (privateFilterProjects) beside a frame rule that judges a private frame by its public
+// form alone (limitedFrameVerdict); T2's socket then receives P's message to its session, and the
+// row fails naming it.
 func TestEdgeNoProjectListPrivateMessageReachesOnlyItsTokensSession(t *testing.T) {
 	t.Parallel()
-	stack := startEdgeAgentStack(t, edgeAgentStackOptions{})
-	edge := stack.edges[edgeAgentMachineA]
 	p, q := randomProjectKey(t), randomProjectKey(t)
 	for q == p {
 		q = randomProjectKey(t)
@@ -197,6 +203,8 @@ func TestEdgeNoProjectListPrivateMessageReachesOnlyItsTokensSession(t *testing.T
 	const seesP, seesQ = "ses_edge_reach_p", "ses_edge_reach_q"
 	t1 := newEdgeAgentCredential(t, "ada", "tok-reach-p", p)
 	t2 := newEdgeAgentCredential(t, "bea", "tok-reach-q", q)
+	stack := startEdgeAgentStack(t, edgeAgentStackOptions{private: map[string][]string{p: {t1.owner}}})
+	edge := stack.edges[edgeAgentMachineA]
 	stack.dispatch.live(t, t1)
 	stack.dispatch.live(t, t2)
 	c1, c2 := newEdgeAgentClient(), newEdgeAgentClient()
@@ -211,11 +219,35 @@ func TestEdgeNoProjectListPrivateMessageReachesOnlyItsTokensSession(t *testing.T
 		t.Errorf("token %s's socket on session %s, which token %s registered = %v (%s), want 403 %s", t2.id, seesP, t1.id, err, describeUpgrade(response), listenerwire.EdgeReasonSessionNotBound)
 	}
 
-	message, _ := stack.hub.storeIssueEvent(t, p, p+"-1")
+	comment, commentSeq := stack.hub.storeIssueEvent(t, p, p+"-1")
+	toSeesP, toSeesPSeq := stack.hub.storeMessageTo(t, p, seesP)
+	toSeesQ, toSeesQSeq := stack.hub.storeMessageTo(t, p, seesQ)
+	for _, stored := range []struct {
+		what string
+		seq  uint64
+		item contracts.Envelope
+	}{
+		{what: "the comment on " + p + "-1", seq: commentSeq, item: comment},
+		{what: "the message of " + p + " to " + seesP, seq: toSeesPSeq, item: toSeesP},
+		{what: "the message of " + p + " to " + seesQ, seq: toSeesQSeq, item: toSeesQ},
+	} {
+		if got, want := stack.hub.storedSubject(t, stored.seq), contracts.PrivateSubject(p, stored.item.Topic); got != want {
+			t.Fatalf("the stream holds %s on %s, want its private form %s", stored.what, got, want)
+		}
+	}
 	sentinel, _ := stack.hub.storeIssueEvent(t, q, q+"-1")
-	socket1.awaitDelivered(t, "the comment on "+p+"-1 to session "+seesP+" of token "+t1.id, message.EventID)
-	socket2.awaitDelivered(t, "the comment on "+q+"-1 stored after "+p+"'s, to session "+seesQ+" of token "+t2.id, sentinel.EventID)
+	socket1.awaitDelivered(t, "the comment on "+p+"-1 and the message of "+p+" to session "+seesP+" of token "+t1.id+", each in "+p+"'s private form",
+		comment.EventID, toSeesP.EventID)
+	socket2.awaitDelivered(t, "the comment on "+q+"-1 stored after "+p+"'s messages, to session "+seesQ+" of token "+t2.id, sentinel.EventID)
 	testwait.Span(t, stateQuiet, "a message that never reaches a session leaves no event to wait for; the later message of Q has arrived, and the row watches past the relay's receipt wait for a late one")
+	for _, unseen := range []struct{ what, eventID string }{
+		{what: "the comment on " + p + "-1", eventID: comment.EventID},
+		{what: "the message of " + p + " to its own session", eventID: toSeesQ.EventID},
+	} {
+		if n := socket2.count(unseen.eventID); n > 0 {
+			t.Errorf("session %s of token %s, which sees only %s, received %s, stored in %s's private form, %d times", seesQ, t2.id, q, unseen.what, p, n)
+		}
+	}
 	if late := socket2.ofProjectAfter(p, time.Time{}); len(late) > 0 {
 		t.Errorf("session %s of token %s, which sees only %s, received %d frames of %s: %v", seesQ, t2.id, q, len(late), p, late)
 	}
