@@ -426,7 +426,20 @@ func requireEachPatternLoads(t *testing.T, dir string, patterns []string) {
 // startEachPatternLoads starts go list over patterns in dir and returns a function that waits for
 // it and holds that go list finds at least one package for each pattern. The test's goroutine calls
 // that function, since only it may stop the test; the goroutine that runs go list only sends what
-// go list gave.
+// go list gave, or the error that stopped it.
+//
+// That goroutine gives go list each local pattern, "." or one that starts with "./", as the same
+// pattern under the path of dir's module, and gives each Match back as the pattern was written.
+// dir's module is the one that go list -m prints with dir as its directory, since in a workspace
+// go list -m prints each module of the workspace. On each pass of its loader, go turns each
+// directory that a local pattern matches into an import path by reading the directory with
+// go/build's ImportDir, once for each local pattern that matches it, so the lint's overlapping
+// patterns read the same directories again and again; it matches an import path pattern against
+// the module's directories, and takes a literal one as written, with no such reading (Go 1.27.3's
+// cmd/go/internal/modload LoadPackages, whose updateMatches calls resolveLocalPackage for each
+// directory of a local pattern). A local wildcard whose directory does not exist still fails, as go
+// fails it when it walks that directory, where an import path pattern that matches no directory
+// only draws a warning (cmd/go/internal/search (*Match).MatchDirs).
 func startEachPatternLoads(t *testing.T, dir string, patterns []string) func() {
 	t.Helper()
 	type listed struct {
@@ -434,13 +447,64 @@ func startEachPatternLoads(t *testing.T, dir string, patterns []string) func() {
 		err     error
 	}
 	done := make(chan listed, 1)
-	ctx, args := t.Context(), append([]string{"-find"}, patterns...)
-	go func() {
+	ctx := t.Context()
+	list := func() ([]string, error) {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, err
+		}
+		out, err := goOutput(ctx, dir, "go list -m", "list", "-m", "-f", "{{.Dir}}\t{{.Path}}")
+		if err != nil {
+			return nil, err
+		}
+		module := ""
+		for line := range strings.Lines(string(out)) {
+			if modDir, modPath, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t"); ok && modDir == abs {
+				module = modPath
+				break
+			}
+		}
+		if module == "" {
+			return nil, fmt.Errorf("go list -m in %s printed %q, want a module whose directory is %s", dir, out, abs)
+		}
+		args, local := []string{"-find"}, map[string]string{}
+		for _, pattern := range patterns {
+			arg, ok := strings.CutPrefix(pattern, "./")
+			switch {
+			case pattern == ".":
+				arg = module
+			case ok:
+				if wild := strings.Index(pattern, "..."); wild >= 0 {
+					walked := pattern[:strings.LastIndex(pattern[:wild], "/")+1]
+					if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(walked))); err != nil {
+						return nil, fmt.Errorf("go list: pattern %s: %w", pattern, err)
+					}
+				}
+				arg = module + "/" + arg
+			default:
+				args = append(args, pattern)
+				continue
+			}
+			args = append(args, arg)
+			local[arg] = pattern
+		}
 		pkgs, err := goList(ctx, dir, "Match", args)
+		if err != nil {
+			return nil, err
+		}
 		var matches []string
 		for _, pkg := range pkgs {
-			matches = append(matches, pkg.Match...)
+			for _, match := range pkg.Match {
+				if pattern, ok := local[match]; ok {
+					match = pattern
+				}
+				matches = append(matches, match)
+			}
 		}
+		return matches, nil
+	}
+	go func() {
+		matches, err := list()
 		done <- listed{matches, err}
 	}()
 	return func() {
@@ -483,46 +547,8 @@ type listedPackage struct {
 // where -json names EmbedFiles or names no field: there a pattern that matches no file is the
 // package's error, and it fails the listing as it does under -f (cmd/go/internal/list runList,
 // SuppressEmbedFiles, and cmd/go/internal/load (*Package).load, which calls resolveEmbed).
-//
-// It gives go list each local argument, "." or one that starts with "./", as the same pattern under
-// the path of dir's module, which go list -m prints, and gives each Match back as the caller wrote
-// it. On each pass of its loader, go turns each directory that a local pattern matches into an
-// import path by reading the directory with go/build's ImportDir, once for each local pattern that
-// matches it, so the lint's overlapping patterns read the same directories again and again; it
-// matches an import path pattern against the module's directories, and takes a literal one as
-// written, with no such reading (Go 1.27.3's cmd/go/internal/modload LoadPackages, whose
-// updateMatches calls resolveLocalPackage for each directory of a local pattern). A local wildcard
-// whose directory does not exist still fails, as go fails it when it walks that directory, where
-// an import path pattern that matches no directory only draws a warning (cmd/go/internal/search
-// (*Match).MatchDirs).
 func goList(ctx context.Context, dir, field string, args []string) ([]listedPackage, error) {
-	out, err := goOutput(ctx, dir, "go list -m", "list", "-m", "-f", "{{.Path}}")
-	if err != nil {
-		return nil, err
-	}
-	module, ok := strings.CutSuffix(string(out), "\n")
-	if !ok || module == "" || strings.Contains(module, "\n") {
-		return nil, fmt.Errorf("go list -m in %s printed %q, want the path of one module", dir, out)
-	}
-	qualified, local := slices.Clone(args), map[string]string{}
-	for i, arg := range args {
-		switch {
-		case arg == ".":
-			qualified[i] = module
-		case strings.HasPrefix(arg, "./"):
-			if wild := strings.Index(arg, "..."); wild >= 0 {
-				walked := arg[:strings.LastIndex(arg[:wild], "/")+1]
-				if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(walked))); err != nil {
-					return nil, fmt.Errorf("go list: pattern %s: %w", arg, err)
-				}
-			}
-			qualified[i] = module + "/" + strings.TrimPrefix(arg, "./")
-		default:
-			continue
-		}
-		local[qualified[i]] = arg
-	}
-	out, err = goOutput(ctx, dir, "go list", append([]string{"list", "-json=" + field + ",EmbedFiles"}, qualified...)...)
+	out, err := goOutput(ctx, dir, "go list", append([]string{"list", "-json=" + field + ",EmbedFiles"}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -533,11 +559,6 @@ func goList(ctx context.Context, dir, field string, args []string) ([]listedPack
 			return pkgs, nil
 		} else if err != nil {
 			return nil, fmt.Errorf("go list printed what does not parse: %w", err)
-		}
-		for i, match := range pkg.Match {
-			if arg, ok := local[match]; ok {
-				pkg.Match[i] = arg
-			}
 		}
 		pkgs = append(pkgs, pkg)
 	}
