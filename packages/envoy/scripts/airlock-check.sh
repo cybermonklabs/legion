@@ -507,7 +507,12 @@ release_approved() { # <name> <ttl> <reason>
 			echo "airlock-check: the request for $1 is neither granted nor waiting for a person: $(cat "$WORK_DIR/request.err")" >&2
 			return 1
 		}
-		approve_record "$record" >/dev/null 2>&1 || true
+		# An approval the page answered 503 POLICY_STALE grants nothing, and is not posted again
+		# (approve_record): the release stops here rather than wait a minute for a grant.
+		if ! approve_record "$record" >/dev/null 2>&1 && grep -qxF "$record" "$WORK_DIR/approve/policy-stale" 2>/dev/null; then
+			echo "airlock-check: the approval of the request for $1 answered 503 POLICY_STALE" >&2
+			return 1
+		fi
 		for ((i = 0; i < 60; i++)); do
 			GRANT_ID="$(agent-secrets status "$request" --json 2>/dev/null | jq -r '.grant_id // ""')"
 			[ -n "$GRANT_ID" ] && break
@@ -1387,6 +1392,13 @@ k6_clients() {
 # Set-Cookie is read out of the headers and sent back by hand. Every printed and
 # scope_digest field is posted back: the page MAC binds each record to its shown
 # scope. A missing field is refused 403 PAGE_TOKEN_INVALID and decides nothing.
+#
+# The answer's status is appended to decisions. A 503 that is the page's POLICY_STALE answer -
+# the broker process that served the POST is behind the committed policy revision after its one
+# catch-up load, and decided nothing more of the form - appends the record to policy-stale,
+# which fails the run naming it (policy_stale_approvals), and answers 1. The decision is posted
+# once and never again: a retry that a replica at the head answered would hide the stale replica
+# the run surfaced.
 approve_record() { # <record id>
 	local rec="$1" d="$WORK_DIR/approve"
 	mkdir -p "$d"
@@ -1417,12 +1429,32 @@ approve_record() { # <record id>
 	done < <(values scope_digest)
 	# The page's form token reaches curl on standard input (`--data-urlencode token@-`), in no
 	# command line.
-	printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
+	local code
+	code="$(printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
 		--data-urlencode "decision=approve" --data-urlencode "record=$(field record)" \
 		"${printed[@]+"${printed[@]}"}" --data-urlencode token@- \
 		"${digests[@]+"${digests[@]}"}" \
-		--data-urlencode "expires=$(field expires)" "$AGENT_SECRETS_URL/approve" >>"$d/decisions"
-	echo >>"$d/decisions"
+		--data-urlencode "expires=$(field expires)" "$AGENT_SECRETS_URL/approve")"
+	printf '%s\n' "$code" >>"$d/decisions"
+	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$d/decided.html"; then
+		printf '%s\n' "$rec" >>"$d/policy-stale"
+		echo "airlock-check: the approval of record $rec answered 503 POLICY_STALE" >&2
+		return 1
+	fi
+}
+
+# policy_stale_approvals fails the run once for each approval the page answered 503 POLICY_STALE
+# (approve_record), naming its record. approve_record runs in a background approver too
+# (approve_watch), whose verdicts would not reach this shell, so it records each one in a file
+# and the run reads them here, before its report.
+policy_stale_approvals() {
+	local stale="$WORK_DIR/approve/policy-stale" rec
+	[ -f "$stale" ] || return 0
+	while IFS= read -r rec; do
+		if [ -n "$rec" ]; then
+			fail "the approval page answered the approval of record $rec 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+		fi
+	done <"$stale"
 }
 
 # approve_watch is the approver sitting at the page while a command waits: it reads the record
@@ -3220,4 +3252,5 @@ k15) check_k15 ;;
 k47) check_k47 ;;
 esac
 
+policy_stale_approvals
 report

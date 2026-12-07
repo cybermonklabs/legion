@@ -3,6 +3,8 @@ package policy_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -341,9 +343,17 @@ func TestTwoPodsThatLoadOneChangeWriteOneRevisionAndOneRowPerSecret(t *testing.T
 	}
 }
 
+// TestALoadCommitsOnlyOverTheHeadItStartedFrom: load A starts from head H and lists, load B then
+// commits a change, and A's publication commits no revision and no validation, so the head stays
+// B's and A's pod still publishes H. Its next decision finds the head at B: it takes one catch-up
+// load and decides under B, where KEY is bob's and human-tier, so ada's ask waits for bob, where
+// under H it would have been granted at once.
 func TestALoadCommitsOnlyOverTheHeadItStartedFrom(t *testing.T) {
 	t.Parallel()
 	r := newRevisionRig(t)
+	// The request below expires PendingTTL after the rig's clock, which the database reads as
+	// the wall clock does.
+	r.clock = clocktest.New(time.Now())
 	v := &policytest.StaleStore{Store: r.secrets}
 	loader := r.loader
 	loader.Store = v
@@ -372,6 +382,20 @@ func TestALoadCommitsOnlyOverTheHeadItStartedFrom(t *testing.T) {
 		t.Fatal("conflicting completion published or validated")
 	}
 	requireCounts(t, r, 2, 1)
+	m := r.machineOf(a)
+	enrollment, key := ciphertest.InsertSession(t, r.st.Pool, "ada@example.com")
+	lists := v.ListCount.Load()
+	request, err := m.Create(t.Context(), enrollment, r.signed(m, key, "KEY"), "")
+	if err != nil || request.State != "pending" || request.GrantID != nil {
+		t.Fatalf("A's next decision = %+v, %v; want ada's ask pending for bob, as B's revision decides it, not H's grant", request, err)
+	}
+	if got := v.ListCount.Load() - lists; got != 1 {
+		t.Fatalf("A's next decision listed the store %d times; want its one catch-up load", got)
+	}
+	if got := a.Get().Head.Revision; got != head.Revision {
+		t.Fatalf("A publishes revision %d after its catch-up; want B's %d", got, head.Revision)
+	}
+	r.recorded(m, request)
 }
 
 func TestARedescribeReplacesALaggingListingEntry(t *testing.T) {
@@ -823,7 +847,7 @@ func (r *configurationRig) machine(current *policy.Current, d deployment) *reque
 }
 
 // signed is a request object for name signed with key for m's audience.
-func (r *configurationRig) signed(m *requests.Machine, key *ecdsa.PrivateKey, name string) string {
+func (r *revisionRig) signed(m *requests.Machine, key *ecdsa.PrivateKey, name string) string {
 	r.t.Helper()
 	signed, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}}}, "use the activated configuration", "", nil, time.Now())
 	if err != nil {
@@ -833,7 +857,7 @@ func (r *configurationRig) signed(m *requests.Machine, key *ecdsa.PrivateKey, na
 }
 
 // recorded fails unless request recorded the revision m's policy serves.
-func (r *configurationRig) recorded(m *requests.Machine, request requests.Request) {
+func (r *revisionRig) recorded(m *requests.Machine, request requests.Request) {
 	r.t.Helper()
 	var revision int64
 	if err := r.st.Pool.QueryRow(r.t.Context(), `select policy_revision from requests where id=$1`, request.ID).Scan(&revision); err != nil {
@@ -842,6 +866,36 @@ func (r *configurationRig) recorded(m *requests.Machine, request requests.Reques
 	if revision != m.Policy.Get().Head.Revision {
 		r.t.Fatalf("request revision=%d, the process's revision=%d", revision, m.Policy.Get().Head.Revision)
 	}
+}
+
+// machineOf is the request machine of one broker process deciding under c, on r's database, store
+// and clock, as cmd/cipherd wires one: a chain verifier of its own reads c's judge tags.
+func (r *revisionRig) machineOf(c *policy.Current) *requests.Machine {
+	m := &requests.Machine{
+		Store: r.st, Policy: c, Secrets: r.secrets, Clock: r.clock, PendingTTL: 24 * time.Hour,
+		Audience: "https://revision-broker.example", Skew: time.Minute, Replay: (&enroll.Service{Store: r.st}).Replay,
+		Subjects: ciphertest.Identities(r.t),
+	}
+	m.Chain = requests.NewChainVerifier(r.st, m.Audience, m.Skew, c)
+	return m
+}
+
+// approve is login's approval of recordID through m, as the approval page decides it: under an
+// approval-page session of login's, live for an hour, with the scope digest m's policy shows.
+func (r *revisionRig) approve(ctx context.Context, m *requests.Machine, recordID, login string) (requests.Decision, error) {
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret) // crypto/rand.Read never fails.
+	session := store.BrowserSessionRef{Hash: sha256.Sum256(secret), Login: login}
+	if err := r.st.CreateBrowserSession(ctx, store.BrowserSignIn{
+		Hash: session.Hash, Login: login, Account: store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "sub-" + login}, Expires: time.Now().Add(time.Hour),
+	}); err != nil {
+		return requests.Decision{}, err
+	}
+	_, digest, err := m.RecordScope(ctx, recordID)
+	if err != nil {
+		return requests.Decision{}, err
+	}
+	return m.ApplyPageDecision(ctx, recordID, true, session, digest)
 }
 
 // created is the state of enrollment's request for name, or unknown where the policy serves no
@@ -1155,6 +1209,181 @@ func TestAStaleObservationIsOneAuditedTransition(t *testing.T) {
 	}
 }
 
+// TestAlternatingViewsSettleWhenTheStoreConverges: replicas A and B on one Postgres read a store
+// that has not converged: B's view answers KEY with three of its five fields other than A's view,
+// the live store, does, and both answer OTHER, a human-tier secret of ada's that every operation
+// here decides or releases, alike. While the views differ, each approval and release on the
+// replica whose published revision the other's view has since replaced runs one catch-up load
+// through its own view, which commits that view as the next revision, and then succeeds: each flip
+// writes one policy.changed row, KEY's, holding all three of its changed fields. A release on A
+// whose head B moves again during each of its chain checks, so its run after the catch-up finds
+// B's view ahead of the revision it caught up to, answers POLICY_STALE with its one listing and
+// releases nothing: no operation loads twice, so none loops. Once B's view answers as A's, one
+// more catch-up commits the converged view, and the approvals and releases after it on both
+// replicas list nothing and write no revision and no row.
+func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
+	t.Parallel()
+	r := newRevisionRig(t)
+	// Each request and grant lasts from the rig's clock, which the database reads as the wall
+	// clock does.
+	r.clock = clocktest.New(time.Now())
+	r.retag("OTHER", policy.TagTier, policy.TierHuman)
+	bListed := listings(t, r.secrets)
+	bDescribed := make(map[string]secretstore.Listing, len(bListed))
+	for i := range bListed {
+		bListed[i].Tags = maps.Clone(bListed[i].Tags)
+		if bListed[i].ID == policytest.ID("KEY") {
+			maps.Copy(bListed[i].Tags, map[string]string{policy.TagTier: policy.TierHuman, policy.TagMaxGrant: "1h", policy.TagRequesters: "carol@example.com"})
+		}
+		bDescribed[bListed[i].ID] = bListed[i]
+	}
+	viewA := &policytest.StaleStore{Store: r.secrets}
+	viewB := &policytest.StaleStore{Store: r.secrets, Listed: bListed, Described: bDescribed}
+	loaderA, loaderB := r.loader, r.loader
+	loaderA.Store, loaderB.Store = viewA, viewB
+	a, err := r.start(loaderA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ma := r.machineOf(a)
+	// Four of ada's sessions each ask for OTHER, which waits for her approval.
+	type ask struct{ enrollment, record, grant string }
+	asks := make([]*ask, 4)
+	for i := range asks {
+		enrollment, key := ciphertest.InsertSession(t, r.st.Pool, "ada@example.com")
+		req, err := ma.Create(t.Context(), enrollment, r.signed(ma, key, "OTHER"), "")
+		if err != nil || req.State != "pending" || req.RecordID == nil {
+			t.Fatalf("ask %d for OTHER = %+v, %v; want it pending", i, req, err)
+		}
+		asks[i] = &ask{enrollment: enrollment, record: *req.RecordID}
+	}
+	toB := map[string]fieldChange{"tier": {policy.TierAgent, policy.TierHuman}, "max-grant": {"0s", "1h0m0s"}, "requesters": {"", "carol@example.com"}}
+	toA := make(map[string]fieldChange, len(toB))
+	for field, change := range toB {
+		toA[field] = fieldChange{Old: change.New, New: change.Old}
+	}
+	// flips is every row the flips have written, in order: KEY's, each holding all three fields.
+	var flips []map[string]fieldChange
+	requireFlips := func(what string) {
+		t.Helper()
+		rows := changeRows(t, r)
+		if len(rows) > 1 || !slices.EqualFunc(rows["KEY"], flips, func(got, want map[string]fieldChange) bool { return maps.Equal(got, want) }) {
+			t.Fatalf("after %s the change rows are %+v; want KEY's alone, one for each flip: %+v", what, rows, flips)
+		}
+	}
+	// B's first load commits B's view over A's: the first flip.
+	b, err := r.start(loaderB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb := r.machineOf(b)
+	flips = append(flips, toB)
+	requireFlips("B's first load")
+	// operate runs op, an approval or a release through m, whose policy reads the store through
+	// view, and requires it to succeed having listed the store lists times, with flip the one change
+	// row it commits (nil for none), and m publishing the head after it.
+	operate := func(what string, m *requests.Machine, view *policytest.StaleStore, lists int64, flip map[string]fieldChange, op func() error) {
+		t.Helper()
+		revisions, _ := r.counts()
+		before := view.ListCount.Load()
+		if err := op(); err != nil {
+			t.Fatalf("%s = %v; want it to succeed", what, err)
+		}
+		if got := view.ListCount.Load() - before; got != lists {
+			t.Fatalf("%s listed its store %d times; want %d", what, got, lists)
+		}
+		if flip != nil {
+			flips = append(flips, flip)
+			revisions++
+		}
+		if got, _ := r.counts(); got != revisions {
+			t.Fatalf("after %s there are %d revisions; want %d", what, got, revisions)
+		}
+		requireFlips(what)
+		if got, head := m.Policy.Get().Head.Revision, r.head().Revision; got != head {
+			t.Fatalf("after %s its replica publishes revision %d; want the head's %d", what, got, head)
+		}
+	}
+	approve := func(m *requests.Machine, asked *ask) func() error {
+		return func() error {
+			dec, err := r.approve(t.Context(), m, asked.record, "ada@example.com")
+			if err == nil && (dec.State != "granted" || dec.GrantID == "") {
+				return fmt.Errorf("the approval decided %+v; want a grant", dec)
+			}
+			asked.grant = dec.GrantID
+			return err
+		}
+	}
+	release := func(m *requests.Machine, asked *ask) func() error {
+		return func() error {
+			got, err := m.Values(t.Context(), asked.grant, asked.enrollment, requests.ReleaseCall{})
+			if err == nil && got.Values["OTHER"] != "other" {
+				return fmt.Errorf("the release handed over %v; want OTHER's value", got.Values)
+			}
+			return err
+		}
+	}
+	operate("A's approval of the first ask", ma, viewA, 1, toA, approve(ma, asks[0]))
+	operate("B's approval of the second ask", mb, viewB, 1, toB, approve(mb, asks[1]))
+	operate("A's release of the second ask's grant", ma, viewA, 1, toA, release(ma, asks[1]))
+	operate("B's release of the first ask's grant", mb, viewB, 1, toB, release(mb, asks[0]))
+
+	// B commits its own view during each chain check of A's next release: the first finds the
+	// head at B's view already, and the one after A's catch-up committed A's view moves it back.
+	fetch := ma.Chain.FetchRecord
+	var moved error
+	ma.Chain.FetchRecord = func(ctx context.Context, recordID string) (string, time.Time, bool, error) {
+		if err := b.Refresh(ctx); err != nil && moved == nil {
+			moved = err
+		}
+		return fetch(ctx, recordID)
+	}
+	revisions, _ := r.counts()
+	lists := viewA.ListCount.Load()
+	var used int
+	if err := r.st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used'`).Scan(&used); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan error, 1)
+	go func() {
+		_, err := ma.Values(t.Context(), asks[0].grant, asks[0].enrollment, requests.ReleaseCall{})
+		answered <- err
+	}()
+	err = testwait.Receive(t, "A's release whose head B moved again after its catch-up", answered)
+	ma.Chain.FetchRecord = fetch
+	if moved != nil {
+		t.Fatalf("B's load during A's chain check: %v", moved)
+	}
+	if !errors.Is(err, policy.ErrPolicyStale) {
+		t.Fatalf("A's release whose head moved again after its catch-up = %v; want policy.ErrPolicyStale", err)
+	}
+	if got := viewA.ListCount.Load() - lists; got != 1 {
+		t.Fatalf("A's refused release listed its store %d times; want its one catch-up load", got)
+	}
+	flips = append(flips, toA, toB)
+	if got, _ := r.counts(); got != revisions+2 {
+		t.Fatalf("after A's refused release there are %d revisions; want %d: A's catch-up and B's view after it", got, revisions+2)
+	}
+	requireFlips("A's refused release")
+	var usedAfter int
+	if err := r.st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used'`).Scan(&usedAfter); err != nil {
+		t.Fatal(err)
+	}
+	if usedAfter != used {
+		t.Fatalf("A's refused release wrote %d grant.used rows; want none", usedAfter-used)
+	}
+
+	// The store converges: B's view answers KEY as A's does. A's next operation commits the
+	// converged view, the last flip; B's catch-up then confirms it, and nothing after lists or flips.
+	viewB.Listed, viewB.Described = nil, nil
+	operate("A's approval of the third ask", ma, viewA, 1, toA, approve(ma, asks[2]))
+	operate("B's approval of the fourth ask", mb, viewB, 1, nil, approve(mb, asks[3]))
+	for i, asked := range asks {
+		operate(fmt.Sprintf("A's release of ask %d's grant", i), ma, viewA, 0, nil, release(ma, asked))
+		operate(fmt.Sprintf("B's release of ask %d's grant", i), mb, viewB, 0, nil, release(mb, asked))
+	}
+}
+
 func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"equal_notification", "other_name_differs", "catchup_keeps_reread_anchor", "immutable_generation", "immutable_file", "immutable_configuration", "catchup_head_moves"} {
@@ -1251,6 +1480,70 @@ func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 			if !r.head().ValidatedAt.Equal(before.ValidatedAt) {
 				t.Fatal("partial read borrowed or refreshed validation")
 			}
+		})
+	}
+}
+
+// TestThePublishedSetNeverMovesBackwards: pod P publishes revision 3 (KEY's tier changed at 2,
+// OTHER's owner at 3), and the head row is then put back to revision 2 by hand, as a restored
+// database would hold it, while P's store view answers as the store did at revision 2. Each path
+// that publishes then offers P revision 2: a fenced operation's catch-up load (CatchUp), whose
+// commit confirms revision 2; a partial reread of KEY, whose candidate is P's revision 3 and so
+// differs from that head, which runs its one catch-up load, whose commit confirms revision 2 as
+// well; and a notified peer's reread of OTHER, whose candidate is revision 2 exactly, which the
+// reread would adopt with no listing. Each answers policy.ErrPolicyStale, and P still publishes the
+// set it had, revision 3, with no revision written.
+func TestThePublishedSetNeverMovesBackwards(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"catch_up_load", "partial_reread", "notified_peer_adoption"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			r := newRevisionRig(t)
+			view := &policytest.StaleStore{Store: r.secrets}
+			loader := r.loader
+			loader.Store = view
+			p, err := r.start(loader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.retag("KEY", policy.TagTier, policy.TierHuman)
+			mustRefresh(t, p)
+			two, atTwo := r.head(), listings(t, r.secrets)
+			r.retag("OTHER", policy.TagOwner, "bob@example.com")
+			mustRefresh(t, p)
+			three, published := r.head(), p.Get()
+			if three.Revision <= two.Revision || published.Head.Revision != three.Revision {
+				t.Fatalf("P publishes revision %d at head %d after revision %d; want it at the third revision", published.Head.Revision, three.Revision, two.Revision)
+			}
+			if _, err := r.st.Pool.Exec(t.Context(), `update policy_head set revision=$1, validated_revision=$1, validated_at=$2 where singleton`, two.Revision, two.ValidatedAt); err != nil {
+				t.Fatal(err)
+			}
+			view.Listed, view.Described = atTwo, make(map[string]secretstore.Listing, len(atTwo))
+			for _, ls := range atTwo {
+				view.Described[ls.ID] = ls
+			}
+			revisions, rows := r.counts()
+			lists := view.ListCount.Load()
+			wantLists := int64(1)
+			switch row {
+			case "catch_up_load":
+				err = p.CatchUp(policy.OneCatchUp(t.Context()))
+			case "partial_reread":
+				_, err = p.RefreshOne(t.Context(), "KEY")
+			case "notified_peer_adoption":
+				_, err = p.RefreshOne(t.Context(), "OTHER")
+				wantLists = 0
+			}
+			if got := p.Get(); got != published || got.Secrets["OTHER"].Owner != "bob@example.com" {
+				t.Fatalf("after revision %d was offered through the %s (%v), P publishes revision %d, OTHER owned by %s; want the set it had, revision %d, OTHER bob's", two.Revision, row, err, got.Head.Revision, got.Secrets["OTHER"].Owner, three.Revision)
+			}
+			if !errors.Is(err, policy.ErrPolicyStale) {
+				t.Fatalf("revision %d offered through the %s = %v; want policy.ErrPolicyStale", two.Revision, row, err)
+			}
+			if got := view.ListCount.Load() - lists; got != wantLists {
+				t.Fatalf("the %s listed the store %d times; want %d", row, got, wantLists)
+			}
+			requireCounts(t, r, revisions, rows)
 		})
 	}
 }

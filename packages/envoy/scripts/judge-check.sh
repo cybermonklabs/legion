@@ -663,11 +663,36 @@ page_of() { # <record id>
 }
 
 # post_decision POSTs one approve decision of a record from the broker's own origin, with the token
-# fields of a page the person was shown, and answers the HTTP status.
+# fields of a page the person was shown, and answers the HTTP status. A 503 that is the page's
+# POLICY_STALE answer - the broker process that served the POST is behind the committed policy
+# revision after its one catch-up load, and decided nothing more - answers "503 POLICY_STALE" and
+# appends the record to policy-stale, which fails the run naming it (policy_stale_decisions). The
+# decision is posted once and never again: a retry that a replica at the head answered would hide
+# the stale replica the run surfaced.
 post_decision() { # <record id> <token fields>
-	curl -sS -o "$WORK_DIR/decide.out" -w '%{http_code}' -X POST -H "Cookie: $SIGNED_IN_COOKIE" \
+	local code
+	code="$(curl -sS -o "$WORK_DIR/decide.out" -w '%{http_code}' -X POST -H "Cookie: $SIGNED_IN_COOKIE" \
 		-H "Origin: $AGENT_SECRETS_URL" -H 'Content-Type: application/x-www-form-urlencoded' \
-		--data "$2&record=$1&decision=approve" "$AGENT_SECRETS_URL/approve"
+		--data "$2&record=$1&decision=approve" "$AGENT_SECRETS_URL/approve")"
+	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$WORK_DIR/decide.out"; then
+		printf '%s\n' "$1" >>"$WORK_DIR/policy-stale"
+		code="503 POLICY_STALE"
+	fi
+	printf '%s' "$code"
+}
+
+# policy_stale_decisions fails the run once for each decision the page answered 503 POLICY_STALE
+# (post_decision), naming its record. post_decision answers its status to a command substitution,
+# whose verdicts would not reach this shell, so it records each one in a file and the run reads
+# them here, before its report.
+policy_stale_decisions() {
+	local stale="$WORK_DIR/policy-stale" record
+	[ -f "$stale" ] || return 0
+	while IFS= read -r record; do
+		if [ -n "$record" ]; then
+			fail "the approval page answered the decision of record $record 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+		fi
+	done <"$stale"
 }
 
 # --- Forging a judged approval (k10c) ----------------------------------------------------------
@@ -1921,4 +1946,5 @@ k43) check_k43 ;;
 k8j) check_k8j ;;
 esac
 
+policy_stale_decisions
 report

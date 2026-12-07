@@ -430,14 +430,19 @@ check "$passed"
 # fields and two scope_digest fields on one line, as record.html prints them.
 # Every printed record and its signed digest must come back or the page MAC is
 # refused with 403 PAGE_TOKEN_INVALID. The controls remove the digest fields or
-# the printed record fields and must each receive 403.
+# the printed record fields and must each receive 403. The stand-in appends each POST's record to
+# posts, and while its mode file reads "stale" answers every POST 503 with the page's POLICY_STALE
+# words, as a broker process behind the committed policy revision does.
 approve_dir="$work/approve"
 mkdir -p "$approve_dir"
+: >"$approve_dir/mode"
 cat >"$approve_dir/stand.py" <<'PY'
 import http.server, sys, urllib.parse
+MODE, POSTS = sys.argv[1], sys.argv[2]
 REC = "ab" * 32
 PRINTED = [REC, "cd" * 32]
 DIGESTS = [REC + "=" + "1f" * 32, PRINTED[1] + "=" + "2e" * 32]
+STALE = b"<p>The secrets broker&#39;s policy is behind the committed policy revision, so it stopped deciding this form. Try again shortly.</p>"
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, headers=(), body=b""):
@@ -462,6 +467,9 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send(404)
     def do_POST(self):
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), keep_blank_values=True)
+        with open(POSTS, "a") as posts: posts.write(form.get("record", [""])[0] + "\n")
+        if open(MODE).read().strip() == "stale":
+            return self.send(503, [("Content-Type", "text/html")], STALE)
         signed_in = ("__Host-broker-session=s" in self.headers.get("Cookie", "") and self.headers.get("Origin")
                      and form.get("decision") == ["approve"] and form.get("record") == [REC] and form.get("token") == ["tok"])
         if not signed_in or sorted(form.get("printed", [])) != sorted(PRINTED):
@@ -473,7 +481,7 @@ s = http.server.HTTPServer(("127.0.0.1", 0), H)
 print(s.server_port, flush=True)
 s.serve_forever()
 PY
-python3 "$approve_dir/stand.py" >"$approve_dir/port" &
+python3 "$approve_dir/stand.py" "$approve_dir/mode" "$approve_dir/posts" >"$approve_dir/port" &
 approve_stand=$!
 for _ in $(seq 1 50); do [[ -s "$approve_dir/port" ]] && break; sleep 0.1; done
 definition="$(sed -n '/^approve_record() {/,/^}/p' "$script_dir/airlock-check.sh")"
@@ -499,6 +507,50 @@ unprinted="${definition//'printed+=(--data-urlencode "printed=$value")'/:}"
 output="$(approve_once "$unprinted" "$approve_dir/unprinted" 2>&1)" || status=$?
 label="control: the same helper without its printed fields is refused 403, its page token's records unnamed"
 check test "$output" = 403
+# A 503 POLICY_STALE answer of the page: approve_record answers 1 and names POLICY_STALE, records
+# the record in policy-stale and posts once, and the run's policy_stale_approvals fails it naming
+# POLICY_STALE and the record. The control is the same helper without its reading of the answer,
+# which records nothing, so the run would fail nothing for the stale replica.
+echo stale >"$approve_dir/mode"
+stale_record="$(printf 'ab%.0s' $(seq 1 32))"
+approve_stale() { # <approve_record definition> <work dir>: approve_record's exit status, then what it said
+  eval "$1"
+  : >"$approve_dir/posts"
+  local said code=0
+  said="$(WORK_DIR="$2" AGENT_SECRETS_URL="http://127.0.0.1:$(cat "$approve_dir/port")" approve_record "$stale_record" 2>&1)" || code=$?
+  printf '%s:%s' "$code" "$said"
+}
+status=0
+output="$(approve_stale "$definition" "$approve_dir/stale")"
+output="$output:$(cat "$approve_dir/stale/approve/policy-stale" 2>/dev/null):$(grep -c '' "$approve_dir/posts")"
+label="approve_record answers a 503 POLICY_STALE page 1, naming POLICY_STALE, records its record for the run's verdict, and posts once"
+check test "$output" = "1:airlock-check: the approval of record $stale_record answered 503 POLICY_STALE:$stale_record:1"
+stale_report() { # <work dir>: report's exit status and its FAIL lines, after policy_stale_approvals read the work dir
+  (
+    for name in pass fail report policy_stale_approvals; do
+      definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/airlock-check.sh")"
+      [[ -n "$definition" ]] || { echo "airlock-check.sh defines no ${name}()"; exit 0; }
+      eval "$definition"
+    done
+    # shellcheck disable=SC2034 # report and policy_stale_approvals read each
+    CHECK_ID=test EXPECTED=() OBSERVED=() CONTROL=() VERDICTS=() PASSED=0 TOTAL=0 NOT_JUDGED=0 WORK_DIR="$1"
+    pass "a property"
+    policy_stale_approvals
+    verdict=0
+    report >"$work/stale-report.out" || verdict=$?
+    echo "$verdict:$(grep '^FAIL: ' "$work/stale-report.out")"
+  )
+}
+output="$(stale_report "$approve_dir/stale")"
+label="the run's policy_stale_approvals fails it once for the stale approval, naming POLICY_STALE and the record"
+check test "$output" = "1:FAIL: the approval page answered the approval of record $stale_record 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+unread="${definition//"grep -q 'policy is behind the committed policy revision' \"\$d/decided.html\""/false}"
+[[ "$unread" != "$definition" ]] || { printf 'FAIL: the control could not take the POLICY_STALE reading out of approve_record\n'; exit 1; }
+output="$(approve_stale "$unread" "$approve_dir/unread")"
+output="$output:$(cat "$approve_dir/unread/approve/policy-stale" 2>/dev/null):$(stale_report "$approve_dir/unread")"
+label="control: the same helper without its POLICY_STALE reading answers 0 and records nothing, so the run fails nothing for the stale replica"
+check test "$output" = "0:::0:"
+: >"$approve_dir/mode"
 # --- k6's login steps, read out of airlock-check.sh and run by sh as each k6 run runs them under
 # its grant, with a fake az first on PATH that records its login and the state it was handed. Their
 # TMPDIR is a directory of the test's own, so what they leave there shows: nothing, after a login,

@@ -1,11 +1,13 @@
 package approval_test
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,18 +15,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const scopeKinds = `[{"name":"example","hosts":["api.example.com"],"headers":["authorization"],"ways":["swap"]},{"name":"other","hosts":["other.example.com"],"ways":["swap"]}]`
+
+// readTokenProfile is the one profile of scopeRig's profiles file: READ_TOKEN, a profile of
+// TEST_SECRET behind the example kind, granted for at most an hour.
+const readTokenProfile = `{"name":"READ_TOKEN","source":"TEST_SECRET","proxy":"example","maxGrant":"1h"}`
 
 func shownScope(t *testing.T, m *requests.Machine, id string) string {
 	t.Helper()
@@ -44,14 +53,14 @@ func scopeRig(t *testing.T) *rig {
 	session.Tags[policy.TagDefaultGrant] = "session"
 	return newRig(t, func(s *rigSetup) {
 		s.secrets = []memory.Secret{google, session, policytest.Proxied(policytest.Secret("TOKEN", ada, policy.TierHuman, "value"), "example")}
-		s.profiles = policytest.KindsFileOf(scopeKinds, `{"name":"READ_TOKEN","source":"TEST_SECRET","proxy":"example","maxGrant":"1h"}`)
+		s.profiles = policytest.KindsFileOf(scopeKinds, readTokenProfile)
 	})
 }
 
 func changeScope(t *testing.T, r *rig, what string) {
 	t.Helper()
 	local := r.machine.Secrets.(*memory.Store)
-	file := policytest.KindsFileOf(scopeKinds, `{"name":"READ_TOKEN","source":"TEST_SECRET","proxy":"example","maxGrant":"1h"}`)
+	file := policytest.KindsFileOf(scopeKinds, readTokenProfile)
 	switch what {
 	case "profile":
 		file = strings.Replace(file, `"maxGrant":"1h"`, `"maxGrant":"2h"`, 1)
@@ -136,7 +145,7 @@ func TestADecisionOfAScopeThatChangedAfterThePageIsRefused(t *testing.T) {
 			}
 			switch row.change {
 			case "replica":
-				replica := &requests.Machine{Store: r.st, Policy: policytest.BoundProfiled(t, r.machine.Secrets.(*memory.Store), r.st, policytest.KindsFileOf(scopeKinds, `{"name":"READ_TOKEN","source":"TEST_SECRET","proxy":"example","maxGrant":"1h"}`)), Audience: r.machine.Audience, Skew: r.machine.Skew}
+				replica := &requests.Machine{Store: r.st, Policy: policytest.BoundProfiled(t, r.machine.Secrets.(*memory.Store), r.st, policytest.KindsFileOf(scopeKinds, readTokenProfile)), Audience: r.machine.Audience, Skew: r.machine.Skew}
 				page, err := approval.ReplicaWithMachine(r.page, replica)
 				if err != nil {
 					t.Fatal(err)
@@ -365,5 +374,196 @@ func TestThePagePrintsTheEffectiveLifetimeThatItsDigestCovers(t *testing.T) {
 	var seconds int
 	if err := r.st.Pool.QueryRow(t.Context(), `select lifetime_seconds from requests where id=$1`, p.requestID).Scan(&seconds); err != nil || seconds != 900 {
 		t.Fatalf("approved lifetime %d, %v", seconds, err)
+	}
+}
+
+// staleRig is scopeRig whose request machine, the page's broker process, decides under a policy of
+// its own, which reads the store through view, a policytest.StaleStore that counts each listing and
+// can run a hook during one, with a chain verifier on that policy. ahead is the policy the rig's
+// process held, which goes on as another replica's over the same database and store: its loads
+// commit each change a row makes to the store (moveHead). Both start at the head.
+func staleRig(t *testing.T) (r *rig, view *policytest.StaleStore, ahead *policy.Current) {
+	t.Helper()
+	r = scopeRig(t)
+	view = &policytest.StaleStore{Store: r.machine.Secrets.(*memory.Store)}
+	loader := policytest.Loader(view)
+	loader.Profiles = policytest.Profiles(t, policytest.KindsFileOf(scopeKinds, readTokenProfile))
+	ahead = r.machine.Policy
+	r.machine.Policy = policytest.Bound(t, loader, r.st, nil)
+	r.machine.Chain = requests.NewChainVerifier(r.st, r.machine.Audience, r.machine.Skew, r.machine.Policy)
+	if r.machine.Policy.Get().Head.Revision != ahead.Get().Head.Revision {
+		t.Fatalf("the replicas start at revisions %d and %d; want one head", r.machine.Policy.Get().Head.Revision, ahead.Get().Head.Revision)
+	}
+	return r, view, ahead
+}
+
+// moveHead puts changed into the rig's store and runs ahead's load, which commits the revision it
+// makes and so moves the head past the one the page's process publishes, and answers that head. It
+// fails nothing itself, for a hook that runs on the page's own goroutine.
+func moveHead(ctx context.Context, r *rig, ahead *policy.Current, changed memory.Secret) (store.PolicyHead, error) {
+	before, err := store.ReadPolicyIdentity(ctx, r.st.Pool)
+	if err != nil {
+		return store.PolicyHead{}, err
+	}
+	r.machine.Secrets.(*memory.Store).Put(changed)
+	if err := ahead.Refresh(ctx); err != nil {
+		return store.PolicyHead{}, err
+	}
+	head, err := store.ReadPolicyIdentity(ctx, r.st.Pool)
+	if err != nil {
+		return store.PolicyHead{}, err
+	}
+	if head.Revision <= before.Revision {
+		return store.PolicyHead{}, errors.New("the other replica's load committed no new revision")
+	}
+	return head, nil
+}
+
+// guided is THIRD_SECRET, which no row asks for, with guidance as its guidance tag: a change of the
+// store that moves the head and no record's scope.
+func guided(guidance string) memory.Secret {
+	s := policytest.Secret("THIRD_SECRET", ada, policy.TierHuman, "third-v1")
+	s.Tags[policy.TagGuidance] = guidance
+	return s
+}
+
+// stalingDispatch is a Dispatch that calls every person a full member, and that runs during once,
+// at the second time it is asked about person: Machine.ApplyPageDecision asks it about the
+// requesting session's person before each record's fenced transaction (restrictedOperator), so
+// during runs after the form's first record committed and before its second is fenced.
+type stalingDispatch struct {
+	person string
+	asked  atomic.Int32
+	during func(ctx context.Context)
+}
+
+func (d *stalingDispatch) Access(context.Context, string, string) (projectaccess.Answer, error) {
+	return projectaccess.Answer{}, projectaccess.ErrProjectNotFound
+}
+
+func (d *stalingDispatch) MemberKind(ctx context.Context, person string) (string, error) {
+	if person == d.person && d.asked.Add(1) == 2 {
+		d.during(ctx)
+	}
+	return projectaccess.MemberFull, nil
+}
+
+func (d *stalingDispatch) States(_ context.Context, projects []string) (map[string]projectaccess.Answer, error) {
+	answers := make(map[string]projectaccess.Answer, len(projects))
+	for _, project := range projects {
+		answers[project] = projectaccess.Answer{Project: project, Missing: true, AskedAt: time.Now()}
+	}
+	return answers, nil
+}
+
+// TestAPageDecisionUnderAMovedRevision: the page was made under the revision the page's broker
+// process publishes, and another replica's load then commits a new revision, so the process is
+// behind the head when the form is posted.
+//
+// revision_changed_same_scope: the new revision changes THIRD_SECRET alone. The approval of
+// TOKEN finds the head ahead in its fenced transaction, takes one catch-up load and decides under
+// the new revision: it commits, records that revision, and the answer names no refusal.
+//
+// revision_changed_new_scope: the new revision takes default-grant=session off SESSION_TOKEN, so
+// its grant would last fifteen minutes rather than the session the page showed. The approval takes
+// one catch-up load and then finds the digest the page signed is not the new revision's: SCOPE_CHANGED,
+// 303 naming the record, which stays pending.
+//
+// stale_policy_after_one_commit: a form approves TOKEN and SECOND_SECRET. The first record commits
+// at the head; before the second is fenced, the other replica commits a revision, and once more
+// during the process's one catch-up listing, so the process is still behind after it. The form
+// stops there: 503 POLICY_STALE, naming the record it committed and the record it did not decide,
+// which stays pending.
+func TestAPageDecisionUnderAMovedRevision(t *testing.T) {
+	for _, row := range []string{"revision_changed_same_scope", "revision_changed_new_scope", "stale_policy_after_one_commit"} {
+		t.Run(row, func(t *testing.T) {
+			r, view, ahead := staleRig(t)
+			enr, key := r.benSession(t, "ben-box")
+			b := r.browser(t)
+			switch row {
+			case "revision_changed_same_scope", "revision_changed_new_scope":
+				name, lifetime, changed := "TOKEN", new(600), guided("read the ledger")
+				if row == "revision_changed_new_scope" {
+					name, lifetime, changed = "SESSION_TOKEN", nil, policytest.Secret("SESSION_TOKEN", ada, policy.TierHuman, "value")
+				}
+				p := r.request(t, enr, key, "review this scope", lifetime, "", name)
+				b.SignIn(t, p.recordID, person(ada))
+				form := decisionForm(t, b.Page(t, p.recordID).Body, p.recordID)
+				head, err := moveHead(t.Context(), r, ahead, changed)
+				if err != nil {
+					t.Fatalf("move the head: %v", err)
+				}
+				if r.machine.Policy.Get().Head.Revision == head.Revision {
+					t.Fatalf("the page's process already publishes revision %d; want it behind", head.Revision)
+				}
+				lists := view.ListCount.Load()
+				res := b.FromPage(t, "/approve", decision(form, "approve"))
+				to := res.Header.Get("Location")
+				if row == "revision_changed_new_scope" {
+					requireScopeRefused(t, r, p, res.Status, to)
+				} else {
+					if res.Status != http.StatusSeeOther || strings.Contains(to, "refused=") || r.terminalEvents(t, p.recordID) != 1 || r.grants(t, p.recordID) != 1 {
+						t.Fatalf("the approval after the revision moved = %d %q, events %d, grants %d; want it committed under the new revision", res.Status, to, r.terminalEvents(t, p.recordID), r.grants(t, p.recordID))
+					}
+					var revision int64
+					if err := r.st.Pool.QueryRow(t.Context(), `select policy_revision from requests where id=$1`, p.requestID).Scan(&revision); err != nil || revision != head.Revision {
+						t.Fatalf("the approved request records policy revision %d, %v; want the new head's %d", revision, err, head.Revision)
+					}
+				}
+				if got := view.ListCount.Load() - lists; got != 1 {
+					t.Fatalf("the decision listed the store %d times; want exactly one catch-up load", got)
+				}
+				if got := r.machine.Policy.Get().Head.Revision; got != head.Revision {
+					t.Fatalf("the page's process publishes revision %d after its catch-up; want the head's %d", got, head.Revision)
+				}
+			case "stale_policy_after_one_commit":
+				first := r.request(t, enr, key, "first", new(600), "", "TOKEN")
+				second := r.request(t, enr, key, "second", new(600), "", "SECOND_SECRET")
+				b.SignIn(t, first.recordID, person(ada))
+				form, _ := approveAll(t, b.Page(t, first.recordID).Body)
+				if form == nil {
+					t.Fatal("the page offers no form approving both records")
+				}
+				moved := make(chan error, 2)
+				r.machine.Projects = &stalingDispatch{person: ben, during: func(ctx context.Context) {
+					_, err := moveHead(ctx, r, ahead, guided("moved after the first record"))
+					moved <- err
+					view.FirstList = func() {
+						_, err := moveHead(ctx, r, ahead, guided("moved during the catch-up"))
+						moved <- err
+					}
+				}}
+				lists := view.ListCount.Load()
+				res := b.FromPage(t, "/approve", decision(form, "approve"))
+				for range 2 {
+					select {
+					case err := <-moved:
+						if err != nil {
+							t.Fatalf("the other replica's commit: %v", err)
+						}
+					default:
+						t.Fatalf("the form answered %d without both of the other replica's commits", res.Status)
+					}
+				}
+				decided, undecided := first, second
+				if r.state(t, first.recordID) == "pending" {
+					decided, undecided = second, first
+				}
+				if r.state(t, decided.recordID) != "approved" || r.grants(t, decided.recordID) != 1 {
+					t.Fatalf("record %s is %s with %d grants; want the form's first record committed", decided.recordID, r.state(t, decided.recordID), r.grants(t, decided.recordID))
+				}
+				r.requirePending(t, undecided.recordID)
+				if events := r.terminalEvents(t, undecided.recordID); events != 0 {
+					t.Fatalf("the record the form did not decide has %d terminal events", events)
+				}
+				text := pageText(t, res.Body)
+				if res.Status != http.StatusServiceUnavailable || !strings.Contains(text, "Decided: "+decided.recordID+".") || !strings.Contains(text, "Not decided: "+undecided.recordID+".") {
+					t.Fatalf("the form stopped by a stale policy = %d: %s; want 503 POLICY_STALE naming %s decided and %s not decided", res.Status, text, decided.recordID, undecided.recordID)
+				}
+				if got := view.ListCount.Load() - lists; got != 1 {
+					t.Fatalf("the form listed the store %d times; want the second record's one catch-up load", got)
+				}
+			}
+		})
 	}
 }
