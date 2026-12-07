@@ -1,5 +1,5 @@
-/** @stack real the drawer's own bar is read after a navigation cancels the first agents read, which
- *  a recording answers with the cancelled entry */
+/** @stack real the drawer's own bar and a long reply on a phone, each against the real server;
+ *  each row's comment says why it is not a stubbed row */
 import { openAgents, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
 import { openFilterPanel } from "./filters";
@@ -9,7 +9,7 @@ import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The two rows of the Inbox's thread family that need the real stack, each with the reason it
+ * The two rows of the Inbox's thread family that run on the real stack, each with the reason it
  * is not a stubbed row above it. The rest - the old Replies address and the Type filter over
  * the one list - is in `inbox-threads.stub.e2e.ts`.
  *
@@ -17,10 +17,12 @@ import { asUser } from "./users";
  * project.
  */
 
-// It is no stubbed row: it opens the Inbox and then navigates to another page while the shell's
-// `GET /api/v1/agents` is still in flight, so a recording of it holds that read cancelled, with
-// no body. `routeFromHAR` serves the first entry that matches a URL, so every replay is given
-// the empty one and the Agents page draws "Could not load agents" instead of its heading.
+// It was kept off the stubbed layer because its recording held the shell's `GET /api/v1/agents`
+// cut off by the navigation, with no body, which every replay served. That reason is gone: the
+// page sends no such read, since the Agents page's roster comes in the agents live view, and a
+// recording keeps, of each read and each view, the first one answered (`normalise`,
+// `e2e/stub/recording.ts`; `firstAnswered`, `e2e/stub/live-frames.ts`). The row runs here only
+// because it has not been moved.
 test("the drawer's own bar filters the drawer alone, and the Inbox page keeps its list", async ({
   browser,
 }) => {

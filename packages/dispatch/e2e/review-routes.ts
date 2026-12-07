@@ -767,6 +767,11 @@ const INBOX_COUNT_QUIET_MS = 500;
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   return (
+    // The credential requests come in the shell's credential_requests view, and the page sends
+    // this read only once a process refuses that view; so for that part the settle waits only for
+    // the number to hold one value for `INBOX_COUNT_QUIET_MS`. It does not wait for the view's
+    // first frame, since a stubbed replay answers a subscription its recording holds no answer
+    // of, or one Dispatch never answered, with no frame at all (`e2e/stub/live-frames.ts`).
     pathname === "/api/v1/credential-requests" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")

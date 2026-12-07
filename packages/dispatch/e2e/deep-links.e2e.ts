@@ -421,7 +421,7 @@ test("a linked card the margin's later cards push down is scrolled back into vie
     // Hold the asks until the comment card has landed, then release them: this is the render
     // order CI produces, made deterministic.
     const asksHeld = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/(inbox|issues\/[^/]+\/asks)/, async (route) => {
+    await page.route(/\/api\/v1\/issues\/[^/]+\/asks/, async (route) => {
       await asksHeld.promise;
       await route.continue();
     });
@@ -548,7 +548,7 @@ test("a press in the document while a comment link is still landing does not end
     // "Needs you" group that relays out the margin until after the press.
     const transport = await documentTransport(page, { holding: true });
     const asksHeld = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/(inbox|issues\/[^/]+\/asks)/, async (route) => {
+    await page.route(/\/api\/v1\/issues\/[^/]+\/asks/, async (route) => {
       await asksHeld.promise;
       await route.continue();
     });
