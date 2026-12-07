@@ -151,11 +151,18 @@ type audienceVerifier struct {
 // and that set refreshes on whatever context the verification runs on, so a
 // boot context cancelling later never disables key rotation.
 func New(ctx context.Context, issuer, audience string) (*Verifier, error) {
+	return NewOn(ctx, issuer, audience, nil)
+}
+
+// NewOn is New judging a token's exp against c's present, as NewWithKeysOn does: nil is the real
+// clock, as New's, and a test's clocktest.Fake names the moment a token is judged at, so a row
+// whose issuer stamps its tokens on that fake (oidctest.NewOn) verifies them on it too.
+func NewOn(ctx context.Context, issuer, audience string, c clock.Clock) (*Verifier, error) {
 	keys, err := NewKeys(ctx, issuer)
 	if err != nil {
 		return nil, err
 	}
-	return NewWithKeys(issuer, audience, keys), nil
+	return NewWithKeysOn(issuer, audience, keys, c), nil
 }
 
 // KeySource answers the public key a token naming kid and signed with alg is checked against. A
@@ -195,16 +202,24 @@ func NewWithKeysOn(issuer, audience string, keys KeySource, c clock.Clock) *Veri
 // verifier is built, since a verifier of no audience could take no token. The verifier keeps no
 // reference to audiences.
 func NewWithKeysFor(issuer string, audiences []string, keys KeySource) (*Verifier, error) {
+	return NewWithKeysForOn(issuer, audiences, keys, nil)
+}
+
+// NewWithKeysForOn is NewWithKeysFor judging a token's exp against c's present, as NewWithKeysOn
+// is NewWithKeys: nil is the real clock, as NewWithKeysFor's, and a test's clocktest.Fake names the
+// moment a token is judged at, so a row whose issuer stamps its tokens on that fake verifies them
+// on it too.
+func NewWithKeysForOn(issuer string, audiences []string, keys KeySource, c clock.Clock) (*Verifier, error) {
 	if len(audiences) == 0 {
 		return nil, errors.New("oidc: a verifier needs one or more audiences")
 	}
-	return newWithKeys(issuer, audiences, keys, nil), nil
+	return newWithKeys(issuer, audiences, keys, c), nil
 }
 
-// newWithKeys is the verifier NewWithKeys, NewWithKeysOn and NewWithKeysFor return, and the code
-// flow's ID-token verifier (discoverCodeFlow), of audiences, which holds one or more: one go-oidc
-// verifier of each audience, in the order listed, all on keys, judging exp against the verifier's
-// now, as classify does.
+// newWithKeys is the verifier NewWithKeys, NewWithKeysOn, NewWithKeysFor and NewWithKeysForOn
+// return, and the code flow's ID-token verifier (discoverCodeFlow), of audiences, which holds one
+// or more: one go-oidc verifier of each audience, in the order listed, all on keys, judging exp
+// against the verifier's now, as classify does.
 //
 // A token is judged by the listed audience it carries, so a token fails for the reason it fails
 // at a verifier of that audience alone: Verify checks it with the go-oidc verifier of the first

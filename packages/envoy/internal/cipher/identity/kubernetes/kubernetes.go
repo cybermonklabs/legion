@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -83,6 +84,12 @@ type Config struct {
 	// another, and removes the old one once no pod projects a token of it. Held in the order given;
 	// nil with neither setting.
 	Audiences []string
+	// Clock is the present the tokens of PodVerifier and CallerVerifier are judged against for
+	// exp (oidc.NewWithKeysForOn): nil, the real clock, as LoadConfig leaves it for every
+	// deployment, and a test's clocktest.Fake where the issuer stamps its tokens on that fake. The
+	// exchange's subject token (TokenTypes) is not judged on it: the RFC 8693 exchange judges that
+	// token's lifetime itself. It is no setting.
+	Clock clock.Clock
 	// BROKER_EXCHANGE_K8S_AUDIENCE: the audience a pod's projected service-account token must carry
 	// to be exchanged (RFC 8693) for a Dispatch access token. Its issuers are those of
 	// BROKER_K8S_OIDC_ISSUER's issuers that BROKER_EXCHANGE_K8S_ISSUER names, so this needs

@@ -56,8 +56,8 @@ type routeTour struct {
 }
 
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
-// on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker and
-// the broker that decides a broker-issued token faked.
+// on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
+// broker that decides a broker-issued token and the store of the dashboard builds' files faked.
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -81,6 +81,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
+		dashboardAssets: holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -145,6 +146,10 @@ func (tour *routeTour) issue(t *testing.T) tourIssue {
 	awaitSettled(t, tour.database, issue.Document)
 	return issue
 }
+
+// tourSourceMap is the one source map the tour's store of the dashboard builds' files holds, under
+// source-maps/<it>, as a build that published the chunk /assets/index-tour.js stored it.
+const tourSourceMap = "index-tour.js.map"
 
 // tourSession is the session the fixtures' agent writes as.
 const tourSession = "session-tour-0123456789"

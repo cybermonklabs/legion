@@ -17,16 +17,17 @@ type issuerVerifier struct {
 	verifier *oidc.Verifier
 }
 
-// verifier is the verifiers of audiences on each issuer's key set (issuerReads.keys), nil where the
-// provider trusts no cluster or the list is empty.
+// verifier is the verifiers of audiences on each issuer's key set (issuerReads.keys), judging exp
+// on the config's clock (Config.Clock), nil where the provider trusts no cluster or the list is
+// empty.
 func (p *Provider) verifier(audiences []string) issuerVerifiers {
 	if len(p.config.Issuers) == 0 || len(audiences) == 0 {
 		return nil
 	}
 	verifiers := make(issuerVerifiers, 0, len(p.config.Issuers))
 	for _, issuer := range p.config.Issuers {
-		// NewWithKeysFor refuses only an empty list, which is checked above.
-		verifier, _ := oidc.NewWithKeysFor(issuer.URL, audiences, p.issuers.keys(issuer))
+		// NewWithKeysForOn refuses only an empty list, which is checked above.
+		verifier, _ := oidc.NewWithKeysForOn(issuer.URL, audiences, p.issuers.keys(issuer), p.config.Clock)
 		verifiers = append(verifiers, issuerVerifier{issuer: issuer, verifier: verifier})
 	}
 	return verifiers
