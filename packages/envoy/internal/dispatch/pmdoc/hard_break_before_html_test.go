@@ -91,7 +91,7 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 			t.Fatalf("%s: %q does not read as a paragraph holding the text x or x\\, a hard break, and inline HTML or the text y", row.name, row.markdown)
 		}
 		if row.html != "" {
-			paragraph.Children[2].Attrs["value"] = row.html
+			paragraph.Children[2].Attrs.Core = HTMLAttrs{Value: Some(row.html)}
 			paragraph.Children = paragraph.Children[:3]
 		}
 		encoded, err := tree.JSON()
@@ -180,11 +180,11 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsTheBaseWritesIt(t *testing.
 			t.Errorf("Go writes the reading of %q as %q (%v)", markdown, written, err)
 		}
 	}
-	html := &Node{Type: "html", Attrs: Attrs{"value": "<span a=\"\n  foo\n\">"}}
-	softBreak := &Node{Type: "hardbreak", Attrs: Attrs{"isInline": true}}
-	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
+	html := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span a=\"\n  foo\n\">")}}}
+	softBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}
+	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 	code := &Node{Type: "text", Text: "a\nb", Marks: []Mark{{Type: "inlineCode"}}}
-	dashes := &Node{Type: "html", Attrs: Attrs{"value": "<span a=\"\n-- \n\">"}}
+	dashes := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span a=\"\n-- \n\">")}}}
 	writings := map[string][3]string{
 		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\n  foo\n\">\n", "x\\\n`a\nb`<span a=\"\n-- \n\">\n"},
 		"in a bullet list item": {"- x <span a=\"\n  foo\n\">\n", "- x\\\n  <span a=\"\n  foo\n\">\n", "- x\\\n  `a\nb`<span a=\"\n-- \n\">\n"},
@@ -229,9 +229,9 @@ func TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten
 			for index, container := range hardBreakGridContainers {
 				children := func(value string) []*Node {
 					return []*Node{
-						{Type: "text", Text: "x"}, {Type: "hardbreak", Attrs: Attrs{"isInline": false}},
+						{Type: "text", Text: "x"}, {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
 						{Type: "text", Text: "a", Marks: mark}, {Type: "text", Text: cells.after},
-						{Type: "html", Attrs: Attrs{"value": value}},
+						{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}},
 					}
 				}
 				tree := hardBreakRowTree(t, container.before, children(value)...)

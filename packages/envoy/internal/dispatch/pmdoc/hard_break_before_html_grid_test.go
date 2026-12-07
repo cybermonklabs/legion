@@ -214,7 +214,7 @@ func laterLinesBare(html string) string {
 // node.
 func (v hardBreakGridValue) nodes(html, hardBreak *Node) []*Node {
 	node := cloneNode(html)
-	node.Attrs["value"] = v.html
+	node.Attrs.Core = HTMLAttrs{Value: Some(v.html)}
 	nodes := []*Node{node}
 	switch v.ending {
 	case beforeTail:
@@ -223,7 +223,7 @@ func (v hardBreakGridValue) nodes(html, hardBreak *Node) []*Node {
 		nodes = append(nodes, cloneNode(hardBreak), &Node{Type: "text", Text: "y"})
 	case beforeSoftBreak:
 		softBreak := cloneNode(hardBreak)
-		softBreak.Attrs["isInline"] = true
+		softBreak.Attrs.Core = HardbreakAttrs{IsInline: Some(true)}
 		nodes = append(nodes, softBreak, &Node{Type: "text", Text: "y"})
 	case beforeLineFeed:
 		nodes = append(nodes, &Node{Type: "text", Text: "\ny"})
@@ -780,7 +780,7 @@ func inlineShape(paragraph *Node) string {
 	}
 	parts := make([]string, 0, len(paragraph.Children))
 	for _, child := range paragraph.Children {
-		value, _ := child.Attrs["value"].(string)
+		value := attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()
 		parts = append(parts, strings.TrimSpace(child.Type+" "+child.Text+value))
 	}
 	return strings.Join(parts, ", ")

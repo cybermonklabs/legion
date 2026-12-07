@@ -16,6 +16,7 @@ import (
 // A continuation can be null or refused after the first page already identified
 // an approved pull request. Either answer must retain that subject as unread.
 func TestTesterIncompleteReviewAnswersKeepNewSubjects(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		name := "null continuation"
 		if refused {
