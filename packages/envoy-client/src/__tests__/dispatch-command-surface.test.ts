@@ -159,6 +159,16 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    // `dispatch merge-bot-shadow`'s one read, a day with nothing recorded and no run.
+    case "GET /api/v2/merge-bot/shadow":
+      return response({
+        groups: [],
+        queue_reads: [],
+        outcomes: [],
+        runs: [],
+        bot_runs: [],
+        failures: [],
+      });
     // The bounds the server's own `GET /api/v1/limits` answers (`api/limits.go`), fixed here so
     // the recorded lines are the server's numbers rather than this client's.
     case "GET /api/v1/limits":
