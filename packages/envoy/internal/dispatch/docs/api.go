@@ -23,6 +23,7 @@ type API interface {
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
+	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
 	Text(ctx context.Context, artifactID string) (string, error)
 	OwedCheckBlock(ctx context.Context, q Queryer, artifactID, blockID, stored string, cursor int64, renderer *int, previousVersion int, previousSum string) (string, CheckAttributes, error)
 	OwedCheckDigests(ctx context.Context, q Queryer, artifactID, stored string, cursor int64, renderer *int, prior map[string]OwedCheckPrior) (map[string]string, error)
