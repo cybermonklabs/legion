@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "going",
+    srcs = [
+        "answerer.go",
+        "chat.go",
+        "events.go",
+        "filter.go",
+        "loop.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/going",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
+        "@org_golang_x_time//rate",
+    ],
+)
+
+go_test(
+    name = "going_test",
+    srcs = [
+        "answerer_test.go",
+        "chat_test.go",
+        "events_test.go",
+        "filter_golden_test.go",
+        "filter_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":going"],
+    deps = [
+        "//packages/envoy/going/goingtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+# The files the Bun tests of //packages/proof-editor read by relative path, named in their data.
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//packages/proof-editor:__pkg__"],
+)

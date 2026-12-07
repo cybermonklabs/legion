@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "config",
+    srcs = ["config.go"],
+    importpath = "github.com/sjawhar/envoy/internal/config",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/fold",
+        "//packages/envoy/listenfd",
+    ],
+)
+
+go_test(
+    name = "config_test",
+    srcs = ["config_test.go"],
+    embed = [":config"],
+    deps = ["//packages/envoy/internal/fixtureenv"],
+)

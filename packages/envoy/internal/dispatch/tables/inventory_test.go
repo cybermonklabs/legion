@@ -1,10 +1,5 @@
 package tables
 
-//ci:reads .dispatch/architecture/** The inventory tests read the architecture notes to resolve module claims.
-//ci:reads packages/envoy/internal/dispatch/tables/lint-packages.txt TestTheLintCoversEveryDispatchPackage compares the lint input with the notes.
-//ci:reads packages/envoy/internal/dispatch/tables/shared-packages.txt TestEveryDispatchPackageBelongsToOneModule reads the shared-packages list from it.
-//ci:reads packages/envoy/** TestEveryDispatchPackageBelongsToOneModule (inventoryProblems) and TestTheLintCoversEveryDispatchPackage walk packages/envoy under -dispatch-root through Set.Packages, read each Go file's name, build constraint and imports and packages/envoy/go.mod's ignore lines, and run go list there.
-
 import (
 	"context"
 	"errors"
@@ -19,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const sharedPackagesFile = PackageDir + "/shared-packages.txt"
@@ -26,6 +23,14 @@ const sharedPackagesFile = PackageDir + "/shared-packages.txt"
 // dispatchRoot is the repository whose notes and source tree the tests read. go test -args
 // -dispatch-root=<checkout> points them at another checkout.
 var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes and source tree the tests read")
+
+// repositoryRoot is -dispatch-root as the tests read it, a relative one from the checkout's own
+// directory of this package (testcheckout): under Bazel the runfiles tree holds only the files the
+// target declares, each a link, and the notes' reader refuses a link.
+func repositoryRoot(t testing.TB) string {
+	t.Helper()
+	return testcheckout.In(t, *dispatchRoot)
+}
 
 // outsidePaths are the 19 paths outside internal/dispatch, under packages/envoy: each is held by a
 // module or is listed in shared-packages.txt, and not both.
@@ -76,7 +81,7 @@ var sharedFiles = []string{
 
 func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	t.Run("repository", func(t *testing.T) {
-		root := *dispatchRoot
+		root := repositoryRoot(t)
 		data, err := os.ReadFile(filepath.Join(root, PackageDir, LintPackagesFile))
 		if err != nil {
 			t.Fatal(err)
@@ -125,7 +130,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 
 	t.Run("mixed note", func(t *testing.T) {
 		root := t.TempDir()
-		if err := os.CopyFS(root, os.DirFS("testdata/lint-packages")); err != nil {
+		if err := os.CopyFS(root, os.DirFS(testcheckout.In(t, "testdata/lint-packages"))); err != nil {
 			t.Fatal(err)
 		}
 		patterns, err := ClaimPatterns(root)
@@ -434,7 +439,7 @@ func goList(ctx context.Context, dir string, args []string) ([]string, error) {
 
 func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 	t.Run("repository", func(t *testing.T) {
-		set, problems := inventoryProblems(t, os.DirFS(*dispatchRoot), inventoryLists{outside: outsidePaths, shared: sharedFiles})
+		set, problems := inventoryProblems(t, os.DirFS(repositoryRoot(t)), inventoryLists{outside: outsidePaths, shared: sharedFiles})
 		problems = append(problems, set.OrderProblems()...)
 		if len(problems) > 0 {
 			var lines []string

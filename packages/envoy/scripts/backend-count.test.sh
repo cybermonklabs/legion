@@ -74,6 +74,27 @@ count no-registry STUB_REPORT="$WORK/every.json" BACKEND_COUNT_REGISTRY="$WORK/e
 judge "$([ "$(cat "$WORK/no-registry.exit")" = 1 ] && grep -q '^UNKNOWN: no registry file' "$WORK/no-registry.out" && echo 0 || echo 1)" \
   "control 2: a registry directory holding no store file is UNKNOWN" "$(seen no-registry)"
 
+echo "backend-count.test.sh: control 3, --report reads a report without running go" >&2
+set +e
+bash "$COUNTER" --report "$WORK/every.json" -- TestNamed >"$WORK/report-ok.out" 2>"$WORK/report-ok.err"
+echo "$?" >"$WORK/report-ok.exit"
+bash "$COUNTER" --report "$WORK/no-memory.json" -- TestNamed >"$WORK/report-no-mem.out" 2>"$WORK/report-no-mem.err"
+echo "$?" >"$WORK/report-no-mem.exit"
+bash "$COUNTER" --report "$WORK/missing.json" -- TestNamed >"$WORK/report-missing.out" 2>"$WORK/report-missing.err"
+echo "$?" >"$WORK/report-missing.exit"
+{ ev pass TestNamed/aws; ev pass TestNamed/gcp; ev pass TestNamed/memory; ev fail TestNamed; } >"$WORK/failed.json"
+bash "$COUNTER" --report "$WORK/failed.json" -- TestNamed >"$WORK/report-fail.out" 2>"$WORK/report-fail.err"
+echo "$?" >"$WORK/report-fail.exit"
+set -e
+judge "$([ "$(cat "$WORK/report-ok.exit")" = 0 ] && grep -qxF 'TestNamed aws=1 gcp=1 memory=1' "$WORK/report-ok.out" && echo 0 || echo 1)" \
+  "control 3: --report passes when every store passed" "$(seen report-ok)"
+judge "$([ "$(cat "$WORK/report-no-mem.exit")" = 1 ] && grep -qxF 'TestNamed aws=1 gcp=1 memory=0' "$WORK/report-no-mem.out" && echo 0 || echo 1)" \
+  "control 3: --report fails when a store has no pass" "$(seen report-no-mem)"
+judge "$([ "$(cat "$WORK/report-missing.exit")" = 1 ] && grep -q 'does not exist' "$WORK/report-missing.err" && echo 0 || echo 1)" \
+  "control 3: --report fails on a missing report file" "$(seen report-missing)"
+judge "$([ "$(cat "$WORK/report-fail.exit")" = 1 ] && grep -q '^FAIL ' "$WORK/report-fail.err" && echo 0 || echo 1)" \
+  "control 3: --report fails when the report holds a failed test" "$(seen report-fail)"
+
 if [ "$FAILED" -ne 0 ]; then
   echo "backend-count.test.sh: failed ($FAILED of $((PASSED + FAILED)))"
   exit 1

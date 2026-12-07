@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fileowner",
+    srcs = [
+        "fileowner_other.go",
+        "fileowner_unix.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fileowner",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "fileowner_test",
+    srcs = ["fileowner_unix_test.go"],
+    embed = [":fileowner"],
+)

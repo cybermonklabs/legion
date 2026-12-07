@@ -1,8 +1,5 @@
 package tests3
 
-//ci:reads .github/workflows/dispatch-browser.yaml TestTheStoreStepsRunTheRuleWholeUnderTheirBounds reads the shard job's two file-store steps from it under ../../../..
-//ci:reads .github/scripts/dispatch-browser-wait-for-store.sh TestTheStoreStepsRunTheRuleWholeUnderTheirBounds reads the script the shard job's wait step runs under ../../../..
-
 import (
 	"fmt"
 	"os"

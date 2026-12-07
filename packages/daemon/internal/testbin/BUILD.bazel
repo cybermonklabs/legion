@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testbin",
+    srcs = [
+        "natives.go",
+        "omp.go",
+        "testbin.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testbin",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/lookpath",
+    ],
+)
+
+go_test(
+    name = "testbin_test",
+    srcs = [
+        "natives_test.go",
+        "testbin_test.go",
+    ],
+    embed = [":testbin"],
+    deps = ["//packages/envoy/testexec"],
+)
