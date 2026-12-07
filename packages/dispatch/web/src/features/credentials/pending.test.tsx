@@ -40,7 +40,7 @@ function renderPending() {
   return { queryClient, view };
 }
 
-// R8 of dispatch://INFRA-7334: the credential requests come from their view, and nothing reads
+// The credential requests come from their view, and nothing reads
 // them on a timer, on focus or on a reconnect - a Dispatch with no broker included, whose `null`
 // the view's frames keep current like any list.
 test("credentialPendingQuery is the view's live-owned read, never stale, on no timer", () => {

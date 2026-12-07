@@ -480,7 +480,7 @@ test("the rail's Priorities entry carries no number where no priority exists", a
 // The rail shows on every page, and reads no Inbox for its number. The asks part is the count
 // read's alone, added to the credential requests and the unread threads; the Inbox read itself is
 // spied through, so a call reaches the network and fails too. Nor does the rail hold the Inbox's
-// view (R8 of dispatch://INFRA-7334).
+// view.
 test("the rail's Inbox number is the count read's, and the rail reads no Inbox", async () => {
   const getInbox = spyOn(api, "getInbox");
   const sidebar = renderSidebar("/", undefined, undefined, 1, 4);

@@ -308,8 +308,7 @@ const projectWideReaders = (project: string): QueryKey[] => [
   ["issue-ancestors", project, "CORE-9"],
   projectIssuesQuery(project, []).queryKey,
 ];
-// The Inbox's rows come from its view, so no event refreshes its read (R8 of
-// dispatch://INFRA-7334), whatever the event names.
+// The Inbox's rows come from its view, so no event refreshes its read, whatever the event names.
 const projectOthers = [
   ...projectReaders("OPS"),
   ...projectWideReaders("CORE"),

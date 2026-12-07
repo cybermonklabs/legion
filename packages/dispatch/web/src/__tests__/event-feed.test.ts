@@ -1873,7 +1873,7 @@ test.each(
   }
 });
 
-// R8 of dispatch://INFRA-7334: the Inbox's rows come from its view, which Dispatch reads again for
+// The Inbox's rows come from its view, which Dispatch reads again for
 // each write that can move one of them, so no event refreshes the Inbox's read: no event of the
 // rules above, no correction of a post, and no event this build cannot read, whatever it names.
 test("no event refreshes the Inbox", () => {

@@ -4,7 +4,7 @@ import { ApiError, api } from "../../api/client";
 import { type LiveList, projectedReadQuery, useListView } from "../../api/live-list-projection";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 
-/** The reader's own credential requests as a list view (INFRA-7334): the `credential_requests`
+/** The reader's own credential requests as a list view: the `credential_requests`
  *  view, which Dispatch keeps current from its broker reader - every 15 s, and at once after a
  *  decision or a dismissal through Dispatch - projected into the read every credential reader
  *  draws (`credentialPendingQuery`). Its body's `pending` is `null` on a Dispatch with no secrets

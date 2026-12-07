@@ -1154,7 +1154,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     // The reader's ask counts too: a settled answer reads them again. The Inbox's rows come from
-    // its view, so no write reads them (R8 of dispatch://INFRA-7334).
+    // its view, so no write reads them.
     const expected = [
       myAsksKey,
       ["asks", "CORE-1"],
