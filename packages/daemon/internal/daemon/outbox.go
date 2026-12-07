@@ -167,12 +167,12 @@ type outbox struct {
 	queueMergeStateFollow func(follow *record.PullRequest)
 	// readLinkedPullRequest is the read of a pull request an issue links, in its own repository
 	// (workflowRuntime.readLinkedPullRequest), and linkHead the decoder's index taking that pull
-	// request's head branch once the read's fact has committed (workflowRuntime.setLinkHead): what
-	// the pull_request_link_read row runs (pullRequestLinkRead). Set by attach after newOutbox; a
-	// test that builds the outbox by hand leaves them nil, and the row then fails with an error that
-	// names the missing read.
+	// request's head branch and the repository GitHub answered it in once the read's fact has
+	// committed (workflowRuntime.setLinkHead): what the pull_request_link_read row runs
+	// (pullRequestLinkRead). Set by attach after newOutbox; a test that builds the outbox by hand
+	// leaves them nil, and the row then fails with an error that names the missing read.
 	readLinkedPullRequest func(ctx context.Context, issue, repo string, number int) (linkRead, error)
-	linkHead              func(repo string, number int, branch string)
+	linkHead              func(repo string, number int, answered, branch string)
 	// openPullRequestsOn is the list of the open pull requests of a repository on a branch, with
 	// the implement App (workflowRuntime.openPullRequestsOn), and heardSpelling the spelling GitHub
 	// intake hears a recorded repository under (workflowRuntime.heardSpelling): what the

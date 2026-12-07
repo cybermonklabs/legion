@@ -3060,10 +3060,10 @@ func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 	}
 	if fact.Links != nil {
 		// The pull requests the boot read are recorded now, and the decoder's index holds their links
-		// (linksTaken), so each takes the head branch GitHub showed.
+		// (linksTaken), so each takes the head branch and the repository GitHub showed.
 		for _, read := range fact.Links.Reads {
 			if read.Branch != "" {
-				w.setLinkHead(read.Repo, read.Number, read.Branch)
+				w.setLinkHead(read.Repo, read.Number, read.BaseRepo, read.Branch)
 			}
 		}
 	}

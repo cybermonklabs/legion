@@ -1564,7 +1564,9 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // head.repo.full_name, "" once GitHub no longer has a fork); the repository it merges into
 // (BaseRepo, GitHub's base.repo.full_name), the pull request's own repository under the name GitHub
 // holds it under now, which a link that names a repository by a name GitHub renamed spells
-// otherwise; a HeadRepo another than BaseRepo is a fork's head (record.LinkRefusedFork); its head
+// otherwise, and which the decoder's index of the links takes as a name of the pull request's
+// events as soon as the read has it, before the fact applies (Consumers.SetLinkRepository); a
+// HeadRepo another than BaseRepo is a fork's head (record.LinkRefusedFork); its head
 // branch (Branch), which the decoder's index of the links takes at the read's commit
 // (Consumers.SetLinkHead); its base; its merge commit (MergeSHA) and GitHub's merge time
 // (MergedAt, its merged_at), only where it merged; GitHub's close time (ClosedAt, its closed_at),

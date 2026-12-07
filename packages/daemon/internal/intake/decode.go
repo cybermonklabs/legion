@@ -1057,7 +1057,11 @@ type githubDecoded struct {
 // or is of another kind is no checks settlement of this daemon, and is no fact in silence. foreign
 // is set only for a pull-request event on an issue's branch whose head_repo names another
 // repository, which the consumer logs at INFO, or none, which it logs at WARN (decodePullRequest).
-// links is the decoder's index of the pull requests the issues link (linkIndex).
+// links is the decoder's index of the pull requests the issues link (linkIndex). A review, a checks
+// settlement and a push of a pull request the index holds under another name than the event's
+// repository, a link's name of a repository GitHub renamed with no configured rename
+// (Consumers.SetLinkRepository), name it by that name, the one the record keeps its row under, as
+// its pull request events do (decodePullRequest).
 func decodeGitHubFact(subject string, repositories []ghrepo.Repository, links *linkIndex, payload string) (decoded githubDecoded, err error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &raw); err != nil || raw == nil {
@@ -1083,12 +1087,12 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, links *l
 	case "pr":
 		decoded.fact, decoded.foreign, err = decodePullRequest(repository, links, raw)
 	case "review":
-		decoded.fact, decoded.unread, err = decodeReview(repository, raw)
+		decoded.fact, decoded.unread, err = decodeReview(repository, links, raw)
 	case "push":
 		decoded.fact, err = decodePush(repository, links, raw)
 	case "checks":
 		var reason string
-		if decoded.fact, decoded.unread, reason = decodeChecks(subject, repository, raw); reason != "" {
+		if decoded.fact, decoded.unread, reason = decodeChecks(subject, repository, links, raw); reason != "" {
 			decoded.refused = &checksRefusal{reason: reason, settlement: readSettlement(raw)}
 		}
 	}
@@ -1120,12 +1124,21 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, links *l
 // request an issue links is held to the same test, so a fork's head is no fact whether or not an
 // issue links it; on a branch no issue's name gives it is dropped with no line, as every other
 // event of such a branch is, and the read of the link refuses the fork and tells the issue's
-// architect (record.LinkRefusedFork).
+// architect (record.LinkRefusedFork). An event of a pull request the index holds under another name
+// than the event's repository, a link's name of a repository GitHub renamed with no configured
+// rename (Consumers.SetLinkRepository), names it by that name, the one the record keeps its row
+// under.
 func decodePullRequest(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
 	branch, _ := rawString(raw, "head_ref")
 	_, isIssueBranch := claim.BranchIssue(branch)
+	named := repository.String()
 	if !isIssueBranch {
-		if number, numbered := rawNumber(raw, "number"); !numbered || !links.linked(repository.String(), number) {
+		number, numbered := rawNumber(raw, "number")
+		if !numbered {
+			return nil, nil, nil
+		}
+		var linked bool
+		if named, linked = links.linked(named, number); !linked {
 			return nil, nil, nil
 		}
 	}
@@ -1135,20 +1148,18 @@ func decodePullRequest(repository ghrepo.Repository, links *linkIndex, raw map[s
 		}
 		return nil, &foreignHead{branch: branch, headRepo: headRepo}, nil
 	}
-	fact, err := pullRequestFact(repository, branch, raw)
+	fact, err := pullRequestFact(named, branch, raw)
 	return fact, nil, err
 }
 
 // pullRequestFact is the fact of a pull request's lifecycle event on branch, an issue's or the head
-// branch of a pull request an issue links, whose head is in repository (decodePullRequest), by its
-// action; an action the workflow reads none of, or one it reads at a head the event does not name,
-// is no fact.
-func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string]json.RawMessage) (Fact, error) {
+// branch of a pull request an issue links, named repo (decodePullRequest), by its action; an action
+// the workflow reads none of, or one it reads at a head the event does not name, is no fact.
+func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact, error) {
 	number, action, ok := githubIdentity(raw)
 	if !ok {
 		return nil, nil
 	}
-	repo := repository.String()
 	sha, _ := rawString(raw, "head_sha")
 	// The listener normalizes GitHub's base.ref to base_ref; one that predates the field carries
 	// none, and the base is then left as the record has it, for the next read to fill.
@@ -1200,7 +1211,17 @@ func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string
 	}
 }
 
-func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, []string, error) {
+// linkName is the name a fact of pull request number of repository carries: the name the index
+// holds it under where an issue links it under another name that a read answered as repository
+// (linkIndex.linked), and repository's own otherwise.
+func linkName(links *linkIndex, repository ghrepo.Repository, number int) string {
+	if named, linked := links.linked(repository.String(), number); linked {
+		return named
+	}
+	return repository.String()
+}
+
+func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
 	if !ok || action != "submitted" {
 		return nil, nil, nil
@@ -1229,7 +1250,7 @@ func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) 
 	if !ok {
 		unread = append(unread, fmt.Sprintf("submitted_at %s is not an RFC 3339 time", raw["submitted_at"]))
 	}
-	return PullRequestReview{Repo: repository.String(), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
+	return PullRequestReview{Repo: linkName(links, repository, number), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
 		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
 }
 
@@ -1240,7 +1261,9 @@ func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) 
 // into it when the base moves and sends no event for the pull request itself, so a head the record
 // holds as clean goes behind or dirty unheard. A push names its branch and no pull request, so the
 // head branch of a linked pull request is one the index holds once a read of it told it
-// (Consumers.SetLinkHead); until then a push of it is a BasePush, as it was before the link.
+// (Consumers.SetLinkHead); until then a push of it is a BasePush, as it was before the link. A push
+// of the head branch of a pull request the index holds under another name, which a read answered
+// as the event's repository (Consumers.SetLinkRepository), names it by that name.
 //
 // A base push costs the daemon one transaction under the fact lock (ApplyFact), which a heard
 // repository that other automation pushes to many times a minute pays per push; the cost is paid
@@ -1270,8 +1293,15 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	if !ok || after == "" {
 		return nil, nil
 	}
-	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch && (after == record.NoCommit || !links.headLinked(repository.String(), branch)) {
-		return BasePush{Repo: repository.String(), Branch: branch, After: after}, nil
+	named := repository.String()
+	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
+		linked := false
+		if after != record.NoCommit {
+			named, linked = links.headLinked(named, branch)
+		}
+		if !linked {
+			return BasePush{Repo: repository.String(), Branch: branch, After: after}, nil
+		}
 	}
 	if after == record.NoCommit {
 		return nil, nil
@@ -1279,7 +1309,7 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	pusher, _ := rawString(raw, "pusher")
 	before, _ := rawString(raw, "before")
 	sender, _ := rawString(raw, "sender")
-	return Push{Repo: repository.String(), Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}, nil
+	return Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}, nil
 }
 
 // decodeChecks decodes a checks settlement of the pull request its subject names. A settlement
@@ -1293,7 +1323,8 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 // no word (rawCheckRuns) is dropped from that run alone, which is then named by its conclusion. A
 // skipped group that cannot be read names no run skipped. Its commit statuses are read last
 // (rawStatuses): a list that cannot be read marks the fact so (PullRequestChecks.StatusesUnread),
-// rather than the settlement's check runs being lost with it.
+// rather than the settlement's check runs being lost with it. The fact names the pull request as
+// linkName names it.
 //
 // Each run the skipped group names is skipped (record.RunSkipped), the one conclusion the decoder
 // puts on a run: the failed and cancelled groups are read into the lists, from which classify
@@ -1301,7 +1332,7 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 // listener put in both (which it never does) is still failed or cancelled. A name the group gives
 // with no run in check_runs changes nothing, and a settlement without the group names no run
 // skipped.
-func decodeChecks(subject string, repository ghrepo.Repository, raw map[string]json.RawMessage) (fact Fact, unread []string, refused string) {
+func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (fact Fact, unread []string, refused string) {
 	number, ok := rawNumber(raw, "number")
 	if !ok {
 		return nil, nil, "number is absent or not a pull request number"
@@ -1355,7 +1386,8 @@ func decodeChecks(subject string, repository ghrepo.Repository, raw map[string]j
 			}
 		}
 	}
-	checks := PullRequestChecks{Repo: repository.String(), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation, Snapshot: snapshot, Failing: failed, Cancelled: cancelled}
+	checks := PullRequestChecks{Repo: linkName(links, repository, number), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation,
+		Snapshot: snapshot, Failing: failed, Cancelled: cancelled}
 	statuses, defect := rawStatuses(raw["statuses"])
 	if defect != "" {
 		checks.StatusesUnread = true

@@ -52,7 +52,12 @@ type linkRead struct {
 // backoff, the boot at the next boot and at each change of the issue's links. The link names the
 // repository lowercased; where the pull request's head, in the repository itself, spells it
 // otherwise, GitHub intake hears that spelling too, since the subjects Envoy publishes carry
-// GitHub's own and NATS matches them case-sensitively.
+// GitHub's own and NATS matches them case-sensitively. Where GitHub answers the pull request, its
+// head in the repository it merges into, in a repository the link names by another name, one
+// GitHub renamed with no configured rename, GitHub intake hears that repository too, since GitHub
+// sends the pull request's events under the name it holds it under now. The decoder's index takes
+// that name of the pull request first (intake.Consumers.SetLinkRepository), so no event GitHub
+// intake delivers under it is decoded without it, whether or not the read's fact then commits.
 func (w *workflowRuntime) readLinkedPullRequest(ctx context.Context, issue, repo string, number int) (linkRead, error) {
 	return w.readLink(ctx, issue, repo, number, w.linkUnserved)
 }
@@ -87,8 +92,12 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 	if err != nil {
 		return linkRead{}, fmt.Errorf("read the linked pull request %s#%d: %w", repo, number, err)
 	}
-	if spelled, err := ghrepo.Parse("the repository of a linked pull request's head", pull.HeadRepository()); err == nil &&
-		strings.EqualFold(spelled.String(), repo) && spelled.String() != repo {
+	if w.consumers != nil {
+		w.consumers.SetLinkRepository(repo, number, pull.BaseRepository(), pull.Head.Ref)
+	}
+	if spelled, err := ghrepo.Parse("the repository of a linked pull request's head", pull.HeadRepository()); err == nil && spelled.String() != repo &&
+		(strings.EqualFold(spelled.String(), repo) ||
+			strings.EqualFold(spelled.String(), pull.BaseRepository()) && !w.repositories.renames.Same(spelled.String(), repo)) {
 		w.hearGitHubSpelling(ctx, spelled)
 	}
 	fact, eventID := intake.LinkRead(w.dispatchProject, issue, repo, pull)
@@ -97,11 +106,12 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 
 // hearGitHubSpelling makes repo, GitHub's own spelling of a repository, the spelling GitHub intake
 // hears it under, in place of any other spelling of it that differs in case alone, a link's,
-// lowercased: the decoder matches a repository without case, but NATS matches the subject Envoy
-// publishes, which carries GitHub's spelling, with it. A held set that names repo under that
-// spelling already costs one atomic load. A publication JetStream refuses leaves the set as it
-// was, keeps repo for the next one (heardMissed) and wakes the refresher's job that publishes it
-// (republishHeard).
+// lowercased, or beside the repositories it hears, for the name GitHub answers a linked pull
+// request under that its link does not carry (readLink): the decoder matches a repository without
+// case, but NATS matches the subject Envoy publishes, which carries GitHub's spelling, with it. A
+// held set that names repo under that spelling already costs one atomic load. A publication
+// JetStream refuses leaves the set as it was, keeps repo for the next one (heardMissed) and wakes
+// the refresher's job that publishes it (republishHeard).
 func (w *workflowRuntime) hearGitHubSpelling(ctx context.Context, repo ghrepo.Repository) {
 	spelledAs := func(held *[]ghrepo.Repository) bool {
 		return held != nil && slices.Contains(*held, repo)
@@ -196,9 +206,10 @@ func unservedOnce(check func(context.Context, ghrepo.Repository) (string, error)
 // the pull request, save one GitHub merged or closed before the issue's run began, which it records
 // nothing of, or holds the link refused (unserved, unreadable, a fork's, another issue's), and
 // judges the issue's close again. Once the fact has committed the decoder's index takes the
-// pull request's head branch (linkHead), so a push of that branch is decoded as the push of a
-// linked pull request. A failed read is the row's error, which the outbox tries again on its
-// backoff.
+// pull request's head branch and the repository GitHub answered it in (linkHead), so a push of
+// that branch is decoded as the push of a linked pull request, and an event of the pull request
+// under the name GitHub renamed its repository to as an event of the link. A failed read is the
+// row's error, which the outbox tries again on its backoff.
 func (r *outbox) pullRequestLinkRead(ctx context.Context, row record.OutboxRow, payload record.PullRequestLinkRead) error {
 	if r.readLinkedPullRequest == nil {
 		return errors.New("linked pull request read executor has no read of a pull request from GitHub")
@@ -213,7 +224,7 @@ func (r *outbox) pullRequestLinkRead(ctx context.Context, row record.OutboxRow, 
 		return fmt.Errorf("apply the read of %s's linked pull request %s#%d: %w", row.Issue, payload.Repo, payload.Number, err)
 	}
 	if r.linkHead != nil && read.fact.Branch != "" {
-		r.linkHead(payload.Repo, payload.Number, read.fact.Branch)
+		r.linkHead(payload.Repo, payload.Number, read.fact.BaseRepo, read.fact.Branch)
 	}
 	return nil
 }
@@ -280,11 +291,16 @@ func (w *workflowRuntime) linksTaken(ctx context.Context, issue string, links []
 	})
 }
 
-// setLinkHead is the decoder's index taking branch as the head branch of the linked pull request
-// repo#number, once its read has committed (intake.Consumers.SetLinkHead).
-func (w *workflowRuntime) setLinkHead(repo string, number int, branch string) {
+// setLinkHead is the decoder's index taking what the read of the linked pull request repo#number
+// told of it, once that read has committed: branch, its head branch (intake.Consumers.SetLinkHead),
+// and answered, the repository GitHub answered it in (intake.Consumers.SetLinkRepository). The read
+// gave answered as it heard it (readLink), which changed nothing where the index did not hold the
+// link yet: one the boot found while it read, which the boot's fact takes, or one whose read ran
+// before the commit that took it reached the index (linksTaken).
+func (w *workflowRuntime) setLinkHead(repo string, number int, answered, branch string) {
 	if w.consumers != nil {
 		w.consumers.SetLinkHead(repo, number, branch)
+		w.consumers.SetLinkRepository(repo, number, answered, branch)
 	}
 }
 
