@@ -2,22 +2,21 @@ package main
 
 import rego.v1
 
-# check:census supplies one JSON document. Git's outputs remain NUL-separated: paths may
-# contain spaces, colons and newlines. INFRA-8361 will add the class table to this interface;
+# check:census runs Conftest without --combine, so input is the one JSON document itself.
+# Git's outputs remain NUL-separated: paths may contain spaces, colons and newlines.
+# A change that writes a class table into the root ARCHITECTURE.md adds it to this interface;
 # until then, base_gitattributes is the comparison base's .gitattributes, not a second class list.
 valid_document if {
-	is_array(input)
-	count(input) == 1
-	is_object(input[0].contents)
+	is_object(input)
 	every field in {"paths", "attrs", "nested", "gitattributes", "base_gitattributes", "base_ref"} {
-		is_string(input[0].contents[field])
+		is_string(input[field])
 	}
-	input[0].contents.base_ref != ""
+	input.base_ref != ""
 }
 
 deny contains "preparation error: expected one JSON document with string paths, attrs, nested, gitattributes, base_gitattributes and base_ref fields" if not valid_document
 
-document := input[0].contents if valid_document
+document := input if valid_document
 
 nul_fields(text) := array.slice(fields, 0, count(fields) - 1) if {
 	endswith(text, "\u0000")

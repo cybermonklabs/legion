@@ -144,7 +144,7 @@ else
   # The install of the one pin reads no root mise.toml of this checkout: the pin needs none, and
   # mise 2026.8.12, the pods' mise until their image moves, rewrites the root mise.lock on every
   # `mise install <tool>` inside the checkout, to lockfile_version 1 with no platform entries
-  # (measured, dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9).
+  # (measured on 2026-12-07).
   mise where "$pin" >/dev/null 2>&1 || MISE_IGNORED_CONFIG_PATHS="$root/mise.toml" mise install "$pin" >&2
   omp=$(realpath -e -- "$(mise where "$pin")/bin/omp" 2>/dev/null) && [ -x "$omp" ] || {
     echo "$me: mise has no executable bin/omp for $pin" >&2

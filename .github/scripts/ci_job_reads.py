@@ -426,7 +426,7 @@ def install_jj(job, workflow=""):
         ("mise.toml", "`.github/actions/install-jj/action.yml#mise install` and `.github/actions/install-jj/action.yml#mise x`, "
                       "and jdx/mise-action's own mise calls in `.github/actions/install-mise/action.yml#jdx/mise-action`, "
                       "run inside the checkout, and mise reads the root file there "
-                      "(dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9: a planted [env] of it "
+                      "(measured at mise 2026.12.4 on 2026-12-07: a planted [env] of it "
                       "reached such a call)"),
         ("mise.lock", "`.github/actions/install-jj/action.yml#mise install` runs inside the checkout, where mise reads "
                       "the lock beside the root mise.toml"),

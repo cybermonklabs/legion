@@ -82,8 +82,9 @@ jobs:
     # for the stand-in's bound to cut (2). The faulted install-mise carries mise's own attempts
     # at each tool's release asset before its tool step reads the copy, which no stand-in
     # shortens either, since mise fetches with a client of its own: about 8 s a tool behind a
-    # refusal (measured at mise 2026.12.4), about 24 s for the three (1). The six probes that mark the
-    # log before these faulted installs each make two requests bounded at 15 s (3). The probe
+    # refusal (measured at mise 2026.12.4 in a gVisor issue pod), about 24 s for the three (1).
+    # The six probes that mark the log before these faulted installs each make two requests
+    # bounded at 15 s (3). The probe
     # that reads the fault before any install meets it is already in the Bun halves' 15. The rest
     # of these cases, the readings, the stand-in and the removals, took 2 s in run 44073112404 and
     # 1 s in the every-job run 46131305951 at 8cc4da41 (1). That is 45, and with the Bun halves'

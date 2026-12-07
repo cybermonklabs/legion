@@ -3,7 +3,8 @@ description: >-
   Installs the mise .github/ci-tools.yaml pins, the `mise` row on an x86_64 runner and the
   `mise-aarch64` row on an aarch64 one, with the standard `jdx/mise-action`, and orders that
   install, its fallback and the install of the tools beside it, as the developer platform's
-  ruling under the standard-tools rule asks (dispatch://INFRA-8352/spec, its Decision 12). The
+  ruling under the standard-tools rule asks: the standard action does the install, and code of
+  this repository's own covers only the fallback the action cannot do. The
   action sets up mise only: it puts mise at $HOME/.local/share/mise/bin/mise, its `mise_dir`
   default, and that directory on PATH for later steps, with no mise shim before it, and installs
   no tool. Needs the repository checked out, and an x86_64 or an aarch64 runner.
@@ -78,7 +79,7 @@ runs:
         digest=$(ci_tools_digest "$row")
         # api.github.com goes to a closed local port, so no request of mise reaches it: mise reads
         # the API after a failed download, through `mise.lock#url_api`, and after a checksum
-        # mismatch (dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9).
+        # mismatch (measured at mise 2026.12.4 on 2026-12-07).
         # Where the rig's CI_TOOLS_GITHUB_BASE seam is set, github.com goes there too, as
         # `.github/scripts/ci-tools.sh#ci_tools_github_url` sends it for every fetch of the helper.
         replacements=$(python3 -c '
@@ -219,8 +220,8 @@ runs:
             rm -f -- "$words"
             continue
           fi
-          # mise's own words for bytes that arrived and are not the lock's (captured at the pin,
-          # dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9). A digest
+          # mise's own words for bytes that arrived and are not the lock's (captured at mise
+          # 2026.12.4 on 2026-12-07). A digest
           # mismatch is never a reason to try another source (.github/scripts/ci-tools.sh, its
           # header), so no copy is read.
           if grep -q 'Checksum mismatch' "$words"; then

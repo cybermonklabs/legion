@@ -66,7 +66,8 @@
 # golangci-lint, ShellCheck and Conftest take a copy too, of the release tarball mise.lock pins: the lint
 # job is needed for every merge, and both addresses mise.lock holds for that tarball, its `url`
 # and its `url_api`, are GitHub's, one of them the API whose budget no install may spend
-# (dispatch://INFRA-8352/spec, its Decision 1 and R5).
+# (on 2026-11-21 mise's API requests spent the run token's shared hourly budget, which
+# packages/daemon/docker/worker.Dockerfile records above ARG OMP_SHA256).
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -110,7 +111,7 @@
 # .github/actions/install-mise installs mise with, downloads one of the release's archives and
 # holds its `sha256` input to the binary it unpacked, not to that archive, and the release's bare
 # binary is the same bytes as the `mise/bin/mise` of each of its archives
-# (dispatch://INFRA-8352/comment/fbc5676f-f6cd-43d0-a819-456f19d94ba8), so the binary is the one
+# (measured on 2026-12-07), so the binary is the one
 # literal that action's input, the copy and the worker image's `ARG MISE_SHA256` can each be held
 # to.
 # The golangci-lint, shellcheck and conftest rows pin the release tarball, whole, and not the binary inside

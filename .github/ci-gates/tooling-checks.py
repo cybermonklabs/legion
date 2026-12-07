@@ -24,6 +24,8 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/pi-shared/test/omp-natives.ts", "`scripts/e2e/codegraph-text.ts#linkOmpNatives` imports it, and "
                                               f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that driver"),
     ("scripts/semantic-line-breaks.test.ts", at(TOOLING_JOB, "Typecheck the semantic line-break scripts")),
+    ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, "Typecheck the semantic line-break scripts")),
+    ("scripts/semantic-line-breaks.ts", at(TOOLING_JOB, "Typecheck the semantic line-break scripts")),
     ("scripts/tsconfig.guide-layout.json", f"{at(TOOLING_JOB, 'Typecheck the semantic line-break scripts')}: the project "
                                            "file the step's tsc -p takes"),
     ("packages/dispatch/e2e/**", "`scripts/e2e/plan-pointer-drive.ts#createHandoff` imports packages/dispatch/e2e/api.ts, and "

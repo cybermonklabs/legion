@@ -1,4 +1,4 @@
-# The one pin of each lint tool CI installs with mise (dispatch://INFRA-8352/spec, its R4).
+# The one pin of each lint tool CI installs with mise.
 # mise.lock holds what `mise install --locked` installs of them on linux-x64, linux-arm64,
 # macos-x64 and macos-arm64: golangci-lint's, ShellCheck's and Conftest's release tarballs with
 # their checksums, and actionlint's version alone, since mise builds it from its Go module.
@@ -10,7 +10,7 @@
 "go:github.com/rhysd/actionlint/cmd/actionlint" = "1.7.12"
 "aqua:open-policy-agent/conftest" = "0.71.1"
 
-# The repository's one list of checks (dispatch://INFRA-8352/spec, R2 and R3): each check task runs
+# The repository's one list of checks: each check task runs
 # its tool's own command with its configuration file in the repository. ci:lint is the lint job's
 # checks, which that job runs as `mise run --continue-on-error ci:lint`, and check:fast is every
 # check task, which the check before a push runs. No task installs or downloads anything: tools
@@ -19,13 +19,13 @@
 # GOTOOLCHAIN=local for Go, --no-install for Bun, GIT_NO_LAZY_FETCH=1 for the Git checks).
 # A task with `sources` has `outputs = []` too: with `sources` and no `outputs`, mise skips the
 # task while its sources are unchanged and so reuses an old verdict, while with `outputs = []` it
-# runs the task on every invocation, and `sources` only select it for `mise run --affected`
-# (Decision 9). A task whose inline run uses bash runs under `shell = "bash -c"` with pipefail, as
+# runs the task on every invocation, and `sources` only select it for `mise run --affected`.
+# A task whose inline run uses bash runs under `shell = "bash -c"` with pipefail, as
 # mise's own task shell is `sh -o errexit -c`. .github/scripts/check-bun-version.sh refuses a line
 # of this file that starts with `bun `.
 
 # Git resolves effective classes; Rego checks those NUL records and every root declaration.
-# Until INFRA-8361 adds the class table, the allowed values are the base's declared set.
+# Until the root ARCHITECTURE.md holds a class table, the allowed values are the base's declared set.
 [tasks."check:census"]
 description = "Every tracked path has a quality-class value, and declared classes equal the base's set"
 run = ".github/scripts/census-input.sh"
@@ -102,7 +102,7 @@ outputs = []
 # beside each package's source), the module notes, the mode script with the fetch it runs, and the
 # pin of golangci-lint here, with its lock. node_modules holds none of them and is taken out, since
 # mise walks the sources on every run: with Bun's install in place, the walk alone took 39 s with
-# node_modules in it and 3 s without, in an issue pod.
+# node_modules in it and 3 s without, in a gVisor issue pod.
 [tasks."check:golangci-boundaries"]
 description = "Dispatch reaches Envoy through public packages: dispatch-modules check and prove, then golangci-lint's boundary rules"
 env = { GOPROXY = "off", GOTOOLCHAIN = "local" }
@@ -162,7 +162,7 @@ outputs = []
 
 # The guides' semantic line breaks, with Bun's auto-install off, so Bun installs no package that
 # node_modules lacks. No `sources`: the test holds the list of guides, and a copy here would be a
-# second list. It lasts until dispatch://INFRA-8359 replaces the checker (Decision 10).
+# second list. It lasts until a markdownlint rule replaces the checker.
 [tasks."check:guide-line-breaks"]
 description = "The guides keep one sentence per line, a blank line before each list item, and no item over one screen"
 run = "bun --no-install test scripts/semantic-line-breaks.guides.test.ts"

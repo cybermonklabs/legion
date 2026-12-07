@@ -414,8 +414,8 @@ PROBE_BOUND=15
 # curl carries no `--retry` for the stand-in's bound to cut, so each is about a minute and a half
 # at most, well under this bound. The installs of install-mise's tools find mise in place and
 # meet only mise's own attempts at a release asset, about 8 s a tool behind a refused connection
-# (measured at mise 2026.12.4: three attempts at the asset and three at the lock's `url_api`,
-# which install-mise sends to a closed port).
+# (measured at mise 2026.12.4 in a gVisor issue pod: three attempts at the asset and three at the
+# lock's `url_api`, which install-mise sends to a closed port).
 # It is the one wall-clock bound `report` and the control steps judge an install by, and this
 # line is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which
 # the runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which

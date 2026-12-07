@@ -3,8 +3,7 @@
 # with a stand-in `shellcheck` first on PATH, which records each file it is given and exits by the
 # file's name: 1 with a gcc-form finding for a name holding `finding`, 2 for `unreadable`, 4 for
 # `status4`, and 0 for any other. So the cases hold which files the script selects and what it does
-# with each status; ShellCheck's own findings are the lint job's (dispatch://INFRA-8352's
-# Verification, c-shellcheck).
+# with each status; ShellCheck's own findings are the lint job's.
 #
 # Selection: with a base, the shell-class files the change adds or edits, and not one it deletes
 # or a file of another class; the whole class where the change edits .gitattributes, mise.toml,

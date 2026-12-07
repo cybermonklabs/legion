@@ -7,4 +7,4 @@ body: |-
     downloads the archive from github.com, with no GitHub API call.
 time: 2026-12-07T15:26:26Z
 custom:
-    Issue: INFRA-8352
+    Issue: pr7766

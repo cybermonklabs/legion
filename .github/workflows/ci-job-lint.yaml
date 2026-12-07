@@ -20,7 +20,7 @@ name: CI job lint
 # they finish before any pooled command starts. Before the Go commands: setup-go and the
 # go-notices restore, since no command may write the module cache while the restore extracts
 # into it. After those commands are queued, a plain module-dependency step and install-mise
-# prepare the seven checks of mise.toml, then one pooled `mise run` command runs that list.
+# prepare the eight checks of mise.toml, then one pooled `mise run` command runs that list.
 # Both preparation steps and the mise command run under !cancelled(), so an earlier failure
 # does not hide the checks' results.
 #

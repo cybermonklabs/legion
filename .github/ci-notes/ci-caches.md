@@ -215,8 +215,11 @@ those loops, because a copy stops warming a target the day lint gains one, and n
 just builds those objects cold on every run.
 
 The same working-set window also builds `./cmd/dispatch-modules` and the packages its `patterns` command prints in packages/envoy, with lint's Go, runner and default CGO_ENABLED.
+It also runs `GOWORK=off go build ./internal/cipher/oauthwire ./internal/explaintest` for the proof's extra real imports, matching lint's module preparation.
 The boundary task loads those packages on every lint run.
-A build of exactly its packages left golangci-lint a warm build cache: 9.9 s for its load against 163 s cold and 56 to 119 s after the other release builds, measured on 4 CPUs (dispatch://INFRA-8352/comment/91c7a7ed-36c2-4046-b10d-1df297780beb and the plan's measurements).
+Over the boundary's two earlier patterns, `./internal/dispatch/... ./cmd/dispatch/...`, golangci-lint alone took 9.9 s with a build cache warmed by a build of exactly those packages, against 163 s cold and 56 to 119 s after the other release builds.
+Those measurements used 4 CPUs, Go 1.27.3 and mise 2026.12.4 on 2026-12-07.
+They do not measure the task's three parts or today's enlarged package set.
 The lint job restores that cache on every run, then lists dependencies of the command and its patterns to fetch any module trees a change adds.
 It also lists `internal/cipher/oauthwire` and `internal/explaintest` with GOWORK=off: these are the extra real imports of the proof's scratch packages (`packages/envoy/cmd/dispatch-modules/prove_rows.go#namedRows`), whose load uses that workspace setting (`packages/envoy/cmd/dispatch-modules/prove_golangci.go#contextEnv`).
 The other real fixture targets and the pgx and NATS imports are in the lint packages' closure; all current rows use the default build context.

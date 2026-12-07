@@ -69,7 +69,7 @@
 # never does for these names (.github/scripts/check-bun-version.sh refuses a Bun line there), and
 # at mise 2026.12.4 `mise ls --current --missing` run anywhere inside a checkout whose root tools
 # are not installed lists those tools, which would fail this function on every such host
-# (measured, dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9).
+# (measured on 2026-12-07).
 real_bin_path() {
   local dest=$1 name target said missing
   shift

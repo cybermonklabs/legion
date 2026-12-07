@@ -56,10 +56,11 @@ and the stand-in shortens none of it, since the action's curl carries no `--retr
 stand-in's bound to cut, so 66 s at most each and 198 s for the three (4), and mise's own
 attempts at the golangci-lint, ShellCheck and Conftest release assets, which the stand-in shortens
 neither, since mise fetches with a client of its own (2). The earlier two tools took 8.0 s and
-7.6 s behind a refused connection at mise 2026.12.4, including the lock's `url_api`, which
-install-mise sends to a closed port. The budget allows about 8 s per tool install under the
-fault: three in the head's own install-mise, three controls and three second-source cases,
-or 72 s, plus about 3 s in each of the three primary checksum cases, or about 81 s.
+7.6 s behind a refused connection at mise 2026.12.4, measured in a gVisor issue pod, including
+the lock's `url_api`, which install-mise sends to a closed port. The budget allows about 8 s per
+tool install under the fault: three in the head's own install-mise, three controls and three
+second-source cases, or 72 s, plus about 3 s in each of the three primary checksum cases, or
+about 81 s.
 That rounds up to two minutes rather than the earlier one.
 The sum is 19, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
 limit carries ten minutes over the sum.
