@@ -2579,7 +2579,8 @@ Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <
 
 **Negative controls.**
 Each is a planted fault in the product code of `packages/envoy`, run alone, with the driver unchanged: a settler that calls `CommitCheckRuns` fails `record-only` at `settler-requests`; a start that does not settle the heads held then fails `before-start` at `initial-event`; a run not completed read as a pass fails `late-terminal` at `no-yes-before-terminal`; H2's record read for H1 fails `former-head` at `no-yes-at-h1`; and a `handleChecksEnvelope` (`internal/dispatch/delivery/intake.go`) that marks nothing fails `late-terminal` at `yes-after-settlement` and `recovered-current` at `current-yes`.
-The CI reconcile pass's own mark of the settler (`markPullRequest`, `internal/dispatch/cireconcile/pass.go`) marking nothing fails no row: it marks only where a read brings no record, and a recovered success reaches the settler through the listener's settlement of the record the pass wrote, which `handleChecksEnvelope` marks.
+The recovery-to-settler mark of `recovered-current` is that same mark: the CI reconcile pass writes a recovered run into the record, and the listener's settlement of that record, which `handleChecksEnvelope` marks, is the one way the recovered success reaches the settler (the pass's own `markPullRequest`, `internal/dispatch/cireconcile/pass.go`, marks only where a read brings no record).
+So the control that removes the recovery-to-settler mark and the one that makes `handleChecksEnvelope` mark nothing plant the same change, and it fails `recovered-current` at `current-yes`.
 Built from main, the driver does not build: it reads the daemon's states through `record.Store.HeadStates`, which main does not have.
 
 ## child-adoption.sh
