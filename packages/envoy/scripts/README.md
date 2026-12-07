@@ -76,19 +76,47 @@ Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the c
 
 `writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
 It covers all 18 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
+Each captured row records the site its flow names and every catalog variant it claims.
+`writer-catalog` fails a head row that claims no variant, by its case, and a variant that no real row of a finished run claims.
 It checks decision atomicity with a deferred COMMIT failure.
 Both session and airlock COMMIT-failure cases observe no released value and the minted token's actual upstream give-back.
 Real proxy calls check the log-only AirlockCall path, including `upstream_status` and conditional-cache fields.
 The outside-writer, pool-owned-decision and ignored-release-COMMIT mutants must fail their declared properties.
+Two more mutants and a seed hold the comparison itself.
+`writer-variant-extra-key.patch` adds a key to every `request.created` detail under its unchanged variants and must fail `writer-compatibility`.
+`writer-unlisted-shape.patch` writes a `grant.moved` detail that no variant names and must fail `writer-catalog`.
+The `writer-missing-held-case` seed compares the head with a private copy of the base capture, beside its run's evidence, that lacks the first case whose head rows the base holds while other base cases still claim its variants.
+It must fail `writer-compatibility`, and its `seed-fault-observed` passes only when the copy lacks that case, the published slot still holds it unchanged, and the comparison found the base lacking it.
 
 Before judging the head, `writer` and `backfill` take the integration-base and pinned-production producer captures of the build, made with the same head catalog and driver.
+Each capture is held to its release's producer inventory.
+The build records with git, in order, the release's own `audit_writer_test.go` (the integration base's at the base commit, and the pinned image's at the commit its `org.opencontainers.image.revision` label names), the file at each commit of `origin/main`'s first-parent line that changed it, oldest first, and the head's.
+The driver holds the capture to the first of these files that declares `everyAuditRow`, as its Go parser (`writerCatalog`) reads it: the release's own, or for a source that predates it, the stand-in of the earliest commit of main that declares it, or the head's own while no commit of main does.
+A file that names `everyAuditRow` only in a comment or a string declares none, and the next file is read.
+In a shallow checkout the build fetches a release commit through `.github/scripts/fetch-depth-if-shallow.sh` and main's whole history without file contents, so no earlier commit's file goes unread.
+A missing label, a commit git cannot read, a file it cannot read or parse and an incomplete history of main are UNKNOWN.
+The release manifest's `inventory` records the release commit and each file's origin (`own`, `earliest-main` or `head`), commit and SHA-256; each capture and the head's evidence record the release commit, the commit of the file the driver chose, its SHA-256 and its origin.
+A capture is complete when every flow passes, ending or stopping at a step its release's own route refused with a 4xx answer, and its rows claim every variant that both its inventory and the head's catalog name.
+While a step's action runs, the rig keeps the release's last answer to the operation running: its front's broker answer, CLI and browser requests included, and the airlock proxy's own answer to a CONNECT or, when the upstream service saw no request, inside the tunnel.
+Only a capture stops a flow there, at a failed check bound to that answer: a status check to the answer it judged, a CLI run's exit to the run's own requests, and the browser to the answer it received; the step records that refusal as its case.
+An answer a check accepts, such as refresh reuse's expected 400 or release-recheck's refused value, is never a refusal, and a database wait, the `revoke-dispatch-signins` subcommand and setup outside a step have none.
+A flow that stops otherwise (a failed expectation, a transport error, a 5xx answer, the front's own 502 or a crash), or that ends after a failed expectation, fails `writer-compatibility`, and the capture is never published.
 Each release's slot has a lock (`flock`), which a run takes before it looks at the slot: of runs of one build beside each other, one captures and the others wait for it, so a build captures each release once, and again only after a capture that failed.
 The run that holds the lock and finds no slot captures the release in its own `captures/base` or `captures/previous` evidence directory, and publishes the passed corpus into the build's `captures` directory by one atomic rename.
-A run reuses that corpus only when its record names the release's manifest source and binary hashes and this run's catalog and driver hashes, and the corpus still hashes as recorded, is complete and names the same source, broker and catalog; that run's evidence directory then holds `reused.json`, naming the corpus it used.
+A run reuses that corpus only when its record names the release's manifest source, binary hashes and recorded inventory files and this run's catalog and driver hashes, and the corpus still hashes as recorded, is a complete version-2 corpus and names the same source, broker and catalog, the release commit and one of those inventory files; that run's evidence directory then holds `reused.json`, naming the corpus it used.
 A failed or incomplete capture is never published, and the build clears its `captures` directory, so no other head's capture is reused.
 Each corpus records the actual broker hash, source commit or image digest, SQL and explicit identity/time substitutions.
 Partial captures are normalized too.
 Normalization preserves absent versus null fields, primitive types, array order and SQL timestamp spelling.
+
+The comparison matches cases by name.
+A release holds a head row when its inventory names, or its own capture claims, every variant the row claims.
+Under a stand-in, a head row the release does not hold leaves nothing out and makes that release's comparison UNKNOWN, in a case the release lacks as in one it has.
+Under its own inventory, the release's rows of the case align with the head's in order: each head row the release holds takes the release's next row, and each other head row pairs with the release's next row of its kind and site, which both leave out, or takes none, a row the release never wrote.
+Every release row is taken, a head row pairs only with a row no held head row needs, before or after it, and no value decides the alignment, so a held row that changed is compared with the row it takes.
+A head row that one release alone holds equals its aligned row there; the head rows both releases hold equal, together, the aligned rows of one release, the same one for the whole case, and a case both hold whole equals one release's case.
+A release may lack a case only when it holds none of its head rows and its own route refused an earlier or the same step of that flow; coverage of the same variant in another case never stands in for a held row.
+Each case's evidence records, for each release, the held, paired and unheld head rows, the refusal, and the release the rows both hold equal; no file of expected differences is read or written.
 The comparison retains differences between the two releases and refuses a head self-comparison.
 Existing real captures can be supplied with `--compat-base FILE` and `--compat-previous FILE`.
 Neither capture can replace the other.
@@ -106,8 +134,8 @@ bash packages/envoy/scripts/audit-check.sh writer \
   --capture-baseline "$TMPDIR/audit-evidence/captures/previous" --out "$TMPDIR/audit-evidence/capture-previous"
 ```
 
-Capture-only mode runs producers without the head's source, atomicity or reader assertions.
-It cannot pass with missing catalog observations, a fatal error or a skip.
+Capture-only mode runs producers without the head's source, atomicity or reader assertions, held to the inventory its binary manifest records.
+It cannot pass with a missing claim of that inventory, a flow that failed or stopped other than at its release's own 4xx refusal, a fatal error or a skip.
 It does not run causal controls or claim the old binary has the expansion.
 
 `judged` uses the real CLI and broker judge with a deterministic model endpoint.

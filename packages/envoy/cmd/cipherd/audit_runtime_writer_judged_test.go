@@ -38,12 +38,32 @@ func (w *writerRun) writerJudgedRig(t *testing.T, dispatchURL string) (*writerRi
 	return r, &judgedRig{in: w.in, broker: r.broker, base: r.front.URL, pod: pod, relay: relay, model: model, dbURL: r.dbURL, psqlURL: libpqURL(t, r.dbURL), observer: r.db}
 }
 
+// writerJudgedSites places each row of a judged step: request.created, request.granted,
+// request.denied and request.cancelled by kind, and each request.judged row by its detail. A
+// decision's row (applyDecisionAttempt) has an applied boolean and no not_applied; every fallible
+// decision's LogJudged row records not_applied, its unknown form included.
+func writerJudgedSites() writerSiteOf {
+	sites := writerSites("request.created", writerInsertSite, "request.granted", writerDecideSite, "request.denied", writerDecideSite,
+		"request.cancelled", "store.EndPendingRequests via requests.Machine.Cancel")
+	return func(row writerCapturedRow, d map[string]any) string {
+		if row.Kind != "request.judged" {
+			return sites(row, d)
+		}
+		if _, ok := d["applied"].(bool); ok && d["not_applied"] == nil {
+			return writerDecideSite
+		}
+		return "requests.Machine.LogJudged"
+	}
+}
+
 func (w *writerRun) judgedFlows(t *testing.T) {
 	for _, c := range judgedCases {
 		w.run(t, "writer-judged-"+c.name, func(t *testing.T) {
 			r, j := w.writerJudgedRig(t, "")
+			// The rig's fatalf fails the request's check, so a capture's step ends at its release's
+			// own refusal of the CLI's request (driveObserved).
 			r.step("request-judged/"+c.name, "real CLI, deterministic model and shared PostgreSQL relay; "+c.name,
-				writerSites("request.created", writerInsertSite, "request.granted", writerDecideSite, "request.denied", writerDecideSite), func() { j.driveObserved(t, w.evidence, c, false) })
+				writerJudgedSites(), func() { j.driveObserved(t, w.evidence, c, r.fatalf, false) })
 			// Register identities from the actual request and its actual grant. This is an
 			// observation, not an INSERT or a replacement producer.
 			var id, recordID string
@@ -56,7 +76,6 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 			if grant != nil {
 				w.substitute(*grant, "@grant:judged-"+c.name)
 			}
-			w.claimJudgedRows(t, &w.corpus.Cases[len(w.corpus.Cases)-1])
 		})
 	}
 	// Force a known pre-COMMIT refusal after a real model grant. This specifically exercises
@@ -67,7 +86,7 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 		j.model.mu.Lock()
 		j.model.gates[c.secret] = make(chan struct{})
 		j.model.mu.Unlock()
-		r.step("request-judged/not-applied", "hold real model answer; arrange expired judge hold; ApplyJudgeDecision refuses; LogJudged writes false", nil, func() {
+		r.step("request-judged/not-applied", "hold real model answer; arrange expired judge hold; ApplyJudgeDecision refuses; LogJudged writes false", writerJudgedSites(), func() {
 			a := r.askCLI(j.pod, "judged-not-applied", c.secret)
 			select {
 			case <-j.model.asked[c.secret]:
@@ -80,7 +99,6 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 				t.Fatal("judge run did not finish")
 			}
 		})
-		w.claimJudgedRows(t, &w.corpus.Cases[len(w.corpus.Cases)-1])
 	})
 	// Hold the actual issue lookup before stillPending. Cancellation after the model call
 	// starts would exercise not_applied instead, and would not prove not_pending.
@@ -107,11 +125,9 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 			}
 		})
 		r, j := w.writerJudgedRig(t, dispatch.URL())
-		r.step("request-judged/not-pending", "hold Dispatch issue lookup; actual CLI cancel; lookup completes before stillPending", nil, func() {
+		r.step("request-judged/not-pending", "hold Dispatch issue lookup; actual CLI cancel; lookup completes before stillPending", writerJudgedSites(), func() {
 			code, data := r.cli(j.pod, "request", judgedCases[0].secret, "--reason", "ACME-7123 needs this key", "--json")
-			if code != cliExitPending {
-				t.Fatalf("judged CLI request exited %d", code)
-			}
+			r.exited("judged CLI request", code, cliExitPending)
 			a := r.asked(data, "judged-not-pending")
 			select {
 			case <-arrived:
@@ -120,35 +136,11 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 				t.Fatal("judge made no issue lookup")
 			}
 			code, _ = r.cli(j.pod, "cancel", a.ID)
-			if code != 0 {
-				close(release)
-				t.Fatalf("actual CLI cancel exited %d", code)
-			}
 			close(release)
+			r.exited("actual CLI cancel", code, 0)
 			if a.Record == nil || j.awaitRunEnd(*a.Record) == "" {
 				t.Fatal("cancelled judge run did not finish")
 			}
 		})
-		w.claimJudgedRows(t, &w.corpus.Cases[len(w.corpus.Cases)-1])
 	})
-}
-
-func (w *writerRun) claimJudgedRows(t *testing.T, c *writerCaptureCase) {
-	for _, row := range c.Rows {
-		if row.Kind != "request.judged" {
-			continue
-		}
-		var d map[string]any
-		writerDecode(t, row.Detail, &d)
-		site := "requests.Machine.LogJudged"
-		// A decision row has an applied boolean but no not_applied. Every fallible decision's
-		// LogJudged row explicitly records not_applied, including its unknown form.
-		if _, ok := d["applied"].(bool); ok && d["not_applied"] == nil {
-			site = writerDecideSite
-		}
-		w.claim(c, row.Kind, site, row.Actor, d)
-	}
-	// A successful judge decision is applyDecisionAttempt's row (applied true, verdict granted).
-	// A landed approval whose COMMIT answer was lost leaves that one row: LogJudged answers
-	// JudgedAlreadyApplied and appends nothing, so no LogJudged applied=true row exists to claim.
 }
