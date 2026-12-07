@@ -1411,6 +1411,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "FILE_STORE_UNAVAILABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ARTIFACT": 400,
@@ -1531,6 +1532,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INTERRUPT_INPUT": 400,
@@ -1778,6 +1780,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -1994,6 +1997,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -2112,6 +2116,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -2257,6 +2262,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -2565,6 +2571,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -3035,6 +3042,7 @@
           "ARTIFACT_LINKED": 400,
           "ARTIFACT_NOT_FOUND": 404,
           "ASK_ID_INPUT": 400,
+          "AUTHOR_NAMES_NOBODY": 403,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -3047,6 +3055,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -3081,7 +3090,8 @@
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
           "TURN_REQUIRES_ASK": 400,
-          "UNAUTHORIZED": 401
+          "UNAUTHORIZED": 401,
+          "VISIBILITY_NOT_ADMITTED": 400
         },
         "x-write-scope": "project"
       }
@@ -3201,6 +3211,7 @@
           "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
           "EDIT_QUEUE_FULL": 429,
           "FIND_CROSSES_SPAN": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INSERT_DOES_NOT_FIT": 400,
@@ -3491,6 +3502,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -3615,6 +3627,7 @@
           "DOCUMENT_LOADS": 409,
           "DOC_NEWER_CONTENT": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -4001,6 +4014,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -4248,6 +4262,7 @@
           "ENVOY_REFILLING": 503,
           "ENVOY_UNAVAILABLE": 503,
           "ENVOY_UNSUBSCRIBE_FAILED": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -4496,6 +4511,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -5106,6 +5122,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -5234,6 +5251,7 @@
           "BROKER_UNAVAILABLE": 503,
           "FOLLOWER_FORBIDDEN": 403,
           "FOLLOWER_INPUT": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -5349,6 +5367,7 @@
           "FOLLOWER_FORBIDDEN": 403,
           "FOLLOWER_INPUT": 400,
           "FOLLOWER_NOT_FOUND": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -5582,6 +5601,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -6003,6 +6023,7 @@
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -6449,6 +6470,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -6569,6 +6591,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -6823,6 +6846,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "COMMENT_NOT_FOUND": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -6959,6 +6983,7 @@
           "COMMENT_NOT_FOUND": 404,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -7188,6 +7213,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -7687,6 +7713,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CREDENTIAL_GRANT_NOT_FOUND": 404,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "GRANT_ID_INPUT": 400,
           "GRANT_MOVING": 409,
           "IDENTITY_ERROR": 500,
@@ -8185,6 +8212,7 @@
           "DECIDE_ON_BROKER_PAGE": 403,
           "DISPATCH_SIGNIN_OFF": 400,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_DECISION": 400,
@@ -8962,6 +8990,7 @@
           "DEPLOY_COMMIT_UNKNOWN": 400,
           "DEPLOY_INPUT": 400,
           "DEPLOY_NOT_NEWEST": 409,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -9132,7 +9161,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_project_update and dispatch_spec_source, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_settle, dispatch_state, dispatch_premortem_convert, dispatch_project_update, dispatch_spec_source and dispatch_api, and not dispatch_lens, dispatch_finding, dispatch_risk, dispatch_constraint and dispatch_pointer, whose /api/v1 routes have no /api/v2 route yet, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call, dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final, dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them, and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -9312,6 +9341,7 @@
           "CAP_EXCEEDED": 400,
           "GOING_ASKER_NAMES_NOBODY": 403,
           "GOING_INPUT": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -9897,6 +9927,7 @@
           "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
           "DUE_DATE_INPUT": 400,
           "EXTERNAL_PROJECT_MISMATCH": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ASK_BLOCK": 400,
@@ -10317,6 +10348,7 @@
           "DUE_DATE_INPUT": 400,
           "EXTERNAL_LINK_TAKEN": 409,
           "FOREIGN_CHILD_OPEN": 409,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ISSUE": 400,
@@ -10650,6 +10682,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "FILE_STORE_UNAVAILABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ARTIFACT": 400,
@@ -10952,6 +10985,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ANCHOR": 400,
@@ -11219,6 +11253,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CLAIM_CONTENDED": 409,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -11351,6 +11386,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CLAIM_CONTENDED": 409,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -11717,6 +11753,7 @@
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
           "ASK_ID_INPUT": 400,
+          "AUTHOR_NAMES_NOBODY": 403,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -11729,6 +11766,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ANCHOR": 400,
@@ -11765,7 +11803,8 @@
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
           "TURN_REQUIRES_ASK": 400,
-          "UNAUTHORIZED": 401
+          "UNAUTHORIZED": 401,
+          "VISIBILITY_NOT_ADMITTED": 400
         },
         "x-write-scope": "project"
       }
@@ -12127,6 +12166,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -12555,6 +12595,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "HANDOFF_FORBIDDEN": 403,
           "HANDOFF_INPUT": 400,
           "IDENTITY_ERROR": 500,
@@ -12788,6 +12829,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -12915,6 +12957,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -13170,6 +13213,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "GITHUB_UNREADABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -13296,6 +13340,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "GITHUB_UNREADABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -13503,6 +13548,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -13708,6 +13754,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14066,6 +14113,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14191,6 +14239,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14316,6 +14365,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14441,6 +14491,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14678,6 +14729,7 @@
           "ENVOY_REFILLING": 503,
           "ENVOY_UNAVAILABLE": 503,
           "ENVOY_UNSUBSCRIBE_FAILED": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -15174,6 +15226,7 @@
           "BROWSER_SIGN_IN_REQUIRED": 403,
           "CODE_REQUIRED": 400,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -15541,6 +15594,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CREDENTIAL_ID_INPUT": 400,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -15647,6 +15701,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ASK_BLOCK": 400,
@@ -15751,6 +15806,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ASK_BLOCK": 400,
@@ -16054,6 +16110,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "BROWSER_SIGN_IN_REQUIRED": 403,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -16153,6 +16210,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -16266,6 +16324,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "BROWSER_SIGN_IN_REQUIRED": 403,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -16641,6 +16700,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -16928,6 +16988,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -17284,6 +17345,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -17678,6 +17740,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DELETE_CONTENDED": 409,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -17795,6 +17858,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -18052,6 +18116,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -18216,6 +18281,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DELIVERY_NOT_FOUND": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -18357,6 +18423,7 @@
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -18820,6 +18887,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -18926,6 +18994,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -19037,6 +19106,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -19407,6 +19477,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -19539,6 +19610,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -19880,6 +19952,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -20001,6 +20074,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -20113,6 +20187,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -20443,6 +20518,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "FILE_STORE_UNAVAILABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ARTIFACT": 400,
@@ -20652,6 +20728,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -20772,6 +20849,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_BODY": 400,
@@ -21633,6 +21711,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "EXCLUDE_ISSUE_INPUT": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -22287,6 +22366,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -22709,6 +22789,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -23008,6 +23089,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -23116,6 +23198,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -23227,6 +23310,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -30516,6 +30600,13 @@
               "null",
               "string"
             ]
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -34205,6 +34296,30 @@
         ],
         "type": "object"
       },
+      "GraphFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": {},
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sequence",
+          "name",
+          "data"
+        ],
+        "type": "object"
+      },
       "GraphNode": {
         "additionalProperties": false,
         "properties": {
@@ -34244,6 +34359,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/GraphFrame"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -34251,6 +34372,28 @@
             "type": "string"
           },
           "kind": {
+            "enum": [
+              "artifact",
+              "ask",
+              "ask_block",
+              "block",
+              "comment",
+              "comment_block",
+              "component",
+              "constraint",
+              "interaction",
+              "issue",
+              "lens",
+              "lens_block",
+              "lens_kind",
+              "message",
+              "message_block",
+              "page",
+              "person",
+              "risk",
+              "role",
+              "session"
+            ],
             "type": "string"
           },
           "made_at": {
@@ -34294,7 +34437,24 @@
           "ref": {
             "type": "string"
           },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
           "text": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
             "type": "string"
           }
         },
@@ -34368,6 +34528,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/GraphFrame"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -34375,6 +34541,28 @@
             "type": "string"
           },
           "kind": {
+            "enum": [
+              "artifact",
+              "ask",
+              "ask_block",
+              "block",
+              "comment",
+              "comment_block",
+              "component",
+              "constraint",
+              "interaction",
+              "issue",
+              "lens",
+              "lens_block",
+              "lens_kind",
+              "message",
+              "message_block",
+              "page",
+              "person",
+              "risk",
+              "role",
+              "session"
+            ],
             "type": "string"
           },
           "made_at": {
@@ -34418,6 +34606,16 @@
           "ref": {
             "type": "string"
           },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
           "text": {
             "type": "string"
           },
@@ -34433,6 +34631,13 @@
               "type"
             ],
             "type": "object"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -41221,7 +41426,24 @@
               "null"
             ]
           },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
           "title": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
             "type": "string"
           }
         },
@@ -42963,6 +43185,16 @@
             "type": "integer"
           },
           "ref": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
             "type": "string"
           },
           "text": {
@@ -46011,6 +46243,7 @@
       "ASSIGNEE_NOT_ALLOWED": 400,
       "AS_OF_NOT_SERVED": 400,
       "AS_OF_TOKEN_NOT_SERVED": 403,
+      "AUTHOR_NAMES_NOBODY": 403,
       "AUTHOR_SESSION_OR_PROJECT_CONFLICT": 400,
       "AUTHOR_SESSION_OR_PROJECT_REQUIRED": 400,
       "BLOCKED_BY_INPUT": 400,
@@ -46107,6 +46340,7 @@
       "INVALID_ASK_BLOCK": 400,
       "INVALID_ASK_STATE": 400,
       "INVALID_ASK_THREAD": 400,
+      "INVALID_ATTRIBUTE_VALUE": 400,
       "INVALID_AUTHOR": 400,
       "INVALID_BODY": 400,
       "INVALID_CI_CHECK": 400,
@@ -46129,6 +46363,7 @@
       "INVALID_NUMBER_PROJECT": 400,
       "INVALID_OFFSET": 400,
       "INVALID_OP": 400,
+      "INVALID_POINTER": 400,
       "INVALID_PRECONDITION": 400,
       "INVALID_PRIORITY": 400,
       "INVALID_PROJECT": 400,
@@ -46210,6 +46445,7 @@
       "PLAN_APPROVED_BY_REVIEW": 409,
       "PLAN_INPUT": 400,
       "PLAN_OTHER_ISSUE": 409,
+      "POINTER_ALREADY_ASSERTED": 409,
       "POSITION_INVALID": 400,
       "POSSIBLE_DUPLICATE": 409,
       "POST_DELETED": 409,
@@ -46300,6 +46536,7 @@
       "STREAM_UNAVAILABLE": 503,
       "SUBSCRIBER_NOT_FOUND": 404,
       "SUMMARY_INPUT": 400,
+      "SUPERTAG_NOT_HELD": 409,
       "TABLE_WIDTH": 400,
       "TARGET_AMBIGUOUS": 409,
       "TARGET_NOT_FOUND": 404,
@@ -46316,6 +46553,8 @@
       "UNAUTHORIZED": 401,
       "UNKNOWN_CHECK": 400,
       "VERSION_NOT_FOUND": 404,
+      "VISIBILITY_NOT_ADMITTED": 400,
+      "VISIBILITY_WIDER_THAN_PARENT": 400,
       "WAIT_INPUT": 400
     }
   }
