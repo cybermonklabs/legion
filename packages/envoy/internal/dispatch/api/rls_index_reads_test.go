@@ -1993,10 +1993,16 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 // graphReadsFixture is privateGraphFixture with groupCRows mentions from documents to comments and
 // as many to issues, each document n mentioning comment n and issue n, so refs, the arm of
 // graph_edge_links every node kind meets, holds rows to weigh; with each comment n written on
-// document n and replying to block b1 of comment n, and every issue but the first a child of the
-// first, so the partial indexes the arms out of a comment and out of an issue may read
-// (comments_artifact_id, comments_replies_to_block, issues_parent_key) hold every row rather than
-// none, which an empty index's read costs nothing to whatever condition it is read by.
+// document n and replying to block b1 of comment n, and every issue n but the first a child of
+// issue n/2 (rounded down), so the partial indexes the arms out of a comment and out of an issue
+// may read (comments_artifact_id, comments_replies_to_block, issues_parent_key) hold every row
+// rather than none, which an empty index's read costs nothing to whatever condition it is read by.
+// The parents are many, as production's are: an inbound read compares the far end with its id as a
+// value read once before the read (refs.readEdgeRows), which the planner sizes by the column's
+// distinct values, so with every issue a child of the first it sized the read into an issue by
+// parent_key at every row and scanned issues whole. Here the issues hold groupCRows/2 parents,
+// groupCTextEnd has one child, issue groupCRows, and the tree is 10 links deep, within the 32 no
+// write may pass (refs.IssueDepthCap).
 // graphReadsFilled is every table it writes groupCRows rows of or more.
 var (
 	graphReadsFixture = append(slices.Clone(privateGraphFixture[:len(privateGraphFixture)-1]),
@@ -2043,7 +2049,7 @@ var (
 			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'shaped',
 			       'block', '%[1]s/doc/sheet-' || n || '#b1', now(), '{}'::jsonb, 0
 			from generate_series(1, %[2]d) n`, groupCProject, groupCRows/2),
-		`update issues set parent_key = '`+groupCIssue+`' where project_key = '`+groupCProject+`' and key <> '`+groupCIssue+`'`,
+		`update issues set parent_key = '`+groupCProject+`-' || (number / 2) where project_key = '`+groupCProject+`' and key <> '`+groupCIssue+`'`,
 		`analyze issues`,
 		privateGraphFixture[len(privateGraphFixture)-1])
 	graphReadsFilled = []string{"issues", "artifacts", "asks", "comments", "messages", "ask_followers", "comment_blocks",
