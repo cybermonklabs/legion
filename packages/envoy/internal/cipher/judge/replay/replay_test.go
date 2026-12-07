@@ -45,11 +45,11 @@ const (
 	// requester is the person of every session that asks.
 	owner     = "owner@example.com"
 	requester = "dev@example.com"
-	// reviewAccount is the ServiceAccount the grant-log route's caller access-review presents, at
-	// audience; judgeToken is the bearer the scopes stand takes as the caller judge.
+	// reviewAccount is the ServiceAccount the grant-log route's caller access-review presents, and
+	// judgeAccount the one the judge routes' caller judge presents, each at audience.
 	reviewAccount = "system:serviceaccount:example-ns:example-access-review"
+	judgeAccount  = "system:serviceaccount:example-ns:example-judge"
 	audience      = "legion-broker-pod"
-	judgeToken    = "judge-caller-token"
 	// key is the key most tests replay, guidance its guidance, and issueKey the issue each past
 	// request's reason names.
 	key      = "REPLAYED_KEY"
@@ -59,14 +59,17 @@ const (
 	days = 31
 )
 
-// broker is a real request machine and the real grant-log handler on a storetest database, with a
-// stand of the scopes route beside it (GET /v1/judge/scopes, which t6 adds to cipherd), and the
-// clock the replay reads its window from.
+// broker is a real request machine and the real grant-log and judge-scopes handlers on a storetest
+// database, with a stand of the scopes route beside it for the names a test gives it facts of
+// (scope), which the real route answers for every other name, and the clock the replay reads its
+// window from.
 type broker struct {
 	st      *store.Store
+	local   *memory.Store
 	machine *requests.Machine
 	url     string
 	review  string
+	judge   string
 	page    store.BrowserSessionRef
 	clock   *clocktest.Fake
 	until   time.Time
@@ -92,7 +95,7 @@ func newBroker(t *testing.T, keys ...string) *broker {
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "signing-key")
 
-	b := &broker{st: st, clock: clocktest.New(time.Now()), scopes: map[string]replay.Scope{}}
+	b := &broker{st: st, local: local, clock: clocktest.New(time.Now()), scopes: map[string]replay.Scope{}}
 	b.until = b.clock.Now().Add(-time.Hour).Truncate(time.Hour)
 	mux := http.NewServeMux()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -104,9 +107,12 @@ func newBroker(t *testing.T, keys ...string) *broker {
 			b.mu.Unlock()
 		case "/v1/judge/scopes":
 			b.mu.Lock()
-			scope, ok := b.scopes[r.URL.Query().Get("name")]
+			scope, stood := b.scopes[r.URL.Query().Get("name")]
 			b.mu.Unlock()
-			if !ok || r.Header.Get("Authorization") != "Bearer "+judgeToken {
+			if !stood {
+				break
+			}
+			if r.Header.Get("Authorization") != "Bearer "+b.judge {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -128,15 +134,19 @@ func newBroker(t *testing.T, keys ...string) *broker {
 	}
 	b.machine.Chain = requests.NewChainVerifier(st, server.URL, time.Minute, cur)
 	api.Register(mux, api.Deps{
-		PublicURL:   server.URL,
-		APIAccounts: map[identity.Account]api.Account{ciphertest.ClusterAccount(t, reviewAccount): ciphertest.Caller(t, "access-review")},
-		Callers:     ciphertest.ClusterCallers(t, issuer.URL(), audience),
-		Machine:     b.machine, Policy: cur,
+		PublicURL: server.URL,
+		APIAccounts: map[identity.Account]api.Account{
+			ciphertest.ClusterAccount(t, reviewAccount): ciphertest.Caller(t, "access-review"),
+			ciphertest.ClusterAccount(t, judgeAccount):  ciphertest.Caller(t, "judge"),
+		},
+		Callers: ciphertest.ClusterCallers(t, issuer.URL(), audience),
+		Machine: b.machine, Policy: cur,
 		// The skew a listed caller's token is held to an hour from its issue by, as cmd/cipherd
 		// gives the proof verifier.
 		Proof: &proof.Verifier{Skew: time.Minute},
 	})
 	b.review = issuer.Mint(t, signing, issuer.Claims(reviewAccount, audience))
+	b.judge = issuer.Mint(t, signing, issuer.Claims(judgeAccount, audience))
 
 	// The owner decides on the approval page, under a page session of their own.
 	secret := make([]byte, 32)
@@ -175,13 +185,25 @@ func (b *broker) dayAt(k int) time.Time {
 // only appended to (migration 0054), as the api package's grant-log tests date theirs.
 func (b *broker) request(t *testing.T, name, reason string, lifetime int, at time.Time) (requests.Request, string) {
 	t.Helper()
+	return b.requestNaming(t, name, reason, lifetime, at, nil)
+}
+
+// requestNaming is request from a session whose enrollment names projects, signing locations as
+// the request's target (none for nil).
+func (b *broker) requestNaming(t *testing.T, name, reason string, lifetime int, at time.Time, projects []string, locations ...string) (requests.Request, string) {
+	t.Helper()
 	ctx := t.Context()
 	if _, err := b.st.Pool.Exec(ctx, fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, at.UTC().Format(time.RFC3339))); err != nil {
 		t.Fatalf("date the request's audit rows: %v", err)
 	}
 	enrollmentID, signingKey := ciphertest.InsertSession(t, b.st.Pool, requester)
+	if projects != nil {
+		if _, err := b.st.Pool.Exec(ctx, `update enrollments set projects = $2 where id = $1`, enrollmentID, projects); err != nil {
+			t.Fatalf("name the session's projects: %v", err)
+		}
+	}
 	signed, err := record.Sign(signingKey, b.url, []record.AuthorizationDetail{{
-		Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"},
+		Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations,
 	}}, reason, "", &lifetime, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -197,6 +219,13 @@ func (b *broker) request(t *testing.T, name, reason string, lifetime int, at tim
 func (b *broker) decided(t *testing.T, name, reason string, lifetime int, at time.Time, approve bool) string {
 	t.Helper()
 	created, _ := b.request(t, name, reason, lifetime, at)
+	b.decide(t, created, approve)
+	return created.ID
+}
+
+// decide has created's owner decide it on the approval page, at the scope the page shows.
+func (b *broker) decide(t *testing.T, created requests.Request, approve bool) {
+	t.Helper()
 	_, digest, err := b.machine.RecordScope(t.Context(), *created.RecordID)
 	if err != nil {
 		t.Fatalf("read the scope of %s: %v", created.ID, err)
@@ -204,7 +233,6 @@ func (b *broker) decided(t *testing.T, name, reason string, lifetime int, at tim
 	if _, err := b.machine.ApplyPageDecision(t.Context(), *created.RecordID, approve, b.page, digest); err != nil {
 		t.Fatalf("the owner's decision of %s: %v", created.ID, err)
 	}
-	return created.ID
 }
 
 // seeded is one person decision of the fixture: its request, day and reason, and whether the
@@ -376,7 +404,7 @@ const (
 func (b *broker) run(t *testing.T, m *modelStand, dispatch judge.Dispatch, o replay.Options) []replay.Report {
 	t.Helper()
 	o.Model, o.Dispatch, o.Broker, o.Clock = m.model(), dispatch, b.url, b.clock
-	o.JudgeToken, o.ReviewToken = bearer(judgeToken), bearer(b.review)
+	o.JudgeToken, o.ReviewToken = bearer(b.judge), bearer(b.review)
 	reports, err := replay.Run(t.Context(), o)
 	if err != nil {
 		t.Fatal(err)
@@ -637,16 +665,23 @@ func TestACasesFileFailsAKeyWhoseWordDiffers(t *testing.T) {
 }
 
 // TestAProfileReplaysItsSourcesDecisions: a profile replays the person decisions on the source the
-// scopes answer names for it, under the profile's guidance, and a source refusal its judge grants
-// is a false grant that fails the profile.
+// broker's own scopes route names for it, under the profile's guidance, and a source refusal its
+// judge grants is a false grant that fails the profile. The source's person decisions are made
+// before its judge and guidance tags and the profiles file that serves the profile, since a
+// source a profile of another name uses is served only through it; GET /v1/judge/scopes then
+// answers the profile at tier judge, with its source as the broker resolves it and its guidance's
+// digest, which the replay holds to judge.Digest of the guidance.
 func TestAProfileReplaysItsSourcesDecisions(t *testing.T) {
 	t.Parallel()
 	const source, profile, profileGuidance = "SOURCE_KEY", "PROFILE_KEY", "Grant the profile's reads of the widgets repository's issues."
 	b := newBroker(t, source)
-	s := judgeScope(profile, profileGuidance)
-	s.Source = source
-	b.scope(s)
 	decisions := b.seedMonth(t, source, 600, dayReason)
+	b.local.Put(policytest.Judged(policytest.Secret(source, owner, policy.TierHuman, "value-of-"+source), 900, profileGuidance))
+	b.machine.Policy = policytest.Roll(t, b.machine.Policy, b.local, b.st,
+		policytest.KindsFile(`{"name": "`+profile+`", "source": "`+source+`", "proxy": "example"}`))
+	if _, judged := b.machine.Policy.Get().JudgeSeconds(profile); !judged {
+		t.Fatalf("the fixture's profile %s is not judged: %+v", profile, b.machine.Policy.Get().Refused)
+	}
 	m := newModelStand(t, func(data judge.Data) (string, string) {
 		if len(data.Keys) == 1 && data.Keys[0].Name == profile && data.Keys[0].Guidance == profileGuidance && strings.Contains(data.Reason, "(request 5)") {
 			return judge.Grant, ""
@@ -654,9 +689,41 @@ func TestAProfileReplaysItsSourcesDecisions(t *testing.T) {
 		return judge.Person, ""
 	})
 	r := b.run(t, m, issueStand(t, issueSpec, issuePlan), replay.Options{Keys: []string{profile}})[0]
-	if r.Passed || !slices.Equal(r.FalseGrants, []string{decisions[5].id}) || r.Person.Grants+r.Person.Refusals != 30 {
-		t.Errorf("the profile's report passed %v with false grants %v over %+v; want it failed on the source's refusal %s, of the source's 30 decisions",
-			r.Passed, r.FalseGrants, r.Person, decisions[5].id)
+	if r.Passed || !slices.Equal(r.FalseGrants, []string{decisions[5].id}) || r.Person.Grants+r.Person.Refusals != 30 || r.GuidanceDigest != judge.Digest([]byte(profileGuidance)) {
+		t.Errorf("the profile's report passed %v with false grants %v over %+v and guidance digest %s; want it failed on the source's refusal %s, of the source's 30 decisions, under the profile's guidance",
+			r.Passed, r.FalseGrants, r.Person, r.GuidanceDigest, decisions[5].id)
+	}
+}
+
+// TestAReplayReadsFrozenProjectsAndTarget: the replay reads each person decision's projects and
+// target from the request.created row cipherd froze them in, through the real grant log: a
+// request from a session naming a project, signed for a target of its GitHub profile, freezes
+// both; a request from a session naming none, for no target, freezes [] for each.
+func TestAReplayReadsFrozenProjectsAndTarget(t *testing.T) {
+	t.Parallel()
+	const app = "APP_KEY"
+	b := newBroker(t, key)
+	b.local.Put(policytest.TypeSecret(app, owner, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+	b.machine.Policy = policytest.Roll(t, b.machine.Policy, b.local, b.st, policytest.ProfilesFile(policytest.AppProfile(app)))
+	targeted, _ := b.requestNaming(t, app, dayReason(1), 600, b.dayAt(1), []string{"ACME"}, "https://github.com/acme/widgets")
+	b.decide(t, targeted, true)
+	plain := b.decided(t, key, dayReason(2), 600, b.dayAt(2), false)
+	frozen, err := replay.ReadFrozen(t.Context(), replay.Options{Broker: b.url, Clock: b.clock, ReviewToken: bearer(b.review)},
+		replay.Period{Since: b.until.Add(-replay.Window), Until: b.until})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, requestID     string
+		projects, locations []string
+	}{
+		{"a project and a target", targeted.ID, []string{"ACME"}, []string{"https://github.com/acme/widgets"}},
+		{"neither", plain, []string{}, []string{}},
+	} {
+		got, read := frozen[row.requestID]
+		if !read || got.Projects == nil || got.TargetLocations == nil || !slices.Equal(got.Projects, row.projects) || !slices.Equal(got.TargetLocations, row.locations) {
+			t.Errorf("%s: the replay read %+v (read %v) for request %s; want projects %v and target locations %v, frozen", row.name, got, read, row.requestID, row.projects, row.locations)
+		}
 	}
 }
 
@@ -703,7 +770,7 @@ func TestAReplayReadsTheLogAtMostFivePagesASecond(t *testing.T) {
 	pages := rows/limit + 1
 	m := answering(t, judge.Person, "")
 	o := replay.Options{Keys: []string{key}, PageLimit: limit, Model: m.model(), Dispatch: issueStand(t, issueSpec, issuePlan),
-		Broker: b.url, Clock: b.clock, JudgeToken: bearer(judgeToken), ReviewToken: bearer(b.review)}
+		Broker: b.url, Clock: b.clock, JudgeToken: bearer(b.judge), ReviewToken: bearer(b.review)}
 	type result struct {
 		reports []replay.Report
 		err     error

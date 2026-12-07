@@ -335,11 +335,12 @@ type decision struct {
 // names is whether the request asked for name.
 func (d decision) names(name string) bool { return slices.Contains(d.secrets, name) }
 
-// frozenFacts is what a request.created detail froze of a request, and nil members where it froze
-// nothing.
+// frozenFacts is what a request.created detail froze of a request: the projects its requester's
+// credential named and its target's locations (cipherd's projects and target_locations, each []
+// for none), and nil members where it froze nothing, as a row written before cipherd froze them.
 type frozenFacts struct {
-	Projects []string        `json:"projects"`
-	Target   json.RawMessage `json:"target"`
+	Projects        []string `json:"projects"`
+	TargetLocations []string `json:"target_locations"`
 }
 
 // event is one row of the grant log, as GET /v1/grant-log answers it (store.GrantLogEvent's JSON

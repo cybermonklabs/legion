@@ -488,6 +488,11 @@ type Machine struct {
 	// judge does belongs on the requester's path, so the hook must return at once: Consider
 	// starts a goroutine of its own and does.
 	Judge func(PendingRequest)
+	// DevelopmentStore is whether the broker's secret store is a development store
+	// (secretstore.Backend.Development: the memory store), which GET /v1/judge/held answers as
+	// test_store (JudgeHeld): cipher-judge honours BROKER_JUDGE_TEST_SKIP_CHECKS only beside one.
+	// cmd/cipherd sets it from the store it opens; false, the zero value, is every production store.
+	DevelopmentStore bool
 	// Projects asks Dispatch whether a project is private, whether a person may see it and what
 	// kind of member a person is (projectaccess.Client, BROKER_PROJECT_ACCESS_URL), the client
 	// enroll.Service.Projects is. Create, every release, decision and airlock connection read the
@@ -1188,6 +1193,10 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		policyRevision: set.Head.Revision,
 		narrowing:      narrowing,
 	}
+	// The projects the requester's credential names, frozen in the request.created detail
+	// (auditDetail) as the judge's project check read them when the request was made, so a replay
+	// of the request reads the facts it had then rather than today's.
+	_, r.projects = m.credentialProjects(enr)
 	if e.state == "pending" && e.approver == record.AnyoneApprover {
 		r.notify = m.responsiblePerson(enr, requester, assignee)
 	}
@@ -1589,6 +1598,10 @@ type newRequest struct {
 	// request was made (requestedSecret), and the request.created detail names it whole
 	// (auditDetail).
 	narrowing *GitHubAppNarrowing
+	// projects are the projects the requester's credential names (credentialProjects), which the
+	// request.created detail freezes (auditDetail): the facts the judge's project check read of
+	// the request when it was made, which a replay of it reads back.
+	projects []string
 	// denials are the denied names a reason was named for (evaluation.denials), which
 	// decisionDetail turns into the row's decision_detail, as it does unexplained: whether some
 	// other name was denied with no reason to name.
@@ -1672,14 +1685,22 @@ func (r newRequest) decisionDetail() string {
 // service off this row and a request no service made should answer nothing there rather than an
 // empty service name.
 //
-// Two keys are the exception and are always written: target, the request's target as
+// Four keys are the exception and are always written. target, the request's target as
 // record.Target.String spells it, "" for none, and github_narrowing, its github_app field, null
-// for none. They are the request's scope beside its names, and the weekly approval count
+// for none, are the request's scope beside its names, and the weekly approval count
 // (approvalload) keys a request by them: written empty, they tell a request that named no scope
-// from a line written before the broker recorded one, which has neither key. A pending request
-// also names pending_expires_at, the deadline its row holds, after which the sweep expires it.
+// from a line written before the broker recorded one, which has neither key. projects, the
+// projects the requester's credential names, and target_locations, the target's locations
+// (record.Target.Locations: the GitHub URLs of its account or of each of its repositories), each
+// [] for none, are the facts the judge's project and target checks read of the request when it
+// was made, frozen here for a replay of it (cipher-judge replay), which hands over a row written
+// before them, since that row has neither key. target keeps its string form, which a deployed
+// approvalload reads as a string, so the locations are a key of their own, in the form a release
+// answers them. A pending request also names pending_expires_at, the deadline its row holds, after
+// which the sweep expires it.
 func (r newRequest) auditDetail() auditDetail {
-	detail := auditDetail{"state": r.state, "secrets": r.names(), "target": r.target().String(), "github_narrowing": r.narrowing}
+	detail := auditDetail{"state": r.state, "secrets": r.names(), "target": r.target().String(), "github_narrowing": r.narrowing,
+		"projects": nonNil(r.projects), "target_locations": nonNil(r.target().Locations())}
 	if r.policyRevision != 0 {
 		detail["policy_revision"] = strconv.FormatInt(r.policyRevision, 10)
 	}
@@ -1731,7 +1752,10 @@ func (r newRequest) createdRequestLogEvent(enr enrollmentRow, created auditDetai
 // insertRequest writes the request row, its per-secret decisions, and its request.created audit
 // row, whose detail is created (auditDetail), and answers the judge_until it wrote: JudgeHold
 // after the database's own now() for a request the judge holds, zero for every other. A pending
-// row's record_id is filled in by createPending in the same transaction.
+// row's record_id is filled in by createPending in the same transaction. A request the judge
+// holds is written under the held answer's lock, shared (lockJudgeHeld), so a poll of GET
+// /v1/judge/held that names its cursor past this request's request.created row has waited for
+// the transaction to commit (JudgeHeld).
 func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, created auditDetail) (time.Time, error) {
 	var pendingExpires *time.Time
 	var holdSeconds *int
@@ -1739,6 +1763,9 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 		t := r.pendingExpiresAt
 		pendingExpires = &t
 		if r.judgeHolds {
+			if err := lockJudgeHeld(ctx, tx, false); err != nil {
+				return time.Time{}, err
+			}
 			s := int(JudgeHold / time.Second)
 			holdSeconds = &s
 		}
@@ -2378,6 +2405,17 @@ const judgedKind = "request.judged"
 // approval the state machine refused before its COMMIT certainly wrote nothing. It answers what it
 // did with the row and, for a row it wrote, the verdict it wrote (JudgedLog).
 func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judged map[string]any) (JudgedLog, error) {
+	return m.logJudged(ctx, recordID, modelID, judged, false)
+}
+
+// logJudged is LogJudged, and with held a verdict cipher-judge posted (CommitVerdict): one the
+// judge's hold must still cover. Such a verdict on a request that is no longer pending, past its
+// deadline, or whose hold has ended writes nothing and answers ErrJudgeHoldEnded, a verdict sent
+// again after one landed among them. It takes the request's row for update rather than for share,
+// so two verdicts on one record write one row: the second reads the hold the first ended. A row
+// whose approval could not be read is written as LogJudged writes it, held or not, since it reads
+// no state.
+func (m *Machine) logJudged(ctx context.Context, recordID, modelID string, judged map[string]any, held bool) (JudgedLog, error) {
 	detail := judgedDetail(judged)
 	wrote := JudgedWritten
 	tx, err := m.Store.Pool.Begin(ctx)
@@ -2419,16 +2457,24 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 	// A row whose approval could not be read takes no lock, since that approval may still hold the
 	// request's row and the row must be written all the same; its verdict reads no state.
 	lock := " for share of req"
+	if held {
+		lock = " for update of req"
+	}
 	if wrote == JudgedAppliedUnknown {
 		lock = ""
 	}
 	var requestID, state string
+	var holding bool
 	var enr enrollmentRow
-	if err := tx.QueryRow(ctx, `select req.id, req.state, e.id, e.kind, e.operator, c.service, e.runtime_id, coalesce(e.session_id,'')
+	if err := tx.QueryRow(ctx, `select req.id, req.state, req.state = 'pending' and coalesce(req.pending_expires_at > now() and req.judge_until > now(), false),
+			e.id, e.kind, e.operator, c.service, e.runtime_id, coalesce(e.session_id,'')
 		from requests req join enrollments e on e.id = req.enrollment_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1`+lock, recordID).
-		Scan(&requestID, &state, &enr.ID, &enr.Kind, &enr.Operator, &enr.Service, &enr.RuntimeID, &enr.SessionID); err != nil {
+		Scan(&requestID, &state, &holding, &enr.ID, &enr.Kind, &enr.Operator, &enr.Service, &enr.RuntimeID, &enr.SessionID); err != nil {
 		return JudgedLog{}, err
+	}
+	if held && wrote != JudgedAppliedUnknown && !holding {
+		return JudgedLog{}, fmt.Errorf("log the verdict on record %s: %w", recordID, ErrJudgeHoldEnded)
 	}
 	// The row's verdict is what became of the request, read here and never taken from the
 	// caller: a pending request is its person's from this row on, one already decided, cancelled
@@ -2584,6 +2630,20 @@ type decider struct {
 	// denial's detail for its agent to read; empty for every other decision.
 	refusal     string
 	scopeDigest string
+	// posted is set for a verdict cipher-judge posted (CommitVerdict), nil for every other
+	// decision, the in-process judge's among them: what the verdict binds beyond its scope digest.
+	posted *postedVerdict
+}
+
+// postedVerdict is what a verdict cipher-judge posted binds beyond its scope digest, which the
+// decision's transaction holds it to (applyDecisionAttempt): the policy revision the judge read,
+// which must be the latest committed revision, and, for a grant, each granted key's reason, whose
+// issue key must be that of the request's signed reason. Where either does not hold, or the
+// digest differs, that transaction hands the request to its person with the verdict's
+// request.judged row and commits, rather than writing nothing (handOverPosted).
+type postedVerdict struct {
+	policyRevision int64
+	grantReasons   []string
 }
 
 // bySession is the decider of a decision a person made on the broker's own approval page under
@@ -2961,9 +3021,27 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	for i, detail := range obj.Details {
 		scope.Identifiers[i] = detail.Identifier
 	}
+	// A verdict cipher-judge posted is held to the hold before its scope: one for a request the
+	// judge no longer holds writes nothing at all, whatever its scope (CommitVerdict), where the
+	// in-process judge's reads its hold further down.
+	if who.posted != nil && !held {
+		return Decision{}, false, fmt.Errorf("decide record %s: %w", recordID, ErrJudgeHoldEnded)
+	}
 	digest := ScopeDigest(set, scope)
-	if who.scopeDigest != digest {
+	if who.scopeDigest != digest || who.posted != nil && who.posted.policyRevision != set.Head.Revision {
+		if who.posted != nil {
+			return m.handOverPosted(ctx, tx, enr, requestID, who, ErrScopeChanged, nil)
+		}
 		return Decision{}, false, ErrScopeChanged
+	}
+	// A posted grant is taken only where each granted key's reason names the issue of the
+	// request's own signed reason (record.IssueKeyInReason): the judge's reasoning is held to the
+	// issue the requester signed for, and a grant of another issue goes to its person. Until
+	// INFRA-7995 stores each name's decision, the whole request does.
+	if who.posted != nil && approve {
+		if failed := issueOfEachGrant(obj.Reason, who.posted.grantReasons); failed != nil {
+			return m.handOverPosted(ctx, tx, enr, requestID, who, ErrVerdictIssueMismatch, failed)
+		}
 	}
 	// An approval's names, which a restricted member's denial, currentPolicyAdmits, the target
 	// check and decidedUnder all read from this one read. The requests row is locked `for update`
@@ -3596,6 +3674,15 @@ func nullable(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// nonNil is s, or an empty list where s is nil, so a detail or an answer writes [] for none
+// rather than null.
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 func sortedCopy(s []string) []string {
