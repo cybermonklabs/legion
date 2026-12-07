@@ -94,6 +94,8 @@ func TestWebhookListenerWaitsForItsNetworksEgress(t *testing.T) {
 	for _, egress := range []string{
 		natGatewayType + "::example-listener-nat", routeTableType + "::example-listener-private-routes",
 		routeTableAssociationType + "::example-listener-private-0-routes", routeTableAssociationType + "::example-listener-private-1-routes",
+		routeTableType + "::example-listener-public-routes",
+		routeTableAssociationType + "::example-listener-public-0-routes", routeTableAssociationType + "::example-listener-public-1-routes",
 	} {
 		require.Contains(t, deps, "urn:pulumi:s::p::"+webhookListenerType+"$"+egress)
 	}

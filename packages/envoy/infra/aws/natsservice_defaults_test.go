@@ -181,6 +181,8 @@ func TestNatsServiceWaitsForItsNetworksEgress(t *testing.T) {
 	for _, egress := range []string{
 		natGatewayType + "::example-nats-nat", routeTableType + "::example-nats-private-routes",
 		routeTableAssociationType + "::example-nats-private-0-routes", routeTableAssociationType + "::example-nats-private-1-routes",
+		routeTableType + "::example-nats-public-routes",
+		routeTableAssociationType + "::example-nats-public-0-routes", routeTableAssociationType + "::example-nats-public-1-routes",
 	} {
 		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$"+egress)
 	}

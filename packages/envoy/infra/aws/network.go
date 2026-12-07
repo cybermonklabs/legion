@@ -19,8 +19,9 @@ var (
 )
 
 // network is a VPC a component made: its id, its CIDR, the private subnets its tasks run in, and
-// egress, what a task waits for before it can reach the internet: the NAT gateway, the private
-// route table and its associations.
+// egress, what a task waits for before it can reach the internet: the NAT gateway, and both route
+// tables with their associations, the private one to the NAT gateway and the public one that takes
+// the NAT gateway's own traffic to the internet gateway.
 type network struct {
 	vpcId          pulumi.StringOutput
 	cidr           pulumi.StringOutput
@@ -130,13 +131,9 @@ func newNetwork(ctx *pulumi.Context, name string, tags pulumi.StringMap, child [
 			if err != nil {
 				return nil, err
 			}
-			if table.kind == "private" {
-				egress = append(egress, association)
-			}
+			egress = append(egress, association)
 		}
-		if table.kind == "private" {
-			egress = append(egress, routes)
-		}
+		egress = append(egress, routes)
 	}
 	return &network{vpcId: vpc.ID().ToStringOutput(), cidr: vpc.CidrBlock, privateSubnets: private, egress: egress}, nil
 }
@@ -174,7 +171,7 @@ func resolveTaskNetwork(ctx *pulumi.Context, name string, vpcId pulumi.StringInp
 
 // egress is what a service on a network the component made waits for, so its tasks start with a
 // route to the internet (the image pull and the secrets' injection need one): the NAT gateway and
-// the private routes. A network the consumer names adds no dependency.
+// both route tables with their associations. A network the consumer names adds no dependency.
 func (n taskNetwork) egress() []pulumi.Resource {
 	if n.made == nil {
 		return nil
