@@ -1,0 +1,1039 @@
+{
+  "acts": [
+    {
+      "act": "github_concurrency",
+      "actor": "GitHub Actions' concurrency groups",
+      "api_calls": {
+        "bound": null,
+        "source": "GitHub cancels the run itself: no call of an installation's",
+        "status": "none"
+      },
+      "effective_stop_source": "the target job's recorded completed_at, for a job that ran (a runner named, steps listed) and concluded cancelled; a job cancelled while queued gives none",
+      "observations": [],
+      "release": "effective_end",
+      "request_time_source": "the newer run's created_at",
+      "timing": "unknown",
+      "trigger": "a newer run is created in a run's or job's concurrency group: GitHub cancels the group's pending run, and its run in progress where cancel-in-progress is true"
+    },
+    {
+      "act": "removal_act",
+      "actor": ".github/workflows/merge-group-removed.yaml#cancel-removed-group",
+      "api_calls": {
+        "bound": null,
+        "source": "the actor job's own trace (task cr-requests); the policy's attempts keep each call its log shows, accepted, refused or unanswered, a 409 among them",
+        "status": "traced"
+      },
+      "effective_stop_source": "the target job's recorded completed_at, for a job that ran (a runner named, steps listed) and concluded cancelled; a job cancelled while queued gives none",
+      "observations": [
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270536539,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537094,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537112,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537183,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537637,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537649,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537681,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537687,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537753,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537795,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537844,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270537956,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146270538092,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 13,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:01Z",
+          "target_job_id": 146271490530,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146271490546,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146271490556,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146271490588,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146271490620,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146271490628,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146271490630,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:28:48Z",
+          "stopped_at": "2026-12-06T22:29:02Z",
+          "target_job_id": 146271490636,
+          "target_run_attempt": 1,
+          "target_run_id": 47708988246
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324365880,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324365922,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324365926,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324365945,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324365971,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324365989,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324366451,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324366462,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324366482,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324366490,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324366622,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324366926,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324366955,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324366968,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324367002,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324367019,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324367062,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324367077,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324802797,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324802800,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324802819,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324802848,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324802879,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324802942,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        },
+        {
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "delay_seconds": 14,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-07T01:07:05Z",
+          "stopped_at": "2026-12-07T01:07:19Z",
+          "target_job_id": 146324802963,
+          "target_run_attempt": 1,
+          "target_run_id": 47725733999
+        }
+      ],
+      "release": "effective_end",
+      "request_time_source": "the start of the actor job's step that made the act, the step whose recorded interval holds the log line naming the target: the earlier end of the interval, so the delay to the stop is the longer, an upper bound and no measured request; task cr-requests adds the call's own time from the job's trace where the trace manifest holds it",
+      "timing": "measured",
+      "trigger": "the merge queue deletes a group's branch (delete): the cancel-removed-group job force-cancels that group's unfinished ci.yaml run"
+    },
+    {
+      "act": "started_act",
+      "actor": ".github/workflows/ci.yaml#cancel-started",
+      "api_calls": {
+        "bound": null,
+        "source": "the actor job's own trace (task cr-requests); the policy's attempts keep each call its log shows, accepted, refused or unanswered, a 409 among them",
+        "status": "traced"
+      },
+      "effective_stop_source": "the target job's recorded completed_at, for a job that ran (a runner named, steps listed) and concluded cancelled; a job cancelled while queued gives none",
+      "observations": [
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146265029626,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146265029649,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146265029652,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146265029757,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146265029866,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146265029910,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146265030116,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146266436398,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146266436426,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146266436471,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146266436481,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146266436503,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        },
+        {
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "delay_seconds": 5,
+          "repository": "cybermonklabs/legion",
+          "request_at": "2026-12-06T22:16:14Z",
+          "stopped_at": "2026-12-06T22:16:19Z",
+          "target_job_id": 146266436507,
+          "target_run_attempt": 1,
+          "target_run_id": 47707008048
+        }
+      ],
+      "release": "effective_end",
+      "request_time_source": "the start of the actor job's step that made the act, the step whose recorded interval holds the log line naming the target: the earlier end of the interval, so the delay to the stop is the longer, an upper bound and no measured request; task cr-requests adds the call's own time from the job's trace where the trace manifest holds it",
+      "timing": "measured",
+      "trigger": "a merge_group run's first attempt starts: its cancel-started job force-cancels the unfinished runs of the groups of the same pull request the queue replaced (merge-group-cancels.sh)"
+    }
+  ],
+  "attempts": [
+    {
+      "accepted": null,
+      "act": "removal_act",
+      "actor_job_id": 146269988295,
+      "actor_run_id": 47708986669,
+      "call": {
+        "http_status": null,
+        "inferred": false,
+        "line_number": 263
+      },
+      "decision": {
+        "http_status": null,
+        "inferred": false,
+        "line_number": 262
+      },
+      "log_digest": "e2303626f2274144963050cb208283ac5299e341dc0a17f202d54e88c8925f42",
+      "outcome": "refused",
+      "refusals": [
+        {
+          "http_status": 409,
+          "inferred": false,
+          "line_number": 264
+        },
+        {
+          "http_status": 409,
+          "inferred": false,
+          "line_number": 265
+        }
+      ],
+      "repository": "cybermonklabs/legion",
+      "target_run_id": 47707008048
+    },
+    {
+      "accepted": null,
+      "act": "started_act",
+      "actor_job_id": 146269995458,
+      "actor_run_id": 47708988246,
+      "call": {
+        "http_status": null,
+        "inferred": true,
+        "line_number": 280
+      },
+      "decision": {
+        "http_status": null,
+        "inferred": false,
+        "line_number": 280
+      },
+      "log_digest": "78cd7e899e1211f67189ca6d39c136823d7265ed8e24142426eefd4281f9beea",
+      "outcome": "unanswered",
+      "refusals": [],
+      "repository": "cybermonklabs/legion",
+      "target_run_id": 47707008048
+    },
+    {
+      "accepted": {
+        "http_status": null,
+        "inferred": false,
+        "line_number": 264
+      },
+      "act": "removal_act",
+      "actor_job_id": 146274141799,
+      "actor_run_id": 47710288684,
+      "call": {
+        "http_status": null,
+        "inferred": false,
+        "line_number": 263
+      },
+      "decision": {
+        "http_status": null,
+        "inferred": false,
+        "line_number": 262
+      },
+      "log_digest": "2c13467e2eff243205a9667ecb42ae5142b23ae03a9918b62df29f9482da3d5a",
+      "outcome": "accepted",
+      "refusals": [],
+      "repository": "cybermonklabs/legion",
+      "target_run_id": 47708988246
+    },
+    {
+      "accepted": {
+        "http_status": null,
+        "inferred": false,
+        "line_number": 264
+      },
+      "act": "removal_act",
+      "actor_job_id": 146326592723,
+      "actor_run_id": 47726720661,
+      "call": {
+        "http_status": null,
+        "inferred": false,
+        "line_number": 263
+      },
+      "decision": {
+        "http_status": null,
+        "inferred": false,
+        "line_number": 262
+      },
+      "log_digest": "cdcebd6647b5b230365f14e69eb742f7df2b586acab6e054541e4d5badb602cc",
+      "outcome": "accepted",
+      "refusals": [],
+      "repository": "cybermonklabs/legion",
+      "target_run_id": 47725733999
+    }
+  ],
+  "background_digest": null,
+  "capacity_input_digest": "2636bf5fecc03fe382fdedf74bb535e0f395933e3179a9661fae4866ee8e430a",
+  "incomplete": [
+    {
+      "reason": "not collected: which runs its act cancelled is not known",
+      "repository": "cybermonklabs/legion",
+      "subject": "job 146263741217 cancellation log"
+    },
+    {
+      "reason": "not collected: which runs its act cancelled is not known",
+      "repository": "cybermonklabs/legion",
+      "subject": "job 146323466003 cancellation log"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its diagnostic names concurrency group ci-5781, but no run created after it and before its stop is proven in that group: run 47726720661's group is not proven: the input holds no prepared selection facts of cybermonklabs/legion; run 47727699719's group is not proven: the input holds no prepared selection facts of cybermonklabs/legion",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47726702534 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47726702534 workflow revision"
+    }
+  ],
+  "producer_revision": "fixture",
+  "record_end": "2026-12-08T00:00:00Z",
+  "record_from": "2026-12-06T00:00:00Z",
+  "revisions": [
+    {
+      "acts": [
+        {
+          "act": "removal_act",
+          "evidence": "run 47708986669 of .github/workflows/merge-group-removed.yaml at this revision ran job cancel-removed-group"
+        }
+      ],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "1b5ea0a0e95e0f0ea3a019a7e8b59e53d5d09f5a",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [
+        {
+          "act": "started_act",
+          "evidence": "run 47707008048 of .github/workflows/ci.yaml at this revision ran job cancel-started"
+        }
+      ],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "5e8338addc610564ecc339270667b6a5483ec8c4",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        }
+      ]
+    },
+    {
+      "acts": [
+        {
+          "act": "started_act",
+          "evidence": "run 47708988246 of .github/workflows/ci.yaml at this revision ran job cancel-started"
+        }
+      ],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "70f3f0441942b336e6ab1db4e4d49e69f1c70f2b",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        }
+      ]
+    },
+    {
+      "acts": [
+        {
+          "act": "removal_act",
+          "evidence": "run 47726720661 of .github/workflows/merge-group-removed.yaml at this revision ran job cancel-removed-group"
+        }
+      ],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "8e961beb11c11a026ebb7451afc514909a70033c",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [
+        {
+          "act": "started_act",
+          "evidence": "run 47725733999 of .github/workflows/ci.yaml at this revision ran job cancel-started"
+        }
+      ],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "d6fe0ee9f7b2a08873b07f9f4a84b238c125c90d",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        }
+      ]
+    }
+  ],
+  "schema_version": 1,
+  "status": "incomplete",
+  "targets": [
+    {
+      "join": "joined",
+      "joins": [
+        {
+          "act": "started_act",
+          "actor_job_id": 146269995458,
+          "actor_run_id": 47708988246,
+          "evidence": "job 146269995458's log line 280 names the run in its decision, and no line refuses its call; the request is the start of its step \"Run .github/scripts/cancel-started-act.sh\", which wrote line 280",
+          "request_at": "2026-12-06T22:16:14Z"
+        }
+      ],
+      "no_observation": [],
+      "observations": 13,
+      "reason": "",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47707008048,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "joined",
+      "joins": [
+        {
+          "act": "removal_act",
+          "actor_job_id": 146274141799,
+          "actor_run_id": 47710288684,
+          "evidence": "job 146274141799's log line 264 names the run as cancelled once GitHub accepted the call; the request is the start of its step \"Cancel the removed group's ci.yaml run\", which wrote line 262",
+          "request_at": "2026-12-06T22:28:48Z"
+        }
+      ],
+      "no_observation": [],
+      "observations": 21,
+      "reason": "",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47708988246,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "joined",
+      "joins": [
+        {
+          "act": "removal_act",
+          "actor_job_id": 146326592723,
+          "actor_run_id": 47726720661,
+          "evidence": "job 146326592723's log line 264 names the run as cancelled once GitHub accepted the call; the request is the start of its step \"Cancel the removed group's ci.yaml run\", which wrote line 262",
+          "request_at": "2026-12-07T01:07:05Z"
+        }
+      ],
+      "no_observation": [],
+      "observations": 25,
+      "reason": "",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47725733999,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its diagnostic names concurrency group ci-5781, but no run created after it and before its stop is proven in that group: run 47726720661's group is not proven: the input holds no prepared selection facts of cybermonklabs/legion; run 47727699719's group is not proven: the input holds no prepared selection facts of cybermonklabs/legion",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47726702534,
+      "workflow": ".github/workflows/ci.yaml"
+    }
+  ],
+  "workload": "historical",
+  "workload_revisions": [
+    "1b5ea0a0e95e0f0ea3a019a7e8b59e53d5d09f5a",
+    "5e8338addc610564ecc339270667b6a5483ec8c4",
+    "70f3f0441942b336e6ab1db4e4d49e69f1c70f2b",
+    "8e961beb11c11a026ebb7451afc514909a70033c",
+    "d6fe0ee9f7b2a08873b07f9f4a84b238c125c90d"
+  ]
+}

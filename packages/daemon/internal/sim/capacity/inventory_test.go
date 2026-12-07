@@ -23,13 +23,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
-// These adapters are deliberately test-only. The tests-first change has no capacity
-// implementation to bind. cr-jobs binds them to production behavior, not to the
-// expected tables below; its completed implementation must leave none nil.
+// These adapters are deliberately test-only. cr-jobs binds them to production behavior, not to
+// the expected tables below; its completed implementation must leave none nil. The pool decision
+// is bound to PoolDecisionFor (poolDecisionOf); the event-source rules are still to bind.
 var (
 	inventoryTriggerRule  func(triggerMember) (sourceDecision, error)
 	inventoryRecordedRule func(recordedClass) (sourceDecision, error)
-	inventoryPoolDecision func(runnerMember) (poolDecision, error)
+	inventoryPoolDecision = poolDecisionOf
 )
 
 type inventoryWorkflow struct {

@@ -30,6 +30,9 @@ type Repository interface {
 	Blob(treeish, path string) (string, bool, error)
 	// Contents is a blob's bytes.
 	Contents(blob string) ([]byte, error)
+	// ListTree is the blob of each file directly in dir (a path ending in "/") of a tree or commit,
+	// by its path, as git ls-tree lists them, and false where the clone holds no such tree or commit.
+	ListTree(treeish, dir string) (map[string]string, bool, error)
 	// ChangedPaths is git diff --no-renames --name-only from..to.
 	ChangedPaths(from, to string) ([]string, error)
 	// FirstParents is the branch's first-parent commits from since, inclusive, through the last

@@ -752,7 +752,8 @@ The selection reads the workflows, each run's provenance and the generator's fil
 
 ### Prove each run's workflow revision
 
-`capacity inputs` proves each recorded run's revisions with the clone and writes them into the capacity input's `selection`, beside each run's changed paths and the simulated workloads, under `workflow_input_digest`.
+`capacity inputs` proves each recorded run's revisions with the clone and writes them into the capacity input's `selection`, beside each run's changed paths, the simulated workloads, and the listing of `.github/workflows/` at each exact workflow revision and at the candidate (`workflow_listings`: each file's path and blob, as `git ls-tree` lists them, or why the clone could not), under `workflow_input_digest`.
+An input written before the listings were read still reads, and has none.
 A run has up to four revisions, kept apart: the workflow revision GitHub ran (the run context's `workflow_sha`), the execution tree its `github.sha` names, the pull request head (the REST run's `head_sha`) and the event base; each names the captured source it came from and its evidence:
 
 - a `push`, `merge_group`, `workflow_dispatch`, `schedule`, `workflow_run` or `delete` run ran its `head_sha`, which the clone holds and which, for the last three, is on the default branch's first-parent history; a merge group's queue branch names its parent commit, which is no filter base;
@@ -802,6 +803,55 @@ In a run that ended cancelled, a selected job GitHub did not materialize had not
 With a commit, each event is evaluated over that commit's own workflows: their triggers, activity types and `branches`, `paths`, `tags` and `workflows` filters, then each job's condition, name, matrix legs, reusable calls (`<caller> / <job>`) and concurrency group with its `cancel-in-progress`.
 The `changes` job is modeled step by step: its scope rule, its generator step's base and run, and the paths filter over the event's changed paths; its label is named (`precise`, `forced`, `fail_open` or `committed`).
 A value the record does not hold for an event, a path set git did not read, a dynamic matrix whose generating step no recorded run of that revision expanded, and a merge group built from several entries (`aggregate_group_capture_unresolved`) make that job's selection `incomplete`, named, and never true or false.
+
+## Write the runner and cancellation policies
+
+A capacity replay runs each job in a runner pool and stops each cancelled run as the act that cancels it did.
+`capacity policies` writes both rules from a capacity input, for one workload, as two strict JSON files:
+
+```sh
+"$TMPDIR/legion-sim" capacity policies --capacity-input w1.capacity.json.gz --workload historical \
+  --runner-out w1.runner-policy.json --cancellation-out w1.cancellation-policy.json
+```
+
+It sends no request.
+`--workload` is `historical` or the candidate's final head commit; `--background <file>` names the background manifest, whose digest each policy then names; `--commit <sha>` names the build's commit where the build does not record it.
+It prints each file's sha256, `runner_policy_digest` and `cancellation_policy_digest`, then each policy's status and gaps and the span of the record it read.
+It writes neither file where either policy cannot be written.
+
+Each file is one JSON object in canonical key order, with its own `schema_version` 1, the `workload` and the `workload_revisions` it covers, `capacity_input_digest`, `background_digest` (null where none was read), `producer_revision`, `record_from` and `record_end`, and `status`, `complete` or `incomplete`, with each gap in `incomplete` naming its repository, subject and reason.
+A historical workload covers the workflow revision of each recorded run: the exact revision the capacity input's `selection` proves, else the head commit of a `delete`, `merge_group`, `push`, `schedule`, `workflow_dispatch` or `workflow_run` run, which GitHub runs from that commit.
+A run of another event with no exact proof is named as a gap where it matters to a cancel.
+Each reader refuses an unknown or a missing member, a null where a value is due, a file with no workload revision, and parts that disagree with each other.
+
+### The runner policy
+
+`pools` lists each pool: its `pool_id`, `capacity`, the `repositories` whose jobs it runs, the runner `labels` it takes, the `decisions` (each repository and label of the recorded jobs it takes), the `evidence` it is declared from, its `competing_occupancy` and its `status`.
+`cybermonklabs/legion` and `cybermonklabs/oh-my-pi` share `cybermonklabs-standard-hosted`, the 360 slots of GitHub's standard hosted runners, which takes the standard labels GitHub's hosted-runner reference lists; oh-my-pi's recorded jobs are its competing occupancy, `covered` over the span the capacity input read them for.
+Every other repository's pool is the capacity input's own declaration (`pools`, an optional member: `pool_id`, `capacity`, `repositories`, `labels` and `evidence`), from that repository's evidence; an input with none declares none.
+A job's label places it only with its repository: the same label of a repository no pool declares is no decision, never cybermonklabs/legion's pool and never a pool with no limit.
+A label no pool takes, a project repository no pool runs, and a competitor whose occupancy the input does not hold (`not_collected`) each make the policy `incomplete`.
+A pool's ready jobs take free slots by `assignment_order`, ready time then job identity, and a job holds its slot until its effective end (`release`, `effective_end`), a cancelled job's stop included.
+
+### The cancellation policy
+
+`acts` lists each act a workload revision holds or the record shows acting: the started act (`ci.yaml`'s `cancel-started`), the removal act (`merge-group-removed.yaml`'s `cancel-removed-group`, from #6266 on 2026-11-29), the dequeued act (`dequeued.yaml`'s `cancel-dequeued`, the scored week's removal act until #6266 deleted it), GitHub's concurrency cancel (`github_concurrency`) and, for a candidate workload, Dispatch's merge-group webhook canceller (`dispatch_webhook_canceller`).
+Each has its `trigger`, `actor`, `request_time_source`, `effective_stop_source`, `release`, `api_calls` and its `observations`, with `timing` `measured` where it has one and `unknown` where it has none.
+An observation is one target job that ran (a runner named, steps listed) and concluded `cancelled`, of a run the record's direct evidence joins to exactly one act: the started or dequeued act's decision naming the run, with no line refusing its call, in a step that succeeded; the removal act's `cancelled <id>` line; or a concurrency diagnostic naming the run's group, with a newer run of that group created before the stop.
+A run is in a group where its own workflow's `concurrency:` group, evaluated at its exact proven workflow revision from the capacity input's `selection`, is the group the diagnostic names.
+Of the runs of the group created after the target and before its first stop, the earliest made the request, since a new run in a group cancels the run in progress at its creation; two created in the same second, a run created no later than it whose group the record cannot evaluate, or a group that does not cancel a run in progress whose jobs ran, leave the target unjoined and named.
+Its delay is the job's `completed_at` less the request: the start of the actor job's step that wrote the act's first line about the run, the earlier end of that step and so an upper bound on the delay, or the newer run's `created_at` for a concurrency cancel.
+A job cancelled while queued gives none, though GitHub gives it a `started_at`.
+
+`attempts` keeps what each actor job's log shows of its act on each run apart: its decision, its call (inferred from the decision for the started and dequeued acts, which write no line for it), GitHub's acceptance and each refusal, by line number, with the log's digest; `outcome` is `accepted`, `refused`, `unanswered`, `no_call` or `contradictory`.
+A 409 is a call and no stop.
+`targets` names each cancelled run with its `joins`: `joined` to one act, `ambiguous` where two acts' evidence names it, or `unjoined`, and each of the last two is a gap, never a delay.
+`revisions` lists, for each workload revision, the acts it holds with the evidence, and each act whose presence the input cannot decide, with `listing_digest`, the sha256 of the revision's workflow listing it read (null where the input holds none).
+An act is held where the input holds its workflow at that revision with the act's job (as a source file, or as the bytes of the blob the listing names), where the listing holds `dequeued.yaml` or `merge-group-removed.yaml`, the workflows of the dequeued and removal acts alone, or where a run there ran the act's job; a listing that lacks the file says the act is not held.
+So a revision before #6266 holds the dequeued act, and one after it the removal act.
+The webhook canceller's calls, with no canceller caller of the background manifest named, are `bounded` by cybermonklabs/legion#7310's per-event bound (16 calls of a `checks_requested` event, 12 of a `destroyed` one), which is no record of calls, and its content-creating count is unknown.
+
+The fixtures under `packages/daemon/internal/sim/capacity/testdata/policies` are shape fixtures of 2026-12-06 and 2026-12-07, outside the scored week: their `CAPTURED.md` names each capture, and the policies written from them are no fit of that week's delays.
 
 ## Read a window's own measures
 

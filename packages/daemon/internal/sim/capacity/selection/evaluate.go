@@ -355,6 +355,42 @@ func evaluateGroup(c *Concurrency, scope *Scope) (*Group, error) {
 	return &Group{Group: group, CancelInProgress: cancel}, nil
 }
 
+// RunGroup is the concurrency group a recorded run is in by its own workflow: that workflow's
+// `concurrency:` at the run's exact proven revision (facts' provenance of the run's attempt),
+// evaluated as Select evaluates it, for the run's event as the record holds it (RecordedEvent). It
+// answers nil and no error where that workflow declares no group. A run whose revision is not exact,
+// whose workflow file at it the input does not hold, or whose group reads a value the record does
+// not hold is in no group the record proves, and the error says why.
+func RunGroup(repository string, r *raw.CapacityRepository, facts *Facts, run raw.Run) (*Group, error) {
+	if facts == nil {
+		return nil, fmt.Errorf("the input holds no prepared selection facts of %s", repository)
+	}
+	i := slices.IndexFunc(facts.Provenance, func(p Provenance) bool { return p.Run == run.ID && p.Attempt == run.Attempt })
+	if i < 0 {
+		return nil, fmt.Errorf("the selection facts hold no provenance of run %d's attempt %d", run.ID, run.Attempt)
+	}
+	p := facts.Provenance[i]
+	if p.Status != Exact || p.WorkflowRevision == nil {
+		return nil, fmt.Errorf("run %d's workflow revision is %s, which names no commit", run.ID, p.Status)
+	}
+	w, err := readWorkflow(SourceFiles(r.Sources), repository, run.Path, p.WorkflowRevision.Commit)
+	if err != nil {
+		return nil, err
+	}
+	if w.Concurrency == nil {
+		return nil, nil
+	}
+	var paths *RunPaths
+	for j := range facts.Paths {
+		if facts.Paths[j].Run == run.ID {
+			paths = &facts.Paths[j]
+		}
+	}
+	ev := RecordedEvent(run, RecordOf(repository, r, nil, nil), p, paths)
+	scope := &Scope{Contexts: map[string]any{"github": ev.github(), "inputs": ev.inputs(w)}, Status: Status{NeedsSucceeded: true}}
+	return evaluateGroup(w.Concurrency, scope)
+}
+
 // walk is one selection's evaluation of its jobs, through the calls they make.
 type walk struct {
 	req    *Request

@@ -15,13 +15,53 @@ import (
 )
 
 // Facts is what `legion-sim capacity inputs` prepares for selection with the clone, beside the
-// collected facts: each run's provenance, each run's changed paths, and the simulated workloads,
-// with workflow_input_digest, the SHA-256 of their canonical JSON.
+// collected facts: each run's provenance, each run's changed paths, the simulated workloads, and
+// the listing of `.github/workflows/` at each proven workflow revision and at the final head, with
+// workflow_input_digest, the SHA-256 of their canonical JSON. An input prepared before the listings
+// were read holds none, and its digest is unchanged.
 type Facts struct {
 	Provenance          []Provenance        `json:"provenance"`
 	Paths               []RunPaths          `json:"paths"`
 	SimulatedWorkloads  map[string]Workload `json:"simulated_workloads"`
+	WorkflowListings    []WorkflowListing   `json:"workflow_listings,omitempty"`
 	WorkflowInputDigest string              `json:"workflow_input_digest"`
+}
+
+// WorkflowsDir is the directory GitHub reads a repository's workflows from.
+const WorkflowsDir = ".github/workflows/"
+
+// WorkflowListing is the files of WorkflowsDir in one revision's tree as `git ls-tree` lists them,
+// each by its path and blob, in path order: the workflows that revision holds, and no other. A
+// revision the clone could not list has no file and says why.
+type WorkflowListing struct {
+	Files       []TreeFile `json:"files"`
+	Revision    string     `json:"revision"`
+	Unavailable string     `json:"unavailable,omitempty"`
+}
+
+// TreeFile is one file of a tree: its blob and its path.
+type TreeFile struct {
+	Blob string `json:"blob"`
+	Path string `json:"path"`
+}
+
+// Validate holds a listing to its revision, a whole commit, and to its files: each a blob directly
+// in WorkflowsDir, by a whole blob id, in path order and named once; an unread listing holds none
+// and names its reason.
+func (l WorkflowListing) Validate() error {
+	if !isCommit(l.Revision) || l.Files == nil {
+		return fmt.Errorf("a workflow listing names no whole revision or no files: %q", l.Revision)
+	}
+	if l.Unavailable != "" && len(l.Files) != 0 {
+		return fmt.Errorf("the unread workflow listing of %s holds files", l.Revision)
+	}
+	for i, file := range l.Files {
+		name, inside := strings.CutPrefix(file.Path, WorkflowsDir)
+		if !inside || name == "" || strings.Contains(name, "/") || !isCommit(file.Blob) || i > 0 && l.Files[i-1].Path >= file.Path {
+			return fmt.Errorf("the workflow listing of %s holds %q, which is no blob of %s in path order", l.Revision, file.Path, WorkflowsDir)
+		}
+	}
+	return nil
 }
 
 // RunPaths is one run's changed paths as git read them in the clone, or why they are unread.
@@ -33,7 +73,7 @@ type RunPaths struct {
 	Gap        string   `json:"gap,omitempty"`
 }
 
-// Digest is the SHA-256 of the facts' provenance, paths and workloads as canonical JSON.
+// Digest is the SHA-256 of the facts' provenance, paths, workloads and listings as canonical JSON.
 func (f Facts) Digest() (string, error) {
 	copied := f
 	copied.WorkflowInputDigest = ""
@@ -99,8 +139,10 @@ func candidateEvaluator(rec Record, input *SelectionInput) func(run raw.Run, fil
 
 // PrepareFacts proves every run of a repository with the clone, reads each run's changed paths,
 // adds to the repository's sources each workflow file a selection reads that the clone holds (each
-// proven revision's workflow and local calls, and the final head's workflows), read at readAt, and
-// prepares the simulated workloads. Nothing missing is filled: it is named.
+// proven revision's workflow and local calls, and the final head's workflows), read at readAt,
+// prepares the simulated workloads, and lists WorkflowsDir at each distinct exact workflow revision
+// and at the final head (WorkflowListing), which says which workflows, and so which cancelling acts'
+// jobs, each revision holds. Nothing missing is filled: it is named.
 func PrepareFacts(repository string, r *raw.CapacityRepository, git Repository, input *SelectionInput, finalHead string, readAt time.Time) Facts {
 	rec := RecordOf(repository, r, git, input)
 	facts := Facts{Provenance: []Provenance{}, Paths: []RunPaths{}}
@@ -166,8 +208,40 @@ func PrepareFacts(repository string, r *raw.CapacityRepository, git Repository, 
 		}
 	}
 	facts.SimulatedWorkloads = PrepareWorkloads(facts.Provenance, finalHead, git)
+	if git != nil {
+		revisions := map[string]bool{}
+		for _, p := range facts.Provenance {
+			if p.Status == Exact && p.WorkflowRevision != nil {
+				revisions[p.WorkflowRevision.Commit] = true
+			}
+		}
+		if isCommit(finalHead) {
+			revisions[finalHead] = true
+		}
+		for _, revision := range slices.Sorted(maps.Keys(revisions)) {
+			facts.WorkflowListings = append(facts.WorkflowListings, listWorkflows(git, revision))
+		}
+	}
 	facts.WorkflowInputDigest, _ = facts.Digest()
 	return facts
+}
+
+// listWorkflows is the listing of WorkflowsDir in revision's tree, as the clone answers it, or why
+// the clone could not list it.
+func listWorkflows(git Repository, revision string) WorkflowListing {
+	l := WorkflowListing{Files: []TreeFile{}, Revision: revision}
+	files, held, err := git.ListTree(revision, WorkflowsDir)
+	switch {
+	case err != nil:
+		l.Unavailable = err.Error()
+	case !held:
+		l.Unavailable = "the clone holds no " + revision
+	default:
+		for _, path := range slices.Sorted(maps.Keys(files)) {
+			l.Files = append(l.Files, TreeFile{Blob: files[path], Path: path})
+		}
+	}
+	return l
 }
 
 // workflowPaths is every workflow path the repository's workflow listing and sources name.

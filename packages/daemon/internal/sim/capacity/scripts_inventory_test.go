@@ -17,9 +17,11 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
+// The wait and cancellation inventories run against production classification: WaitDecisionOf
+// (waitDecisionOf) and the cancellation policy's act definitions (cancellationDecisionOf).
 var (
-	inventoryWaitDecision       func(waitMember) (waitDecision, error)
-	inventoryCancellationPolicy func(cancellationMember) (cancellationDecision, error)
+	inventoryWaitDecision       = waitDecisionOf
+	inventoryCancellationPolicy = cancellationDecisionOf
 )
 
 type scriptSite struct {

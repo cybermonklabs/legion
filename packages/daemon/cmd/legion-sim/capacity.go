@@ -1,9 +1,13 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -106,7 +110,86 @@ func newCapacityCommand(stdout io.Writer) *cobra.Command {
 	inputs.Flags().StringVar(&out, "out", "", "the gzip JSON capacity input file to write atomically")
 	inputs.Flags().StringVar(&selectionInput, "selection-input", "", "the selection input a source-(4) candidate's generator capture is read from (optional)")
 	return group(&cobra.Command{Use: "capacity", Short: "prepare recorded capacity replay inputs"}, inputs, newManifestCommand(stdout),
-		newSelectionInputCommand(stdout), newSelectCommand(stdout))
+		newSelectionInputCommand(stdout), newSelectCommand(stdout), newPoliciesCommand(stdout))
+}
+
+// newPoliciesCommand is `legion-sim capacity policies --capacity-input <file> --workload
+// <historical|sha> [--background <file>] [--commit <sha>] --runner-out <file> --cancellation-out
+// <file>`: it writes the runner policy and the cancellation policy of the workload from a capacity
+// input (capacity.BuildRunnerPolicy, capacity.BuildCancellationPolicy), each in canonical JSON, and
+// prints each file's SHA-256, the run header's runner_policy_digest and cancellation_policy_digest.
+// It reads no network, and writes neither file where either policy cannot be written.
+func newPoliciesCommand(stdout io.Writer) *cobra.Command {
+	var capacityInput, workload, background, commit, runnerOut, cancellationOut string
+	cmd := &cobra.Command{
+		Use:   "policies",
+		Short: "write the runner policy and the cancellation policy of a workload from a capacity input, without network reads",
+		Long: "Write the runner policy of a workload (each pool with its capacity, its repositories, the runner labels of\n" +
+			"the recorded jobs it takes and the competing occupancy it includes) and its cancellation policy (each\n" +
+			"cancelling act at each workload revision, with its trigger, actor, request time, the request-to-stop\n" +
+			"delays the record's direct evidence gives, and its calls). A fact the capacity input lacks is named,\n" +
+			"and the policy is then incomplete: never a pool with no limit, and never a delay the record does not join.",
+		Args: noArguments,
+		RunE: func(*cobra.Command, []string) error {
+			for _, field := range []struct{ flag, value string }{{"--capacity-input", capacityInput}, {"--workload", workload},
+				{"--runner-out", runnerOut}, {"--cancellation-out", cancellationOut}} {
+				if field.value == "" {
+					return usageError{fmt.Errorf("%s is required", field.flag)}
+				}
+			}
+			in, inputDigest, err := capacity.ReadInputs(capacityInput, "")
+			if err != nil {
+				return err
+			}
+			var backgroundDigest *string
+			if background != "" {
+				data, err := os.ReadFile(background)
+				if err != nil {
+					return err
+				}
+				if !json.Valid(data) {
+					return fmt.Errorf("background manifest %s is no JSON value", background)
+				}
+				sum := sha256.Sum256(data)
+				digest := hex.EncodeToString(sum[:])
+				backgroundDigest = &digest
+			}
+			producer := commitOf(commit)
+			runner, err := capacity.BuildRunnerPolicy(in, inputDigest, backgroundDigest, workload, producer)
+			if err != nil {
+				return err
+			}
+			cancellation, err := capacity.BuildCancellationPolicy(in, inputDigest, backgroundDigest, workload, producer)
+			if err != nil {
+				return err
+			}
+			runnerDigest, _, err := capacity.WriteRunnerPolicy(runnerOut, runner)
+			if err != nil {
+				return err
+			}
+			cancellationDigest, _, err := capacity.WriteCancellationPolicy(cancellationOut, cancellation)
+			if err != nil {
+				return err
+			}
+			observations := 0
+			for _, act := range cancellation.Acts {
+				observations += len(act.Observations)
+			}
+			fmt.Fprintf(stdout, "runner_policy_digest: %s\ncancellation_policy_digest: %s\n", runnerDigest, cancellationDigest)
+			fmt.Fprintf(stdout, "runner policy: %s, %d pools, %d gaps\n", runner.Status, len(runner.Pools), len(runner.Incomplete))
+			fmt.Fprintf(stdout, "cancellation policy: %s, %d acts, %d observations, %d gaps\n", cancellation.Status, len(cancellation.Acts), observations,
+				len(cancellation.Incomplete))
+			fmt.Fprintf(stdout, "record: %s to %s\n", in.From.UTC().Format(time.RFC3339), in.End.UTC().Format(time.RFC3339))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&capacityInput, "capacity-input", "", "the capacity input that capacity inputs wrote")
+	cmd.Flags().StringVar(&workload, "workload", "", "historical, or the candidate's final head commit")
+	cmd.Flags().StringVar(&background, "background", "", "the background manifest, whose digest each policy names (optional)")
+	cmd.Flags().StringVar(&commit, "commit", "", "the commit of the simulator, read from the build where it is not given")
+	cmd.Flags().StringVar(&runnerOut, "runner-out", "", "the runner policy to write atomically")
+	cmd.Flags().StringVar(&cancellationOut, "cancellation-out", "", "the cancellation policy to write atomically")
+	return cmd
 }
 
 // newManifestCommand is `legion-sim capacity manifest --census <file> --seed <n> --target <n>

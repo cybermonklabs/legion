@@ -177,6 +177,40 @@ func (g *SelectionGit) Contents(blob string) ([]byte, error) {
 	return run.stdout, nil
 }
 
+// ListTree is the blob of each file directly in dir (a path ending in "/") of a tree or commit,
+// by its path, as git ls-tree lists them: a subdirectory is no file. It answers false where the
+// clone holds no such tree or commit.
+func (g *SelectionGit) ListTree(treeish, dir string) (map[string]string, bool, error) {
+	args := []string{"rev-parse", "--verify", "-q", treeish + "^{tree}"}
+	run := g.run(nil, nil, args...)
+	switch {
+	case answered(run) && run.code != 0:
+		return nil, false, nil
+	case !run.ok():
+		return nil, false, gitFailure(args, run)
+	}
+	args = []string{"ls-tree", "-z", treeish, "--", dir}
+	run = g.run(nil, nil, args...)
+	if !run.ok() {
+		return nil, false, gitFailure(args, run)
+	}
+	files := map[string]string{}
+	for _, entry := range strings.Split(string(run.stdout), "\x00") {
+		if entry == "" {
+			continue
+		}
+		meta, path, separated := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		if !separated || len(fields) != 3 {
+			return nil, false, fmt.Errorf("git ls-tree listed %q, which is no entry", entry)
+		}
+		if fields[1] == "blob" {
+			files[path] = fields[2]
+		}
+	}
+	return files, true, nil
+}
+
 // ChangedPaths is git diff --no-renames --name-only from..to: a rename is its old path and its new.
 func (g *SelectionGit) ChangedPaths(from, to string) ([]string, error) {
 	args := []string{"diff", "--no-renames", "--name-only", "-z", from, to}

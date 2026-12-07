@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
@@ -30,7 +31,10 @@ const InputVersion = 1
 // is each project repository's facts a selection reads that `capacity inputs`
 // prepared with its clone (selection.PrepareFacts): every run's provenance, its
 // changed paths and the simulated workloads, under workflow_input_digest; it is
-// absent from an input prepared without them.
+// absent from an input prepared without them. Pools is each runner pool the input
+// declares from its repositories' own evidence (PoolDeclaration); absent, it
+// declares none, and a runner policy names each repository no pool declares
+// incomplete, never a pool with no limit nor cybermonklabs/legion's pool.
 type Inputs struct {
 	SchemaVersion         int                                `json:"schema_version"`
 	SourceDigest          string                             `json:"source_digest"`
@@ -44,6 +48,36 @@ type Inputs struct {
 	CensusRepository      string                             `json:"census_repository"`
 	PullRequestDiscovery  *PullRequestDiscovery              `json:"pull_request_discovery"`
 	Selection             map[string]*selection.Facts        `json:"selection,omitempty"`
+	Pools                 []PoolDeclaration                  `json:"pools,omitempty"`
+}
+
+// PoolDeclaration is a runner pool: its id, how many jobs it runs at once, the
+// repositories whose jobs it runs, the runner labels by which a job of one of
+// those repositories is placed in it, and the evidence it is declared from. A
+// label places a job only with its repository: the same label of another
+// repository is another (repository, label) pair, which this pool does not hold.
+// A pool whose capacity the evidence does not show is not declared.
+type PoolDeclaration struct {
+	Capacity     int      `json:"capacity"`
+	Evidence     string   `json:"evidence"`
+	Labels       []string `json:"labels"`
+	PoolID       string   `json:"pool_id"`
+	Repositories []string `json:"repositories"`
+}
+
+// validate holds a pool to its id, a capacity of one job or more, its evidence, and
+// its labels and repositories, each sorted, named once and none empty.
+func (p PoolDeclaration) validate() error {
+	if p.PoolID == "" || p.Capacity < 1 || p.Evidence == "" || len(p.Labels) == 0 || len(p.Repositories) == 0 {
+		return fmt.Errorf("pool %q lacks its id, a capacity of one job or more, its evidence, its labels or its repositories", p.PoolID)
+	}
+	if !ascending(p.Labels, strings.Compare) || slices.Contains(p.Labels, "") {
+		return fmt.Errorf("pool %s's labels are not sorted, each once, none empty", p.PoolID)
+	}
+	if !ascending(p.Repositories, strings.Compare) || slices.ContainsFunc(p.Repositories, func(repo string) bool { return !raw.IsRepositoryName(repo) }) {
+		return fmt.Errorf("pool %s's repositories are not sorted repository names, each once", p.PoolID)
+	}
+	return nil
 }
 
 type InputGap struct {
@@ -214,6 +248,15 @@ func (in Inputs) validate() error {
 		if err != nil || digest != facts.WorkflowInputDigest {
 			return fmt.Errorf("capacity inputs: the selection facts of %s do not match their workflow_input_digest", repo)
 		}
+		// Each listing is of one revision, in revision order, and holds only the workflows of it.
+		for i, listing := range facts.WorkflowListings {
+			if err := listing.Validate(); err != nil {
+				return fmt.Errorf("capacity inputs: the selection facts of %s: %w", repo, err)
+			}
+			if i > 0 && facts.WorkflowListings[i-1].Revision >= listing.Revision {
+				return fmt.Errorf("capacity inputs: the workflow listings of %s are out of revision order, or one is listed twice", repo)
+			}
+		}
 	}
 	for repo, r := range in.Repositories {
 		if !raw.IsRepositoryName(repo) || r == nil {
@@ -248,6 +291,25 @@ func (in Inputs) validate() error {
 			}
 			if d.RunID != id {
 				return fmt.Errorf("capacity inputs: run %d's cancellation diagnostic is held as run %d's", d.RunID, id)
+			}
+		}
+	}
+	// A pool is named once, and a (repository, label) pair places a job in one pool.
+	ids, pairs := map[string]bool{}, map[[2]string]string{}
+	for _, pool := range in.Pools {
+		if err := pool.validate(); err != nil {
+			return fmt.Errorf("capacity inputs: %w", err)
+		}
+		if ids[pool.PoolID] {
+			return fmt.Errorf("capacity inputs: pool %s is declared twice", pool.PoolID)
+		}
+		ids[pool.PoolID] = true
+		for _, repo := range pool.Repositories {
+			for _, label := range pool.Labels {
+				if other, held := pairs[[2]string{repo, label}]; held {
+					return fmt.Errorf("capacity inputs: pools %s and %s both place %s's jobs labelled %s", other, pool.PoolID, repo, label)
+				}
+				pairs[[2]string{repo, label}] = pool.PoolID
 			}
 		}
 	}

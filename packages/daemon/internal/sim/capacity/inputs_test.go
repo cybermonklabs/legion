@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -115,6 +116,7 @@ func TestTheCapacityInputRoundTrips(t *testing.T) {
 		})
 	}
 	checkDiscoveryDerivation(t)
+	t.Run("workflow listings", func(t *testing.T) { checkWorkflowListings(t, in) })
 	// A missing field is not a complete empty inventory.
 	text, err := json.Marshal(in)
 	if err != nil {
@@ -359,6 +361,62 @@ func TestTheCapacityInputCarriesTheCancellationEvidence(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if bytes.Equal(text, data) {
 				t.Fatal("the case changed nothing")
+			}
+			path := filepath.Join(t.TempDir(), "bad.json.gz")
+			writeCapacityText(t, path, text)
+			if _, _, err := ReadInputs(path, ""); err == nil {
+				t.Fatal("accepted it")
+			}
+		})
+	}
+}
+
+// checkWorkflowListings holds the selection facts' workflow listings to a strict round trip: facts
+// with none write no member for them and read back as they were, as an input written before the
+// listings were read does; the two captured listings (testdata/policies) read back as written; and a
+// listing out of its shape, with the facts' digest made over it, is refused.
+func checkWorkflowListings(t *testing.T, in Inputs) {
+	roundTrip := func(t *testing.T, facts *selection.Facts) {
+		t.Helper()
+		value := in
+		value.Selection = map[string]*selection.Facts{"cybermonklabs/legion": facts}
+		path := filepath.Join(t.TempDir(), "listed.json.gz")
+		digest, _, err := WriteInputs(path, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, _, err := ReadInputs(path, digest)
+		if err != nil || !reflect.DeepEqual(read, value) {
+			t.Fatalf("the selection facts changed in the capacity input: %v", err)
+		}
+	}
+	digested := func(f selection.Facts) *selection.Facts {
+		f.WorkflowInputDigest, _ = f.Digest()
+		return &f
+	}
+	none := digested(selection.Facts{Provenance: []selection.Provenance{}, Paths: []selection.RunPaths{}, SimulatedWorkloads: map[string]selection.Workload{}})
+	roundTrip(t, none)
+	if data, err := json.Marshal(none); err != nil || bytes.Contains(data, []byte("workflow_listings")) {
+		t.Fatalf("facts with no listing write a member for them: %s", data)
+	}
+	listed := *none
+	listed.WorkflowListings = capturedListings(t)
+	roundTrip(t, digested(listed))
+	for name, change := range map[string]func([]selection.WorkflowListing){
+		"a file outside the directory": func(l []selection.WorkflowListing) { l[0].Files[0].Path = "README.md" },
+		"revisions out of order":       func(l []selection.WorkflowListing) { l[0], l[1] = l[1], l[0] },
+		"an unread listing with files": func(l []selection.WorkflowListing) { l[0].Unavailable = "the clone holds no " + l[0].Revision },
+		"a file listed twice":          func(l []selection.WorkflowListing) { l[0].Files[1] = l[0].Files[0] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := listed
+			bad.WorkflowListings = capturedListings(t)
+			change(bad.WorkflowListings)
+			value := in
+			value.Selection = map[string]*selection.Facts{"cybermonklabs/legion": digested(bad)}
+			text, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
 			}
 			path := filepath.Join(t.TempDir(), "bad.json.gz")
 			writeCapacityText(t, path, text)

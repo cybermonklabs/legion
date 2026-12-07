@@ -1,0 +1,92 @@
+{
+  "assignment_order": [
+    "ready_time",
+    "job_identity"
+  ],
+  "background_digest": null,
+  "capacity_input_digest": "2636bf5fecc03fe382fdedf74bb535e0f395933e3179a9661fae4866ee8e430a",
+  "incomplete": [],
+  "pools": [
+    {
+      "capacity": 360,
+      "competing_occupancy": [
+        {
+          "end": "2026-12-08T00:00:00Z",
+          "from": "2026-12-06T00:00:00Z",
+          "reason": "",
+          "repository": "cybermonklabs/oh-my-pi",
+          "status": "covered"
+        }
+      ],
+      "decisions": [
+        {
+          "label": "ubuntu-24.04",
+          "repository": "cybermonklabs/legion"
+        },
+        {
+          "label": "ubuntu-24.04-arm",
+          "repository": "cybermonklabs/legion"
+        },
+        {
+          "label": "macos-15",
+          "repository": "cybermonklabs/oh-my-pi"
+        },
+        {
+          "label": "ubuntu-22.04",
+          "repository": "cybermonklabs/oh-my-pi"
+        },
+        {
+          "label": "ubuntu-24.04",
+          "repository": "cybermonklabs/oh-my-pi"
+        },
+        {
+          "label": "windows-2025",
+          "repository": "cybermonklabs/oh-my-pi"
+        }
+      ],
+      "evidence": "the spec's shared 360-slot pool of GitHub's standard hosted runners that cybermonklabs/legion and cybermonklabs/oh-my-pi run in (event contract v19), with the standard labels GitHub's hosted-runner reference listed on 2026-12-07",
+      "labels": [
+        "macos-15",
+        "macos-15-intel",
+        "macos-26",
+        "macos-26-intel",
+        "macos-latest",
+        "ubuntu-22.04",
+        "ubuntu-22.04-arm",
+        "ubuntu-24.04",
+        "ubuntu-24.04-arm",
+        "ubuntu-26.04",
+        "ubuntu-26.04-arm",
+        "ubuntu-latest",
+        "ubuntu-slim",
+        "windows-11-arm",
+        "windows-11-vs2026-arm",
+        "windows-2022",
+        "windows-2025",
+        "windows-2025-vs2026",
+        "windows-latest",
+        "xcode-27"
+      ],
+      "pool_id": "cybermonklabs-standard-hosted",
+      "repositories": [
+        "cybermonklabs/legion",
+        "cybermonklabs/oh-my-pi"
+      ],
+      "status": "complete"
+    }
+  ],
+  "producer_revision": "fixture",
+  "record_end": "2026-12-08T00:00:00Z",
+  "record_from": "2026-12-06T00:00:00Z",
+  "release": "effective_end",
+  "schema_version": 1,
+  "status": "complete",
+  "workload": "historical",
+  "workload_revisions": [
+    "1b5ea0a0e95e0f0ea3a019a7e8b59e53d5d09f5a",
+    "5e8338addc610564ecc339270667b6a5483ec8c4",
+    "70f3f0441942b336e6ab1db4e4d49e69f1c70f2b",
+    "8e961beb11c11a026ebb7451afc514909a70033c",
+    "d6fe0ee9f7b2a08873b07f9f4a84b238c125c90d"
+  ]
+}

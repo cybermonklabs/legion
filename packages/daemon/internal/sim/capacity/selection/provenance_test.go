@@ -383,6 +383,10 @@ func (b boundRepository) Blob(tree, path string) (string, bool, error) {
 	return blob, held, nil
 }
 
+func (b boundRepository) ListTree(string, string) (map[string]string, bool, error) {
+	return nil, false, errNotCaptured
+}
+
 func (b boundRepository) Contents(blob string) ([]byte, error) {
 	content, held := b.f.Blobs[blob]
 	if !held {
