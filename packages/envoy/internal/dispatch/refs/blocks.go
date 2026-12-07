@@ -289,11 +289,40 @@ type VersionBlocks struct {
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
+	// Texts is the pure block-text work prepared from this same markdown, blocks and origins
+	// before a create takes its locks; nil makes the ordinary index compute it as before.
+	Texts *PreparedBlockTexts
 	// DeferredLinkStamp dates new links' feed position to the settlement event, not the
 	// version event or a document mention they inherit their time from.
 	DeferredLinkStamp bool
 	Typed             TypedFacts
 	Beside            graphstore.Uncaused
+}
+
+// PreparedBlockTexts holds a render's indexable blocks, hashes and excerpt cuts. It depends on
+// no document address or database state. A changed render must prepare a new value.
+type PreparedBlockTexts struct {
+	nodes         []model.ArtifactBlock
+	texts         []preparedBlockText
+	long, longest int
+}
+
+type preparedBlockText struct {
+	sum     blockSumHex
+	excerpt string
+}
+
+// PrepareBlockTexts does the text-only work planBlockTexts consumes, using the same unique-block
+// rule and excerpt cutter as an index with no prepared input.
+func PrepareBlockTexts(markdown string, blocks []model.ArtifactBlock, origins text.Origins) *PreparedBlockTexts {
+	nodes, long, longest := uniqueBlocks(blocks)
+	prepared := &PreparedBlockTexts{nodes: nodes, texts: make([]preparedBlockText, len(nodes)), long: long, longest: longest}
+	for position, block := range nodes {
+		body := markdown[block.From:block.To]
+		blockTextSum(&prepared.texts[position].sum, body)
+		prepared.texts[position].excerpt = BlockExcerpt(body, origins)
+	}
+	return prepared
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -508,7 +537,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	indexing.deferredLinkStamp = version.DeferredLinkStamp
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
-	nodes, fits := indexing.indexedNodes(version.Blocks)
+	nodes, fits := indexing.indexedNodes(version)
 	texts := indexing.planBlockTexts(index, version, nodes, fits, now)
 	if err := indexing.planTextSince(ctx, q, index); err != nil {
 		return BlockIndexing{}, err
@@ -542,17 +571,23 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 // version's unique blocks (uniqueBlocks) and, beside each, whether its address fits the store's
 // key (blockFits), which every later step reads rather than asking again, and it logs a warning
 // naming the document and the version for the blocks past either bound.
-func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.ArtifactBlock, []bool) {
-	artifactID, version, refKey := b.artifactID, b.version, b.refKey
-	nodes, long, longest := uniqueBlocks(blocks)
+func (b *BlockIndexing) indexedNodes(version VersionBlocks) ([]model.ArtifactBlock, []bool) {
+	artifactID, number, refKey := b.artifactID, b.version, b.refKey
+	var nodes []model.ArtifactBlock
+	var long, longest int
+	if version.Texts != nil {
+		nodes, long, longest = version.Texts.nodes, version.Texts.long, version.Texts.longest
+	} else {
+		nodes, long, longest = uniqueBlocks(version.Blocks)
+	}
 	if long > 0 {
 		slog.Warn("dispatch: block ids past the bound are not graph nodes; a mention inside one of their blocks starts at the block holding it",
-			"artifact", artifactID, "version", version, "blocks", long, "longest_bytes", longest, "bound_bytes", text.MaxBlockIDBytes)
+			"artifact", artifactID, "version", number, "blocks", long, "longest_bytes", longest, "bound_bytes", text.MaxBlockIDBytes)
 	}
 	fits, unaddressable := blockFits(refKey, nodes)
 	if unaddressable > 0 {
 		slog.Warn("dispatch: block addresses past the bound are no nodes of the store; their rows carry no node address and the pass states no fact about them",
-			"artifact", artifactID, "version", version, "blocks", unaddressable, "ref_key_bytes", len(refKey), "bound_bytes", MaxBlockNodeBytes)
+			"artifact", artifactID, "version", number, "blocks", unaddressable, "ref_key_bytes", len(refKey), "bound_bytes", MaxBlockNodeBytes)
 	}
 	return nodes, fits
 }
@@ -587,7 +622,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, version VersionBlocks, 
 	// A block whose text no version moved needs no string of its sum: the comparison against
 	// the sum the index holds reads the hex out of one buffer this loop keeps, and only a
 	// block this version writes a row for takes a string of its own.
-	var sum blockSumHex
+	var buffer blockSumHex
 	for position, block := range nodes {
 		body := version.Markdown[block.From:block.To]
 		previous, kept := stored[block.ID]
@@ -595,14 +630,24 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, version VersionBlocks, 
 		if kept && previous.node == "" {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits[position]})
 		}
-		blockTextSum(&sum, body)
+		sum := &buffer
+		if version.Texts != nil {
+			sum = &version.Texts.texts[position].sum
+		} else {
+			blockTextSum(sum, body)
+		}
 		same := kept && previous.sum == string(sum[:])
 		if same {
 			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position])}
 			continue
 		}
 		hexSum := string(sum[:])
-		excerpt := BlockExcerpt(body, version.Origins)
+		var excerpt string
+		if version.Texts != nil {
+			excerpt = version.Texts.texts[position].excerpt
+		} else {
+			excerpt = BlockExcerpt(body, version.Origins)
+		}
 		joined := now
 		if kept {
 			joined = previous.joined
@@ -802,6 +847,48 @@ func (b BlockIndexing) Stated() graphstore.Uncaused {
 // read names the same targets the written index would.
 func (b BlockIndexing) Cited(ctx context.Context, q Queryer) ([]Target, error) {
 	return citedBlocks(ctx, q, b.artifactID, b.textIDs)
+}
+
+// CitedBy is Cited against the reference and block-index records a transaction's queued writes
+// leave. A pending UUID starts with no stored rows, but earlier plans can already cite its
+// blocks; those targets must remain visible to a later index in the same transaction.
+func (b BlockIndexing) CitedBy(referenced map[Target][]Target, indexes map[string]BlockIndex) []Target {
+	if len(b.textIDs) == 0 {
+		return nil
+	}
+	var cited map[Target]struct{}
+	hold := func(target Target) {
+		if target.Kind != "block" || len(target.ID) <= len(b.refKey) ||
+			target.ID[len(b.refKey)] != '#' || !strings.HasPrefix(target.ID, b.refKey) {
+			return
+		}
+		if cited == nil {
+			cited = make(map[Target]struct{})
+		}
+		cited[target] = struct{}{}
+	}
+	for _, targets := range referenced {
+		for _, target := range targets {
+			hold(target)
+		}
+	}
+	for _, index := range indexes {
+		for _, link := range index.links {
+			hold(link.target)
+		}
+	}
+	if len(cited) == 0 {
+		return nil
+	}
+	var changed []Target
+	for _, id := range b.textIDs {
+		target := Target{Kind: "block", ID: blockNodeAddress(b.refKey, id)}
+		if _, found := cited[target]; found {
+			changed = append(changed, target)
+			delete(cited, target)
+		}
+	}
+	return changed
 }
 
 // Held is what the document's block index holds once the indexing is written.

@@ -9,15 +9,18 @@ The live document surface: the collaborative websocket room, where ygo returns a
 `PrepareSeed` prepares a new document without its address or a transaction (`mutation.go`).
 It parses and renders the Markdown and checks the ask content, document limits and CI-check rules that depend on text alone.
 It encodes the first Yjs update and checks its item limit.
-The prepared value holds the read-back tree, task count, render stamp, block pointers and the lists of pointers and CI checks that still need validation.
+The prepared value holds the read-back tree, task count, render stamp, block pointers, the lists of pointers and CI checks that still need validation, the pure mention scan and the indexable blocks' hashes and excerpt cuts.
+`PrepareSeed` takes the caller's origins for dashboard URLs; mention resolution still reads the database under the create's existing locks (`refs.Reader.ResolveMentions`).
+The index reuses the prepared scan, hashes and cuts only where the seed's origins equal the indexing service's (`preparedReferences`, `text.Origins.Equal`), and otherwise scans and cuts the text itself.
+A rolling-build ask repair that changes the seed's rendering or offsets refreshes the mention scan, hashes and excerpt cuts too (`PreparedSeed.storeRepairs`).
 In the create transaction, `SeedText` checks pointer targets and stored CI results at the pending address and queues the prepared update through `AppendUpdateTx`.
 It records the prepared rendering and read-back on the ledger for the first version.
 The create queues the prepared task count after the version it describes (`RecordPreparedTaskProgress`).
-The typed-node pass is the exception to deferring the spec's index: `Ledger.CreatedSpecNodes` works from the prepared tree under the project's owner lock, and `PrepareSeed` has already found whether the tree holds a decision, reading or ask block, or a requirement, check or plan task, so a spec with none costs the pass no statement.
+The create's separate typed-node pass (`Ledger.CreatedSpecNodes`) works from the prepared tree under the project's owner lock, and `PrepareSeed` has already found whether the tree holds a decision, reading or ask block, or a requirement, check or plan task, so a spec with none costs that pass no statement.
 Before `SeedText`, `CreatedSpecNodes.OpenAsks` opens each ask through settlement's own `openAskBlock`: the ask's node, row, author's follow, its own references and parts, and the write of its block's server attributes for the fleet as it stands (`askReadableWrite`), which the seed then stores.
-After the version's insert, `IndexTypedNodes` writes the decisions and readings with their tuples and typed-tie projections through the pass a deferred version takes (`indexTypedVersion`).
-Then it writes each requirement, check and plan task's node, its `part_of` and each `serves` with its `block_refs` row, with the block index's own code (`refs.PlanCreatedBlocks`: `blockNode`, `planBlockParents` and `planBlockRefs` held to those blocks and that kind), planned against what the typed pass leaves the index holding, so the settlement finds each one written and writes none of them again.
-It writes them for a spec of any size.
+The version's own index (`Ledger.IndexCreatedSpec`, `IndexDocumentReferences`) writes the decisions and readings with their tuples and typed-tie projections, and within the inline bound every block's node and references.
+Past the bound, `CreatedSpecNodes.indexBeside` writes each requirement, check and plan task's node, its `part_of` and each `serves` with its `block_refs` row through the block index's own code (`refs.PlanCreatedBlocks`), planned against what the version's index leaves queued.
+Those typed nodes are written for a spec of any size, and settlement finds each already written.
 A version that drops one of them before the spec's first index states it gone, each from the nodes whose current `part_of` is the document (`unindexedNodesLacking`): an edit's version, which the edit indexes whatever its size (`writeVersionTx`, `indexDocument`), and an upload's within the bound, through the block index's first indexing of a never-indexed document (`refs.PlanBlocks`); an upload's replacement past the bound, whose blocks the reconciliation indexes later, through the typed-node pass over an empty index (`refs.PlanDecisionNodes`), at the upload's commit, where the reconciliation's first indexing would otherwise state it gone only once it runs.
 The decision and reading facts carry `issue.created`; after it, `QueueAskEvents` writes each opened ask's shaped ties and appends its native `ask.opened`, which causes that ask's facts.
 The ledger publishes `issue.created` before those ask events, only after commit.

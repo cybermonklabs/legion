@@ -339,7 +339,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if hasSpec {
 		markdown = *input.Spec
 	}
-	prepared, err := docs.PrepareSeed(markdown)
+	prepared, err := docs.PrepareSeed(markdown, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

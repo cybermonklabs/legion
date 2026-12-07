@@ -72,7 +72,7 @@ func seedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Se
 		t.Fatalf("store the decisions document of %s: %v", issueKey, err)
 	}
 	session := model.Actor{Kind: "session", ID: decidingSession}
-	prepared, err := docs.PrepareSeed(markdown)
+	prepared, err := docs.PrepareSeed(markdown, testOrigins)
 	if err != nil {
 		t.Fatalf("prepare the decisions document: %v", err)
 	}

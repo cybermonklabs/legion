@@ -21,7 +21,7 @@ import (
 // on a fixture the size of the load harness's large specs, and judge the transaction the request
 // ran with storetest's xid rig: from the statement that gave the transaction its xid to its
 // COMMIT, no statement-free gap over 5 ms, and no more time in gaps than in statements (plan D6).
-// Every measurement declares the shape of the window it shows (storetest.XidShape): the most
+// Every xid measurement declares the shape of the window it shows (storetest.XidShape): the most
 // statements that window may hold and what they are, which the rig holds it to in every build -
 // storetest.XidBatchedWindow for a route whose write phase is one queued batch, and
 // storetest.XidWindowOf for one whose window legitimately holds more. A route that runs an
@@ -33,6 +33,8 @@ import (
 // xidFixtureSettlesNothing, past any test's deadline, so no settlement races the measured request,
 // except where a route needs settlement to have run first (the block ask). The fixture itself is
 // xid_fixture_test.go's.
+// The separate project-owner-lock measurement uses AssertXidGaps instead: it opens at the lock,
+// not the first xid, logs every statement and gap, and imposes no statement count.
 //
 // This file, the route window table's (route_xid_window_test.go and the files of its rows),
 // issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go build without the race
@@ -615,12 +617,7 @@ func TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create: status=%d body=%s", response.Code, response.Body)
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(12,
-		"the owner-lock and number-read batch, the document-time read, the seed and version reads, "+
-			"the block-parent read, then the create's six write-phase trips through COMMIT"))
-	if len(report.Windows) != 1 {
-		t.Fatalf("project owner lock windows = %d, want one", len(report.Windows))
-	}
+	storetest.AssertXidGaps(t, report)
 }
 
 // A create naming a GitHub issue Dispatch already tracks answers that issue

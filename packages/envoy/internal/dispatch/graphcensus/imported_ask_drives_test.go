@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -513,7 +514,7 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	`, issue, project).Scan(&document); err != nil {
 		t.Fatalf("write the decisions document of %s: %v", issue, err)
 	}
-	prepared, err := docs.PrepareSeed(markdown)
+	prepared, err := docs.PrepareSeed(markdown, text.NewOrigins(writersServerURL))
 	if err != nil {
 		t.Fatalf("prepare the decisions document's first text: %v", err)
 	}

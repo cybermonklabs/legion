@@ -19,7 +19,21 @@ When the index version is null or below the latest version, it resolves any rema
 
 An issue create resolves the spec's references in its own transaction, under the project's owner lock, as every version write resolves its own (`docs.Ledger.IndexCreatedSpec`), before its write phase inserts the issue's and the spec's rows.
 `createIssueFrom` registers the spec's address (`RegisterPendingArtifact`, above) and the issue's key (`RegisterPendingIssue`) on the ledger, and a reference read of the transaction answers for those queued rows from it as for stored ones (`refs.Pending`, merged by `resolveIssueTargets` and `scanArtifactTargets`), so a self-reference resolves to the issue and the spec the create is writing.
-A spec of more than 2,000 blocks leaves its references to the block-index reconciliation, as every version write past that bound does, and `indexOwedDocument` resolves them after the create commits, under the document owner's lock.
+A spec of more than 2,000 blocks still indexes its document mentions and typed nodes in the create; its remaining blocks and their links are left to `indexOwedDocument` after the commit, under the document owner's lock.
+
+Only a document registered pending by this transaction (`Ledger.RegisterPendingArtifact`) starts with known-empty block, reference and excerpt records on the ledger.
+The caller registers only a UUID minted in that transaction: by the create's owner-lock-and-number statement, or by `QueueNewArtifact` for a new-document upload.
+The index skips six stored-state reads: blocks, block references, the block stand, cited blocks, held reference targets and moved excerpts.
+Later indexing sees the ledger's queued blocks, links, stand, reference targets and excerpt records, never an empty answer substituted for them.
+`BlockIndexing.CitedBy` reads queued citations, and `ExcerptIndex` keeps the record rule's per-row stamps, freshness and owed state across those plans.
+The block-parent comparison stays a read under the lock: it is keyed by the reference address, which an earlier document could have held (`heldBlockParentDifferences`).
+An upload or edit of an existing document, and settlement, has no pending registration and keeps those stored-state reads.
+
+The create prepares the mention scan and the indexable blocks' hashes and excerpt cuts before any create lock (`docs.PrepareSeed`, `PrepareBlockTexts`).
+They use the server's static origins for dashboard URLs.
+`Reader.ResolveMentions` still resolves the prepared candidates in the indexing transaction, and `PlanBlocks` consumes the prepared block text through its ordinary plan.
+Every other version keeps that plan's existing text work.
+An ask repair that changes the seed refreshes the prepared products before they are consumed.
 
 When the reconciliation first indexes a version whose write left its block index to it, or one an older build wrote, the version's rows in `refs` and `block_refs` take the id of the `artifact.references_indexed` event it appends as their `source_seq`.
 New block-link tuples take the same id as their `legacy_source_seq`.

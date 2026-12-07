@@ -45,9 +45,9 @@ A deferred trigger at COMMIT may take `priority_members_lock`; no writer holds t
 An issue create (`createIssueFrom`) takes its project's owner lock, reads and then updates `next_number`, and takes the board's rank lock before it locks the parent row or inserts the issue.
 The update of the number is the exception to taking the rank lock before row locks and writes.
 The create's append to the new issue takes no owner lock (`events.Broker.QueueAppendForNewIssue`).
-The create writes its spec's typed nodes in that transaction under the project's owner lock: decisions and readings with their tuples and typed-tie `block_refs` projections, and native ask initialization with each ask's node, row, follow, references, parts, shaped ties and rolling-build block-attribute repair.
+The create writes its spec's whole index in that transaction within the inline bound (`docs.Ledger.IndexCreatedSpec`); past the bound its blocks remain owed and its typed nodes are still written inline.
+Native ask initialization includes each ask's node, row, follow, references, parts, shaped ties and rolling-build block-attribute repair.
 Decision and reading facts carry `issue.created`; each ask's own facts carry its `ask.opened`.
-The ordinary spec block index, mentions, excerpts and block graph remain owed in `document_block_versions` until after-commit reconciliation.
 A board PATCH (`writeIssue`) takes the issues' owner locks before the rank lock, leaving a proposed parent or rank neighbour out if it has no row at the first read.
 It keeps that absence for validation even if the row appears meanwhile.
 `CheckNeighbours` validates the named bounds during the read phase, and `Allocate` reads them and their gap again under the rank lock, after any spec-terms and document locks and before the write phase.
@@ -55,6 +55,11 @@ A priority create takes the list's rank lock in `prioritystore.RankAt` before it
 A priority PATCH (`patchPriorityFrom`) takes the same lock before `prioritystore.ReadForWrite` or `SetAttributes` can lock or write the row, and passes the held lock to `prioritystore.Move`.
 `TestEachRankWriteTakesTheRankLockInTheOneOrder` (`api/rank_lock_order_test.go`) checks the SQL order.
 The previous release uses the same rank lock keys but can take the locks in a different order during a roll (`cmd/dispatch/README.md`, "Two builds at once").
+
+The owner-lock hold regression uses `storetest.AssertXidGaps`: it requires one lock-to-commit window and applies the rig's gap verdict without imposing a statement count.
+It logs every statement and gap even on a pass.
+A kernel that cannot supply the rig's clocks, such as gVisor, is reported as not judging gaps; a CI run requiring gap judgment still fails there.
+Other xid-window tests retain their declared statement shapes (`AssertXidWindows`).
 
 Each process names protocol 1 (`store.OwnerLockProtocol`) at registration in `server_processes` (`processes.admit`) and at publication in `dashboard_builds` (`dashboard.Publish`).
 A publish of a build that `dashboard_builds` already holds moves only that row's `last_started_at`, so the row keeps the protocol of the publish that stored it first.

@@ -162,6 +162,9 @@ type Ledger struct {
 	// transaction plans against (planReplaceCounted, planBlockIndex).
 	referenced   map[refs.Target][]refs.Target
 	blockIndexes map[string]refs.BlockIndex
+	// excerpts holds the prior excerpt rows, freshness and owed state left by queued writes
+	// of a pending document. Presence means known state, initially empty, never an unread table.
+	excerpts map[string]refs.ExcerptIndex
 	// askParts holds, per ask this transaction has planned the parts of, what its part index
 	// holds once that plan is written: what a later plan of the same ask's parts in this
 	// transaction runs against (planAskPartIndex).
@@ -659,12 +662,35 @@ func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 // writes, or runs later in its write phase, while the document's own work names the artifact's id
 // from the start, so a read of the document's address here takes it from the ledger rather than
 // from the row (addressOfDocument). The caller records the address the queued insert writes
-// (refs.DocumentAddress).
+// (refs.DocumentAddress). A caller registers only an id it minted in this running transaction:
+// createIssueFrom's owner-lock-and-number statement (api/issue_create.go), or
+// QueueNewArtifact's select gen_random_uuid()::text (new_document.go). No stored index or
+// reference row can predate either UUID. Seed the overlays once; later indexing reads the
+// plans already queued here, never an empty answer substituted for them.
 func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.DocumentAddress) {
 	if l.artifacts == nil {
 		l.artifacts = make(map[string]refs.DocumentAddress)
 	}
 	l.artifacts[artifactID] = address
+	if l.blockIndexes == nil {
+		l.blockIndexes = make(map[string]refs.BlockIndex)
+	}
+	if _, known := l.blockIndexes[artifactID]; !known {
+		l.blockIndexes[artifactID] = refs.BlockIndex{}
+	}
+	if l.referenced == nil {
+		l.referenced = make(map[refs.Target][]refs.Target)
+	}
+	source := refs.Target{Kind: "artifact", ID: artifactID}
+	if _, known := l.referenced[source]; !known {
+		l.referenced[source] = nil
+	}
+	if l.excerpts == nil {
+		l.excerpts = make(map[string]refs.ExcerptIndex)
+	}
+	if _, known := l.excerpts[artifactID]; !known {
+		l.excerpts[artifactID] = refs.ExcerptIndex{}
+	}
 }
 
 // RegisterPendingIssue records key as an issues row this transaction creates and has not written
@@ -1461,6 +1487,7 @@ func (l *Ledger) Discard() {
 	// seals the ledger, when the table holds them, and each holds its version's whole markdown,
 	// which the same pooled context would keep.
 	l.latest = nil
+	l.excerpts = nil
 	l.endRebuilds()
 }
 

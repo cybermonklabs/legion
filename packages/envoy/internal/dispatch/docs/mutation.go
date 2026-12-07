@@ -838,12 +838,13 @@ func (seed PreparedSeed) TaskProgress() pmdoc.TaskProgress { return seed.progres
 func (seed PreparedSeed) holdsCreatedNodes() bool { return seed.typed || seed.blockNodes }
 
 // PrepareSeed does the work of seeding a new document that needs neither a transaction nor
-// the document's address.
-func PrepareSeed(markdown string) (PreparedSeed, error) {
-	return prepareSeed(markdown, maxUpdateItems)
+// the document's address. origins is the server's static list for dashboard references and
+// excerpt cuts, shared with the document service that stores the seed.
+func PrepareSeed(markdown string, origins text.Origins) (PreparedSeed, error) {
+	return prepareSeed(markdown, origins, maxUpdateItems)
 }
 
-func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
+func prepareSeed(markdown string, origins text.Origins, maxItems int) (PreparedSeed, error) {
 	rendered, read, checks, err := seedRendering(markdown)
 	if err != nil {
 		return PreparedSeed{}, err
@@ -857,6 +858,7 @@ func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
 	}
 	stamp, err := stampTree(read.Tree)
 	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree)}
+	rendered.prepareReferences(origins)
 	introduced := pmdoc.IntroducedBlockPointers(rendered.tree, nil)
 	blockTypes := introducedBlockTypes(introduced, rendered.offsets)
 	// One walk of the rendered blocks, before any lock, says whether the typed-node pass has work,
@@ -919,7 +921,8 @@ func (seed *PreparedSeed) storeRepairs(r *settlementReconciliation) error {
 	seed.readBack.Markdown = markdown
 	stamp, stampErr := stampTree(seed.readBack.Tree)
 	seed.rendered.markdown, seed.rendered.offsets = markdown, offsets
-	seed.rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: stampErr, pointers: seed.rendered.seed.pointers}
+	seed.rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: stampErr, pointers: seed.rendered.seed.pointers, origins: seed.rendered.seed.origins}
+	seed.rendered.prepareReferences(seed.rendered.seed.origins)
 	seed.update = update
 	return nil
 }
@@ -947,9 +950,9 @@ func ReplacementRendering(markdown string) (string, error) {
 // SeedText checks the prepared pointer targets, issue ties, CI check results and readings'
 // answers and writes a new room's first Yjs update inside the caller's artifact creation
 // transaction.
-// An issue create writes only its typed nodes from this same prepared tree, and opens its asks
-// on it before this write (Ledger.CreatedSpecNodes); its remaining index stays owed until
-// reconciliation.
+// An issue create opens its asks before this write (Ledger.CreatedSpecNodes), then indexes the
+// spec in its own transaction within the inline bound (Ledger.IndexCreatedSpec). Past that
+// bound its blocks remain owed and its typed nodes are still written in the create.
 //
 // The seed owes a settlement unless WriteDocumentText marked the append as unowed. Such a
 // seed writes no pending-settlement row and records no edit source or room state at commit.
@@ -3235,6 +3238,17 @@ type seedRenderingMetadata struct {
 	stamp    RenderStamp
 	stampErr error
 	pointers []pmdoc.BlockPointer
+	origins  text.Origins
+	mentions text.PreparedMentions
+	texts    *refs.PreparedBlockTexts
+}
+
+// prepareReferences refreshes the pure reference work for this exact seed rendering. Repairs
+// can change both markdown and offsets, so they call it again rather than keep the original cuts.
+func (rendered *renderedTree) prepareReferences(origins text.Origins) {
+	rendered.seed.origins = origins
+	rendered.seed.mentions = text.PrepareMentions(rendered.markdown, origins)
+	rendered.seed.texts = refs.PrepareBlockTexts(rendered.markdown, offsetBlocks(rendered.offsets), origins)
 }
 
 // writeVersionTx is the only path that changes the durable version protocol:

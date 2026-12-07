@@ -2328,6 +2328,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A create whose spec renders and holds 2,000 blocks or fewer writes the spec's whole block index, references and block graph in its own transaction, as the previous build's create does and as every version write writes its own (`docs.Ledger.IndexCreatedSpec`): `issue.created` names the spec's new edges and stamps them with its own id, and the create leaves no index debt.
   A create past the bound leaves the spec's blocks to the block-index reconciliation, as every version write past it does, and writes the nodes of the spec's requirements, checks and plan tasks, each one's `part_of` and each `serves` with its `block_refs` row, in its own transaction beside the decisions' and readings' nodes the version's own index writes, so a write against one of them finds it right after the create and each row is written once.
   New asks open through settlement's own ask opening, including their own references, parts, follows, shaped ties and the write of their blocks' server attributes, with `ask.opened` as their cause; document settlement finds them open and opens none again.
+  Before any create lock, `PrepareSeed` scans mentions and prepares block hashes and excerpt cuts against the server's static origins.
+  Mention targets still resolve in the transaction under the existing locks.
+  The index skips six stored-state reads only for the new artifact UUID registered pending by that transaction: blocks, block references, the block stand, cited blocks, held reference targets and moved excerpts.
+  Later indexing sees the ledger's queued plans, not an empty index again.
+  The address-keyed block-parent comparison stays a read under the lock; edits, uploads to existing documents and settlement keep their stored-state reads.
+  A rolling-build ask repair refreshes the prepared scans and cuts if it changes the seed's rendering or offsets.
 
 - **A new spec's typed-node timing.**
   The Info record `dispatch: created spec typed-node pass` identifies the `issue`, `artifact`, `version` and `status`, for a spec that holds a decision, reading or ask, or a requirement, check or plan task.

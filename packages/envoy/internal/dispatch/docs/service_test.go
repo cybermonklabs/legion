@@ -4014,7 +4014,7 @@ func TestSeedAndReplaceRefuseAnAskBodyTheSchemaDoesNotAllow(t *testing.T) {
 	t.Parallel()
 	const withCode = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n"
 	service, artifactID := newTestService(t)
-	_, err := PrepareSeed(withCode)
+	_, err := PrepareSeed(withCode, testOrigins)
 	var invalid *ErrInvalidAskBlock
 	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "a code block") || !strings.Contains(err.Error(), "paragraph+ bullet_list?") {
 		t.Fatalf("PrepareSeed(ask holding code) = %v, want ErrInvalidAskBlock naming the code block and the rule", err)
@@ -6157,7 +6157,10 @@ func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
-	prepared := mustPrepareSeed(t, markdown)
+	prepared, err := PrepareSeed(markdown, service.origins)
+	if err != nil {
+		t.Fatalf("prepare seed text: %v", err)
+	}
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin seed text: %v", err)
