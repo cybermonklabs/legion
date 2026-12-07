@@ -7,10 +7,11 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // loopback-dsn.py's tests: the helper reads each DSN with the real libpq of this host, so every
 // case asserts the answer libpq gave the helper rather than a pattern of the DSN's text. The
 // next block drives lib/loopback-dsn.sh's run_database_url, which the proofs call and lib/rig.sh
-// sources, and pins the connection string it answers with. A host with no python3 fails them,
-// naming it; a host with no libpq skips them naming it, and fails them so under GITHUB_ACTIONS.
-// The last block runs lib/loopback-dsn.sh's helpers under `set -x` over stand-ins for python3
-// and psql, and reads where the trace holds the DSN.
+// sources, and pins the connection string it answers with; the one after it drives
+// require_loopback_url as dispatch-served-addresses.sh calls it. A host with no python3 fails
+// them, naming it; a host with no libpq skips them naming it, and fails them so under
+// GITHUB_ACTIONS. The last block runs lib/loopback-dsn.sh's helpers under `set -x` over stand-ins
+// for python3 and psql, and reads where the trace holds the DSN.
 
 const root = join(import.meta.dir, "..", "..", "..");
 const helper = join(import.meta.dir, "loopback-dsn.py");
@@ -118,12 +119,14 @@ host.describe("loopback-dsn.py takes a loopback DSN", () => {
   // The two DSNs a WHATWG `URL` reads another host from: it ends the user name at the last `@`
   // and starts the query at the first `?`, so it reads the hosts 10.1.2.3 and evil.example.
   // libpq ends the user name at the first `@` and starts no query before it, so the host of
-  // both is localhost, and the guard takes them and prints that host. The clients the proofs
+  // both is localhost, and host mode takes them and prints that host. The clients its callers
   // then connect with are libpq's own — psql, and the string run_database_url rebuilds below —
   // so each client agrees with the guard. Measured with psql 18.6: the first names the port
   // `5432@10.1.2.3`, which psql refuses with `invalid integer value "5432@10.1.2.3" for
   // connection option "port"` before it connects anywhere, and the second connects to
-  // `localhost (127.0.0.1)` as the user `evil.example?`.
+  // `localhost (127.0.0.1)` as the user `evil.example?`. Go's net/url reads them as a WHATWG
+  // `URL` does, so require_loopback_url, the guard of the two proofs that hand the DSN itself to
+  // Go tests, refuses both (its own block below).
   test("a second `@` is part of the port, and no second host", () => {
     expect(guard("postgres://u@localhost:5432@10.1.2.3/db")).toEqual({
       code: 0,
@@ -389,6 +392,170 @@ host.describe("lib/loopback-dsn.sh's run_database_url names the run's own databa
   });
 });
 
+/** The shell a require_loopback_url case runs: lib/loopback-dsn.sh sourced, as
+ *  dispatch-served-addresses.sh sources it, then that script's call and its `|| fail`.
+ *  dispatch-broker.sh makes the same check through require_loopback_url_env, which reads the DSN
+ *  by its variable's name (the trace block below), and ends the run with `|| refuse`, exit 2.
+ *  $1 is the checkout, and $2 to $4 are the function's NAME, DSN and WHAT. */
+const urlRig = `set -euo pipefail
+fail() { echo "$*" >&2; exit 1; }
+. "$1/scripts/e2e/lib/loopback-dsn.sh"
+db_host=''
+require_loopback_url db_host "$2" "$3" "$4" || fail "$db_host"
+printf '%s\\n' "$db_host"
+`;
+
+/** What require_loopback_url answered for dsn: its exit status, the host it assigned, and the line
+ *  it failed with. */
+function urlGuard(dsn: string): { code: number; host: string; refusal: string } {
+  const run = Bun.spawnSync(["bash", "-c", urlRig, "url", root, variable, dsn, what], {
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  return {
+    code: run.exitCode,
+    host: run.stdout.toString().trim(),
+    refusal: run.stderr.toString().trim(),
+  };
+}
+
+// The refusal of a DSN whose user information libpq and Go's net/url end at different `@`s.
+const splitRefusal =
+  `${variable} must end its user information at the same \`@\` for libpq and for Go's net/url,` +
+  " which the run hands the DSN to: libpq ends it at the first `@` before the first `/`, and" +
+  " net/url at the last `@` before the first `/` or `?`, so the two read different hosts; write" +
+  " an `@` or a `?` of the user name or the password as %40 or %3F";
+
+/** The refusal of a DSN whose authority net/url reads `reads` from, where libpq reads `host`. */
+function authorityRefusal(host: string, reads: string): string {
+  return (
+    `${variable} must name in its authority the host and port libpq reads, where Go's net/url,` +
+    ` which the run hands the DSN to, reads them: libpq reads the host ${host}, net/url reads` +
+    ` ${reads}, and ${what}`
+  );
+}
+
+// The refusal of a DSN whose user information holds a character Go's net/url refuses there.
+const userinfoRefusal =
+  `${variable} must hold in its user name and password only the ASCII letters, the digits and` +
+  " -._:~!$&'()*+,;=%, the characters Go's net/url, which the run hands the DSN to, takes there;" +
+  " write each other character as its %XX escape";
+
+// dispatch-served-addresses.sh and dispatch-broker.sh hand the DSN itself to Go tests, which
+// read it with url.Parse, give it a path and parameters of their own, and open pgx on the URL
+// net/url writes back. Each row's net/url reading was measured with url.Parse of Go 1.27.3: for
+// `postgres://u@localhost:5432@10.1.2.3/db` it reads the host 10.1.2.3 and writes back a URL of
+// that host whose user name is all the text before the last `@`, for
+// `postgres://evil.example?@localhost/db` the host evil.example, and for
+// `postgres://localhost?host=10.1.2.3&x=@localhost/db` the host localhost, as libpq does, with the
+// query `host=10.1.2.3&x=@localhost/db`, which libpq reads as part of the user name. So the guard
+// takes a DSN only where the two end the user information at one `@` and net/url's authority names
+// the host and port libpq reads.
+host.describe("require_loopback_url takes a DSN where Go's net/url reads libpq's host", () => {
+  const taken: [string, string][] = [
+    ["postgres://legion_test@127.0.0.1:5433/postgres?sslmode=disable", "127.0.0.1"],
+    ["postgres://localhost:5433?sslmode=disable", "localhost"],
+    ["postgres://[::1]:5433/db", "::1"],
+    [`postgres://u:${password}%40%3F%23@localhost:5433/db`, "localhost"],
+    ["postgres://localhost/db?application_name=a@b", "localhost"],
+  ];
+  for (const [dsn, host] of taken) {
+    test(`${dsn} names ${host} for both`, () => {
+      expect(urlGuard(dsn)).toEqual({ code: 0, host, refusal: "" });
+    });
+  }
+
+  const refused: [string, string, string][] = [
+    [
+      "a second `@` ends net/url's user information",
+      "postgres://u@localhost:5432@10.1.2.3/db",
+      splitRefusal,
+    ],
+    [
+      "a `?` before the `@` starts net/url's query",
+      "postgres://evil.example?@localhost/db",
+      splitRefusal,
+    ],
+    [
+      "a host parameter hidden in libpq's user name reaches net/url's query",
+      "postgres://localhost?host=10.1.2.3&x=@localhost/db",
+      splitRefusal,
+    ],
+    [
+      "a `?` in the user name hides the password from net/url",
+      `postgres://u?x:${password}@localhost:5433/db`,
+      splitRefusal,
+    ],
+    [
+      "a `^` in the password, which url.Parse refuses there",
+      `postgres://u:p^${password}@localhost:5433/db`,
+      userinfoRefusal,
+    ],
+    [
+      "a `|` in the password, which url.Parse refuses there",
+      `postgres://u:p|${password}@localhost:5433/db`,
+      userinfoRefusal,
+    ],
+    [
+      "a space in the password, which libpq refuses before net/url could",
+      `postgres://u:p ${password}@localhost:5433/db`,
+      `${variable} is no connection string libpq can parse`,
+    ],
+    [
+      "a host parameter libpq reads over the authority's",
+      `postgres://u:${password}@10.1.2.3/db?host=localhost`,
+      authorityRefusal("localhost", "the host 10.1.2.3"),
+    ],
+    [
+      "a port parameter libpq reads over the authority's",
+      `postgres://u:${password}@localhost:5433/db?port=6543`,
+      authorityRefusal("localhost", "the host localhost with another port"),
+    ],
+    [
+      "an empty authority",
+      `postgres://u:${password}@/db?host=localhost`,
+      authorityRefusal("localhost", "no host"),
+    ],
+    [
+      "a second `:` libpq reads into the port",
+      `postgres://u:${password}@localhost:1:5432/db`,
+      authorityRefusal("localhost", "the host localhost:1"),
+    ],
+    [
+      "an IPv4 address in brackets, which url.Parse refuses",
+      `postgres://u:${password}@[127.0.0.1]:5433/db`,
+      authorityRefusal("127.0.0.1", "no host and port it can parse"),
+    ],
+    [
+      "a `#`, where net/url ends the URL",
+      `postgres://legion_test:${password}#x@localhost/db`,
+      `${variable} must hold no \`#\`: Go's net/url, which the run hands the DSN to, ends the` +
+        " URL at the first `#`, where libpq reads on; write a `#` of a user name, a password or" +
+        " a parameter as %23",
+    ],
+    [
+      "a keyword/value string, from which net/url reads no host",
+      `host=localhost port=5433 user=legion_test password=${password}`,
+      `${variable} must be a postgres:// or postgresql:// URL: libpq reads the host localhost` +
+        " from it, and Go's net/url, which the run hands the DSN to, reads no host from a" +
+        " keyword/value string",
+    ],
+    [
+      "a remote host, which host mode refuses first",
+      `postgres://legion_test:${password}@db.prod.example:5432/postgres`,
+      `${variable} must name 127.0.0.1, localhost or ::1: libpq reads the host db.prod.example,` +
+        ` and ${what}`,
+    ],
+  ];
+  for (const [name, dsn, refusal] of refused) {
+    test(`${name} is refused, and no password is printed`, () => {
+      const answer = urlGuard(dsn);
+      expect(answer).toEqual({ code: 1, host: "", refusal });
+      expect(answer.refusal).not.toContain(password);
+    });
+  }
+});
+
 /** The shell a traced case runs: the lib sourced, then the case's CALL under `set -x`, with the
  *  DSN in the environment as `variable` and stand-ins for python3 and psql first on PATH. $1 is
  *  the checkout, and $2 the call. */
@@ -429,13 +596,14 @@ function traced(call: string, dsn: string): { code: number; trace: string; answe
 
 // Each helper turns the shell's xtrace off for itself, so under `bash -x` the DSN's password is
 // on no line of its own trace. A caller's own line that passes the DSN still carries it, which
-// require_loopback_env, run_database_url_env and psql_env avoid by taking the variable's name:
-// their calls hold no DSN at all.
+// require_loopback_env, require_loopback_url_env, run_database_url_env and psql_env avoid by
+// taking the variable's name: their calls hold no DSN at all.
 describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
   const dsn = `postgres://legion_test:${password}@127.0.0.1:5433/postgres?sslmode=disable`;
 
   const byName: [string, string][] = [
     ["require_loopback_env", `require_loopback_env answer ${variable} "${what}"`],
+    ["require_loopback_url_env", `require_loopback_url_env answer ${variable} "${what}"`],
     ["run_database_url_env", `run_database_url_env answer ${variable} ppd_1 "${what}"`],
   ];
   for (const [name, call] of byName) {
@@ -459,6 +627,7 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
 
   const callers: [string, string][] = [
     ["require_loopback_dsn", `require_loopback_dsn answer ${variable} "$${variable}" "${what}"`],
+    ["require_loopback_url", `require_loopback_url answer ${variable} "$${variable}" "${what}"`],
     ["run_database_url", `run_database_url answer ${variable} "$${variable}" ppd_1 "${what}"`],
     ["empty_public_schema", `empty_public_schema "$${variable}"`],
   ];
