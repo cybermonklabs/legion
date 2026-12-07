@@ -119,6 +119,13 @@ async function openConversationBody(
   return conversationTurn(page, "message", message.id);
 }
 
+/** Asks `question` on `issueKey`, opens the ask's page and returns the ask there. */
+async function openAsk(page: Page, issueKey: string, question: string): Promise<Locator> {
+  const ask = await createAsk(issueKey, { question });
+  await page.goto(`/issues/${issueKey}/asks/${ask.id}`);
+  return page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+}
+
 for (const surface of ["document", "version", "comment", "ask", "message", "agent"] as const) {
   // SLOW(>=2s): draws sixteen grammars in two themes and copies each rendered block.
   test(`code keeps its text and language colours in a ${surface}`, async ({ page, context }) => {
@@ -136,9 +143,7 @@ for (const surface of ["document", "version", "comment", "ask", "message", "agen
     } else if (surface === "comment" || surface === "message") {
       scope = await openConversationBody(page, issue.key, surface, markdown);
     } else if (surface === "ask") {
-      const ask = await createAsk(issue.key, { question: markdown });
-      await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
-      scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+      scope = await openAsk(page, issue.key, markdown);
     } else {
       await publishAgentStreamFrame(
         SESSION_ID,
@@ -466,9 +471,9 @@ function scrollToTops(block: Locator): Promise<{ blockTop: number; viewBottom: n
   });
 }
 
-for (const surface of ["comment", "message"] as const) {
-  // SLOW(>=2s): opens a comment or a message, its highlighter held while a wide block takes the focus.
-  test(`the keyboard focus stays on a wide code block in a ${surface} as its colours arrive`, async ({
+for (const surface of ["comment", "message", "ask"] as const) {
+  // SLOW(>=2s): opens a comment, a message or an ask, its highlighter held while a reader works in a wide block.
+  test(`a reader on a wide code block in a ${surface} keeps its focus, its sideways scroll and a selection as its colours arrive`, async ({
     page,
     context,
   }) => {
@@ -480,12 +485,31 @@ for (const surface of ["comment", "message"] as const) {
         title: "Focus on wide code",
         spec: "Spec.",
       });
-      const scope = await openConversationBody(page, issue.key, surface, wideMarkdown);
+      const scope =
+        surface === "ask"
+          ? await openAsk(page, issue.key, wideMarkdown)
+          : await openConversationBody(page, issue.key, surface, wideMarkdown);
       const block = scope.locator('pre[data-language="python"]');
       await expect(block.locator("code")).toHaveText(wideCode);
       await expect(block.locator(".proof-code-token")).toHaveCount(0);
       await scope.getByRole("link", { name: "the guide" }).focus();
       await tabTo(page, block, "the wide code block", 1);
+      for (let press = 0; press < 8; press += 1) await page.keyboard.press("ArrowRight");
+      const scrollLeft = await settledScrollLeft(block);
+      expect(scrollLeft, "the arrow keys scrolled the wide block sideways").toBeGreaterThan(0);
+      // Selects the code's first word with a range on its text, which leaves the focus where it is.
+      await block.locator("code").evaluate((code) => {
+        const text = document.createTreeWalker(code, NodeFilter.SHOW_TEXT).nextNode();
+        if (text === null) throw new Error("the code block has no text");
+        const range = document.createRange();
+        range.setStart(text, 0);
+        range.setEnd(text, "widths".length);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      });
+      expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("widths");
+      await expect(block).toBeFocused();
       // With the block out of view, a focus that scrolled to it would change the positions below.
       const { blockTop, viewBottom } = await scrollToTops(block);
       expect(blockTop, "the wide code block is below the view").toBeGreaterThanOrEqual(viewBottom);
@@ -494,6 +518,13 @@ for (const surface of ["comment", "message"] as const) {
       await expect(block.locator(".proof-code-token").first()).toBeAttached();
       await expect(block).toBeFocused();
       expect(await scrollPositions(block)).toEqual(scrolled);
+      expect(await settledScrollLeft(block), "the block's sideways scroll once coloured").toBe(
+        scrollLeft
+      );
+      expect(
+        await page.evaluate(() => window.getSelection()?.toString() ?? ""),
+        "the reader's selection once the block is coloured"
+      ).toBe("widths");
     } finally {
       releaseWorker();
     }
@@ -569,6 +600,7 @@ for (const surface of ["comment", "message"] as const) {
       await expect(code).toHaveText(wideCode);
       await expect(code.locator(".proof-code-token")).toHaveCount(0);
       await code.scrollIntoViewIfNeeded();
+      // The code is attached, visible and scrolled into view above, so its box reads once.
       const box = await code.boundingBox();
       if (box === null) throw new Error("the code block has no box");
       await page.mouse.move(box.x + 2, box.y + box.height / 2);
