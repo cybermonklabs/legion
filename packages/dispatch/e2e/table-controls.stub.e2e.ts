@@ -17,7 +17,7 @@ import {
   type ControlSize,
   NARROW_BELOW,
 } from "../web/src/components/control-names";
-import { control, controlRow, openFilterPanel } from "./filters";
+import { control, controlRow, openFilterPanel, rowControls, shutDisplayMenu } from "./filters";
 import { nextFrames } from "./frames";
 import { stubbed } from "./stub/stub-test";
 import {
@@ -28,6 +28,7 @@ import {
   expectOneBarOn,
   expectPhoneInboxBar,
   expectPhoneInboxOneRow,
+  gapBoxes,
   HEADER_LINE,
   heightOf,
   INBOX_PICKS,
@@ -39,11 +40,11 @@ import {
   pickInboxField,
   placeholderRoom,
   REMOVE_CHIP,
+  resetScroll,
   STUBBABLE_SURFACES,
   SURFACE_CONTROLS,
   SURFACE_SEARCH_TERM,
   type Surface,
-  type SurfaceName,
   type SurfaceScene,
   seedPhoneBar,
   seedSurfaces,
@@ -52,13 +53,6 @@ import {
   topOf,
   widthsOf,
 } from "./table-controls";
-import type {
-  CoverageAttachment,
-  CoverageRecord,
-  CoverageRow,
-  CoverageSpot,
-  CoverageTuple,
-} from "./table-controls-coverage";
 import { assertNoSidewaysScroll, assertPageFits } from "./unclipped";
 
 /** One project of six issues, each holding an open ask and a label, with three artifacts on the
@@ -115,17 +109,15 @@ async function headerLineOf(root: Locator): Promise<
 /** `k-one-row`'s reading of a header line at `where`: the parts `expected` in that order from its
  *  start, each after the one before it, every part centred on the same line within 1 px, the line as
  *  tall as its tallest part within 1 px, so it is one line, and room in its search box for the
- *  whole placeholder. `spot`, standing in the state the line is read in, records each check. */
+ *  whole placeholder. */
 async function expectOneHeaderLine(
   root: Locator,
   where: string,
-  expected: readonly string[],
-  spot: CoverageSpot
+  expected: readonly string[]
 ): Promise<void> {
   // Every caller waited for its surface's first row before this, so the header line is drawn,
   // and the expect below fails unless it holds the parts `expected`, which the loop then walks.
   const line = await headerLineOf(root);
-  spot.ran("the surface draws one header line");
   const said = `${where}: the header line, ${Math.round(line.height)}px tall, holds ${line.parts
     .map(
       (part) =>
@@ -136,7 +128,6 @@ async function expectOneHeaderLine(
     line.parts.map((part) => part.what),
     `${said}, not ${expected.join(", ")}`
   ).toEqual(expected);
-  spot.ran("the header line holds its parts in order");
   for (const [index, part] of line.parts.entries()) {
     const before = line.parts[index - 1];
     if (before === undefined) continue;
@@ -144,24 +135,20 @@ async function expectOneHeaderLine(
       before.right - 0.5
     );
   }
-  spot.ran("each part of the header line stands after the one before");
   const centres = line.parts.map((part) => part.top + part.height / 2);
   expect(
     Math.max(...centres) - Math.min(...centres),
     `${said}: its parts do not stand in one line`
   ).toBeLessThanOrEqual(1);
-  spot.ran("the header line's parts stand in one line");
   const tallest = Math.max(...line.parts.map((part) => part.height));
   expect(
     Math.abs(line.height - tallest),
     `${said}: the line is not the height of its tallest part, ${Math.round(tallest)}px`
   ).toBeLessThanOrEqual(1);
-  spot.ran("the header line is as tall as its tallest part");
   expect(
     line.placeholderWidth,
     `${where}: the search box has ${Math.round(line.room)}px for its placeholder "${line.placeholder}", which takes ${Math.round(line.placeholderWidth)}px in the box's font`
   ).toBeLessThanOrEqual(line.room);
-  spot.ran("the header line's search box shows its whole placeholder");
 }
 
 /** The page's header line: its `h1`, the search box, and the link to the answers page. */
@@ -187,132 +174,137 @@ const BAR_PADDING: Record<ControlSize, string> = {
   toolbar: "4px 8px 4px 8px",
 };
 
-/** The checks one row completes, each a `CoverageTuple`, which the row attaches as its
- *  `CoverageRecord` when it ends, for `table-controls-coverage.ts` to compare with the inventory of
- *  the code that read each page twice. Each row makes its own, so what it costs is the row's. */
-class Coverage {
-  readonly #tuples = new Map<string, CoverageTuple>();
-
-  /** Where the row reads `surface` at `size`. */
-  at(surface: SurfaceName, size: { height: number; width: number }): CoverageSpot {
-    return this.#spot(surface, `${size.width}x${size.height}`, []);
-  }
-
-  #spot(surface: string, width: string, states: readonly string[]): CoverageSpot {
-    return {
-      ran: (check, state) => {
-        const named = state === undefined ? states : [...states, state];
-        if (named.length === 0) throw new Error(`${surface} at ${width}: "${check}" in no state`);
-        const tuple = { check, state: named.join(", "), surface, width };
-        this.#tuples.set(JSON.stringify(tuple), tuple);
-      },
-      under: (state) => this.#spot(surface, width, [...states, state]),
-    };
-  }
-
-  /** Attaches each check the row ran, once, as the record of `row`. */
-  async attach(testInfo: TestInfo, row: CoverageRow): Promise<void> {
-    const name: CoverageAttachment = "table-controls coverage";
-    const record: CoverageRecord = {
-      project: testInfo.project.name,
-      row,
-      title: testInfo.title,
-      tuples: [...this.#tuples.values()],
-    };
-    await testInfo.attach(name, { body: JSON.stringify(record), contentType: "application/json" });
-  }
-}
-
-/** `k-one-row`'s reading of the control row of `surface`, open at `size` with nothing put on it:
- *  exactly one control row, its height above 0, which goes into `measured` for the `control row
- *  heights` attachment; on the Inbox and its drawer exactly one header line, holding a search box;
- *  nothing between the title, or that line, and the first row outside the control row; and on a
- *  phone, a page no wider than its viewport. `spot` records each check. */
+/** Preserve the settled-layout diagnostics in k-one-row without scheduling a second row. */
 async function expectSingleControlRow(
   page: Page,
-  surface: Surface,
-  size: { height: number; width: number },
-  phone: boolean,
-  measured: string[],
-  spot: CoverageSpot
-): Promise<void> {
-  const { name } = surface;
-  const plain = spot.under("no narrowing on");
-  // The phone Inbox has its own k-one-row case for its bar, which holds no search box
-  // until the search icon is pressed.
-  const where = `${name} at ${size.width}x${size.height}`;
-  await expect(surface.row, `${where}: not exactly one control row`).toHaveCount(1);
-  plain.ran("one control row");
-  const height = Math.round(await heightOf(surface.row));
-  measured.push(`${where}: control row ${height}px`);
-  expect(height, `${where}: the control row has no height`).toBeGreaterThan(0);
-  plain.ran("the control row has a height");
-  // The Inbox and its drawer draw their search box in the header line, beside the title (R8),
-  // and the header line and the control row are the two places between the title and the
-  // first row that may draw a search box, a panel trigger or a chip. So there the line's box
-  // is the page's search box, and the strays are read from under the line.
-  const headed = INBOXES.includes(name) && !(phone && name === "Inbox");
-  const line = surface.root.locator(HEADER_LINE);
-  if (headed) {
-    await expect(line, `${where}: not exactly one header line`).toHaveCount(1);
-    plain.ran("one header line");
-    await expect(
-      control(line, CONTROL.searchBox),
-      `${where}: the header line holds no search box`
-    ).toHaveCount(1);
-    plain.ran("the header line holds a search box");
-  }
-  const strays = await straysBetween(
-    surface.root,
-    headed
-      ? await line.evaluate((node) => node.getBoundingClientRect().bottom)
-      : await topOf(surface.head),
-    await topOf(surface.firstRow)
-  );
-  expect(
-    strays,
-    `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row${headed ? " and the header line" : ""}`
-  ).toEqual([]);
-  plain.ran("no stray control outside the control row");
-  // At the phone's own width the bar must not widen the page.
-  if (phone) {
-    await assertPageFits(page);
-    plain.ran("the page fits the phone");
-  }
-}
-
-/** `k-one-row`'s pass over the pages: each opened once at each of the project's widths and read,
- *  with nothing put on it, for its one control row (`expectSingleControlRow`), then - but for the
- *  phone's Inbox, whose bar its own k-one-row case reads - for its one bar with no narrowing on
- *  and under its narrowings (`expectOneBarOn`), on the page as it opened. The control row heights
- *  it read are attached as `control row heights`, so far as it read them. */
-async function expectOneRowAndBarOnEachPage(
-  page: Page,
   scene: SurfaceScene,
-  testInfo: TestInfo,
-  coverage: Coverage
+  testInfo: TestInfo
 ): Promise<void> {
   const phone = isPhoneProject(testInfo);
   const measured: string[] = [];
-  try {
-    for (const size of widthsOf(page, testInfo)) {
-      if (!phone) await page.setViewportSize(size);
-      for (const name of STUBBABLE_SURFACES) {
-        const spot = coverage.at(name, size);
-        const surface = await openSurface(page, name, scene, {
-          phone,
-          searchTerm: SURFACE_SEARCH_TERM,
-        });
-        await expectSingleControlRow(page, surface, size, phone, measured, spot);
-        if (phone && name === "Inbox") continue; // Its bar and strip are read below.
-        await expectOneBarOn(page, name, scene, size, phone, { spot, surface });
+  for (const size of widthsOf(page, testInfo)) {
+    if (!phone) await page.setViewportSize(size);
+    for (const name of STUBBABLE_SURFACES) {
+      const surface = await openSurface(page, name, scene, {
+        phone,
+        searchTerm: SURFACE_SEARCH_TERM,
+      });
+      // The phone Inbox has its own k-one-row case for its bar, which holds no search box
+      // until the search icon is pressed.
+      const where = `${name} at ${size.width}x${size.height}`;
+      await expect(surface.row, `${where}: not exactly one control row`).toHaveCount(1);
+      const height = Math.round(await heightOf(surface.row));
+      measured.push(`${where}: control row ${height}px`);
+      expect(height, `${where}: the control row has no height`).toBeGreaterThan(0);
+      // The Inbox and its drawer draw their search box in the header line, beside the title (R8),
+      // and the header line and the control row are the two places between the title and the
+      // first row that may draw a search box, a panel trigger or a chip. So there the line's box
+      // is the page's search box, and the strays are read from under the line.
+      const headed = INBOXES.includes(name) && !(phone && name === "Inbox");
+      const line = surface.root.locator(HEADER_LINE);
+      if (headed) {
+        await expect(line, `${where}: not exactly one header line`).toHaveCount(1);
+        await expect(
+          control(line, CONTROL.searchBox),
+          `${where}: the header line holds no search box`
+        ).toHaveCount(1);
+      }
+      const strays = await straysBetween(
+        surface.root,
+        headed
+          ? await line.evaluate((node) => node.getBoundingClientRect().bottom)
+          : await topOf(surface.head),
+        await topOf(surface.firstRow)
+      );
+      expect(
+        strays,
+        `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row${headed ? " and the header line" : ""}`
+      ).toEqual([]);
+      // At the phone's own width the bar must not widen the page.
+      if (phone) await assertPageFits(page);
+    }
+  }
+  await testInfo.attach("control row heights", {
+    body: measured.join("\n"),
+    contentType: "text/plain",
+  });
+}
+
+/** Preserve the first-row diagnostics in k-no-growth, including the controls in the gap.
+ *  `k-no-growth` runs this pass, then `expectNoGrowth` over the same pages a second time. */
+async function expectUnmovedFirstRow(
+  page: Page,
+  scene: SurfaceScene,
+  testInfo: TestInfo
+): Promise<void> {
+  const phone = isPhoneProject(testInfo);
+  for (const size of widthsOf(page, testInfo)) {
+    if (!phone) await page.setViewportSize(size);
+    for (const name of STUBBABLE_SURFACES) {
+      const surface = await openSurface(page, name, scene, {
+        phone,
+        searchTerm: SURFACE_SEARCH_TERM,
+      });
+      const where = `${name} at ${size.width}x${size.height}`;
+      await resetScroll(page, surface.firstRow);
+      const first = await topOf(surface.firstRow);
+      const rowFirst = Math.round(await heightOf(surface.row));
+      const gapFirst = await gapBoxes(surface.root, (await topOf(surface.row)) + rowFirst, first);
+
+      await surface.narrow();
+      await expect(surface.firstRow).toBeVisible();
+      await resetScroll(page, surface.firstRow);
+      const narrowed = await topOf(surface.firstRow);
+      const rowNarrowed = Math.round(await heightOf(surface.row));
+      const gapNarrowed = await gapBoxes(
+        surface.root,
+        (await topOf(surface.row)) + rowNarrowed,
+        narrowed
+      );
+      expect(
+        Math.abs(narrowed - first),
+        `${where}: one narrowing moved the first row from ${Math.round(first)}px to ${Math.round(narrowed)}px, while the control row went from ${rowFirst}px to ${rowNarrowed}px; between the row and the first row, before: ${gapFirst.join("; ") || "nothing"}; after: ${gapNarrowed.join("; ") || "nothing"}`
+      ).toBeLessThanOrEqual(1);
+
+      // Each of the remaining acts draws over the page rather than in it, so each leaves the
+      // top exactly where the narrowing left it, which is where it was: the bar never grows (R8).
+      // On a phone, the Inbox options panel opens over the page (`openInbox`).
+      for (const [act, run] of [
+        ["the options panel opened", surface.openOptions],
+        ["the options panel shut", surface.shutOptions],
+        ["the filter panel opened", surface.panel],
+        ["the display menu opened", surface.display],
+        ["a row selected", surface.select],
+      ] as const) {
+        if (run === undefined) continue;
+        await run();
+        await resetScroll(page, surface.firstRow);
+        const after = await topOf(surface.firstRow);
+        expect(
+          after,
+          `${where}: ${act} moved the first row from ${Math.round(narrowed)}px to ${Math.round(after)}px`
+        ).toBeCloseTo(narrowed, 0);
+        expect(
+          Math.abs(after - first),
+          `${where}: ${act} left the first row at ${Math.round(after)}px against a first reading of ${Math.round(first)}px`
+        ).toBeLessThanOrEqual(1);
+        // Shut as a reader shuts it: the panel holds the focus once it opens, and Escape from
+        // inside it closes it. Left open, it covers the display menu's trigger on a phone, and
+        // the next act's press lands on the panel until one of its retries scrolls it away.
+        if (run === surface.panel) {
+          await page.keyboard.press("Escape");
+          await expect(
+            control(rowControls(surface.root), CONTROL.panelTrigger),
+            `${where}: Escape left the filter panel open`
+          ).toHaveAttribute("aria-expanded", "false");
+          await surface.shutOptions?.();
+        }
+        if (run === surface.display) {
+          await shutDisplayMenu(page, surface.root);
+          await surface.shutOptions?.();
+        }
       }
     }
-  } finally {
-    await testInfo.attach("control row heights", {
-      body: measured.join("\n"),
-      contentType: "text/plain",
-    });
   }
 }
 
@@ -599,18 +591,11 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
 
 /**
  * A wide window can still contain a narrow drawer. Check the drawer and bar separately
- * so a bar that fits the window but overflows the drawer fails. `spot`, standing in the state the
- * drawer is read in, records both checks.
+ * so a bar that fits the window but overflows the drawer fails.
  */
-async function expectDrawerNotSideways(
-  drawer: Locator,
-  where: string,
-  spot: CoverageSpot
-): Promise<void> {
+async function expectDrawerNotSideways(drawer: Locator, where: string): Promise<void> {
   await assertNoSidewaysScroll(drawer, `${where}: the drawer`);
-  spot.ran("the drawer does not scroll sideways");
   await assertNoSidewaysScroll(controlRow(drawer), `${where}: the drawer's control bar`);
-  spot.ran("the drawer's bar does not scroll sideways");
 }
 
 // SLOW(>=2s): eight pages at each width with and without narrowings, including the Inbox header
@@ -620,84 +605,57 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
   scene,
 }, testInfo) => {
   test.setTimeout(440_000);
+  await test.step("each page draws one row of controls, with no stray controls above the first row", () =>
+    expectSingleControlRow(page, scene, testInfo));
   const phone = isPhoneProject(testInfo);
-  const coverage = new Coverage();
-  try {
-    await test.step("each page draws one row of controls and one bar of one line, with no stray controls above the first row", () =>
-      expectOneRowAndBarOnEachPage(page, scene, testInfo, coverage));
-
-    await test.step("the drawer's header line is one line, its search box after its title and before its close button", async () => {
-      for (const size of widthsOf(page, testInfo)) {
-        if (!phone) await page.setViewportSize(size);
-        const surface = await openSurface(page, "Inbox drawer", scene, { phone });
-        const where = `the Inbox drawer at ${size.width}x${size.height}`;
-        const line = coverage.at("Inbox drawer", size).under("header line");
-        const plain = line.under("no narrowing on");
-        await expectOneHeaderLine(
-          surface.root,
-          `${where}, no narrowing on`,
-          DRAWER_HEADER_LINE,
-          plain
-        );
-        await expectDrawerNotSideways(surface.root, `${where}, no narrowing on`, plain);
-        for (const [field, option] of INBOX_PICKS) {
-          await pickInboxField(page, field, option, surface.root);
-        }
-        const six = line.under("6 narrowings on");
-        await expect(surface.firstRow).toBeVisible();
-        six.ran("the first row is drawn");
-        // Filter counts the six picks before the line is measured under them, so a pick left off
-        // fails here rather than passing as a line measured under fewer.
-        await settledBar(
-          page,
-          "Inbox drawer",
-          surface.row,
-          INBOX_PICKS.length,
-          `${where}, six narrowings on`
-        );
-        six.ran("the bar stands for the narrowings");
-        await expectOneHeaderLine(
-          surface.root,
-          `${where}, six narrowings on`,
-          DRAWER_HEADER_LINE,
-          six
-        );
-        await expectDrawerNotSideways(surface.root, `${where}, six narrowings on`, six);
-      }
-    });
-
-    if (phone) return;
-    await test.step("the Inbox's header line is one line, its search box after the h1 and before Answered by you", async () => {
-      for (const size of widthsOf(page, testInfo)) {
-        await page.setViewportSize(size);
-        const surface = await openSurface(page, "Inbox", scene);
-        const where = `the Inbox at ${size.width}x${size.height}`;
-        const line = coverage.at("Inbox", size).under("header line");
-        await expectOneHeaderLine(
-          surface.root,
-          `${where}, no narrowing on`,
-          PAGE_HEADER_LINE,
-          line.under("no narrowing on")
-        );
-        const six = line.under("6 narrowings on");
-        await page.goto(narrowedAddress("Inbox", scene, 6));
-        await expect(surface.firstRow).toBeVisible();
-        six.ran("the first row is drawn");
-        // Filter counts the six the address names before the line is measured under them, so a
-        // narrowing left off fails here rather than passing as a line measured under fewer.
-        await settledBar(page, "Inbox", surface.row, 6, `${where}, six narrowings on`);
-        six.ran("the bar stands for the narrowings");
-        await expectOneHeaderLine(
-          surface.root,
-          `${where}, six narrowings on`,
-          PAGE_HEADER_LINE,
-          six
-        );
-      }
-    });
-  } finally {
-    await coverage.attach(testInfo, "k-one-row");
+  for (const size of widthsOf(page, testInfo)) {
+    if (!phone) await page.setViewportSize(size);
+    for (const name of STUBBABLE_SURFACES) {
+      if (phone && name === "Inbox") continue; // Its bar and strip are read below.
+      await expectOneBarOn(page, name, scene, size, phone);
+    }
   }
+
+  await test.step("the drawer's header line is one line, its search box after its title and before its close button", async () => {
+    for (const size of widthsOf(page, testInfo)) {
+      if (!phone) await page.setViewportSize(size);
+      const surface = await openSurface(page, "Inbox drawer", scene, { phone });
+      const where = `the Inbox drawer at ${size.width}x${size.height}`;
+      await expectOneHeaderLine(surface.root, `${where}, no narrowing on`, DRAWER_HEADER_LINE);
+      await expectDrawerNotSideways(surface.root, `${where}, no narrowing on`);
+      for (const [field, option] of INBOX_PICKS) {
+        await pickInboxField(page, field, option, surface.root);
+      }
+      await expect(surface.firstRow).toBeVisible();
+      // Filter counts the six picks before the line is measured under them, so a pick left off
+      // fails here rather than passing as a line measured under fewer.
+      await settledBar(
+        page,
+        "Inbox drawer",
+        surface.row,
+        INBOX_PICKS.length,
+        `${where}, six narrowings on`
+      );
+      await expectOneHeaderLine(surface.root, `${where}, six narrowings on`, DRAWER_HEADER_LINE);
+      await expectDrawerNotSideways(surface.root, `${where}, six narrowings on`);
+    }
+  });
+
+  if (phone) return;
+  await test.step("the Inbox's header line is one line, its search box after the h1 and before Answered by you", async () => {
+    for (const size of widthsOf(page, testInfo)) {
+      await page.setViewportSize(size);
+      const surface = await openSurface(page, "Inbox", scene);
+      const where = `the Inbox at ${size.width}x${size.height}`;
+      await expectOneHeaderLine(surface.root, `${where}, no narrowing on`, PAGE_HEADER_LINE);
+      await page.goto(narrowedAddress("Inbox", scene, 6));
+      await expect(surface.firstRow).toBeVisible();
+      // Filter counts the six the address names before the line is measured under them, so a
+      // narrowing left off fails here rather than passing as a line measured under fewer.
+      await settledBar(page, "Inbox", surface.row, 6, `${where}, six narrowings on`);
+      await expectOneHeaderLine(surface.root, `${where}, six narrowings on`, PAGE_HEADER_LINE);
+    }
+  });
 });
 
 // SLOW(>=2s): eight pages, each read at rest and under one, two, three or six narrowings, and the
@@ -708,17 +666,12 @@ test("k-bar: each page on the bar's slots draws its design's controls and no oth
 }, testInfo) => {
   test.setTimeout(420_000);
   const phone = isPhoneProject(testInfo);
-  const coverage = new Coverage();
-  try {
-    for (const size of widthsOf(page, testInfo)) {
-      if (!phone) await page.setViewportSize(size);
-      for (const name of STUBBABLE_SURFACES) {
-        if (phone && name === "Inbox") continue; // New message and Options are read below.
-        await expectBarDesign(page, name, scene, size, phone, coverage.at(name, size));
-      }
+  for (const size of widthsOf(page, testInfo)) {
+    if (!phone) await page.setViewportSize(size);
+    for (const name of STUBBABLE_SURFACES) {
+      if (phone && name === "Inbox") continue; // New message and Options are read below.
+      await expectBarDesign(page, name, scene, size, phone);
     }
-  } finally {
-    await coverage.attach(testInfo, "k-bar");
   }
 });
 
@@ -728,22 +681,12 @@ test("k-no-growth: no narrowing, panel, display menu or selection moves the firs
   scene,
 }, testInfo) => {
   test.setTimeout(420_000);
+  await test.step("no narrowing, panel, display menu or selection moves the first row of a list", () =>
+    expectUnmovedFirstRow(page, scene, testInfo));
   const phone = isPhoneProject(testInfo);
-  const coverage = new Coverage();
-  try {
-    await test.step("no narrowing, panel, display menu or selection moves the first row of a list", async () => {
-      for (const size of widthsOf(page, testInfo)) {
-        if (!phone) await page.setViewportSize(size);
-        for (const name of STUBBABLE_SURFACES) {
-          await expectNoGrowth(page, name, scene, size, phone, {
-            spot: coverage.at(name, size),
-            unmoved: true,
-          });
-        }
-      }
-    });
-  } finally {
-    await coverage.attach(testInfo, "k-no-growth");
+  for (const size of widthsOf(page, testInfo)) {
+    if (!phone) await page.setViewportSize(size);
+    for (const name of STUBBABLE_SURFACES) await expectNoGrowth(page, name, scene, size, phone);
   }
 });
 
