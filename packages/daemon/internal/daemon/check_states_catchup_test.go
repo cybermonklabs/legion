@@ -779,10 +779,10 @@ func TestTheCheckStatesCatchUpReadsAStateWordItDoesNotKnowAgainAtEachBoot(t *tes
 // unknown word, though the first page was read through 11. The retry reads on after 11, from how
 // far the boot read the log, not from the cursor, and applies every later event, k3 to k5; the
 // cursor stays at 10 and serial 2 is held nowhere, so the next boot reads the log again from just
-// below the unknown word. Controls: with the unknown word passed over for good, the cursor ends at
-// 14; with its hold kept for its own page alone, the retry's pages raise the cursor to 14; with how
-// far the boot read each issue not kept across the retry, the retry reads the log after 10, the
-// cursor.
+// below the unknown word. Controls: with the unknown word passed over for good, the failed attempt
+// leaves the cursor at 11; with its hold kept for its own page alone, the retry's pages raise the
+// cursor to 14; with how far the boot read each issue not kept across the retry, the retry reads
+// the log after 10, the cursor.
 func TestTheCheckStatesCatchUpReadsOnPastAStateWordItDoesNotKnowWhenALaterPageMissesItsDeadline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
