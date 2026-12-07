@@ -15,3 +15,7 @@ paths:
   - packages/envoy/dispatchwire/checks
   - packages/envoy/dispatchwire/events/checks.go
 ---
+Each Dispatch process shares one `cistore.VerifyWatch` across CI reconcile passes (`newCIVerifyWatch`, `Writer.VerifyRequests`).
+Its filtered consumer watches `verifyRequestKeys` and `bus.BarrierKey` (`kvwatch.Watcher.watchKeys`, `bus.KeyValue.WatchKeysAndBarrier`).
+A read sweeps missing requests only after its consumer passes the barrier and the leader verifies unmarked keys (`kvwatch.Watcher.finishSettle`).
+The barrier never becomes a verify-request row or listing entry (`kvwatch.Watcher.passBarrier`, `verifyCache.Apply`).
