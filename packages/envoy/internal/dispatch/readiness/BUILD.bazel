@@ -14,8 +14,8 @@ go_library(
 go_test(
     name = "readiness_test",
     srcs = ["readiness_test.go"],
-    embed = [":readiness"],
     deps = [
+        ":readiness",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

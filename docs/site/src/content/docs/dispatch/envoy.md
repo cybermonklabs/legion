@@ -75,6 +75,9 @@ run: it stays in the settlement's `statuses` as an entry of its own.
 
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
+A `destroyed` payload also has `reason`, why GitHub destroyed the group: `dequeued`,
+`invalidated` or `merged`. A `checks_requested` payload has no `reason`, and neither does a
+`destroyed` one from a listener older than the key.
 Dispatch records the group for its merge window; Legion's intake treats it as
 no workflow fact.
 
