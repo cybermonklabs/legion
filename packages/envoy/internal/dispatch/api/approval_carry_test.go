@@ -671,7 +671,7 @@ func TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes
 }
 
 // Stale: a server-owned attribute forged on a decided block - each of the eight a block of the
-// release before held (askServerAttributeNames), forged alone - in a version a person approved
+// release before held (pmdoc.ServerAttributes), forged alone - in a version a person approved
 // the document before. The human answered the first block, whose state the answer writes into the
 // block (R3); the agent added a second, and the human approved that version and answered the
 // second block. A browser's socket edit then puts a value on the first block, and the agent
@@ -770,7 +770,7 @@ func setLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, b
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		var block *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == blockID {
+			if node.ID() == blockID {
 				block = node
 			}
 			return block == nil
@@ -779,7 +779,7 @@ func setLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, b
 			return fmt.Errorf("the live document holds no block %q", blockID)
 		}
 		for name, value := range attributes {
-			block.Attrs[name] = value
+			block.Attrs.Block[name] = value
 		}
 		return nil
 	})

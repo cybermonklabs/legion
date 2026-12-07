@@ -251,7 +251,7 @@ func TestARunWhoseJobsWereListedWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	}
 	build := listedJob("build", "2024-01-01T02:00:00Z", "2024-01-01T02:05:00Z", "success")
 	github.answerJobs(960, build)
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, github.fake.newTestClient(), newFakeJobClock(), nil)
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, github.fake.newTestClient(), fakeIntakeClock(), nil)
 	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 960}, Production{})
 	requireStoredJob(t, ctx, pool, 960, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 

@@ -448,21 +448,20 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 		case "image":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			src, _ := n.Attrs["src"].(string)
-			alt, _ := n.Attrs["alt"].(string)
-			title, _ := n.Attrs["title"].(string)
+			image := attrsOf[ImageAttrs](n.Attrs.Core)
+			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
 			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			value, _ := n.Attrs["value"].(string)
+			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
 			r.writeSyntax(escapeTableHTMLPipes(value, escapePipes))
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			label, _ := n.Attrs["label"].(string)
+			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
 			position.atLineStart, position.atTextStart = false, false
 		default:
