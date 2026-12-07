@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // The OAuth words the broker's token endpoint takes, as cmd/cipherd's own tests spell them: the
@@ -391,6 +392,7 @@ type pod struct {
 	name         string
 	key          *ecdsa.PrivateKey
 	enrollmentID string
+	locations    []string
 }
 
 // logInAndEnroll logs service in with loginToken and has its launcher credential enrol the pod
@@ -480,11 +482,17 @@ func (r requestReply) pageRecord() string {
 	return ""
 }
 
-// ask has p request the agent secret name.
+// ask has p request the agent secret name, its grant lasting as the broker's default.
 func (b *broker) ask(ctx context.Context, p pod, name string) (requestReply, error) {
-	request, err := record.Sign(p.key, b.base, []record.AuthorizationDetail{
-		{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}},
-	}, "revocation-check: "+p.name+" needs "+name, "", nil, time.Now())
+	return b.askFor(ctx, p, name, nil)
+}
+
+// askFor has p request the agent secret name, its grant lasting lifetime seconds where lifetime
+// names it: the broker reuses a live grant only for a request of the same lifetime, so two asks of
+// one name for two lifetimes are two grants.
+func (b *broker) askFor(ctx context.Context, p pod, name string, lifetime *int) (requestReply, error) {
+	request, err := record.Sign(p.key, b.base, record.SecretDetails([]string{name}, p.locations),
+		"revocation-check: "+p.name+" needs "+name, "", lifetime, time.Now())
 	if err != nil {
 		return requestReply{}, err
 	}
@@ -501,7 +509,12 @@ func (b *broker) ask(ctx context.Context, p pod, name string) (requestReply, err
 
 // granted asks for name and fails unless the broker granted it at once, answering the grant.
 func (b *broker) granted(ctx context.Context, p pod, name string) (string, error) {
-	reply, err := b.ask(ctx, p, name)
+	return b.grantedFor(ctx, p, name, nil)
+}
+
+// grantedFor is granted for a grant that lasts lifetime seconds (askFor).
+func (b *broker) grantedFor(ctx context.Context, p pod, name string, lifetime *int) (string, error) {
+	reply, err := b.askFor(ctx, p, name, lifetime)
 	if err != nil {
 		return "", err
 	}
@@ -524,10 +537,12 @@ func (b *broker) requestState(ctx context.Context, p pod, id string) (requestRep
 	return reply, nil
 }
 
-// airlockRelease is the airlock half of a grant's release: the proxy password and each name's
-// placeholder slots.
+// airlockRelease is the airlock half of a grant's release: the proxy's URL and the roots its
+// certificates chain to, the proxy password and each name's placeholder slots.
 type airlockRelease struct {
 	Airlock *struct {
+		ProxyURL      string `json:"proxy_url"`
+		CACertificate string `json:"ca_certificate"`
 		ProxyPassword string `json:"proxy_password"`
 		Names         map[string]struct {
 			Slots map[string]string `json:"slots"`
@@ -535,22 +550,35 @@ type airlockRelease struct {
 	} `json:"airlock"`
 }
 
+// released is what a command holds of one name's grant behind the airlock: the proxy password,
+// the name's value placeholder, and the proxy's URL and roots (PEM) as the release names them.
+type released struct {
+	password, placeholder, proxyURL, roots string
+}
+
 // release reads grant's values as p and answers its proxy password and the value placeholder of
 // name.
 func (b *broker) release(ctx context.Context, p pod, grant, name string) (password, placeholder string, err error) {
+	held, err := b.releaseAirlock(ctx, p, grant, name)
+	return held.password, held.placeholder, err
+}
+
+// releaseAirlock reads grant's values as p and answers the airlock half of the release for name.
+func (b *broker) releaseAirlock(ctx context.Context, p pod, grant, name string) (released, error) {
 	got, err := b.signed(ctx, p, http.MethodPost, "/v1/grants/"+url.PathEscape(grant)+"/values", nil)
 	if err != nil {
-		return "", "", err
+		return released{}, err
 	}
 	var read airlockRelease
 	if got.status != http.StatusOK || json.Unmarshal(got.body, &read) != nil || read.Airlock == nil {
-		return "", "", fmt.Errorf("%s's release of %s answered %d %s with no airlock", p.name, name, got.status, got.code())
+		return released{}, fmt.Errorf("%s's release of %s answered %d %s with no airlock", p.name, name, got.status, got.code())
 	}
-	placeholder = read.Airlock.Names[name].Slots["value"]
-	if read.Airlock.ProxyPassword == "" || placeholder == "" {
-		return "", "", fmt.Errorf("%s's release of %s names no proxy password or no value placeholder", p.name, name)
+	held := released{password: read.Airlock.ProxyPassword, placeholder: read.Airlock.Names[name].Slots["value"],
+		proxyURL: read.Airlock.ProxyURL, roots: read.Airlock.CACertificate}
+	if held.password == "" || held.placeholder == "" {
+		return released{}, fmt.Errorf("%s's release of %s names no proxy password or no value placeholder", p.name, name)
 	}
-	return read.Airlock.ProxyPassword, placeholder, nil
+	return held, nil
 }
 
 // revokeGrant ends grant as p, the session that holds it.
@@ -599,20 +627,23 @@ var hiddenField = regexp.MustCompile(`name="([a-z_]+)" value="([^"]*)"`)
 // page sends the browser to sign in, the issuer's code flow signs the person in, and the page's
 // form is posted back whole. Both cookies are Secure and this broker is on http, so each is read
 // off its Set-Cookie and sent back by hand, as scripts/airlock-check.sh's approve_record does.
+// A request of the sign-in that fails is reported by its class alone (redact.Class): net/http's
+// *url.Error names the request's whole URL, and the authorization's and the callback's URLs carry
+// the sign-in's state and its code in their query.
 func (b *broker) approveOnPage(ctx context.Context, recordID string) error {
 	noRedirect := &http.Client{Timeout: 30 * time.Second, Transport: b.client.Transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	get := func(target, cookie string) (*http.Response, []byte, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, redact.Class(err)
 		}
 		if cookie != "" {
 			request.Header.Set("Cookie", cookie)
 		}
 		response, err := noRedirect.Do(request)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, redact.Class(err)
 		}
 		defer response.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))

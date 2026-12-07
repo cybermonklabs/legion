@@ -2,12 +2,14 @@
 # shellcheck disable=SC2317,SC2329 # cleanup and stop_child are invoked by the traps
 # packages/envoy/scripts/revocation-check.sh
 #
-# Token-revocation, airlock and tenfold-load scenarios, one mode each, against real cipherd
-# processes on a test Postgres:
+# Runtime scenarios against isolated cipherd processes on a test Postgres, and a client-only
+# production check:
 #
 #   bash scripts/revocation-check.sh tokens
 #   bash scripts/revocation-check.sh airlock
 #   bash scripts/revocation-check.sh tenfold
+#   bash scripts/revocation-check.sh production
+#   bash scripts/revocation-check.sh production-proof
 #
 # Run it from packages/envoy on CI or an authorized build machine, never in a shared issue pod: it
 # builds Go, and tenfold mode runs 2,712.5 validations a second for over two minutes.
@@ -50,6 +52,23 @@
 #                              tenfold 3600 by default.
 #   TMPDIR                     where the work directory is made.
 #
+# Production requires CIPHER_CHECK_API_URL, CIPHER_CHECK_PROXY_URL, CIPHER_CHECK_SESSION_DIR
+# (key.pem and enrollment of a dedicated, empty test enrollment), CIPHER_CHECK_SECRET (an
+# automatically permitted GitHub-read profile), CIPHER_MONITORING_PROJECT and
+# CIPHER_MONITORING_FILTER (the deployed resource selectors). Each missing input is refused with
+# exit 2 and its name. It also requires REVOCATION_CHECK_SUMMARY and TMPDIR, but no broker binary
+# or database login. It starts no server and opens no database.
+# CIPHER_CHECK_TARGET optionally narrows the profile to a GitHub account or repositories.
+# CIPHER_CHECK_GITHUB_HOST and CIPHER_CHECK_GITHUB_PATH default to api.github.com and /rate_limit.
+# Cloud Monitoring uses Google application default credentials. CIPHER_MONITORING_API_URL is an
+# explicit stand-in override, with no private default; it receives no Google credential.
+#
+# Before merge, run production-proof in an isolated build Job with the same inputs as airlock
+# mode. It starts that stack, then invokes this script's production mode with all inputs explicit
+# and a local paginated Monitoring stand-in that reads the isolated broker's actual numeric
+# samples. It also checks every missing-input refusal. Expected exit: 0. With the baseline
+# control and its binary inputs, expected exit: 1. See scripts/README.md for exact commands.
+#
 # The controls, each a run that must fail the rows named:
 #   tokens   receipt-validity  the probe built with controls/receipt-validity.patch over
 #                              internal/ciphertoken and -X main.renewerValidity=receipt: validity is
@@ -63,8 +82,9 @@
 #   airlock  baseline          CIPHER_BASELINE_BINARY in the candidate's place; the airlock.mint.*,
 #                              airlock.evict.* or airlock.etag.grant-isolation rows.
 #            header-shim       the probe adds Cipher-Proxy-Values-Removed to every 407 that carries
-#                              none, deleting nothing; airlock.evict.http1, airlock.evict.http2 and
-#                              airlock.evict.unknown-placeholder (the gauge comparison).
+#                              none, deleting nothing; airlock.evict.http1 and airlock.evict.http2
+#                              (a removal header the value-entries gauge did not fall by) and
+#                              airlock.evict.unknown-placeholder (a removal header on its 407).
 #            watch-16s         the candidate's broker built from this checkout with
 #                              controls/watch-16s.patch over internal/cipher/proxy, so its watch
 #                              reads a carried call's grant every 16 s: phased the same way, the
@@ -113,7 +133,7 @@ HOLDER_SOURCE="$ENVOY_DIR/cmd/cipherd/testdata/released-scalar-client/main.go"
 . "$SCRIPT_DIR/lib/go-overlay.sh"
 
 usage() {
-  echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold, with its inputs in variables (see the header)" >&2
+  echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold|production|production-proof, with its inputs in variables (see the header)" >&2
   exit 2
 }
 refuse() {
@@ -121,10 +141,39 @@ refuse() {
   exit 2
 }
 
+# Production is a client-only path, separate from local database and server setup.
+production() {
+  local name work status=0 bound="${REVOCATION_CHECK_RUN_SECONDS:-900}"
+  for name in CIPHER_CHECK_API_URL CIPHER_CHECK_PROXY_URL CIPHER_CHECK_SESSION_DIR CIPHER_CHECK_SECRET \
+    CIPHER_MONITORING_PROJECT CIPHER_MONITORING_FILTER; do
+    [ -n "${!name:-}" ] || refuse "set $name for production mode"
+  done
+  [ -z "${REVOCATION_CHECK_CONTROL:-}" ] || refuse "production mode takes no negative control"
+  [ -n "${REVOCATION_CHECK_SUMMARY:-}" ] || refuse "set REVOCATION_CHECK_SUMMARY"
+  [ ! -s "$REVOCATION_CHECK_SUMMARY" ] || refuse "REVOCATION_CHECK_SUMMARY already holds rows"
+  [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] || refuse "set TMPDIR to a directory for the build"
+  [[ "$bound" =~ ^[1-9][0-9]*$ ]] || refuse "REVOCATION_CHECK_RUN_SECONDS must be a whole number of seconds"
+  for name in go timeout; do
+    command -v "$name" >/dev/null || refuse "$name is required on PATH"
+  done
+  work="$(mktemp -d "$TMPDIR/revocation-production.XXXXXX")"
+  chmod 700 "$work"
+  trap 'rm -rf -- "$work"' EXIT
+  (cd "$ENVOY_DIR" && go build -p=1 -o "$work/revocation-probe" ./scripts/testdata/revocation-probe) || exit 1
+  timeout --signal=TERM --kill-after=30s "$bound" "$work/revocation-probe" production \
+    --dir "$work" --summary "$REVOCATION_CHECK_SUMMARY" || status=$?
+  rm -rf -- "$work"
+  trap - EXIT
+  exit "$status"
+}
+
 # --- The mode, its control and its broker roles. ---
 [ "$#" -eq 1 ] || usage
 MODE="$1"
 CONTROL="${REVOCATION_CHECK_CONTROL:-}"
+if [ "$MODE" = production ]; then
+  production
+fi
 case "$MODE" in
 tokens)
   CONTROLS="receipt-validity json-jws"
@@ -140,6 +189,11 @@ tenfold)
   CONTROLS="receipt-validity shared-bucket undercounted-peak short-steady introspect-503 introspect-timeout"
   ROLES=(candidate-a candidate-b)
   RUN_DEFAULT=3600
+  ;;
+production-proof)
+  CONTROLS="baseline"
+  ROLES=(candidate)
+  RUN_DEFAULT=1200
   ;;
 *) usage ;;
 esac
@@ -443,7 +497,7 @@ fi
 # --- Each role's binary, database and clock. The candidate's introspection clock is the offset
 # file the probe moves (BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE); a baseline broker has none. ---
 CLOCK_FILE=""
-if [ "$MODE" != airlock ]; then
+if [ "$MODE" != airlock ] && [ "$MODE" != production-proof ]; then
   CLOCK_FILE="$WORK/introspection-clock-offset"
   printf '0s\n' >"$CLOCK_FILE"
 fi
@@ -452,14 +506,14 @@ for role in "${ROLES[@]}"; do
   baseline)
     ROLE_BINARY[$role]="$BASELINE_BINARY"
     ROLE_IDENTITY[$role]="$CIPHER_BASELINE_COMMIT"
-    ROLE_DATABASE[$role]="revocation_${MODE}_${RUN_SUFFIX}_baseline"
+    ROLE_DATABASE[$role]="revocation_${MODE//-/_}_${RUN_SUFFIX}_baseline"
     ROLE_CLOCK[$role]=""
     ;;
   *)
     ROLE_BINARY[$role]="$CANDIDATE_ROLE_BINARY"
     ROLE_IDENTITY[$role]="$CANDIDATE_ROLE_IDENTITY"
     # Tenfold's two candidate processes share one database, as two replicas do.
-    ROLE_DATABASE[$role]="revocation_${MODE}_${RUN_SUFFIX}_candidate"
+    ROLE_DATABASE[$role]="revocation_${MODE//-/_}_${RUN_SUFFIX}_candidate"
     ROLE_CLOCK[$role]="$CLOCK_FILE"
     ;;
   esac
@@ -513,7 +567,7 @@ if [ "$MODE" = tokens ]; then
 fi
 # The database settings reach the probe through its environment alone, never its arguments.
 REVOCATION_PROBE_DATABASE_URL="${ROLE_DATABASE_URL[$PROBE_ROLE]}" REVOCATION_PROBE_ADMIN_DATABASE_URL="$ADMIN_URL" \
-  REVOCATION_PROBE_DATABASE="${ROLE_DATABASE[$PROBE_ROLE]}" \
+  REVOCATION_PROBE_DATABASE="${ROLE_DATABASE[$PROBE_ROLE]}" REVOCATION_PROBE_SCRIPT="$SCRIPT_DIR/revocation-check.sh" \
   "$BIN/revocation-probe" "${probe_args[@]}" 2>"$WORK/probe.log" &
 PROBE_PID=$!
 waited=0
@@ -608,7 +662,7 @@ for role in "${ROLES[@]}"; do
   await_logged "$role" "broker metrics listening" 30 || stack_failed "$WHY"
   metrics="http://$LOGGED/metrics"
   proxy=""
-  if [ "$MODE" = airlock ]; then
+  if [ "$MODE" = airlock ] || [ "$MODE" = production-proof ]; then
     await_logged "$role" "airlock proxy listening" 30 || stack_failed "$WHY"
     proxy="$LOGGED"
   fi

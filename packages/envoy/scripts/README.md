@@ -1941,8 +1941,9 @@ rm -rf -- "$mutant" "$released"
 
 ## revocation-check.sh
 
-Runs token-revocation, airlock and tenfold-load scenarios, one mode each, against real
-`cmd/cipherd` processes on a test Postgres.
+Runs token, airlock and tenfold scenarios against isolated `cmd/cipherd` processes on a test
+Postgres. The `production` mode is client-only; `production-proof` proves that command against
+the isolated airlock stack.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
 pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes.
 
@@ -1977,6 +1978,71 @@ creates anything.
 
 It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, and `patch` for the
 `receipt-validity`, `json-jws`, `shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
+
+### Production check and isolated proof
+
+From `packages/envoy`, run `bash scripts/revocation-check.sh production` with these required
+inputs. An absent input is refused with exit 2 and its variable name. None has a private default.
+Production mode starts no server, opens no database, and never selects a local mode as a fallback.
+
+| Variable | Required value |
+| --- | --- |
+| `CIPHER_CHECK_API_URL` | The deployed broker's HTTP or HTTPS origin, without credentials or a query. |
+| `CIPHER_CHECK_PROXY_URL` | Its HTTP CONNECT proxy origin, without credentials. The probe adds only its test grant's password in memory. |
+| `CIPHER_CHECK_SESSION_DIR` | A dedicated test enrollment's directory containing `key.pem` (PKCS#8 ECDSA PEM) and `enrollment`. Its live-grant list must be empty. Use no live worker's enrollment. |
+| `CIPHER_CHECK_SECRET` | An automatically permitted GitHub-read profile behind the airlock. |
+| `CIPHER_MONITORING_PROJECT` | The actual deployed project's id. |
+| `CIPHER_MONITORING_FILTER` | The actual deployment's resource selectors in Cloud Monitoring filter syntax. The probe adds each metric's type. |
+
+`REVOCATION_CHECK_SUMMARY` and `TMPDIR` are also required. `REVOCATION_CHECK_RUN_SECONDS` defaults
+to 900. This mode needs `go` and `timeout`, not a broker binary or a Postgres login.
+`CIPHER_CHECK_TARGET` optionally supplies a whitespace-separated GitHub account or repositories
+to narrow a profile that requires a target, using the same grammar as the client's `--target`.
+The read is `GET https://api.github.com/rate_limit` by default. `CIPHER_CHECK_GITHUB_HOST` and
+`CIPHER_CHECK_GITHUB_PATH` can name an authorized GitHub-read destination, including the isolated
+proof's stand-in. The release supplies the proxy's trusted root certificates.
+
+The empty enrollment obtains two distinct grants for 600 and 660 seconds. The driver warms each
+through its own kept proxy connection. It records one client monotonic start immediately before
+submitting the test grant's revocation. After the successful response, it repeats the identical
+call with the same placeholder over the same established connection. `production.eviction`
+requires 407 and exactly `Cipher-Proxy-Values-Removed: 1` within fifteen seconds of that start.
+`production.unaffected` requires the other grant still to complete a forwarded 200 on its kept
+connection. An unknown-placeholder CONNECT must receive 407 without a removal header. Teardown
+revokes only the two grants the driver obtained.
+
+The monitoring reader uses Google application default credentials with the monitoring-read
+scope. Each fully paginated query combines the supplied selectors with
+`prometheus.googleapis.com/<metric>/gauge` for `broker_airlock_carried_calls`,
+`broker_airlock_carried_grants` and `broker_airlock_value_entries`, or
+`prometheus.googleapis.com/broker_airlock_github_calls_total/counter`. It checks the returned
+metric kind and numeric points, and waits up to six minutes for a point newer than its initial
+reading. A later gauge point is metric evidence only, never the eviction timestamp. Missing
+observations fail. No response body, token, proof, placeholder or proxy password is printed.
+
+Before merge, prove the production command in an isolated build Job:
+
+```sh
+CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
+  BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
+  REVOCATION_CHECK_SUMMARY="$TMPDIR/production-proof.jsonl" \
+  bash scripts/revocation-check.sh production-proof
+```
+
+This mode uses the same stand-ins and compiled-broker stack as airlock mode. It gives the
+production child a dedicated empty enrollment and every required input. It runs the shell
+entry point once per missing input, requiring exit 2, then runs the complete production command.
+An explicit `CIPHER_MONITORING_API_URL` points that child at a local Monitoring stand-in which
+reads numeric samples from the isolated broker, returns the typed Cloud Monitoring wire shape,
+and makes every query follow an empty first page. The proof requires all four metrics to be read
+through their later pages at least twice. An API override receives no Google access token; omit
+it for the authorized production read. No private address is committed.
+
+The isolated proof must exit 0. With `REVOCATION_CHECK_CONTROL=baseline` and the baseline binary
+inputs, it must exit 1: the removal-header check and deployed metric observations cannot pass.
+The airlock `header-shim` run must also fail its header-versus-gauge and unknown-placeholder
+checks before using the production command.
+
 
 ### What a run does
 
@@ -2056,7 +2122,7 @@ person the same way.
 | `tokens.continuity.approved-code-redeemed` | A device code approved before activation redeems after it into a live access token, with the same retries on 500 `server_error`, which are recorded the same way. |
 | `tokens.continuity.access-at-120s` | The old key's pod access token is live and admitted 120 s after activation. |
 | `tokens.continuity.pending-code-at-120s` | The old key's pending user code, approved 120 s after activation through the real routes, redeems. |
-| `tokens.cross.candidate-holder-baseline-broker` | The candidate's strict holder, against the baseline broker, reports `broker_unreachable` and admits nothing. |
+| `tokens.cross.candidate-holder-baseline-broker` | Direct introspection at the baseline broker first answers its token 200, `active=true`, with no `valid_for` member. The candidate's strict holder then reports `broker_unreachable` and admits nothing. A baseline 401, 429, outage or inactive answer is not this witness. |
 | `tokens.cross.baseline-holder-candidate-broker` | The baseline's holder, against the candidate broker, reads its additive answer: `verified`. |
 | `tokens.proof.json-refused` | `GET /v1/enrollments/self`, whose first reader of the `Proof` header is Cipher's shared JWS routine (`proof.Verifier.Verify` calls `jws.Verify` before it reads any claim, enrollment or jti), refuses a session proof of an enrollment the probe makes itself in each JSON serialization, flattened and general: 401 `PROOF_INVALID`, `proof invalid: not a single compact ES256 JWS`. The compact control of the same enrollment on the same route answers 200. Each of the three proofs is fresh and otherwise valid, with a jti of its own, so a broker whose shared routine takes JSON answers the JSON forms 200. The token endpoint's refusal of a JSON DPoP proof is the OAuth library's, made before Cipher's reread, so the row sends none. |
 | `tokens.proof.compact-accepted` | That compact control, sent after the two JSON forms, answers 200 naming its own pod enrollment. It replaces the token endpoint's compact exchange, which every exchange of the run already sends, because the JSON row's control must be on the JSON row's route and enrollment. |
@@ -2067,9 +2133,9 @@ person the same way.
 | `tokens.validity.waiters` | Eight requests on a cold token share one introspection, and each is admitted before its send plus `valid_for`. |
 | `tokens.validity.exhausted` | An answer that arrives after its send plus `valid_for` admits neither its opener nor any waiter: each is refused as the broker unreachable. |
 | `tokens.validity.cache-expiry` | A live token probed every 100 ms for 18 s is introspected again each time its answer's deadline passes, and every probe is admitted. |
-| `tokens.bucket.drained` | Introspections from one source address run their own bucket dry (429) only past its burst (`api.DefaultIntrospectionLimit`, 22,400): the first 429 answers request 22,336 or later, the burst less the 64 concurrent senders. |
-| `tokens.bucket.approval-control` | From that address, `GET /v1/pending`, `POST /v1/machine-logins/lookup` and the approval page answer with no 429. |
-| `tokens.bucket.signin-control` | From that address, `GET /signin/status` answers 200. |
+| `tokens.bucket.drained` | Introspections from one source address run their own bucket dry (429) only past the literal burst 22,400: the first 429 answers request 22,336 or later, the burst less the 64 concurrent senders. |
+| `tokens.bucket.approval-control` | The drain continues while controls are in flight and receives at least one 429 then. From that address, `GET /v1/pending?approver=<person>` answers 200, lookup of a real pending machine-login code answers 200, and an unsigned approval-page GET answers 302 to sign in. |
+| `tokens.bucket.signin-control` | With the drain still running during the controls and answered 429, `GET /signin/status` from that address answers 200. |
 | `tokens.batch.mixed` | One 200 with one item per position, in order: live, inactive, inactive for an unknown string, a duplicate, 503 `HOLD_UNCHECKABLE` for lee, and a job's live answer. No token is echoed. The scalar route also answers lee's token 503 `HOLD_UNCHECKABLE`. The observation names lee's scalar answer and says whether a mismatch is the batch path's or the stack's. |
 | `tokens.batch.duplicates` | A token named twice gets the same answer at each of its positions. |
 | `tokens.batch.oversize` | A batch of 50,001 tokens is refused whole, 400. |
@@ -2085,12 +2151,15 @@ On its monotonic clock, the probe reads that window from just before the request
 trace's `TLSHandshakeDone`) to the 101's first byte (`GotFirstResponseByte`).
 While the window is longer than 100 ms, the probe closes the socket, waits for the gauge to fall
 back, and opens it again, up to 10 times.
-The grant's first watch read begins one watch interval after the window, and the probe sends the
-revocation 300 ms after the latest moment of that read.
-So the revocation commits just after a read, and the next read begins at most one interval less
-300 ms after the send.
-Each row's detail records the interval, the window, the number of upgrades, and the revocation's
-phase: how long after the first read's latest and earliest moment it was sent.
+The grant's first watch read begins one watch interval after the window. The intended send
+moment is that read's latest moment plus 300 ms. The probe measures the send on its monotonic
+clock and requires it between that moment and 200 ms later. A setup or wait that overruns
+sends nothing and fails the row with a reason. Every WebSocket predicate requires that phase.
+Even with the 100 ms upgrade window and 200 ms tolerance, the `watch-16s` control leaves at
+least 15.4 s until the next read, so a late send cannot make it pass. Each row records its
+phase and tolerance. The revoked socket is read continuously
+from its last exchange through the send; an end before revocation fails. Every received close
+frame, including 1008, 1011 and a frame without a status, is not a proxy transport cut.
 The interval is the candidate role's own: the script reads `watchInterval` from
 `internal/cipher/proxy/proxy.go` in the source that role's broker is built from, and passes it as
 `--watch-interval`.
@@ -2118,10 +2187,10 @@ answers an error that says nothing of the grant, and then lets the lock go.
 | `airlock.mint.concurrent-first-use` | The release mints nothing, and eight concurrent first calls on eight connections share one mint. |
 | `airlock.mint.new-generation` | After the probe writes a new version of the App secret into the memory secrets file the broker follows (the same App and key, its JSON members reordered, so the store's version moves) and rereads the name, the grant's next two calls cost exactly one mint. The reread's own mints are reported. |
 | `airlock.ws.open-both` | Two grants' RFC 6455 WebSockets open through the proxy, each grant with no other open call. Across each upgrade, `broker_airlock_carried_grants` rises by one, and each upgrade's window is 100 ms or less. Each upgrade reaches the service with its grant's real value, and each socket carries a message both ways. |
-| `airlock.ws.revoked-closes` | Grant A's revocation is sent 300 ms after its first watch read. Its socket ends, with no close frame of the command's, at most 15 s after the revocation was sent. |
+| `airlock.ws.revoked-closes` | Grant A's revocation meets the measured phase and tolerance above. Its socket is still open at the send and ends with no close frame of any code at most 15 s afterward. |
 | `airlock.ws.other-stays` | The other grant's socket still carries a message after that. |
-| `airlock.ws.delayed-read-closes` | A new grant's socket is opened and its revocation phased as above. The watch read after the revocation waits 1.5 s on the lock, which the probe took before that read's earliest moment. The socket still ends, with no close frame of the command's, at most 15 s after the revocation was sent. |
-| `airlock.ws.failed-read-next-closes` | A new grant's socket is opened and its revocation phased as above. The watch read after the revocation waits on the lock, and the probe cancels its statement. That read ends no call: a second after the lock is let go, the socket still carries a message both ways. The next read, one interval later, ends the socket with no close frame of the command's: no earlier than that read's earliest moment, and within 2 s of its latest. |
+| `airlock.ws.delayed-read-closes` | A new grant's socket is opened and its revocation meets the same phase check. The next watch read waits 1.5 s on the lock, taken before that read's earliest moment. The continuously observed socket is still open at revocation and ends with no close frame at most 15 s afterward. |
+| `airlock.ws.failed-read-next-closes` | A new grant's revocation meets the same phase check. The next watch read waits on the lock and its statement is cancelled. A second after the lock is released, the socket still exchanges a message. The following grid read ends it with no close frame, no earlier than that read's earliest moment and within 2 s of its latest. |
 | `airlock.protocols.both-versions` | Over HTTP/1.1 and over HTTP/2 inside the proxy's TLS, every answer is in that version's `Proto` (`HTTP/1.1`, `HTTP/2.0`). The HTTP/2 client offers `h2` alone, as the proxy's own HTTP/2 rows do, so a proxy that does not answer h2 fails its handshake. The revoked grant's kept connection opened with a 200 before the revocation, and the live grant's call is forwarded. The revoked grant's next call is refused with 407 on its kept connection, or at the CONNECT of a new connection where the proxy closed the kept one. |
 | `airlock.evict.http1`, `airlock.evict.http2` | Every answer is in the row's version's `Proto`. On the kept connection, the first call after the revocation is refused with 407 `GRANT_NOT_LIVE` and `Cipher-Proxy-Values-Removed: 1` within 15 s. The `broker_airlock_value_entries` gauge loses exactly that one entry, and the next call, on the same connection, is refused with no header and no change. |
 | `airlock.evict.unknown-placeholder` | A CONNECT with a placeholder that no grant holds is refused with 407, has no removal header, and leaves the gauge unchanged. |
@@ -2182,7 +2251,7 @@ A build, setup or transport failure (`<mode>.stack`, `<mode>.setup`) is not the 
 | tokens, tenfold | `receipt-validity` | The probe is built with `testdata/revocation-probe/controls/receipt-validity.patch`, applied to `internal/ciphertoken` through `go build -overlay`, and with `-X main.renewerValidity=receipt`. The probe's `ciphertoken.Verifier` and its batch renewer then count validity from the answer's arrival. | tokens: `tokens.validity.delay-3s`, `tokens.validity.delay-4.9s`, `tokens.validity.exhausted`. tenfold: `tenfold.*.revocation.scalar`, `tenfold.*.revocation.batch`. |
 | tokens | `json-jws` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built from this checkout with `controls/json-jws.patch`, applied to `internal/cipher/jws` through `go build -overlay`. They take `CIPHER_BINARY`'s place, and the identity row names them `<CIPHER_COMMIT> with controls/json-jws.patch`. `jws.Verify` then parses with `jose.ParseSigned`, which takes either JSON serialization, in place of `jose.ParseSignedCompact`. The baseline broker and both holders are unchanged. | `tokens.proof.json-refused`, while `tokens.proof.compact-accepted` still passes. |
 | airlock | `baseline` | `CIPHER_BASELINE_BINARY` runs in the candidate's place. | One or more of `airlock.mint.*`, `airlock.evict.*` and `airlock.etag.grant-isolation`. |
-| airlock | `header-shim` | The probe adds `Cipher-Proxy-Values-Removed` to every 407 that has none, and deletes nothing. | `airlock.evict.http1`, `airlock.evict.http2` and `airlock.evict.unknown-placeholder` (the gauge comparison). |
+| airlock | `header-shim` | The probe adds `Cipher-Proxy-Values-Removed` to every 407 that has none, and deletes nothing. | `airlock.evict.http1` and `airlock.evict.http2`: the call after the eviction then carries a removal header that the `broker_airlock_value_entries` gauge did not fall by. `airlock.evict.unknown-placeholder`: its 407 then carries a removal header, where the row requires none (`airlock.go`, `unknownPlaceholderRow`). |
 | airlock | `watch-16s` | The candidate's broker is built from this checkout with `controls/watch-16s.patch`, applied to `internal/cipher/proxy` through `go build -overlay`, so its watch reads each carried grant every 16 s. The probe phases on that interval the same way, so the read after the revocation begins more than 15 s after its send. | `airlock.ws.revoked-closes`. |
 | tenfold | `shared-bucket` | Both brokers are built from this checkout with `controls/shared-bucket.patch`, so token reads spend the shared 50/s account bucket. | `tenfold.*.scalar.completed` and `tenfold.*.no-capacity-429`. |
 | tenfold | `undercounted-peak` | The probe is built with `controls/undercounted-peak.patch`, applied to `internal/ciphertoken` through `go build -overlay`. Each verifier's `LivePeak` then counts half the tokens it holds live at once, which is below the probe's floor. | `tenfold.capacity`. |

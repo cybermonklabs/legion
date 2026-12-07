@@ -23,7 +23,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -507,9 +506,46 @@ func (w *tokensWorld) runHolder(ctx context.Context, binary, brokerURL string, t
 	return out, nil
 }
 
+// directAnswer is one introspection answer as the cross row reads it from the broker itself: its
+// status, whether it is active, and whether its body names valid_for at all.
+type directAnswer struct {
+	status   int
+	active   bool
+	validFor bool
+}
+
+// activeWithoutValidity is the baseline broker's answer the cross row is about: 200, active, and
+// no valid_for. broker_unreachable is also the strict holder's outcome for a baseline that refused
+// its call (a 401, a 429, a 5xx or no answer), so the row passes only on this answer.
+func (a directAnswer) activeWithoutValidity() bool {
+	return a.status == http.StatusOK && a.active && !a.validFor
+}
+
+// baselineRefused is the cross row's verdict on the candidate's strict holder: the baseline
+// answered its token active with no valid_for, and the holder refused that answer as the broker
+// unavailable.
+func baselineRefused(direct directAnswer, outcome string) bool {
+	return direct.activeWithoutValidity() && outcome == "broker_unreachable"
+}
+
+// readDirect introspects token at b as the listed caller whose token bearer is, and reads the
+// answer as directAnswer.
+func readDirect(ctx context.Context, b *broker, token, bearer string) (directAnswer, error) {
+	status, read, got, err := b.introspect(ctx, token, bearer)
+	if err != nil {
+		return directAnswer{status: status}, err
+	}
+	_, named := got.fields()["valid_for"]
+	return directAnswer{status: status, active: read.Active, validFor: named || read.ValidFor != nil}, nil
+}
+
 func (w *tokensWorld) crossRows(ctx context.Context) {
 	baselineToken, err := w.baseline.exchange(ctx, w.key, exchangeForm(w.iss.mint(adaPodAccount, exchangeAudience, w.adaUID), w.adaSession), "")
+	var direct directAnswer
 	var out holderOutput
+	if err == nil {
+		direct, err = readDirect(ctx, w.baseline, baselineToken, w.apiToken)
+	}
 	if err == nil {
 		out, err = w.runHolder(ctx, w.o.candidateHold, w.baseline.base, []string{baselineToken})
 	}
@@ -517,10 +553,12 @@ func (w *tokensWorld) crossRows(ctx context.Context) {
 	if err == nil && len(out.Results) == 1 {
 		outcome = out.Results[0].Outcome
 	}
-	w.rep.check("tokens.cross.candidate-holder-baseline-broker", err == nil && outcome == "broker_unreachable" && out.Commit == w.o.head,
-		"the candidate's strict holder, against the baseline broker, whose answer carries no valid_for, reports the broker unavailable and admits nothing",
-		fmt.Sprintf("the holder of %s answered %q for the baseline broker's token: %s", shortCommit(out.Commit), outcome, errText(err)),
-		map[string]any{"holder_commit": out.Commit, "holder_version": out.Version, "outcome": outcome})
+	w.rep.check("tokens.cross.candidate-holder-baseline-broker", err == nil && baselineRefused(direct, outcome) && out.Commit == w.o.head,
+		"the baseline broker, introspected directly, answers its own token 200, active, with no valid_for; the candidate's strict holder, against that broker, reports the broker unavailable for that token and admits nothing",
+		fmt.Sprintf("the baseline broker answered its token's introspection %d, active %t, valid_for named %t; the holder of %s answered %q for it: %s",
+			direct.status, direct.active, direct.validFor, shortCommit(out.Commit), outcome, errText(err)),
+		map[string]any{"holder_commit": out.Commit, "holder_version": out.Version, "outcome": outcome,
+			"baseline_answer": map[string]any{"status": direct.status, "active": direct.active, "valid_for_named": direct.validFor}})
 
 	candidateToken, err := w.adaToken(ctx)
 	out = holderOutput{}
@@ -918,19 +956,53 @@ func (w *tokensWorld) cacheExpiryRow(ctx context.Context) {
 
 // --- Introspection's own bucket ------------------------------------------------------------------
 
+// introspectionBurst is spec R2's burst of the introspection bucket of one source address, 22,400
+// requests. It is written here, not read from the code under test (api.DefaultIntrospectionLimit),
+// so a broker whose limit changed fails tokens.bucket.drained.
+const introspectionBurst = 22400
+
+// The answers the approval and sign-in controls are held to: each route's own success to a caller
+// it serves, from an address whose introspection bucket is dry. GET /v1/pending naming an approver
+// lists that approver's records, POST /v1/machine-logins/lookup finds a pending machine login by its
+// code, an unsigned browser's GET of a record's page is sent to sign in, and GET /signin/status
+// reports the sign-in.
+const (
+	pendingControlStatus = http.StatusOK
+	lookupControlStatus  = http.StatusOK
+	pageControlStatus    = http.StatusFound
+	signInControlStatus  = http.StatusOK
+)
+
+// approvalControlsAnswered is whether the approval routes and page answered as a caller they serve
+// is answered, not merely with no 429: a 400, 401, 403 or 404 there is no use of the route.
+func approvalControlsAnswered(pending, lookup, page int) bool {
+	return pending == pendingControlStatus && lookup == lookupControlStatus && page == pageControlStatus
+}
+
+// bucketRows drains the introspection bucket of drainAddress, and goes on draining it while the
+// approval and sign-in controls are sent from the same address, so the bucket is still dry when
+// each control arrives: the drain's answers that came while the controls were in flight are
+// counted, and the controls' rows require one of them to be 429.
 func (w *tokensWorld) bucketRows(ctx context.Context) {
 	b := w.candidate
 	from := http.Header{"X-Forwarded-For": {drainAddress}}
+	// The lookup control's code is a pending machine login's, opened before the drain from the
+	// probe's own address, which spends nothing of drainAddress's buckets.
+	login, errLogin := b.authorize(ctx, ada, "revocation-bucket-host")
 	drainCtx, stop := context.WithTimeout(ctx, 45*time.Second)
 	defer stop()
 	// The first 429 can come no earlier than the bucket's burst less the requests in flight at
 	// once: each sender takes its number before it sends, so up to drainWorkers of them can be
 	// numbered before the request that empties the bucket is answered.
 	const drainWorkers = 64
-	burst := api.DefaultIntrospectionLimit.Burst
-	floor := burst - drainWorkers
+	floor := introspectionBurst - drainWorkers
 	var mu sync.Mutex
 	sent, first429, failures := 0, 0, 0
+	// controlsOn is set while the controls are in flight; during429 and duringOther count the
+	// drain's answers that arrived then, 429 and anything else.
+	controlsOn, during429, duringOther := false, 0, 0
+	dry, controlsDone := make(chan struct{}), make(chan struct{})
+	var dryOnce sync.Once
 	started := time.Now()
 	var workers sync.WaitGroup
 	for range drainWorkers {
@@ -939,7 +1011,13 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 			defer workers.Done()
 			for drainCtx.Err() == nil {
 				mu.Lock()
-				if sent >= 60000 || (first429 > 0 && sent > first429+500) {
+				select {
+				case <-controlsDone:
+					mu.Unlock()
+					return
+				default:
+				}
+				if first429 == 0 && sent >= 60000 {
 					mu.Unlock()
 					return
 				}
@@ -947,28 +1025,43 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 				n := sent
 				mu.Unlock()
 				got, err := b.postForm(drainCtx, ciphertoken.IntrospectPath, url.Values{"token": {"drain-" + strconv.Itoa(n)}}, w.apiToken, from)
+				refused := err == nil && got.status == http.StatusTooManyRequests
 				mu.Lock()
 				switch {
 				case err != nil:
 					failures++
-				case got.status == http.StatusTooManyRequests && (first429 == 0 || n < first429):
+				case refused && (first429 == 0 || n < first429):
 					first429 = n
 				}
+				if controlsOn {
+					if refused {
+						during429++
+					} else {
+						duringOther++
+					}
+				}
 				mu.Unlock()
+				if refused {
+					dryOnce.Do(func() { close(dry) })
+				}
 			}
 		}()
 	}
-	workers.Wait()
+	finished := make(chan struct{})
+	go func() {
+		workers.Wait()
+		close(finished)
+	}()
+	select {
+	case <-dry:
+	case <-finished:
+	}
 	drained := time.Since(started)
-	w.rep.check("tokens.bucket.drained", first429 >= floor,
-		fmt.Sprintf("introspections from one source address run their own bucket dry (429) only past its burst of %d: the first 429 answers request %d or later (the burst less the %d concurrent senders)", burst, floor, drainWorkers),
-		fmt.Sprintf("%d introspections from %s in %.1f s; the first 429 answered request %d; %d failed to send", sent, drainAddress, drained.Seconds(), first429, failures),
-		map[string]any{"sent": sent, "first_429": first429, "burst": burst, "floor": floor})
 
 	noRedirect := &http.Client{Timeout: 10 * time.Second, Transport: b.client.Transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	statusOf := func(method, path, bearer string, body []byte) int {
-		request, err := http.NewRequestWithContext(ctx, method, b.base+path, bytes.NewReader(body))
+		request, err := http.NewRequestWithContext(drainCtx, method, b.base+path, bytes.NewReader(body))
 		if err != nil {
 			return 0
 		}
@@ -986,17 +1079,36 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 		_ = response.Body.Close()
 		return response.StatusCode
 	}
-	pending := statusOf(http.MethodGet, "/v1/pending", w.apiToken, nil)
-	lookup := statusOf(http.MethodPost, "/v1/machine-logins/lookup", w.apiToken, []byte(`{"code":"BCDF-GHJK"}`))
+	lookupBody, _ := json.Marshal(map[string]string{"code": login.userCode})
+	mu.Lock()
+	controlsOn = true
+	mu.Unlock()
+	pending := statusOf(http.MethodGet, "/v1/pending?approver="+url.QueryEscape(ada), w.apiToken, nil)
+	lookup := statusOf(http.MethodPost, "/v1/machine-logins/lookup", w.apiToken, lookupBody)
 	page := statusOf(http.MethodGet, "/approve/"+strings.Repeat("0", 64), "", nil)
-	unlimited := func(status int) bool { return status != 0 && status != http.StatusTooManyRequests && status < 500 }
-	w.rep.check("tokens.bucket.approval-control", unlimited(pending) && unlimited(lookup) && unlimited(page),
-		"from the address whose introspection bucket is dry, the approval routes and page answer with no 429",
-		fmt.Sprintf("from %s, %.1f s after the drain: GET /v1/pending %d, POST /v1/machine-logins/lookup %d, GET /approve/<record> %d", drainAddress, time.Since(started.Add(drained)).Seconds(), pending, lookup, page), nil)
 	signin := statusOf(http.MethodGet, "/signin/status", "", nil)
-	w.rep.check("tokens.bucket.signin-control", signin == http.StatusOK,
-		"from that address, GET /signin/status answers 200",
-		fmt.Sprintf("GET /signin/status from %s answered %d", drainAddress, signin), nil)
+	mu.Lock()
+	controlsOn = false
+	stillDry, alsoAnswered := during429, duringOther
+	mu.Unlock()
+	close(controlsDone)
+	<-finished
+
+	mu.Lock()
+	drainSent, drainFirst429, drainFailures := sent, first429, failures
+	mu.Unlock()
+	w.rep.check("tokens.bucket.drained", drainFirst429 >= floor,
+		fmt.Sprintf("introspections from one source address run their own bucket dry (429) only past spec R2's burst of %d: the first 429 answers request %d or later (the burst less the %d concurrent senders)", introspectionBurst, floor, drainWorkers),
+		fmt.Sprintf("%d introspections from %s in %.1f s, until the controls had been answered; the first 429 answered request %d, %.1f s in; %d failed to send", drainSent, drainAddress, time.Since(started).Seconds(), drainFirst429, drained.Seconds(), drainFailures),
+		map[string]any{"sent": drainSent, "first_429": drainFirst429, "burst": introspectionBurst, "floor": floor})
+
+	during := fmt.Sprintf("while the controls were in flight the drain from %s went on: %d of its answers were 429 and %d were not", drainAddress, stillDry, alsoAnswered)
+	w.rep.check("tokens.bucket.approval-control", errLogin == nil && approvalControlsAnswered(pending, lookup, page) && stillDry > 0,
+		fmt.Sprintf("from the address whose introspection bucket the drain keeps dry, with at least one of the drain's answers a 429 while the controls are in flight, GET /v1/pending?approver=<ada> answers %d, POST /v1/machine-logins/lookup of a pending machine login's code %d, and an unsigned GET /approve/<record> %d to sign in", pendingControlStatus, lookupControlStatus, pageControlStatus),
+		fmt.Sprintf("from %s: GET /v1/pending %d, POST /v1/machine-logins/lookup %d (the login: %s), GET /approve/<record> %d; %s", drainAddress, pending, lookup, errText(errLogin), page, during), nil)
+	w.rep.check("tokens.bucket.signin-control", signin == signInControlStatus && stillDry > 0,
+		fmt.Sprintf("from that address, with the drain still answered 429, GET /signin/status answers %d", signInControlStatus),
+		fmt.Sprintf("GET /signin/status from %s answered %d; %s", drainAddress, signin, during), nil)
 }
 
 // --- The batch route -----------------------------------------------------------------------------

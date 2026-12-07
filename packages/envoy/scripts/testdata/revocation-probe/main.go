@@ -1,7 +1,6 @@
-// Command revocation-probe is the compiled probe scripts/revocation-check.sh builds from this
-// checkout and runs for each of its three modes (tokens, airlock and tenfold).
-// It lives under scripts/testdata so that no CI inventory lists it (go list ./... skips testdata);
-// the script is its one builder.
+// Command revocation-probe drives the token and airlock runtime scenarios and the production
+// revocation check. It lives under scripts/testdata so that no CI inventory lists it
+// (go list ./... skips testdata); scripts/revocation-check.sh builds it.
 //
 // It drives the brokers the script started over HTTP alone. The token holder is
 // internal/ciphertoken's Verifier, this module's production code; the batch renewer is the probe's
@@ -98,7 +97,7 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: revocation-probe tokens|airlock|tenfold --dir <dir> --summary <file> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: revocation-probe tokens|airlock|tenfold|production|production-proof --dir <dir> --summary <file> [flags]")
 		return 2
 	}
 	o := options{mode: args[0]}
@@ -129,6 +128,12 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "revocation-probe: airlock mode requires --watch-interval, the broker's watch interval")
 		return 2
 	}
+	if o.mode == "production" {
+		if _, err := productionEnvironment(); err != nil {
+			fmt.Fprintf(os.Stderr, "revocation-probe: %v\n", err)
+			return 2
+		}
+	}
 	known := []string{controlNone, controlReceiptValidity, controlSharedBucket, controlUndercountedPeak, controlShortSteady,
 		controlIntrospect503, controlIntrospectHang, controlBaseline, controlHeaderShim, controlWatch16s,
 		controlJSONJWS}
@@ -145,8 +150,12 @@ func run(args []string) int {
 		expected, mode = airlockRows, runAirlock
 	case "tenfold":
 		expected, mode = tenfoldRows(), runTenfold
+	case "production":
+		expected, mode = productionRows(), runProduction
+	case "production-proof":
+		expected, mode = []string{"production-proof.client", "production-proof.monitoring-read"}, runAirlock
 	default:
-		fmt.Fprintf(os.Stderr, "revocation-probe: unknown mode %q; the modes are tokens, airlock and tenfold\n", o.mode)
+		fmt.Fprintf(os.Stderr, "revocation-probe: unknown mode %q; the modes are tokens, airlock, tenfold, production and production-proof\n", o.mode)
 		return 2
 	}
 	rep, err := newReport(o.mode, o.control, o.summary)

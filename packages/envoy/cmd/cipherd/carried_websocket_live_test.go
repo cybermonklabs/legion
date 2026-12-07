@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// carriedWatchInterval is the airlock proxy's watch interval (proxy's watchInterval), thirteen
-// seconds: the grant's watch reads it again at most this long after its revocation
-// commits, even when the revocation commits just after a read.
+// carriedWatchInterval is the required watch interval. carriedFirstRead observes the compiled
+// broker's first read on its own database; a broker with a different interval cannot pass merely
+// because this test phases on thirteen seconds.
 const carriedWatchInterval = 13 * time.Second
 
 // carriedCloseBound is how long an open call may run after its grant's revocation: the next
@@ -42,9 +42,10 @@ const carriedCloseBound = 15 * time.Second
 // after the read: the next read is then nearly a whole interval away.
 const carriedPhase = 300 * time.Millisecond
 
-// carriedUpgradeWindow is the longest upgrade window the row phases its revocation on, and
-// carriedUpgradeTries how many times it opens the socket for one that short: the wider the window,
-// the less the revocation's phase on the grid is known.
+const carriedPhaseTolerance = 200 * time.Millisecond
+
+// carriedUpgradeWindow bounds uncertainty in the watch's grid; carriedUpgradeTries bounds how
+// many upgrades the test makes to obtain that window.
 const (
 	carriedUpgradeWindow = 100 * time.Millisecond
 	carriedUpgradeTries  = 10
@@ -123,6 +124,47 @@ func liveExchange(t *testing.T, conn *websocket.Conn, message string) {
 	}
 	if want := "the service read " + message; string(got) != want {
 		t.Fatalf("the service answered %q; want %q", got, want)
+	}
+}
+
+// carriedFirstRead briefly holds the first watch read on a lock and observes its backend from a
+// different connection. It releases the read as soon as it is seen, before the revocation's
+// intended moment. No read in the required window means the phase is not established.
+func carriedFirstRead(t *testing.T, r *airlockRereadRig, sent, answered time.Time) {
+	t.Helper()
+	earliest, latest := sent.Add(carriedWatchInterval), answered.Add(carriedWatchInterval)
+	time.Sleep(time.Until(earliest.Add(-time.Second)))
+	holder := connectToBroker(t, r.databaseURL)
+	tx, err := holder.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), "lock table airlock_placeholders in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	var pid int32
+	if err := tx.QueryRow(t.Context(), "select pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for time.Now().Before(latest.Add(carriedPhaseTolerance)) {
+		if err := r.db.QueryRow(t.Context(), `select exists (
+			select 1 from pg_stat_activity where datname=current_database()
+			and $1=any(pg_blocking_pids(pid)) and query like $2)`,
+			pid, "%where p.placeholder_sha256 = $1%").Scan(&seen); err != nil {
+			t.Fatal(err)
+		}
+		if seen {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !seen {
+		t.Fatalf("no watch read was observed by %s after the first read's latest required moment; revocation phase is not established", carriedPhaseTolerance)
 	}
 }
 
@@ -229,35 +271,45 @@ func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) 
 	if header, _ := service.read(); header.Get("Authorization") != "Bearer "+cacheTokenValue {
 		t.Fatal("the service's upgrade did not carry the grant's real value in Authorization; want it swapped in")
 	}
-	// The grant's first watch read begins one interval after its entry was made, one interval
-	// after the 101 at the latest. The socket still carries a message then, and the revocation
-	// is sent carriedPhase after it.
+	// Observe the first watch read itself, not just its expected thirteen-second moment.
+	carriedFirstRead(t, r, sent, answered)
 	firstRead := answered.Add(carriedWatchInterval)
 	revokeAt := firstRead.Add(carriedPhase)
-	time.Sleep(time.Until(firstRead))
 	liveExchange(t, conn, "a message as the grant's first watch read is due")
+	type ended struct {
+		at  time.Time
+		err error
+	}
+	ends := make(chan ended, 1)
+	if err := conn.SetReadDeadline(firstRead.Add(carriedCloseBound + carriedWatchInterval)); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _, err := conn.ReadMessage()
+		ends <- ended{at: time.Now(), err: err}
+	}()
 	time.Sleep(time.Until(revokeAt))
 	revokeSent := time.Now()
-	if late := revokeSent.Sub(revokeAt); late > carriedPhase {
-		t.Fatalf("the revocation was sent %s after its moment; want it within %s, so that it still comes just after the grant's first watch read", late.Round(time.Millisecond), carriedPhase)
+	if late := revokeSent.Sub(revokeAt); late < 0 || late > carriedPhaseTolerance {
+		t.Fatalf("the revocation's send is %s after its intended moment; want 0 through %s", late.Round(time.Millisecond), carriedPhaseTolerance)
 	}
 	if status, revoked := r.api.signed(r.pod, "/v1/grants/"+token.grantID+"/revoke", nil); status != http.StatusOK {
 		t.Fatalf("the pod's revoke of grant %s = %d %s; want 200", token.grantID, status, revoked)
 	}
 	answeredRevoke := time.Now()
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		if err := conn.SetReadDeadline(deadline); err != nil {
-			t.Fatalf("set the read deadline: %v", err)
-		}
+	end := testwait.Receive(t, "the watched WebSocket to end", ends)
+	took := end.at.Sub(revokeSent)
+	err = end.err
+	if !end.at.After(revokeSent) {
+		t.Fatalf("the WebSocket ended %s before the revocation's send; want it live at the send", revokeSent.Sub(end.at))
 	}
-	_, _, err = conn.ReadMessage()
-	took := time.Since(revokeSent)
 	var timeout net.Error
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		t.Fatalf("the WebSocket was not ended in the %s after the revocation was sent: %v", took.Round(time.Millisecond), err)
 	}
-	if err == nil || websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-		t.Fatalf("the command's read ended with %v; want the socket ended by the airlock, with no close frame", err)
+	var closeFrame *websocket.CloseError
+	if err == nil || (errors.As(err, &closeFrame) && closeFrame.Code != websocket.CloseAbnormalClosure) {
+		t.Fatalf("the command's read ended with %v; want a transport end with no close frame of any code", err)
 	}
 	if took > carriedCloseBound {
 		t.Fatalf("the WebSocket ended %s after the revocation was sent; want %s at most", took.Round(time.Millisecond), carriedCloseBound)
