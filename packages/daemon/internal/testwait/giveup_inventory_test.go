@@ -296,8 +296,14 @@ func runInventoryChild(t *testing.T, row string, timeout time.Duration) string {
 	child.Stdout, child.Stderr = &stdout, &stderr
 	err := child.Run()
 	t.Logf("the %s child's output under -timeout %s (%v):\n%s\nits stderr:\n%s", row, timeout, err, &stdout, &stderr)
-	if strings.Contains(stdout.String()+stderr.String(), "WARNING: DATA RACE") {
-		t.Fatalf("the %s child reported a data race", row)
+	// A child meant to fail fails whatever the race detector finds, so the row reads its report
+	// itself, as the Envoy module's rows do (requireNoRace). The check is written here, not in a
+	// helper of the package's tests, because this file must build alone, through an overlay, at a
+	// commit without this change, where its rows are the control.
+	for _, text := range []string{stdout.String(), stderr.String()} {
+		if strings.Contains(text, "WARNING: DATA RACE") {
+			t.Fatalf("the child reported a data race:\n%s", text)
+		}
 	}
 	if strings.Contains(stdout.String()+stderr.String(), "panic: test timed out") {
 		t.Fatalf("the %s child ran into its -timeout %s rather than failing at its wait", row, timeout)
