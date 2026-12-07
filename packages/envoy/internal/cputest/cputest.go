@@ -3,9 +3,9 @@
 // machine stretches it on either side of a comparison without the call doing more work; CPU time
 // leaves that out. It is not immune to load: a busy machine still slows the process's own CPU time
 // through shared caches and clock frequency, so a comparison still samples each side more than
-// once. pmdoc's one timed growth row, the api's save ladders, the api's bounds on the judgment of
-// the form of The Spec, specgraph's linear-time rows and the docs package's chained-clients row
-// time calls this way, and the docs row times them with the garbage collector stopped
+// once. pmdoc's one timed growth row, the api's bounds on the judgment of the form of The Spec,
+// specgraph's linear-time rows and the docs package's chained-clients row time calls this way,
+// and the docs row times them with the garbage collector stopped
 // (TimedWithoutCollections), so both live here once; it is an ordinary package rather than a
 // _test.go file because Go cannot share test-only code across packages (see internal/stacktest's
 // identical reasoning).
