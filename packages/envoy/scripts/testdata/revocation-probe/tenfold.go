@@ -301,6 +301,9 @@ type tenfoldWorld struct {
 	transports []*holderTransport
 	stats      []*phaseStats
 	cpu        map[string][2]map[string]any
+	// unheldAt is, for each steady phase the run reached the end of, how many of the 21,700
+	// tokens the edge's ledger held no live answer for at that end.
+	unheldAt map[string]int
 	// clockErr is the failure, if any, to set the broker's introspection clock 1 s ahead for the
 	// failover phase, which the phase's rows that claim that clock carry into their verdict;
 	// clockResetErr is the failure to set it back after the run.
@@ -339,7 +342,7 @@ func runTenfold(ctx context.Context, rep *report, o options) error {
 	w := &tenfoldWorld{o: o, rep: rep, a: newBroker(stack.Brokers["candidate-a"]), b: newBroker(stack.Brokers["candidate-b"]),
 		pids:      map[string]int{"candidate-a": stack.Brokers["candidate-a"].PID, "candidate-b": stack.Brokers["candidate-b"].PID},
 		clockFile: stack.ClockFile, apiToken: iss.mint(apiAccount, brokerAudience, ""), key: key, session: "revocation-tenfold-session",
-		cpu: map[string][2]map[string]any{}}
+		cpu: map[string][2]map[string]any{}, unheldAt: map[string]int{}}
 	if err := setClockOffset(w.clockFile, "0s"); err != nil {
 		return err
 	}
@@ -626,13 +629,19 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 			break
 		}
 		snapshot(phase.name, 1)
+		if i > 0 {
+			w.unheldAt[phase.name] = edge.unheld(w.tokens, phase.end)
+		}
 		w.cpu[phase.name] = [2]map[string]any{startCPU, w.readCPU()}
 	}
-	lapses, ended := edge.lapsed(w.tokens, end)
+	ended := edge.unheld(w.tokens, end)
 	pause(runCtx, tenfoldValidation+time.Second)
 	stop()
 	running.Wait()
 	sampleRows.Wait()
+	// Read once every renewal call has ended and been recorded, so the run-wide total covers the
+	// same calls the phases' rows attribute.
+	lapses := edge.lapsed()
 	w.clockResetErr = setClockOffset(w.clockFile, "0s")
 	w.report(statuses, lapses, ended, samples, bulkStatus, bulkResults, bulkLive, bulkSession, bulkTook, bulkErr)
 	return nil
@@ -753,7 +762,9 @@ func (w *tenfoldWorld) revokeSamples(ctx context.Context, p int, phase *phaseSta
 	return both
 }
 
-// report writes every row from the run's tallies.
+// report writes every row from the run's tallies. lapses is the edge ledger's count over the whole
+// run and ended its tokens held by no live answer at the run's end; each phase's renewals row
+// judges its own share instead, and tenfold.report's detail carries both.
 func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended int, samples [][2]*sample,
 	bulkStatus, bulkResults, bulkLive, bulkSession int, bulkTook time.Duration, bulkErr error) {
 	steadyLength := time.Duration(tenfoldSteadySeconds) * time.Second
@@ -763,6 +774,8 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 		"one complete 8 s cycle of every token's validation runs before the steady phases",
 		fmt.Sprintf("the warm-up offered %d validations, %d succeeded", warm.offered.Load(), warm.succeeded.Load()), nil)
 	phaseRows := map[string]any{}
+	// attributed is the lapses the phases' renewals rows counted, by their calls' send times.
+	attributed := 0
 	for p, name := range tenfoldPhases {
 		stats := w.stats[p+1]
 		offered, succeeded := stats.offered.Load(), stats.succeeded.Load()
@@ -795,11 +808,21 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 				"unreachable": stats.unready.Load(), "unreachable_causes": causes, "not_active": stats.inactive.Load(), "late": stats.late.Load(),
 				"ran_out": ranOutDetail, "introspection_round_trips": tripDetail})
 
+		// The row judges its own phase. A lapse (a position that arrived at or after the deadline
+		// its token's previous answer installed) belongs to the phase whose interval holds the
+		// send of the renewal call it arrived in: the call that ended the lapse. The calls, their
+		// positions, failures and holds are the calls scheduled in the phase; the tokens held by no
+		// live answer are read from the edge's ledger at the phase's end. The run-wide total is in
+		// tenfold.report's detail.
 		w.mu.Lock()
 		calls, positions, live, failures, heldCalls, heldZero, latePositions := 0, 0, 0, 0, 0, 0, 0
 		var callTrips, lateness, heldMargins, unheldMargins []time.Duration
 		var described []map[string]any
 		for _, call := range w.calls {
+			if call.late > 0 && !call.sent.IsZero() && !call.sent.Before(stats.start) && call.sent.Before(stats.end) {
+				latePositions += call.late
+				lateness = append(lateness, call.lateness)
+			}
 			if call.phase != p+1 {
 				continue
 			}
@@ -811,10 +834,6 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 			}
 			if call.roundTrip > 0 {
 				callTrips = append(callTrips, call.roundTrip)
-			}
-			if call.late > 0 {
-				latePositions += call.late
-				lateness = append(lateness, call.lateness)
 			}
 			// The arrival against the earliest deadline the call's positions' previous answers
 			// installed: positive before it, negative at or after it.
@@ -847,21 +866,31 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 			described = append(described, each)
 		}
 		w.mu.Unlock()
+		attributed += latePositions
+		unheld, unheldRead := w.unheldAt[name]
+		unheldWords := "the run did not reach the phase's end, so no count of tokens held by no live answer was read"
+		var unheldDetail any
+		if unheldRead {
+			unheldWords = fmt.Sprintf("at the phase's end %d of the %d tokens were held by no live answer", unheld, tenfoldPopulation)
+			unheldDetail = unheld
+		}
 		slices.SortFunc(described, func(a, b map[string]any) int { return strings.Compare(a["sent"].(string), b["sent"].(string)) })
 		wantCalls := 2 * tenfoldSteadySeconds / tenfoldRenewSeconds
 		if p == 1 {
 			wantCalls = tenfoldSteadySeconds / tenfoldRenewSeconds
 		}
 		w.rep.check("tenfold."+name+".batch.renewals",
-			calls == wantCalls && positions == 2*tenfoldPopulation*tenfoldSteadySeconds/int(tenfoldCycle/time.Second) && live == positions && failures == 0 && lapses == 0 && ended == 0,
-			"the renewers make every scheduled call (32 then 16, 347,200 positions each phase), every position live, each token renewed before the deadline its previous answer installed; every fourth call's answer is held until 2 s below the earliest deadline its positions' previous answers installed and never past that point (held 0 where its round trip alone passed it)",
-			fmt.Sprintf("%d calls, %d positions, %d live, %d failed; %d held until 2 s below their earliest deadline, %d of them held 0 because the round trip passed the hold point; round trips %s; arrival before the earliest deadline, held calls %s, others %s; in the phase %d calls arrived late at %d positions, the latest position of each %s past its deadline; across the run %d renewals came at or after their deadline and %d tokens were held by no live answer at its end",
+			calls == wantCalls && positions == 2*tenfoldPopulation*tenfoldSteadySeconds/int(tenfoldCycle/time.Second) && live == positions && failures == 0 &&
+				latePositions == 0 && unheldRead && unheld == 0,
+			"the renewers make every scheduled call (32 then 16, 347,200 positions each phase), every position live; no position of a renewal call sent in the phase arrives at or after the deadline its token's previous answer installed (each such lapse counts under the phase whose interval holds its call's send), and at the phase's end every one of the 21,700 tokens is held by a live answer; every fourth call's answer is held until 2 s below the earliest deadline its positions' previous answers installed and never past that point (held 0 where its round trip alone passed it)",
+			fmt.Sprintf("%d calls, %d positions, %d live, %d failed; %d held until 2 s below their earliest deadline, %d of them held 0 because the round trip passed the hold point; round trips %s; arrival before the earliest deadline, held calls %s, others %s; %d calls sent in the phase arrived at or after their deadline at %d positions (the phase's lapses), the latest position of each %s past its deadline; %s",
 				calls, positions, live, failures, heldCalls, heldZero, spreadWords(callTrips), spreadWords(heldMargins), spreadWords(unheldMargins),
-				len(lateness), latePositions, spreadWords(lateness), lapses, ended),
+				len(lateness), latePositions, spreadWords(lateness), unheldWords),
 			map[string]any{"calls": calls, "positions": positions, "live": live, "held_calls": heldCalls, "held_zero_round_trip_passed": heldZero,
 				"hold_below_seconds": seconds(tenfoldHoldBelow), "round_trip_seconds": spread(callTrips),
 				"held_arrived_before_deadline_seconds": spread(heldMargins), "unheld_arrived_before_deadline_seconds": spread(unheldMargins),
-				"late_calls": len(lateness), "late_positions": latePositions, "lateness_seconds": spread(lateness), "each_call": described})
+				"late_calls": len(lateness), "lapses": latePositions, "lateness_seconds": spread(lateness), "unheld_at_phase_end": unheldDetail,
+				"each_call": described})
 
 		before, after := statuses[name][0], statuses[name][1]
 		tooMany := after[http.StatusTooManyRequests] - before[http.StatusTooManyRequests]
@@ -907,7 +936,7 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 					"last_acceptance_seconds": seconds(took), "late_admissions": len(late)})
 		}
 		phaseRows[name] = map[string]any{"start": stats.start.UTC().Format(time.RFC3339Nano), "end": stats.end.UTC().Format(time.RFC3339Nano),
-			"offered": offered, "succeeded": succeeded}
+			"offered": offered, "succeeded": succeeded, "renewal_lapses": latePositions, "unheld_at_end": unheldDetail}
 	}
 	w.rep.check("tenfold.bulk-50000",
 		bulkErr == nil && bulkStatus == http.StatusOK && bulkResults == tenfoldBulkPositions && bulkLive == tenfoldBulkPositions && bulkSession == tenfoldBulkPositions,
@@ -952,5 +981,7 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 			"scheduled_per_second": float64(tenfoldPopulation) / tenfoldCycle.Seconds(), "steady_seconds": tenfoldSteadySeconds, "renew_seconds": tenfoldRenewSeconds,
 			"caller_classes": []string{"scalar verifier (two processes)", "batch renewer 1", "batch renewer 2", "50,000-position call", "scalar revocation sample", "batch revocation sample"},
 			"phases":         phaseRows, "scalar_verifiers": verifierDetail, "cpu_seconds": cpu,
-			"clock_offset": map[string]string{"failover_1s": errText(w.clockErr), "reset_0s": errText(w.clockResetErr)}})
+			"clock_offset": map[string]string{"failover_1s": errText(w.clockErr), "reset_0s": errText(w.clockResetErr)},
+			"renewal_lapses": map[string]int{"run_wide": lapses, "sent_in_a_steady_phase": attributed, "sent_outside_every_steady_phase": lapses - attributed,
+				"unheld_at_run_end": ended}})
 }

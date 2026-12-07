@@ -601,7 +601,8 @@ type renewal struct {
 // ledger is the live answers one edge holds for its tokens, which every renewer of that edge
 // applies its answers to, so a token one renewer takes over keeps the deadline the other installed:
 // lapses counts each answer that arrived at or after the deadline its token's previous answer had
-// installed, a holder that lost its token for a moment.
+// installed, a holder that lost its token for a moment, over the ledger's whole life; each call
+// counts its own (renewOutcome.late).
 type ledger struct {
 	mu     sync.Mutex
 	kept   map[string]renewal
@@ -610,18 +611,25 @@ type ledger struct {
 
 func newLedger() *ledger { return &ledger{kept: map[string]renewal{}} }
 
-// lapsed is how many lapses the ledger has counted, and how many of the tokens it holds had their
-// deadline pass before at.
-func (l *ledger) lapsed(tokens []string, at time.Time) (int, int) {
+// lapsed is how many lapses the ledger has counted over its whole life.
+func (l *ledger) lapsed() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	ended := 0
+	return l.lapses
+}
+
+// unheld is how many of tokens the ledger holds no live answer for at at: none kept, or one whose
+// deadline is not after at.
+func (l *ledger) unheld(tokens []string, at time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
 	for _, token := range tokens {
 		if kept, ok := l.kept[token]; !ok || !at.Before(kept.until) {
-			ended++
+			n++
 		}
 	}
-	return l.lapses, ended
+	return n
 }
 
 // renewer renews its tokens through POST /v1/oauth/introspect/batch as the listed dispatch caller,
