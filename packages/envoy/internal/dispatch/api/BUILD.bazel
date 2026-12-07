@@ -1708,8 +1708,9 @@ go_test(
         # The Go source the tests read: readBrokerReference runs cipher-refgen, whose parseDir
         # follows imports and reads every non-test Go file; module_source_test.go parses every one
         # of the module; api_codes_test.go reads ../routes, ask_event_scope_test.go
-        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery, and
-        # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts.
+        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery,
+        # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts,
+        # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
         # Hold the module's go_tree so none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
@@ -1718,6 +1719,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],

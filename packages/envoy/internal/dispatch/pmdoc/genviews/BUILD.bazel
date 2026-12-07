@@ -19,6 +19,8 @@ go_binary(
 go_test(
     name = "genviews_test",
     srcs = ["genviews_test.go"],
+    # TestTheBlockViewsAreTheGeneratorsOutput generates the views from ../schema/blocks.json and
+    # holds ../block_views_generated.go to them.
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:block_views_generated.go",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",  # keep
