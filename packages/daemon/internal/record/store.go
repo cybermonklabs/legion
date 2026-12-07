@@ -1832,10 +1832,14 @@ func ownOfTask(ctx context.Context, tx pgx.Tx, issue, task, readBy string) (*Pul
 	return &pr, nil
 }
 
-// ownOnBranch reads the own pull request of issue on branch, preferring rows in the issue's own
-// repository and choosing by the ownPullRequest ranking, marked with readBy ("" loads settled
-// heads).
-func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy string) (*PullRequest, error) {
+// ownOnBranch reads the own pull request of issue on branch, chosen by the ownPullRequest ranking
+// among its rows in the issue's own repository (ownRepo), marked with readBy ("" loads settled
+// heads). Where that repository has none on branch, anyRepository chooses among the rows of every
+// repository, as the issue's reads of its own branch (PullRequest, PullRequestRow) do; the reads of
+// a branch by its name (PullRequestOnBranch, PullRequestRowOnBranch) answer nil there: a row of
+// another repository, linked or not, is no task's (ofTask), and a reader waiting for the issue's own
+// pull request on that branch (workflow's pullRequestMissing) must not take it for one.
+func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy string, anyRepository bool) (*PullRequest, error) {
 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where issue = $1 and branch = $2 order by number", issue, branch)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1844,12 +1848,12 @@ func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy
 	if err != nil {
 		return nil, err
 	}
-	if len(scanned) == 0 {
-		return nil, nil
-	}
 	at := pickOwnRow(scanned, func(row pullRequestRow) bool { return row.ownRepo })
-	if at < 0 {
+	if at < 0 && anyRepository {
 		at = pickOwnRow(scanned, func(pullRequestRow) bool { return true })
+	}
+	if at < 0 {
+		return nil, nil
 	}
 	pr := scanned[at].PullRequest
 	if readBy == "" {
@@ -1863,12 +1867,12 @@ func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy
 // PullRequest reads the issue's own pull request on the issue's branch (claim.IssueBranch) whole,
 // with what it remembers of its settled heads (loadSettledHeads).
 func (s *Postgres) PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	return ownOnBranch(ctx, tx, issue, claim.IssueBranch(issue), fmt.Sprintf("read pull request for %s", issue), "")
+	return ownOnBranch(ctx, tx, issue, claim.IssueBranch(issue), fmt.Sprintf("read pull request for %s", issue), "", true)
 }
 
 // PullRequestOnBranch reads the own pull request of issue on branch whole, nil for none.
 func (s *Postgres) PullRequestOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error) {
-	return ownOnBranch(ctx, tx, issue, branch, fmt.Sprintf("read the pull request of %s on %s", issue, branch), "")
+	return ownOnBranch(ctx, tx, issue, branch, fmt.Sprintf("read the pull request of %s on %s", issue, branch), "", false)
 }
 
 func (s *Postgres) PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error) {
@@ -1965,7 +1969,7 @@ func (s *Postgres) OpenPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo
 // OpenPullRequestRowsOnBranch read rows alone, with none of what each remembers of its settled
 // heads, marked with the read that made them (PullRequest.readBy), so PutPullRequest refuses them.
 func (s *Postgres) PullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	return ownOnBranch(ctx, tx, issue, claim.IssueBranch(issue), fmt.Sprintf("read the pull request of %s", issue), "PullRequestRow")
+	return ownOnBranch(ctx, tx, issue, claim.IssueBranch(issue), fmt.Sprintf("read the pull request of %s", issue), "PullRequestRow", true)
 }
 
 func (s *Postgres) PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error) {
@@ -2025,7 +2029,7 @@ func (s *Postgres) LeftPullRequests(ctx context.Context, tx pgx.Tx, issue string
 }
 
 func (s *Postgres) PullRequestRowOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error) {
-	return ownOnBranch(ctx, tx, issue, branch, fmt.Sprintf("read the row of the pull request of %s on %s", issue, branch), "PullRequestRowOnBranch")
+	return ownOnBranch(ctx, tx, issue, branch, fmt.Sprintf("read the row of the pull request of %s on %s", issue, branch), "PullRequestRowOnBranch", false)
 }
 
 func (s *Postgres) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequest, error) {
