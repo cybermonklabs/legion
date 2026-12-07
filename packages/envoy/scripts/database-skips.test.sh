@@ -530,8 +530,8 @@ judge "$([ "$(code table-bare)" = 1 ] && said table-bare 'needs a PACKAGE' && ec
   "control 6: --count-table with no package is refused" "$(seen table-bare)"
 
 echo "database-skips.test.sh: control 7, -run (a leg's group)" >&2
-# A leg of envoy-go-race-api pipes `-run=^(Name|...)$` and the package into the counter. Each run
-# here names the counter's own -run, not GOFLAGS', and runs the API package.
+# A leg, a run of one group of a package's tests, hands `-run=^(Name|...)$` and the package to the
+# counter. Each run here names the counter's own -run, not GOFLAGS', and runs the API package.
 leg_run="-run=^($API_ANCHOR|TestNearCopyRefusalReplay)\$"
 count leg bash "$COUNTER" --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL \
   "$leg_run" ./internal/dispatch/api/

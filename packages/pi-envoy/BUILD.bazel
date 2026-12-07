@@ -81,8 +81,9 @@ bun_script_test(
 # The session-stall job's suites of this package: each starts the Envoy stack of
 # packages/envoy-client/test/envoy-stack.ts, and the role takeover smoke below its own, from the
 # natsd and listener Bazel built that the envoy_stack tool holds (bazel/tools/defs.bzl,
-# LEGION_ENVOY_STACK_BIN), and builds neither. They keep the tags they had when the host go built
-# the two, outside the sandbox; no run has measured them inside it.
+# LEGION_ENVOY_STACK_BIN), builds neither and fetches nothing at its run time, so none has a row in
+# bazel/fetch/targets.json. They keep no-sandbox, which they had when the host go built the two,
+# outside the sandbox; no run has measured them inside it.
 
 # The envoy-session-stall pattern set's stall test of
 # pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
@@ -102,10 +103,7 @@ bun_test(
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["no-sandbox"],
     tools = ["envoy_stack"],
 )
 
@@ -120,10 +118,7 @@ bun_test(
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["no-sandbox"],
     tools = ["envoy_stack"],
 )
 
@@ -144,10 +139,7 @@ bun_script_test(
         "//packages/claude-envoy:channel_server",
     ],
     directory = "",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["no-sandbox"],
     tools = ["envoy_stack"],
 )
 

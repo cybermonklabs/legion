@@ -184,9 +184,9 @@ bun_script_test(
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`
 # (whose --timeout is the suite's one guard) on tests/envoy-channel-stall.test.ts, which runs
 # bin/envoy-channel.ts against the Envoy stack. It starts the natsd and listener Bazel built that
-# the envoy_stack tool holds (bazel/tools/defs.bzl, LEGION_ENVOY_STACK_BIN) and builds neither. It
-# keeps the tags it had when the host go built the two, outside the sandbox; no run has measured it
-# inside it.
+# the envoy_stack tool holds (bazel/tools/defs.bzl, LEGION_ENVOY_STACK_BIN), builds neither and
+# fetches nothing at its run time, so it has no row in bazel/fetch/targets.json. It keeps no-sandbox,
+# which it had when the host go built the two, outside the sandbox; no run has measured it inside it.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
@@ -196,10 +196,7 @@ bun_test(
         "LEGION_E2E_ENVOY_STACK": "1",
     },
     script = "test:stall",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["no-sandbox"],
     tools = ["envoy_stack"],
 )
 

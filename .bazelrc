@@ -60,7 +60,7 @@ build:ci --lockfile_mode=error
 # run compares what it gets with what the cache holds for the same inputs.
 build:audit --noremote_accept_cached
 test:audit --nocache_test_results
-# A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
+# A failing test's whole log in the job's log, and not only in its job's bazel-results-* artifact:
 # --test_output=errors prints the log of each test that failed and of no other, and the default
 # cap of 1 MiB prints none of a log past it.
 # Bazel 8.9.0's UiOptions takes -1 as no limit.
@@ -122,11 +122,11 @@ build:ci --action_env=GOTOOLCHAIN
 # The race detector: the go_test targets of the -race jobs.
 build:race --@rules_go//go/config:race
 
-# One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
-# the files of that tag into the same go_test targets. A go vet target passes its tags in its own
-# args (modellive, moto), forced-order.sh its own -tags odatrace to the host go, and a compile-only
-# go_test_part its own gotags (benchdb, envoy-go-build's compile-only unit), so none of them has a
-# configuration here.
+# One configuration for each Go build tag a configuration of .github/ci/configurations.json runs
+# tests under; each builds the files of that tag into the same go_test targets. A go vet target
+# passes its tags in its own args (modellive, moto), forced-order.sh its own -tags odatrace to the
+# host go, and a compile-only go_test_part its own gotags (benchdb, envoy-go-build's compile-only
+# unit), so none of them has a configuration here.
 build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory
 build:multiprocess --@rules_go//go/config:tags=multiprocess

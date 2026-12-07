@@ -4,7 +4,6 @@ of the first list is in the second (the check that no test is lost when the jobs
 through Bazel).
 
     coverage-list.py --from-run <dir> [--root <checkout>]
-    coverage-list.py --from-bep <dir> [--root <checkout>]
     coverage-list.py --from-graph [--root <checkout>]
     coverage-list.py --compare <run list> <head list> [--root <checkout>]
 
@@ -93,16 +92,6 @@ output shapes of the CI before Bazel chose the jobs' work):
       A harness the pool's entries name, or a file a report names, keeps that record's line.
   It exits 1, after the list, when a record is unreadable.
 
---from-bep <dir>: the head's list from a run under Bazel, from what `gh run download -p
-'bazel-bep-*'` put in <dir>: each bazel-bep-<job>-<unit>-<leg>/bep.json of a run whose jobs kept
-one such artifact for each leg of a unit, its job and unit read against the `<job>/<unit>` of the
-head's pattern sets (a job id and a unit name both hold dashes). A run of the shard plan keeps
-bazel-results-<job>-<attempt> artifacts instead, which this does not read. Its testResult events
-are the targets the leg ran; its canonical command line, which holds the build settings each
---config expands to (`--@@rules_go+//go/config:race=true`), says the tags and race those Go
-targets ran under. The tests each target holds are read from the head's graph, as --from-graph
-reads them (`bazel query` of those labels).
-
 --from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
 'tests("//...")'` (each test target's srcs, data and args) and each pattern set of the head's
 .github/ci/configurations.json (bazel_patterns.pattern_sets: its patterns, read as bazel test
@@ -127,8 +116,8 @@ holds it). A target holds, by its rule:
 and any test target, each lean_exe and lean_lib of a lakefile in its data. With them, each job
 that runs in every merge group (always_run of ci-ok-classes.jq) holds each test file its steps'
 run: lines name (a word that is a file of the checkout, from the step's working-directory or the
-root). --from-bep and --from-graph exit 2 when the configurations file cannot be read, or a
-pattern set's `from` is no `<job>/<unit>` or its patterns name no target.
+root). It exits 2 when the configurations file cannot be read, or a pattern set's `from` is no
+`<job>/<unit>` or its patterns name no target.
 
 --compare <run list> <head list>: each test of the run, one a line: `held` with the head's holders
 (`<job>/<unit> <label>`, or the job), `deleted` with the reason, where the head has no such file,
@@ -188,9 +177,8 @@ RUNNER_STEP = re.compile(
     r"|Run [\w.-]+/[\w./-]+@\S+|Run \./\.github/actions/\S+"
 )
 
-# rules_go's race and tags build settings, as .bazelrc writes them (`--@rules_go//...`) and as a
-# BEP file's canonical command line does (`--@@rules_go+//...=true`).
-GO_SETTING = re.compile(r"--@@?rules_go\+?//go/config:(race|tags)(?:=(.*))?")
+# rules_go's race and tags build settings, as .bazelrc writes them (`--@rules_go//...`).
+GO_SETTING = re.compile(r"--@rules_go//go/config:(race|tags)(?:=(.*))?")
 BUN_RUNNER = "//bazel/bun:runner.sh"
 PYTHON_UNITTEST = "//bazel/sh:python-unittest.sh"
 HARNESS_RUNNER = "//bazel/sh:harness.sh"
@@ -870,7 +858,7 @@ def from_run(directory, checkout):
     return listing
 
 
-# ------------------------------------------------------------------- --from-graph, --from-bep
+# ------------------------------------------------------------------------------- --from-graph
 
 
 def query_rules(text):
@@ -1149,62 +1137,6 @@ def from_graph(checkout):
     return listing
 
 
-def bep_legs(directory, units):
-    """((job, unit, leg), bep.json) of each bazel-bep-<job>-<unit>-<leg> directory, the job and unit
-    read against the units, since a job's id and a unit's name both hold dashes."""
-    names = {f"bazel-bep-{job}-{unit}-": (job, unit) for job, job_units in units.items() for unit in job_units}
-    for path in sorted(Path(directory).glob("bazel-bep-*")):
-        bep = path / "bep.json"
-        if not bep.is_file():
-            continue
-        found = [(prefix, pair) for prefix, pair in names.items()
-                 if path.name.startswith(prefix) and path.name[len(prefix):].isdigit()]
-        if len(found) != 1:
-            raise Failed(f"{path.name}: {'no' if not found else 'more than one'} unit of the head is bazel-bep-<job>-<unit>-<leg> of it")
-        prefix, (job, unit) = found[0]
-        yield (job, unit, int(path.name[len(prefix):])), bep
-
-
-def read_bep(path):
-    """(the options of the command as Bazel ran it, the canonical command line, which holds the
-    build settings a --config expands to; the labels of its testResult events)."""
-    options = []
-    labels = set()
-    with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            if '"canonical"' not in line and '"testResult"' not in line:
-                continue
-            event = json.loads(line)
-            ids = event.get("id", {})
-            if ids.get("structuredCommandLine", {}).get("commandLineLabel") == "canonical":
-                options = [option.get("combinedForm", "")
-                           for section in event.get("structuredCommandLine", {}).get("sections", [])
-                           for option in (section.get("optionList") or {}).get("option", [])]
-            elif "testResult" in ids:
-                labels.add(ids["testResult"]["label"])
-    return options, labels
-
-
-def from_bep(directory, checkout):
-    units = load_units(checkout)
-    legs = [(where, *read_bep(bep)) for where, bep in bep_legs(directory, units)]
-    if not legs:
-        raise Failed(f"{directory} holds no bazel-bep-*/bep.json")
-    labels = sorted({label for _, _, ran in legs for label in ran})
-    rules = query_rules("set(" + " ".join(labels) + ")") if labels else {}
-    listing = Listing()
-    for (job, unit, leg), options, ran in legs:
-        mode = go_mode(options)
-        for label in sorted(ran):
-            if label not in rules:
-                listing.problems.append(f"bazel-bep-{job}-{unit}-{leg}: the head's graph has no {label}")
-                continue
-            for kind, test in holds(label, rules[label], {mode}, checkout):
-                listing.add(kind, test, f"{job}/{unit}", f"{label} (leg {leg})")
-    head_jobs(checkout, units, listing)
-    return listing
-
-
 # --------------------------------------------------------------------------------- --compare
 
 
@@ -1316,7 +1248,6 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--from-run", metavar="DIR")
-    mode.add_argument("--from-bep", metavar="DIR")
     mode.add_argument("--from-graph", action="store_true")
     mode.add_argument("--compare", nargs=2, metavar=("RUN_LIST", "HEAD_LIST"))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="the checkout at the head (default: this script's)")
@@ -1327,8 +1258,6 @@ def main(argv):
             return compare(args.compare[0], args.compare[1], checkout)
         if args.from_run:
             listing = from_run(args.from_run, checkout)
-        elif args.from_bep:
-            listing = from_bep(args.from_bep, checkout)
         else:
             listing = from_graph(checkout)
     except Failed as error:

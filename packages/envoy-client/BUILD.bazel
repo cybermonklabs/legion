@@ -110,7 +110,8 @@ bun_script_test(
 # DISPATCH_TEST_DATABASE_URL, which --config=ci passes. A suite whose stack is test/envoy-stack.ts's
 # alone holds no go_srcs: it starts the natsd and listener Bazel built that the envoy_stack tool
 # holds (bazel/tools/defs.bzl, LEGION_ENVOY_STACK_BIN), builds neither beside rows that read real
-# clocks, and keeps the tags it had when the host go built the two.
+# clocks, and fetches nothing at its run time, so it has no row in bazel/fetch/targets.json and keeps
+# only no-sandbox of the tags it had when the host go built the two.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
@@ -121,6 +122,8 @@ _STALL_TAGS = [
     "requires-network",
 ]
 
+_ENVOY_STACK_TAGS = ["no-sandbox"]
+
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
 # envoy-client's NATS connection options, through the package's test:stall:nats, whose --timeout
 # is the suite's one guard (package.json's "//" says how it was sized).
@@ -130,7 +133,7 @@ bun_test(
     data = _TEST_DATA,
     env = _STALL_ENV,
     script = "test:stall:nats",
-    tags = _STALL_TAGS,
+    tags = _ENVOY_STACK_TAGS,
     tools = ["envoy_stack"],
 )
 
@@ -143,7 +146,7 @@ bun_test(
     data = _TEST_DATA,
     env = _STALL_ENV,
     script = "test:stall:session",
-    tags = _STALL_TAGS,
+    tags = _ENVOY_STACK_TAGS,
     tools = ["envoy_stack"],
 )
 
@@ -216,7 +219,7 @@ bun_test(
     data = _TEST_DATA,
     env = _STALL_ENV,
     script = "test:newer-subject",
-    tags = _STALL_TAGS,
+    tags = _ENVOY_STACK_TAGS,
     tools = ["envoy_stack"],
 )
 
