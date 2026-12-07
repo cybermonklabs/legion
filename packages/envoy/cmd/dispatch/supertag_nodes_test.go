@@ -525,27 +525,30 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // either is pending the census admits no later pending migration for bounded writes of its table
 // (README, "Pre-deploy census": "no earlier pending migration may touch the table with more than
 // bounded writes"), and the release that holds 20261207001559_graph_supertags_check_branches
-// follows the release that holds them. A deployment meets each migration numbered above one of
-// these over a store where it is applied already, and the census judges it there
+// follows the release that holds them. The two ship in one release (the change entry
+// INFRA-8213-Fixed-20261206-104307 of packages/envoy), so no deployment applies one without the
+// other, and the list names 20261203165025 alone: applying the migrations through it applies
+// 20261203165024 too. A deployment meets each migration numbered above one of these over a store
+// where it is applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165024, 20261203165025}
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165025}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
 // pending migration of appliedBeforeLaterMigrations (see its comment). Each of them but
-// 20261203165024 and 20261203165025 holds a statement that takes the census's size exemption from
-// every pending migration after it (cmd/dispatch/README.md, "Pre-deploy census": "So does every
-// statement that creates, alters, renames or drops a type, a domain, a cast, a schema, an extension
-// or a role", and "Every other statement … takes the exemption from every later migration"), and
-// the admission for bounded writes with it ("neither the migration nor an earlier pending one may
-// hold a statement whose effect the census cannot read"); 20261203165024 takes the admission for
-// bounded writes of graph_nodes alone, and 20261203165025 that of graph_tuples. So a census that
-// read a type migration pending after one of them would refuse that type migration at any size, and
-// its release ships before the type migrations after it, as 20261125125703_btree_gin says of itself
-// ("ships in a release before the index"). The next release's census meets the migrations after it
-// once the runner has applied it. One census over every migration pending after the backfill would
-// read the migrations of appliedBeforeLaterMigrations pending ahead of the type migrations numbered
-// after them, which no deployment's census reads.
+// 20261203165025 holds a statement that takes the census's size exemption from every pending
+// migration after it (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that
+// creates, alters, renames or drops a type, a domain, a cast, a schema, an extension or a role",
+// and "Every other statement … takes the exemption from every later migration"), and the admission
+// for bounded writes with it ("neither the migration nor an earlier pending one may hold a
+// statement whose effect the census cannot read"); 20261203165025 takes the admission for bounded
+// writes of graph_tuples alone, and 20261203165024, which ships with it, that of graph_nodes. So a
+// census that read a type migration pending after one of them would refuse that type migration at
+// any size, and its release ships before the type migrations after it, as 20261125125703_btree_gin
+// says of itself ("ships in a release before the index"). The next release's census meets the
+// migrations after it once the runner has applied it. One census over every migration pending after
+// the backfill would read the migrations of appliedBeforeLaterMigrations pending ahead of the type
+// migrations numbered after them, which no deployment's census reads.
 func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
 	t.Helper()
 	var recorded []int64

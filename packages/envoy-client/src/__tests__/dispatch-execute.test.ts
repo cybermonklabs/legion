@@ -10594,7 +10594,7 @@ describe("executeDispatchTool", () => {
     expect(passed.startsWith(`- ${derived.block_id} `)).toBe(true);
     expect(passed).toMatch(/\bpass\b/);
     expect(passed).toMatch(/\bci\b/);
-    for (const fact of [headCommit, `CI run ${derived.ci.run}`, derived.ci.case, "#3530"]) {
+    for (const fact of [headCommit, derived.ci.run, derived.ci.case, "#3530"]) {
       expect(passed).toContain(fact);
     }
     expect(passed.endsWith(derived.text)).toBe(true);

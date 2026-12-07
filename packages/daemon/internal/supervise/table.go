@@ -387,6 +387,11 @@ type PodUpdateOpen struct {
 	Restate    bool
 }
 
+// updateKeep is the keep that the ask of a round over a drift that does not break the pod offers
+// (UpdateTask): a round whose read of the workspace finds work that no branch or tag on origin
+// holds, or fails, ends with no replacement and keeps the pod (internal/daemon's roundKeeps).
+const updateKeep = "the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. "
+
 // UpdateTask is the text a pod's update round asks each role with. round is the round, which the
 // role answers with. reasons is what the daemon found, as Claim.UpdateReasons holds it. endsAt is
 // the moment the round ends at the latest: the round's recorded opening (Claim.UpdateOpenedAt)
@@ -453,7 +458,7 @@ func UpdateTask(round, reasons string, endsAt time.Time) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
 	read := "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
 		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
-		"the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. " +
+		updateKeep +
 		"This is also true when the pod's disk is a volume that the next pod of this issue mounts. " +
 		"If the read finds no such work, the daemon replaces the pod. It deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
 	held := "The daemon holds your next task until your process runs again, or until the round ends with no replacement."

@@ -875,14 +875,10 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 	}
 }
 
-// updateKeep marks the keep in an update message: a round whose read of the workspace finds work
-// that no branch or tag on origin holds, or fails, ends with no replacement and keeps the pod
-// (internal/daemon's roundKeeps). The tests below read the keep by this mark alone.
-const updateKeep = "no replacement"
-
 // The ask names its round, the moment the round ends in RFC 3339 UTC whatever zone the daemon
 // holds that moment in, and the reasons the daemon read, and it offers the keep. Each fact is read
-// by the value the ask carries, not by the sentence around it.
+// by the value the ask carries, and the keep by the piece of the text that offers it (updateKeep),
+// not by the sentence around it.
 func TestUpdateTaskNamesItsRoundItsMomentInUTCItsReasonsAndTheKeep(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
 	reasons := `image "sha256:1"`

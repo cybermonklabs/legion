@@ -4,7 +4,8 @@ Read this when `skill://legion-worker/references/conflicts-and-rewrites.md` send
 
 ## The forward merge
 
-The merge of step 1 of *Reintegrating the base*: one new commit of the bookmark and the base, left as `@`.
+The merge of step 1 of *Reintegrating the base*: one new commit of the issue branch as GitHub holds it and the base, left as `@`.
+The block fetches the issue branch with the base, since a reviewer's own commit can have moved it on GitHub, and merges its head there, `legion/<KEY>@origin`.
 
 Use the repository's commit convention for `<message>`.
 Read its commit-lint configuration, or its recent commits on the base if it has none.
@@ -24,8 +25,8 @@ Replace `<KEY>`, `<message>`, `<n>` and `<owner>/<repo>` with the issue key, mer
   ws=$LEGION_WORKSPACE key=<KEY> msg="<message>"
   ref=$(gh pr view <n> -R <owner>/<repo> --json baseRefName -q .baseRefName)
   base=$(jq -n --arg r "$ref" '$r')
-  jj -R "$ws" git fetch --remote origin --branch "exact:$ref"
-  jj -R "$ws" new "legion/$key" "${base}@origin" -m "$msg"
+  jj -R "$ws" git fetch --remote origin --branch "exact:legion/$key" --branch "exact:$ref"
+  jj -R "$ws" new "legion/$key@origin" "${base}@origin" -m "$msg"
 )
 ```
 

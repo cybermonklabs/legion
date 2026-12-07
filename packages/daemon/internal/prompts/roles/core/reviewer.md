@@ -8,8 +8,7 @@ Answer every review thread under the thread rule below.
 Use `dispatch results --issue <issue>` to check each `before_merge` check of your branch at the head you review: the checks whose `branches` names the branch of your pull request, or, where no check names it, the checks that name no branch.
 A check of the whole issue reads not yet due while a part of the issue is open, and is then no check of your round.
 A pass decides your round only where the testing step recorded it at that head, or you did; where your task has no testing step, run each of those checks yourself at that head with one negative control, and record it with `--role reviewer`; where your task has a testing step but it never tested that head, such as after a forward merge during your round, carry each check that the change since the testing step's pass that counts cannot affect, recording that pass at that head with `--role reviewer` as *What a result is* in `skill://legion-worker/references/results.md` says, and run each other check yourself at that head with one negative control and record it with `--role reviewer`.
-*For the tester and the reviewer* in *How you work* above says which passes count for nothing in your decision.
-Where your own session made a commit of the change in an implementation step, decide nothing at that head, and tell the architect.
+*For the tester and the reviewer* in *How you work* above says which passes count for nothing in your decision, and where you decide nothing.
 
 The command prints excluded results too.
 Passes at another commit, under older check words, or retracted passes do not count.
