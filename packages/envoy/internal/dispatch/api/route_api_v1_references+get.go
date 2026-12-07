@@ -20,7 +20,9 @@ var _ = declareRoute(routeDecl{
 		"node and edges. Each edge contains the other node and can carry excerpt, created_at and source_seq. " +
 		"For a document backlink, excerpt comes from the block that contains the mention. The queried node, " +
 		"each edge node and each edge block expose made_by, made_at, changed_by, changed_at, parent and " +
-		"parent_version where available. The graph lists document mentions from their blocks. The block node " +
+		"parent_version where available, and always state (live, gone, proposed, settled or overtaken) and " +
+		"visibility (project, or author for a node its author alone reads), live and project for a node the " +
+		"node and tuple store holds no row of. The graph lists document mentions from their blocks. The block node " +
 		"names its document in document. A block[] pointer is an edge of the attribute kind. Dispatch lists " +
 		"it only while the target has an allowed type. Mentions from a comment block, an issue message block " +
 		"or an ask part come from a node of kind block. Its ID has the form comment/<uuid>#<block id>, " +

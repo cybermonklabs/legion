@@ -19,7 +19,7 @@ var _ = declareRoute(routeDecl{
 		"returns 400 INVALID_COMMENT. On POST /api/v1/comments/{id}/reply, reply_to_block names a block of " +
 		"comment {id}, not a part of an ask. The same quote fields apply on POST /api/v1/comments/{id}/reply " +
 		"and POST /api/v1/artifacts/{id}/comments. A block quote ambiguity does not include candidate ranges. " +
-		"A reply to a deleted comment returns 409 POST_DELETED. The handler checks the target under the owner " +
+		"The handler checks the target under the owner " +
 		"lock before looking for the named block. A reply that predates the deletion keeps its body and " +
 		fmt.Sprintf("place. A document margin holds at most %s per record and %s overall. A record contains ",
 			docs.MaxMarginRecordSizeText(), docs.MaxMarginSizeText()) +
