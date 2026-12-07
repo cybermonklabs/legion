@@ -74,6 +74,7 @@ env:
       "changelog-fragments",
       "ci-ok",
       "dispatch-references",
+      "formal-models-deep",
       "pr-title",
       "private-names"
     ]
@@ -84,12 +85,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 39 minutes: the filter generation's 9
-    # (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the
-    # base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two
-    # cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the
-    # upload and the paths filter, and 1 each for the ref, the scope and the statement of what
-    # decided each slow suite.
+    # why: .github/ci-notes/ci.md#the-changes-jobs-time-limit
     timeout-minutes: 40
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
@@ -164,6 +160,7 @@ jobs:
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.broker_multiprocess }}
       model_fixture: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.model_fixture }}
       model_airlock: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.model_airlock }}
+      formal_models_deep: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.formal_models_deep }}
       envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_smoke')) && steps.filter.outputs.envoy_smoke || 'false' }}
       envoy_e2e_local: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_e2e_local }}
       envoy_session_stall: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_session_stall }}
@@ -902,6 +899,19 @@ jobs:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: model-airlock
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
+  formal-models-deep:
+    needs: changes
+    if: (github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep) && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-job-models.yaml
+    with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: formal-models-deep
+      models: ${{ inputs.formal-models-models }}
+      ref-is-main: ${{ needs.changes.outputs.ref_is_main }}
 
   # why: .github/ci-notes/ci.md#why-the-container-smoke-test-is-a-job-of-its-own
   envoy-smoke:

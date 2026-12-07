@@ -339,7 +339,8 @@
 #      single-job dispatch output is `two_builds_alone` (only dispatch_two_builds and
 #      dispatch_two_builds_go may read it), right after the every-job term. Read elsewhere, it
 #      would select a different job on a dispatch meant to run one job alone. Its
-#      `formal_models_deep` is read by no output, so a deep dispatch selects no job of the file.
+#      `formal_models_deep` is read by no output, so a deep dispatch selects no job through an
+#      output: the formal-models-deep job reads the dispatch's input in its own `if:`.
 #      The filter step uses
 #      `${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone &&
 #      !steps.scope.outputs.formal_models_deep }}`. Also

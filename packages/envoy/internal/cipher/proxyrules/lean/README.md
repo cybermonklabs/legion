@@ -56,7 +56,7 @@ It compares the decoded answer with `Validate`'s success Boolean, `Decide`'s all
 `FuzzAirlock` first checks the fixed Anthropic cases and then decodes each seed's bytes into a comparison case.
 The [committed seeds](../testdata/fuzz/FuzzAirlock/) exercise each decision refusal, both validation outcomes, and the differences introduced by the comparison's [planted faults](../testdata/mutants/).
 The patches change Go or Lean to check that the comparison or the designated theorem fails, including changes to host and port checks, path and method rules, allow lists, and header rewriting.
-The comparison step runs the seed corpus, and the fuzz step lets Go generate new inputs from the corpus for 120 seconds.
+The comparison step runs the seed corpus, and the fuzz step lets Go generate new inputs for 120 seconds from the committed seeds and the corpus the deep part keeps, which the job restores before its builds and never saves.
 [The CI notes](../../../../../../.github/ci-notes/ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes) explain why the fast check uses two minutes.
 `TestModelAgreesOnHostShapes` compares exact names, wildcard suffixes and invalid hosts, both as kind hosts and as inline-rule hosts.
 `TestTheModelRefusesAHostlessEntry` checks that both sides reject hostless kinds and inline rules during validation and refuse requests that use them.
@@ -69,7 +69,8 @@ The comparison step runs the seed corpus, and the fuzz step lets Go generate new
 | Protocol | When the Cipher broker's proxy forwards a secret, and how it rewrites the request. |
 | Owner issue | INFRA-6551 |
 | Code it models | [`airlock.go`](../airlock.go) and [`packages/envoy/internal/fold`](../../../fold/) |
-| CI job | `model-airlock` of [`ci.yaml`](../../../../../../.github/workflows/ci.yaml), whose steps are the job `model-airlock` of [`ci-job-models.yaml`](../../../../../../.github/workflows/ci-job-models.yaml); its check run is `model-airlock / fast` |
+| CI job | `model-airlock` of [`ci.yaml`](../../../../../../.github/workflows/ci.yaml), whose steps are the job `model-airlock` of [`ci-job-models.yaml`](../../../../../../.github/workflows/ci-job-models.yaml); its check run is `model-airlock / model-airlock` |
+| Deep part | the leg `airlock-fuzz` of `formal-models-deep` of [`ci.yaml`](../../../../../../.github/workflows/ci.yaml), whose steps are the job `formal-models-deep` of [`ci-job-models.yaml`](../../../../../../.github/workflows/ci-job-models.yaml); its check run is `formal-models-deep / formal-models-deep (airlock-fuzz)` |
 
 Each theorem above is a hold property, which `lake build` proves and [`airlock-lean-axioms.sh`](../../../../scripts/airlock-lean-axioms.sh) holds to Lean's three axioms (`propext`, `Classical.choice` and `Quot.sound`), refusing a `sorryAx`.
 `goAgrees`, a hold property too, is the Go comparison: `FuzzAirlock`, `TestModelAgreesOnHostShapes` and `TestTheModelRefusesAHostlessEntry`, with `AIRLOCK_MODEL` naming the built `airlock-model`.
@@ -92,10 +93,22 @@ The 7 `lean-*` mutants must fail `lake build` at the theorem they name, each err
 
 | Depth | Fuzz time of `FuzzAirlock` |
 | --- | --- |
-| fast (the CI job) | 120 s, from the committed seeds |
-| deep | 1800 s |
+| fast (the CI job) | 120 s, from the committed seeds and the kept corpus |
+| deep (the deep part) | 1800 s, from the committed seeds and the kept corpus |
 
-The model's deep part is the fuzz run of `FuzzAirlock` for 1800 seconds, with its corpus kept between runs.
+## Deep part
+
+The model's deep part, `airlock-fuzz`, is the fuzz run of `FuzzAirlock` for 1800 seconds, with its corpus kept between runs.
+It runs on the daily schedule on `main` and on `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true -f formal-models-models=airlock`, and no merge waits for it.
+Before its builds the leg restores the newest corpus under `formal-models-fuzz-<os>-<arch>-airlock:` into Go's fuzz cache, `$(go env GOCACHE)/fuzz`, and on `main` it saves the corpus there after a run that passed ([the CI notes](../../../../../../.github/ci-notes/ci-caches.md#the-fuzz-corpus-family)).
+Go writes an input that fails to `testdata/fuzz/FuzzAirlock/<hash>`, and a failed run keeps it as its artifact `airlock-FuzzAirlock-<hash>`.
+Its check step, with the id `airlock-fuzz`, is the block below, line for line; run it as the "Run it" section below says, after `build`, which the leg runs as the fast job does:
+
+```bash
+test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
+echo "model airlock at $(git rev-parse HEAD): FuzzAirlock for 1800 s, from the committed seeds and the restored corpus"
+go -C packages/envoy test -run '^$' -fuzz '^FuzzAirlock$' -fuzztime 1800s ./internal/cipher/proxyrules
+```
 
 ## Run it
 

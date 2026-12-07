@@ -1,37 +1,55 @@
 name: CI job models
 
-# The fast check of each formal model, one job per model, each called by a ci.yaml job of its own:
-# `.github/workflows/ci.yaml#model-fixture` runs the fixture Quint model (tests/models/fixture) and
-# `.github/workflows/ci.yaml#model-airlock` the Lean model of the airlock
-# (packages/envoy/internal/cipher/proxyrules/lean). Each caller passes its own id as `job`, and keeps
-# `needs: changes` and the whole `if:` that decides whether its steps run, so the `if:` each job here
-# carries only picks the job named for the caller. The jobs share a file because ci.yaml may call no
-# more reusable workflows (.github/scripts/check-workflow-files.sh, rule 5), and a new model adds its
-# job here under a ci.yaml job of its own
+# The checks of the formal models, one job per caller, each called by a ci.yaml job of its own and
+# keyed by that job's id, with no `name:`, so its check run is `<id> / <id>`:
+# `.github/workflows/ci.yaml#model-fixture` runs the fast check of the fixture Quint model
+# (tests/models/fixture), `.github/workflows/ci.yaml#model-airlock` the fast check of the Lean model
+# of the airlock (packages/envoy/internal/cipher/proxyrules/lean), and
+# `.github/workflows/ci.yaml#formal-models-deep` every model's deep parts, each a leg of its matrix.
+# Each caller passes its own id as `job`, and keeps `needs: changes` and the whole `if:` that
+# decides whether its steps run, so the `if:` each job here carries only picks the job named for the
+# caller. The jobs share a file because ci.yaml may call no more reusable workflows
+# (.github/scripts/check-workflow-files.sh, rule 5), and a new model adds its fast job here under a
+# ci.yaml job of its own, and its deep parts as legs of formal-models-deep
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
 # Each check step runs the checker's own command, the same command line the model's README gives, and
 # has an id of its own. A step that needs a trace reads the `status` of Quint's `--out` JSON, since
 # Quint exits 1 for a violation and for an error alike.
 #
-# Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
+# Each fast job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# formal-models-deep is outside ci-ok's accounting, so its caller passes none and it reports nothing
+# (.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting).
 on:
   workflow_call:
     inputs:
       job:
         description: >-
-          The id of ci.yaml's job that calls this file, `model-fixture` or `model-airlock`. This
-          file's job of that id runs, and the other is skipped.
+          The id of ci.yaml's job that calls this file: `model-fixture`, `model-airlock` or
+          `formal-models-deep`. This file's job of that id runs, and the others are skipped.
         type: string
         required: true
       ci-ok-changes:
         description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end a fast job with ci-ok's report
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends. formal-models-deep passes
+          none.
         type: string
-        required: true
+        default: ''
+      models:
+        description: >-
+          For formal-models-deep: the space-separated IDs of the models whose deep parts run, or
+          every model's when empty.
+        type: string
+        default: ''
+      ref-is-main:
+        description: >-
+          For formal-models-deep: `.github/workflows/ci.yaml#ref_is_main`, 'true' on a run of
+          exactly refs/heads/main, the one run whose fuzz part saves its corpus.
+        type: string
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -46,7 +64,6 @@ jobs:
   # why: .github/ci-notes/ci.md#what-model-fixture-runs
   model-fixture:
     if: inputs.job == 'model-fixture'
-    name: fast
     runs-on: ubuntu-24.04-arm
     # The checks end in under a minute in a pod; the rest is the install of the pinned tools, the
     # Apalache server's start and the Go test's build.
@@ -149,10 +166,9 @@ jobs:
   # why: .github/ci-notes/ci.md#what-model-airlock-runs
   model-airlock:
     if: inputs.job == 'model-airlock'
-    name: fast
     runs-on: ubuntu-24.04-arm
     # The checks took 3 min 37 s in a pod, 2 min 20 s of it the fuzz step; the rest of the limit is
-    # the checkout, the elan home's restore and the Go builds.
+    # the checkout, the restores of the fuzz corpus and the elan home, and the Go builds.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -167,6 +183,18 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - id: fuzz-cache
+        name: Locate the Go fuzz cache
+        run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      # The corpus formal-models-deep's fuzz part keeps, which the fuzz step starts from beside the
+      # committed seeds. This job restores it and saves nothing.
+      # why: .github/ci-notes/ci-caches.md#the-fuzz-corpus-family
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.fuzz-cache.outputs.path }}
+          key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ format('formal-models-fuzz-{0}-{1}-airlock:', runner.os, runner.arch) }}
       # why: .github/ci-notes/ci-caches.md#the-elan-home
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: elan-cache
@@ -266,3 +294,157 @@ jobs:
           job: model-airlock
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Every model's deep parts, each a leg of this job's matrix, whose check run is
+  # `formal-models-deep / formal-models-deep (<part>)`. Each model's README names its parts and gives
+  # each check step's commands, line for line. ci.yaml's formal-models-deep runs this job on its daily
+  # schedule and on a deep dispatch, and no merge waits for it. A part that fails fails its leg, and
+  # one that reaches its timeout-minutes is cancelled, never passed: either ends the run without
+  # success, and that run is the alert.
+  # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
+  formal-models-deep:
+    if: inputs.job == 'formal-models-deep'
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      # One part's failure leaves the others running, so each gives its own result.
+      fail-fast: false
+      matrix:
+        part: [fixture-simulate, fixture-tlc, airlock-fuzz]
+        # The `models` input names the models whose parts run; empty, it names every model.
+        exclude:
+          - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-simulate' || '' }}
+          - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-tlc' || '' }}
+          - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' airlock ') && 'airlock-fuzz' || '' }}
+    # Each part's own limit, read off its leg: the simulator's 200000 samples took 40 s in a pod; TLC's
+    # search of the fixture is seconds after the JRE's and Apalache's installs and the server's
+    # start; the fuzz part fuzzes for 30 minutes after the build of the model and of the comparison.
+    timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60}')[matrix.part] }}
+    env:
+      AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # fixture-simulate and fixture-tlc: Quint and its evaluator on PATH, and for TLC the JRE and
+      # Apalache, each from its pinned row.
+      - if: startsWith(matrix.part, 'fixture-')
+        name: Install the pinned Quint and its evaluator, and for TLC the JRE and Apalache
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: ${{ matrix.part == 'fixture-tlc' }}
+      # Quint 0.35.0 prints the seed of a run only where the run finds a violation, so the step draws
+      # a new seed itself, prints it and hands it to Quint. One thread, so the seed alone replays the
+      # run. --out-itf keeps the run's trace under the model, the properties and the seed.
+      - id: fixture-simulate
+        if: matrix.part == 'fixture-simulate'
+        name: Hold the fixture's hold properties in the simulator at a new seed
+        run: |
+          seed=0x$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "model fixture at $(git rev-parse HEAD), seed $seed: the hold properties mutex, 200000 samples of 30 steps"
+          quint run --seed="$seed" --max-samples=200000 --max-steps=30 --n-threads=1 --invariants mutex --out-itf "$RUNNER_TEMP/fixture-mutex-$seed.itf.json" tests/models/fixture/fixture.qnt
+      - if: failure() && steps.fixture-simulate.outcome == 'failure'
+        name: Keep the simulator's counterexample
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fixture-mutex-${{ steps.fixture-simulate.outputs.seed }}
+          path: ${{ runner.temp }}/fixture-mutex-${{ steps.fixture-simulate.outputs.seed }}.itf.json
+      # Quint uses the Apalache server that answers on localhost:8822 for the transpile, and a server
+      # it started itself would write its log into the TLA+ Quint prints.
+      - if: matrix.part == 'fixture-tlc'
+        name: Start the pinned Apalache server
+        run: |
+          (cd "$RUNNER_TEMP" && nohup "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=8822 > "$RUNNER_TEMP/apalache-server.log" 2>&1 &)
+          for _ in $(seq 120); do
+            if (: < /dev/tcp/localhost/8822) 2> /dev/null; then echo "the Apalache server answers on localhost:8822"; exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/apalache-server.log"
+          echo "::error::the Apalache server did not answer on localhost:8822 within 120 s"
+          exit 1
+      # TLC's own command on the module Quint transpiles, with the config, JVM stack and -deadlock
+      # `quint verify --backend=tlc` gives it, since that path deletes its output and keeps no trace:
+      # -dumpTrace writes TLC's trace of a violation. TLC exits 0 only where it found none.
+      - id: fixture-tlc
+        if: matrix.part == 'fixture-tlc'
+        name: Hold the fixture's hold properties in TLC
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixture-tlc"
+          quint compile --target=tlaplus --invariant mutex tests/models/fixture/fixture.qnt > "$RUNNER_TEMP/fixture-tlc/fixture.tla"
+          printf 'INIT q_init\nNEXT q_step\nINVARIANT q_inv\n' > "$RUNNER_TEMP/fixture-tlc/fixture.cfg"
+          echo "model fixture at $(git rev-parse HEAD): the hold properties mutex in TLC, 2 workers, a 4 GB heap"
+          java -Xmx4G -Xss515m "-Djava.io.tmpdir=$RUNNER_TEMP/fixture-tlc" -cp "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/lib/apalache.jar" tlc2.TLC -deadlock -workers 2 -metadir "$RUNNER_TEMP/fixture-tlc/states" -dumpTrace json "$RUNNER_TEMP/fixture-mutex-tlc.json" "$RUNNER_TEMP/fixture-tlc/fixture.tla"
+      - if: failure() && steps.fixture-tlc.outcome == 'failure'
+        name: Keep TLC's trace of the violation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fixture-mutex-tlc
+          path: ${{ runner.temp }}/fixture-mutex-tlc.json
+
+      # airlock-fuzz
+      - if: matrix.part == 'airlock-fuzz'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - id: fuzz-cache
+        if: matrix.part == 'airlock-fuzz'
+        name: Locate the Go fuzz cache
+        run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      # The newest corpus of the family, which model-airlock's fuzz step restores too.
+      # why: .github/ci-notes/ci-caches.md#the-fuzz-corpus-family
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: fuzz-corpus
+        if: matrix.part == 'airlock-fuzz'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.fuzz-cache.outputs.path }}
+          key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ format('formal-models-fuzz-{0}-{1}-airlock:', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci-caches.md#the-elan-home
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: elan-cache
+        if: matrix.part == 'airlock-fuzz'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+      - if: matrix.part == 'airlock-fuzz'
+        uses: ./.github/actions/install-elan
+      - id: build
+        if: matrix.part == 'airlock-fuzz'
+        name: Build the airlock model
+        run: (cd packages/envoy/internal/cipher/proxyrules/lean && lake build)
+      # A test that finds no model skips, so the step refuses an AIRLOCK_MODEL that names none. Go
+      # writes an input that fails to testdata/fuzz/FuzzAirlock, named by its hash.
+      - id: airlock-fuzz
+        if: matrix.part == 'airlock-fuzz'
+        name: Fuzz the comparison for 1800 seconds
+        run: |
+          test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
+          echo "model airlock at $(git rev-parse HEAD): FuzzAirlock for 1800 s, from the committed seeds and the restored corpus"
+          go -C packages/envoy test -run '^$' -fuzz '^FuzzAirlock$' -fuzztime 1800s ./internal/cipher/proxyrules
+      # On main alone, after a run that passed: the cache scope of main is the one every later run
+      # reads, and the key carries this run's id and attempt, so no two saves take one key.
+      # why: .github/ci-notes/ci-caches.md#the-fuzz-corpus-family
+      - if: matrix.part == 'airlock-fuzz' && inputs.ref-is-main == 'true'
+        name: Save the fuzz corpus on main
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.fuzz-cache.outputs.path }}
+          key: ${{ steps.fuzz-corpus.outputs.cache-primary-key }}
+      - id: failing-input
+        if: failure() && steps.airlock-fuzz.outcome == 'failure'
+        name: Name the input FuzzAirlock failed on
+        run: |
+          input=$(git ls-files --others --exclude-standard -- packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock)
+          echo "input=${input##*/}" >> "$GITHUB_OUTPUT"
+      - if: failure() && steps.failing-input.outputs.input != ''
+        name: Keep the input FuzzAirlock failed on
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: airlock-FuzzAirlock-${{ steps.failing-input.outputs.input }}
+          path: packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock/${{ steps.failing-input.outputs.input }}

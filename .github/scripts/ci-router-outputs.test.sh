@@ -27,6 +27,10 @@
 # never cancelled. A dispatch that names two-builds-previous selects the two-build job and its Go
 # step alone, at a tag or a branch, and is refused on main and beside every-job
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# A dispatch that names formal-models-deep selects no job through an output, and the
+# formal-models-deep job's own if: runs it there and on a scheduled run, on no other run
+# (ci_router_outputs.py --job-if), with copies whose if: lacks either term
+# (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
 # A scheduled run selects every job whatever the filters say, and is a group of its own, keyed on
 # its run id, never cancelled
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
@@ -692,7 +696,7 @@ got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --
 check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting" \
   "$(is "$(on_of "$got" | wc -w)" "$n_selecting")"
 
-echo "case: a branch dispatch with formal-models-deep selects no job and consults no filter"
+echo "case: a branch dispatch with formal-models-deep selects no job through an output and consults no filter"
 for branch in feature main; do
   for verdicts in true false; do
     got=$(outputs --event workflow_dispatch --ref "refs/heads/$branch" --input formal-models-deep=true --verdicts "$verdicts")
@@ -710,6 +714,40 @@ for refused in "--ref refs/tags/v1" \
   check "$refused: refused" "$(is "$status" 2)"
   check "$refused: naming why" "$(contains "$said" 'step scope exited 1: ::error::formal-models-deep runs alone')"
 done
+
+echo "case: formal-models-deep runs on a scheduled run and on a deep dispatch, and on no other run"
+# The job's if: (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth): the
+# schedule's every-job term, or the dispatch's own input, with changes succeeded.
+# <event>|<ref, or - for the event's own>|<input, or ->|<every filter's verdict>|<changes' result>|<runs>
+deep_job_if() {
+  local workflow=$1 row=$2 event ref given verdicts result
+  IFS='|' read -r event ref given verdicts result _ <<<"$row"
+  local args=(--event "$event" --verdicts "$verdicts" --changes-result "$result")
+  [ "$ref" = - ] || args+=(--ref "$ref")
+  [ "$given" = - ] || args+=(--input "$given")
+  "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" "${args[@]}" --job-if formal-models-deep
+}
+for row in "schedule|-|-|false|success|true" \
+  "workflow_dispatch|refs/heads/feature|formal-models-deep=true|false|success|true" \
+  "workflow_dispatch|refs/heads/main|formal-models-deep=true|false|success|true" \
+  "workflow_dispatch|refs/heads/feature|formal-models-deep=true|false|failure|false" \
+  "workflow_dispatch|refs/heads/main|-|true|success|false" \
+  "workflow_dispatch|refs/heads/feature|every-job=true|true|success|false" \
+  "pull_request|-|-|true|success|false" \
+  "pull_request_review|-|-|true|success|false" \
+  "merge_group|-|-|true|success|false"; do
+  check "$row" "$(is "$(deep_job_if "$ci" "$row")" "runs=${row##*|}")"
+done
+broken=$(copy_with "$work/deep-no-schedule-term" ci.yaml \
+  "(github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep)" \
+  "(needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep)")
+check "a copy without the schedule term runs it on a pull request whose filters say yes" \
+  "$(is "$(deep_job_if "$broken" "pull_request|-|-|true|success|true")" runs=true)"
+broken=$(copy_with "$work/deep-no-input-term" ci.yaml \
+  "(github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep)" \
+  "(github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true')")
+check "a copy without the input term skips it on a deep dispatch" \
+  "$(is "$(deep_job_if "$broken" "workflow_dispatch|refs/heads/feature|formal-models-deep=true|false|success|false")" runs=false)"
 
 echo "case: the filter generation measures a change against the commit it lands onto"
 # The generation holds a change to how the filters are computed against the base tree's filters

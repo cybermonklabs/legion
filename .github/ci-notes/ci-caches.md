@@ -747,14 +747,34 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-One restore reads the elan home: the model-airlock job of ci-job-models.yaml, which ci.yaml's
-model-airlock calls. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore
-and ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add
-its key to its job's restore and to the elan job.
+Two restores read the elan home, both in ci-job-models.yaml: the model-airlock job, which ci.yaml's
+model-airlock calls, and the airlock-fuzz leg of the formal-models-deep job, which ci.yaml's
+formal-models-deep calls. The airlock's `lean-toolchain` names the only Lean toolchain, so both
+restores and ci-caches.yaml's elan job hash that file. If a second model needs another Lean
+toolchain, add its key to its jobs' restores and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner model-airlock uses.
+The elan job runs on ubuntu-24.04-arm, the runner both readers use.
+
+## The fuzz corpus family
+
+One family keeps the corpus Go's fuzzing grows for FuzzAirlock, under `$(go env GOCACHE)/fuzz`:
+`formal-models-fuzz-<os>-<arch>-<model>:`, the runner's OS and architecture and the model's ID,
+with a colon ending the ID, so `airlock:` cannot match `airlock-v2:`. No fill workflow fills it:
+the airlock-fuzz leg of ci-job-models.yaml's formal-models-deep job saves it, after a fuzz run of
+1,800 seconds that passed, and only on a run of exactly refs/heads/main, which ci.yaml's
+formal-models-deep hands the leg as `ref-is-main`, the changes job's `ref_is_main`: the daily
+scheduled run, or a deep dispatch of main. main's cache scope is the one every later run reads, so
+a branch's deep dispatch, whose save would land in that branch's scope alone, restores the corpus
+and saves none. The save's key is the restore's own, the prefix followed by the run's id and
+attempt, which no entry holds, so no two saves take one key.
+
+Two restores read it, each the newest entry under the prefix (its restore-keys): that leg's, which
+fuzzes on from it, and model-airlock's, whose two-minute fuzz step starts from it beside the
+committed seeds and saves nothing, as a pull request's and a merge group's runs save nothing.
+Nothing prunes the family. GitHub evicts an entry no run has read for 7 days, and a restore reads
+only the newest entry of the prefix, so the family holds about a week of main's entries.
 
 ## The two entries the changes job restores
 

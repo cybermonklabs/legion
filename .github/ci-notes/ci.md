@@ -943,6 +943,16 @@ the mutants, the install of elan and the rows it reads, and the Go closure of th
 which holds the code paths its README names, airlock.go and internal/fold. A pull request whose
 changes select it needs no label (#what-model-airlock-runs).
 
+## formal_models_deep: The deep parts of the formal models
+
+The gate (.github/ci-gates/formal-models-deep.py) reads what formal-models-deep's legs read: the
+fixture model's directory, the airlock model's directory, the installs of the model tools and of
+elan and the rows they read, and the Go closure of the deep fuzz run of FuzzAirlock. It selects
+no run of the job: the job runs on the daily schedule, whose every-job term sets this output, and
+on a deep dispatch, and on no pull request or merge group whatever this filter says
+(#what-formal-models-deep-runs). The gate is what holds the job's go command to the closure it
+compiles, as rule 4 of .github/scripts/check-ci-filters.sh holds every go command of ci.yaml's run.
+
 ## envoy_smoke: Every file packages/envoy/docker/Dockerfile builds from
 
 Every file packages/envoy/docker/Dockerfile builds from, so envoy-smoke runs whenever
@@ -1583,6 +1593,9 @@ What it does not run: cancel-started, which cancels the runs of the groups the q
 while a scheduled run replaces none, and worker-image, which runs on a merge group's first attempt
 alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 
+What it runs that no merge group runs: formal-models-deep, every model's deep parts, which the
+schedule starts once a day on main's tip and no verdict waits for (#what-formal-models-deep-runs).
+
 Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
 repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&created=…`, one query
@@ -1669,7 +1682,8 @@ keeps every job as before. It also writes every_job=true for every scheduled run
 (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 A dispatch with `two-builds-previous` selects only the two-build job
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone). A dispatch with
-`formal-models-deep` selects no job of the file (#a-dispatch-can-run-the-formal-models-at-deep-depth).
+`formal-models-deep` selects no job through an output, and formal-models-deep runs on the input
+itself (#a-dispatch-can-run-the-formal-models-at-deep-depth).
 The scope step writes `two_builds_alone` or `formal_models_deep` instead.
 When a scope output is off, the step writes an empty string, not `false`, which an expression reads as true.
 Every gated output opens with `steps.scope.outputs.every_job && 'true' ||`. The filter step runs on
@@ -1753,14 +1767,18 @@ dispatch-two-builds-same admits no dispatch, so the run skips it.
 
 ## A dispatch can run the formal models at deep depth
 
-`ci.yaml` takes a `formal-models-deep` input, and `formal-models-models` names the models of the
-deep run, or every model when it is empty. The scope step writes `formal_models_deep` for such a
-dispatch of a branch, and refuses tags and combinations with `every-job` or `two-builds-previous`.
+`gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true` runs every model's deep parts
+on that branch's head, and `-f formal-models-models='<id> ...'` limits them to the models it names
+(every model when it is empty): the formal-models-deep job (#what-formal-models-deep-runs), the
+job the daily schedule runs on main. So a branch's own deep parts run before it merges, through
+the copy of the workflow on that branch. The scope step writes `formal_models_deep` for such a
+dispatch of a branch, and refuses tags and combinations with `every-job` or `two-builds-previous`;
+a refusal fails the changes job, which formal-models-deep needs, so no part runs then.
 A deep dispatch skips the base step, the paths filter and the slow-suite statement, and no output
-of the changes job reads `formal_models_deep`, so it selects no job of the file: not the fast
-check of any model (#what-model-fixture-runs, #what-model-airlock-runs), and no deep run, which no
-job of `ci.yaml` holds.
-The router's always-run jobs and final checks still run.
+of the changes job reads `formal_models_deep`, so it runs no job a change selects, the fast check
+of no model among them (#what-model-fixture-runs, #what-model-airlock-runs): formal-models-deep
+runs on the input itself.
+The router's always-run jobs and final checks still run, and none of them waits for the deep job.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 Each deep router dispatch has its own workflow-level group, keyed on its run id
 (#what-a-newer-push-cancels-and-what-is-never-cancelled).
@@ -1965,6 +1983,11 @@ The step log lists every finding, including findings past GitHub's annotation li
 the group's `private-names` check run, so it carries no report step, and the verdict waits for
 nothing of it (the next section says why the job exists). On the daily run it runs as
 `private-names (schedule)`, and a failure of it shows in the run's conclusion.
+`formal-models-deep` runs every model's deep parts on the daily schedule and on a deep dispatch,
+on no pull request and no merge group, and no gate, approval or merge waits for it: a part runs
+up to an hour, so the verdict, whose `needs:` would hold it, waits for nothing of it, and it
+carries no report step and is handed no `ci-ok-changes`. A part that fails fails its leg, and so
+the run, whose failed conclusion is the alert (#what-formal-models-deep-runs).
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job in none of its
 classes. The list is a JSON array written over lines rather than one long one, and it is the one
@@ -2082,6 +2105,15 @@ therefore test nothing and post nothing; the jobs of it that do run are `ci-ok` 
 and each concludes the failure such an attempt must get in a step instead
 (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step and
 .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own say why).
+
+## The changes job's time limit
+
+The changes job's timeout-minutes, 40, is above the sum of its steps' own timeouts, 39 minutes:
+the filter generation's 9 (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s
+later, and bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3
+each for the two cache restores, the checkout, the Go install, Bun's setup and install, the merge
+base, the upload and the paths filter, and 1 each for the ref, the scope and the statement of what
+decided each slow suite.
 
 ## Why the docs output is selected like any other
 
@@ -3288,11 +3320,13 @@ test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+model-fixture, model-airlock and formal-models-deep call ci-job-models.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
-ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
-reads `skipped` under it.
+ci-ok-report step under its own id, unless ci-ok's accounting leaves it out, as it leaves out
+formal-models-deep (#the-jobs-outside-ci-oks-accounting). A call runs the one job named for its
+caller, and the others read `skipped` under it.
 
 .github/scripts/ci_filter_coverage.py holds that shape (check_called_jobs): once a file two
 ci.yaml jobs call holds a job named for any of its callers, each caller must have a job of it
@@ -4445,7 +4479,8 @@ empty or refused list fails the step instead of running -run "", which matches e
 ## What model-fixture runs
 
 model-fixture runs the fast check of the fixture Quint model, tests/models/fixture, as the job of
-the same id in .github/workflows/ci-job-models.yaml (#two-jobs-that-call-one-file). Each step is one
+the same id in .github/workflows/ci-job-models.yaml (#two-jobs-that-call-one-file), which carries
+no `name:`, so its check run is `model-fixture / model-fixture`. Each step is one
 checker command and one check, with an id of its own, and the same command line
 tests/models/fixture/README.md gives: the typecheck, the model's tests, the hold property mutex in
 the simulator, the witness bothEntered as the run of its negation, the planted fault
@@ -4468,13 +4503,15 @@ since no pod holds a JDK; its timeout-minutes is 10, room for the install, the s
 TLC runs and the Go test's build.
 
 A new model adds its job to ci-job-models.yaml under a ci.yaml job of its own, with a gate of its
-own in .github/ci-gates, in the same form; tests/models/README.md says what the job and the
-model's README hold.
+own in .github/ci-gates, in the same form, and its deep parts as legs of formal-models-deep
+(#what-formal-models-deep-runs); tests/models/README.md says what the job and the model's README
+hold.
 
 ## What model-airlock runs
 
 model-airlock runs the fast check of the Lean model of the airlock,
-packages/envoy/internal/cipher/proxyrules/lean, as the job of the same id in ci-job-models.yaml.
+packages/envoy/internal/cipher/proxyrules/lean, as the job of the same id in ci-job-models.yaml,
+whose check run is `model-airlock / model-airlock`.
 Each step is one check, with an id of its own, and the same command line the model's README gives:
 lake build; packages/envoy/scripts/airlock-lean-axioms.sh; the comparison of the Go airlock with
 the model's program; the fuzz run of FuzzAirlock
@@ -4487,12 +4524,13 @@ does not build, or breaks the build elsewhere, catches nothing. `comparison`: a 
 comparison must fail, not the build. Each mutant prints its name, what caught it and its time.
 AIRLOCK_MODEL names the program lake build writes, and each step that runs the comparison refuses
 an AIRLOCK_MODEL that names none, since a test that finds no model skips. The job restores the
-elan home (ci-caches.md#the-elan-home) and saves nothing; its fuzz step starts from the committed
-seeds alone.
+elan home (ci-caches.md#the-elan-home) and the fuzz corpus formal-models-deep's fuzz part keeps
+(ci-caches.md#the-fuzz-corpus-family), and saves nothing; its fuzz step starts from the committed
+seeds and that corpus.
 
 The job runs in no legs: its checks took 3 min 37 s in a pod, 2 min 20 s of it the fuzz step, within
 the five minutes a model's fast check has on the CI runner. Its timeout-minutes is 10, room for the
-checkout, the elan home's restore and the Go builds.
+checkout, the restores of the corpus and the elan home, and the Go builds.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
 
@@ -4502,8 +4540,60 @@ FuzzAirlock drives Validate, Decide and Rewrite against the model's program, so 
 on one side and not on the other fails here rather than in production.
 
 The fast check fuzzes for two minutes because that time counts against the model's five minutes
-(#what-model-airlock-runs). The model's deep fuzz time is 1,800 seconds. The fast check's fuzz run
-starts from the committed seeds of testdata/fuzz/FuzzAirlock, and restores and saves no corpus.
+(#what-model-airlock-runs). The model's deep fuzz time is 1,800 seconds, formal-models-deep's
+airlock-fuzz part (#what-formal-models-deep-runs). The fast check's fuzz run starts from the
+committed seeds of testdata/fuzz/FuzzAirlock and the corpus that part keeps, and saves none.
+
+## What formal-models-deep runs
+
+formal-models-deep runs every model's deep parts, each a leg of the matrix of the job of the same
+id in .github/workflows/ci-job-models.yaml. The legs are the fixture's `fixture-simulate` and
+`fixture-tlc` (tests/models/fixture/README.md) and the airlock's `airlock-fuzz`
+(packages/envoy/internal/cipher/proxyrules/lean/README.md). Each model's README names its parts
+and gives each check step's commands line for line, at the deep bounds. The job carries no
+`name:`, so each leg's check run is `formal-models-deep / formal-models-deep (<part>)`. ci.yaml runs
+it on the daily schedule, on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip),
+and on a deep dispatch of a branch, where `formal-models-models` names the models whose parts run
+(#a-dispatch-can-run-the-formal-models-at-deep-depth): the called file's `models` input excludes
+the legs of every model it does not name, and an ID that is no model's runs no part. No pull
+request or merge group runs it, and no verdict, gate or merge waits for it
+(#the-jobs-outside-ci-oks-accounting).
+
+- `fixture-simulate`: the hold properties in Quint's simulator, 200000 samples of 30 steps on one
+  thread, at a seed the step draws from /dev/urandom, prints and hands to `--seed`. Quint 0.35.0
+  prints the seed of a run only where the run finds a violation, so without `--seed` a passing
+  run's log would name no seed; with one thread the seed alone replays the run. `--out-itf` writes
+  the run's trace to `fixture-mutex-<seed>.itf.json`.
+- `fixture-tlc`: the hold properties through TLC's own command, 2 workers and a 4 GB heap. The step
+  transpiles the model with `quint compile --target=tlaplus --invariant mutex`, against the pinned
+  Apalache server a step before it starts, writes the config `quint verify --backend=tlc` writes
+  (`INIT q_init`, `NEXT q_step`, `INVARIANT q_inv`), and runs `tlc2.TLC` from Apalache's jar with
+  the JVM stack and `-deadlock` that path passes, and `-dumpTrace json`, which writes TLC's trace of
+  a violation to `fixture-mutex-tlc.json`: Quint's TLC path keeps no trace and deletes its output.
+  TLC exits 0 only where it found no violation.
+- `airlock-fuzz`: FuzzAirlock with `go test -fuzz` for 1,800 seconds, from the committed seeds and
+  the corpus of `formal-models-fuzz-<os>-<arch>-airlock:` that the leg restores, and saves on main
+  after a run that passed (ci-caches.md#the-fuzz-corpus-family). Go writes an input that fails to
+  testdata/fuzz/FuzzAirlock under its hash, and the leg keeps it as the artifact
+  `airlock-FuzzAirlock-<hash>`.
+
+Each check step prints the model, the commit (`git rev-parse HEAD`), its bounds and, for the
+simulator, the seed before the checker runs, and the checker prints its result. A leg that fails
+uploads its trace as an artifact of the run named like its file: `fixture-mutex-<seed>`,
+`fixture-mutex-tlc`, or `airlock-FuzzAirlock-<hash>`. TLC searches every state, so its trace is
+named by the checker rather than a seed. A failed leg fails the job and so the run, and that
+failed run is the alert: the Envoy listener publishes each completed workflow run of the default
+branch on a topic of its own
+(`packages/envoy/internal/contracts/normalize.go#githubDefaultBranchWorkflowCopy`), so a failed
+scheduled run reaches Envoy as an event. The run has no Slack step and no secret.
+
+Each leg's timeout-minutes is its own, read off the part by name, since a matrix value beside the
+part would join the part in the check run's name: 15 for `fixture-simulate`, whose 200000 samples
+took 40 s on one thread in a pod; 30 for `fixture-tlc`, whose search of the fixture takes seconds
+after the installs of the JRE and Apalache and the server's start, which model-fixture's 10
+minutes hold; and 60 for `airlock-fuzz`, its 30 minutes of fuzzing after the restores and the
+builds of the model and of the comparison, which model-airlock's 10 minutes hold. A leg that
+reaches its limit is cancelled and gives no pass. Each is within the 360 minutes a part may take.
 
 ## Why the container smoke test is a job of its own
 

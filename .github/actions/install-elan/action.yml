@@ -1,9 +1,9 @@
 name: Install elan
 description: >-
-  Installs elan, the Lean toolchain manager the model-airlock job of ci-job-models.yaml uses to build
-  the airlock's Lean model.
+  Installs elan, the Lean toolchain manager the model-airlock job of ci-job-models.yaml and the
+  airlock-fuzz leg of its formal-models-deep job use to build the airlock's Lean model.
   It sets ELAN_HOME to $RUNNER_TEMP/elan and adds its bin directory to PATH for later steps.
-  That job restores the directory first, from the entry ci-caches.yaml's elan job fills, keyed on the
+  Each restores the directory first, from the entry ci-caches.yaml's elan job fills, keyed on the
   model's lean-toolchain file.
   On a cache hit the tools are already present; on a miss `lake` installs the toolchain on its first build.
 
