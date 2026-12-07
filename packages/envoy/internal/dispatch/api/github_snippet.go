@@ -8,38 +8,44 @@ package api
 // Who reads lines. Dispatch reads GitHub through the production GitHub App client, whose
 // installation every reader shares, so the route answers lines only to a reader who sees a project
 // whose repositories include the link's repository: the project's default repository, or the
-// repository an issue of it names as its own. What the reader sees is read through access.Resolve,
-// the read that decides which projects a reader sees, on every request and before anything kept
-// is read or GitHub is asked anything. A reader of such a project already reads that project's code
-// in its issues and documents.
+// repository an issue of it names as its own, under its name or an old name of a rename pair
+// (refs.Renames.Spellings), since a row written before its pair may still hold the old one. What
+// the reader sees is read through access.Resolve, the read that decides which projects a reader
+// sees, on every request and before anything kept is read or GitHub is asked anything. A reader of
+// such a project already reads that project's code in its issues and documents.
 //
 // What every other answer is. A reader who sees no such project, a ref that names no commit, a
 // file the App cannot read, a range past the file's end, a file over notes.MaxFileSize (the bound
-// githubapp.Client.File reads a file within) and a file that is no UTF-8 text are all answered the
-// same 200 `{"snippet": null}`: the web app draws the link alone, shows no error, and the answer
-// says nothing of which of those it was, so a reader who may not read the repository learns
-// nothing of what it holds.
+// Dispatch reads a file within, which githubapp.Client.FileAtRefs checks) and a file GitHub
+// answers no whole UTF-8 text of are all answered the same 200 `{"snippet": null}`: the web app
+// draws the link alone, shows no error, and the answer says nothing of which of those it was, so
+// a reader who may not read the repository learns nothing of what it holds.
 //
 // Which ref and which path. A link writes its ref and its file's path as one run of segments after
 // `blob/`, and a branch's name may hold a `/` (`feature/snippets`), so the address alone does not
-// say where the ref ends. The route takes the run whole (blob) and asks GitHub: a first segment of
-// 40 hexadecimal digits is a commit, and the rest is the path; otherwise the ref is the first
-// segment, then the first two, and so on, each resolved to its commit when the snippet is read
-// (githubapp.Client.Ref), and the first that names a commit holding the rest as a file is the
-// answer's. Git keeps one branch from being a prefix of another (a branch `a` and a branch `a/b`
-// cannot both exist), so a run names one branch at most, and the shortest ref is tried first
-// because most refs are one segment. A ref that names a commit that does not hold the rest still
-// gives way to a longer one, for a tag `a` beside a branch `a/b`.
+// say where the ref ends. The route takes the run whole (blob): a first segment of 40 hexadecimal
+// digits is a commit, and the rest is the path; otherwise each split of the run is a candidate,
+// the ref the first segment, then the first two, and so on, and the first, shortest, whose ref
+// names a commit holding the rest as a file is the answer's. Git keeps one branch from being a
+// prefix of another (a branch `a` and a branch `a/b` cannot both exist), so a run names one branch
+// at most; a ref that names a commit that does not hold the rest still gives way to a longer one,
+// for a tag `a` beside a branch `a/b`. Every split is tried, so a ref of any number of names is
+// read; the blob's own bound (gitHubSnippetBlobMax) bounds the splits, at most 2,175, and so the
+// answer GitHub is read within (githubapp.Client.FileAtRefs).
 //
-// What GitHub is asked. Each file read is kept by repository, commit and path
-// (gitHubSnippetFiles), and the reads a request starts are shared: every request for one file, or
-// for one ref, that comes while its read is out waits on that read rather than starting another.
-// So a second draw of a link at a commit asks GitHub nothing, and a page of links at a commit to
-// two files asks GitHub for two files whatever the number of links. A branch's commit is never
-// kept, since the branch moves.
+// What GitHub is asked. One GraphQL request reads every candidate of a link at once, each ref
+// resolved to its commit and the file at its path in that same commit
+// (githubapp.Client.FileAtRefs), so the lines and the commit the answer names come from one
+// snapshot of a branch. What it answers of a commit is kept by repository, commit and path: each
+// file, and each path a commit holds no file at or no lines to draw in. The answer a branch or a
+// tag gave is kept for gitHubSnippetBranchFresh, and the reads a request starts are shared: every
+// request for one ref and file that comes while its read is out waits on that read rather than
+// starting another (gitHubSnippetFiles). So a page of links asks GitHub at most once for each
+// distinct ref and file its links write: twenty links to two files on one branch ask twice. A link
+// at a commit asks nothing where that commit's file is kept, after a second draw of it, and after
+// a branch's read that resolved to that commit, which kept the file under it.
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -49,7 +55,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -77,15 +82,22 @@ const gitHubSnippetBlobMax = 4096 + 256
 
 // lines is the blob's segments and the range the query names, first and last counted from 1, or
 // 400 INVALID_QUERY for a blob that can name no ref and file of a repository, or a range that ends
-// before it starts.
+// before it starts. The blob's bound and its characters are read before it is split. A space is
+// allowed, since a path may hold one (`test data/main.go`); the ref and the path reach GitHub as
+// GraphQL variables, never in the query's text.
 func (query gitHubSnippetQuery) lines() (segments []string, first, last int, err error) {
-	segments = strings.Split(query.Blob, "/")
-	if len(segments) < 2 || len(query.Blob) > gitHubSnippetBlobMax ||
-		strings.ContainsFunc(query.Blob, unicode.IsControl) || strings.ContainsFunc(query.Blob, unicode.IsSpace) ||
-		slices.ContainsFunc(segments, func(name string) bool { return name == "" || name == "." || name == ".." }) {
-		return nil, 0, 0, errorf(apicode.InvalidQuery, "blob must name a ref and a file of the repository, "+
+	invalid := func() error {
+		return errorf(apicode.InvalidQuery, "blob must name a ref and a file of the repository, "+
 			"as a link names them after blob/: 2 or more /-separated names, none empty, . or .., within %d bytes, "+
-			"with no space or control character", gitHubSnippetBlobMax)
+			"with no control character", gitHubSnippetBlobMax)
+	}
+	if len(query.Blob) > gitHubSnippetBlobMax || strings.ContainsFunc(query.Blob, unicode.IsControl) {
+		return nil, 0, 0, invalid()
+	}
+	segments = strings.Split(query.Blob, "/")
+	if len(segments) < 2 ||
+		slices.ContainsFunc(segments, func(name string) bool { return name == "" || name == "." || name == ".." }) {
+		return nil, 0, 0, invalid()
 	}
 	if query.From < 1 {
 		return nil, 0, 0, errorf(apicode.InvalidQuery, "from must name the first line, counted from 1")
@@ -143,15 +155,16 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A stored repository is under its canonical name, and GitHub answers only that name.
-	repository := s.deps.Renames.Canonical(owner + "/" + name)
+	// GitHub answers only the canonical name, the first spelling; a stored row may hold any.
+	spellings := s.deps.Renames.Spellings(owner + "/" + name)
+	repository := spellings[0]
 	viewer, err := access.Resolve(r.Context(), pool, caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	var named bool
-	if err := pool.QueryRow(r.Context(), projectsNameRepositoryQuery, viewer.Sees, repository).Scan(&named); err != nil {
+	if err := pool.QueryRow(r.Context(), projectsNameRepositoryQuery, viewer.Sees, spellings).Scan(&named); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -160,7 +173,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner, name, _ = strings.Cut(repository, "/")
-	file, err := s.githubSnippets.read(r.Context(), s.deps.GitHub, owner, name, segments)
+	file, err := s.githubSnippets.read(r.Context(), s.deps.GitHub, owner, name, query.Blob, segments)
 	if err != nil {
 		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
 			slog.Warn("dispatch: the file of a GitHub snippet could not be read", "repository", repository,
@@ -177,51 +190,52 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{Snippet: &gitHubSnippetLines{Commit: file.commit, Path: file.path, Lines: lines}})
 }
 
-// projectsNameRepositoryQuery is whether a project of $1, the projects the reader sees, has $2
-// among its repositories: as its default repository, or as the repository one of its issues names
-// as its own. An issue that names none resolves to an issue above it in its own project, or to the
-// project's default (refs.IssueRepository), so these two are every repository an issue of the
-// project resolves to. Both columns hold canonical names in lower case (parseIssueRepo), and the
-// second read takes the issues_repo index.
+// projectsNameRepositoryQuery is whether a project of $1, the projects the reader sees, has one of
+// $2, every spelling of the repository (refs.Renames.Spellings), among its repositories: as its
+// default repository, or as the repository one of its issues names as its own. An issue that
+// names none resolves to an issue above it in its own project, or to the project's default
+// (refs.IssueRepository), so these two are every repository an issue of the project resolves to.
+// Both columns hold names in lower case (parseIssueRepo, projects_default_repo's check), as the
+// spellings are, and the second read takes the issues_repo index.
 const projectsNameRepositoryQuery = `
-	select exists (select from projects p where p.key = any($1::text[]) and p.default_repo = $2)
-		or exists (select from issues i where i.repo = $2 and i.project_key = any($1::text[]))`
+	select exists (select from projects p where p.key = any($1::text[]) and p.default_repo = any($2::text[]))
+		or exists (select from issues i where i.repo = any($2::text[]) and i.project_key = any($1::text[]))`
 
 // gitHubSnippetLinesOf is lines first to last of content, counted from 1 as GitHub counts a
 // file's lines: a line ends at a line feed, a carriage return before it is no part of the line,
 // and a last line feed ends the last line rather than starting another, so "a\nb\n" holds two lines
 // and an empty file none. It answers false where last is past the file's last line. It reads the
-// content no further than last, and copies the lines it answers alone.
-func gitHubSnippetLinesOf(content []byte, first, last int) ([]string, bool) {
+// content no further than last, and each line it answers is part of content, never a copy.
+func gitHubSnippetLinesOf(content string, first, last int) ([]string, bool) {
 	// A line holds at least its line end, but for the last one, so no file holds more lines than
 	// bytes, and a range past that is past the end before anything is read.
 	if last > len(content) {
 		return nil, false
 	}
-	var lines []string
+	lines := make([]string, 0, last-first+1)
 	rest := content
 	for number := 1; number <= last; number++ {
-		if len(rest) == 0 {
+		if rest == "" {
 			return nil, false
 		}
 		line := rest
-		if end := bytes.IndexByte(rest, '\n'); end >= 0 {
+		if end := strings.IndexByte(rest, '\n'); end >= 0 {
 			line, rest = rest[:end], rest[end+1:]
 		} else {
-			rest = nil
+			rest = ""
 		}
 		if number >= first {
-			lines = append(lines, string(bytes.TrimSuffix(line, []byte{'\r'})))
+			lines = append(lines, strings.TrimSuffix(line, "\r"))
 		}
 	}
 	return lines, true
 }
 
-// errGitHubSnippetUndrawable is the read of a file that holds no lines to draw: one over
-// notes.MaxFileSize, whose read githubapp.Client.File refuses, or one that is no UTF-8 text. Both
-// are facts of the file at its commit, which never changes, so the answer is kept
-// (gitHubSnippetFiles.undrawable) and the file is not read again.
-var errGitHubSnippetUndrawable = errors.New("the file holds no lines to draw: it is over the read's bound or no UTF-8 text")
+// errGitHubSnippetUndrawable is the read of a path that holds no lines to draw at its commit: no
+// file at all (a *githubapp.NoFileError), one over notes.MaxFileSize, or one GitHub answers no
+// whole text of. Each is a fact of the commit, which never changes, so the answer is kept
+// (gitHubSnippetFiles.undrawable) and the path is not read again at that commit.
+var errGitHubSnippetUndrawable = errors.New("the path holds no lines to draw at its commit: no file, a file over the read's bound, or no whole UTF-8 text")
 
 // gitHubSnippetUnreadable reports whether err is a read that GitHub, or the file, answered: the App
 // has no key or no installation on the repository, no ref the blob starts with names a commit,
@@ -240,12 +254,23 @@ const (
 	// (bytelru). A file is at most notes.MaxFileSize, 1 MiB, so at least 32 of the largest files
 	// fit, and a few hundred of the tens of kilobytes a source file usually holds.
 	gitHubSnippetFilesBytes = 32 << 20
-	// gitHubSnippetUndrawableBytes bounds the keys of the files kept as holding no lines to draw,
-	// each charged its key's bytes and gitHubSnippetEntryBytes: some two thousand files.
+	// gitHubSnippetUndrawableBytes bounds the keys of the paths kept as holding no lines to draw at
+	// their commit, each charged its key's bytes and gitHubSnippetEntryBytes: some two thousand.
 	gitHubSnippetUndrawableBytes = 256 << 10
 	// gitHubSnippetEntryBytes is what one kept entry costs beside its key and its bytes: the
 	// cache's list element, its entry and its map slot.
 	gitHubSnippetEntryBytes = 128
+	// gitHubSnippetBranchFresh is how long the commit and path a link at a branch or a tag was read
+	// at stand for that link: fifteen seconds, as long as the GitHub proxy takes a pull request's
+	// answer as fresh (githubapi's proxyFreshWindow). Draws within the window reuse the resolved
+	// commit even after the shared read finishes. The first draw after the window resolves the
+	// branch again.
+	gitHubSnippetBranchFresh = 15 * time.Second
+	// gitHubSnippetBranchesMax bounds the answers kept of links at a branch or a tag: a key, a
+	// commit, a path and a time each. The limit counts entries, not bytes. At capacity, a new
+	// answer first drops every expired answer, then one fresh answer if needed. Evicting a fresh
+	// answer costs that link one more read.
+	gitHubSnippetBranchesMax = 4096
 	// gitHubSnippetReadTimeout ends a shared read whatever its waiters do, since no one waiter's
 	// cancellation ends it: thirty seconds, the web app's request deadline, past the client's own
 	// bound on each GitHub call (githubapp.RequestTimeout), as the GitHub proxy's shared reads end
@@ -254,35 +279,46 @@ const (
 )
 
 // gitHubSnippetFile is one file a snippet is read from: the commit it was read at, its path, and
-// its bytes.
+// its text, as GitHub's answer held it.
 type gitHubSnippetFile struct {
 	commit, path string
-	content      []byte
+	content      string
+}
+
+// gitHubSnippetBranch is what a link at a branch or a tag was last read at: the commit and the
+// path its read answered, and when.
+type gitHubSnippetBranch struct {
+	commit, path string
+	at           time.Time
 }
 
 // gitHubSnippetRead is one read of GitHub in flight, which every request that asks for what it
-// reads while it is out waits on. done is closed once value and err are set.
-type gitHubSnippetRead[T any] struct {
-	done  chan struct{}
-	value T
-	err   error
+// reads while it is out waits on. done is closed once file and err are set.
+type gitHubSnippetRead struct {
+	done chan struct{}
+	file gitHubSnippetFile
+	err  error
 }
 
 // gitHubSnippetFiles is what the snippet route keeps of GitHub for the life of the process, and
 // the reads of it in flight. files holds each file read, by repository, commit and path
-// (gitHubSnippetFileKey), and undrawable the keys of those that hold no lines to draw; a file at a
-// commit never changes, so neither ever goes stale and an entry leaves only to make room. A ref's
-// commit is never kept. One lock holds the caches and the reads in flight together, so a request
-// that finds no entry either joins the read that will make it or finds the entry that read made.
-// The zero value is ready: the first read makes the caches. Nothing here decides who may read a
-// file: the route reads the caller's access before it asks.
+// (gitHubSnippetFileKey), and undrawable the keys of the paths that hold no lines to draw at
+// their commit; a commit never changes, so neither ever goes stale and an entry leaves only to
+// make room. branches holds, by repository and blob, the commit and path a link at a branch or a
+// tag was last read at, which stands for the link for gitHubSnippetBranchFresh. One lock holds the
+// caches and the reads in flight together, so a request that finds no entry either joins the read
+// that will make it or finds the entry that read made. The zero value is ready: the first read
+// makes the caches. Nothing here decides who may read a file: the route reads the caller's access
+// before it asks.
 type gitHubSnippetFiles struct {
 	once       sync.Once
 	mu         sync.Mutex
-	files      *bytelru.Cache[string, []byte]
-	undrawable *bytelru.Cache[string, []byte]
-	fileReads  map[string]*gitHubSnippetRead[[]byte]
-	refReads   map[string]*gitHubSnippetRead[string]
+	files      *bytelru.Cache[string, string]
+	undrawable *bytelru.Cache[string, string]
+	branches   map[string]gitHubSnippetBranch
+	reads      map[string]*gitHubSnippetRead
+	// now is the clock branches' answers are aged by; init takes time.Now where a test set none.
+	now func() time.Time
 	// joined, which only a test sets before its first request, is called with a read's key each
 	// time a request waits on a read another request started, after the request has joined it.
 	joined func(key string)
@@ -290,14 +326,17 @@ type gitHubSnippetFiles struct {
 
 func (c *gitHubSnippetFiles) init() {
 	c.once.Do(func() {
-		c.files = bytelru.New[string, []byte](gitHubSnippetFilesBytes)
-		c.undrawable = bytelru.New[string, []byte](gitHubSnippetUndrawableBytes)
-		c.fileReads = map[string]*gitHubSnippetRead[[]byte]{}
-		c.refReads = map[string]*gitHubSnippetRead[string]{}
+		c.files = bytelru.New[string, string](gitHubSnippetFilesBytes)
+		c.undrawable = bytelru.New[string, string](gitHubSnippetUndrawableBytes)
+		c.branches = map[string]gitHubSnippetBranch{}
+		c.reads = map[string]*gitHubSnippetRead{}
+		if c.now == nil {
+			c.now = time.Now
+		}
 	})
 }
 
-// gitHubSnippetFileKey is the key a file is kept and read under: `owner/name@commit:path`.
+// gitHubSnippetFileKey is the key a file is kept under: `owner/name@commit:path`.
 func gitHubSnippetFileKey(owner, name, commit, path string) string {
 	return owner + "/" + name + "@" + commit + ":" + path
 }
@@ -316,122 +355,154 @@ func gitHubCommitRef(ref string) bool {
 	return true
 }
 
-// read is the file blob's segments name in owner/name, through github: a whole commit id first
-// and the path after it, else the first ref the blob starts with that names a commit holding the
-// rest as a file (the file's comment). It answers githubapp.ErrNoBranch where no ref the blob
-// starts with names a commit, and the last ref's answer where each named one that does not hold
-// its rest. A request waits for each read until its own ctx ends; the read itself runs on ctx's
-// values without its cancellation, bounded by gitHubSnippetReadTimeout, since other requests may
-// be waiting on it. An installation token is minted only for a read GitHub is asked, so a request
-// whose file is kept asks GitHub nothing at all.
-func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client, owner, name string, segments []string) (gitHubSnippetFile, error) {
+// read is the file blob, whose /-separated names are segments, names in owner/name, through
+// github (the file's comment): kept, or read in one GraphQL request (githubapp.Client.FileAtRefs)
+// of every candidate the blob holds: a whole commit id and the path after it alone, or each split
+// of the blob into a ref and a path, the shortest ref first, every split tried, each a part of
+// blob. A file, and a path that holds no lines to draw at its commit, is kept under its own key; a
+// link at a branch or a tag is kept under its blob for gitHubSnippetBranchFresh, standing for the
+// commit and path it was read at. A ref that names no commit, a repository GitHub answers none of
+// and any error of GitHub's are kept nowhere, so a later request asks again. A request waits for
+// the read until its own ctx ends; the read itself runs on ctx's values without its cancellation,
+// bounded by gitHubSnippetReadTimeout, since other requests may be waiting on it. An installation
+// token is minted only for a read GitHub is asked, so a request whose file is kept asks GitHub
+// nothing at all.
+func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client, owner, name, blob string, segments []string) (gitHubSnippetFile, error) {
 	c.init()
+	var candidates []githubapp.RefFile
+	var readKey, branchKey string
 	if gitHubCommitRef(segments[0]) {
-		return c.file(ctx, github, owner, name, strings.ToLower(segments[0]), strings.Join(segments[1:], "/"))
+		commit, path := strings.ToLower(segments[0]), blob[len(segments[0])+1:]
+		candidates = []githubapp.RefFile{{Ref: commit, Path: path}}
+		readKey = "file " + gitHubSnippetFileKey(owner, name, commit, path)
+	} else {
+		candidates = make([]githubapp.RefFile, 0, len(segments)-1)
+		end := 0
+		for _, segment := range segments[:len(segments)-1] {
+			end += len(segment)
+			candidates = append(candidates, githubapp.RefFile{Ref: blob[:end], Path: blob[end+1:]})
+			end++
+		}
+		branchKey = owner + "/" + name + "@" + blob
+		readKey = "blob " + branchKey
 	}
-	err := error(githubapp.ErrNoBranch)
-	for split := 1; split < len(segments); split++ {
-		ref, path := strings.Join(segments[:split], "/"), strings.Join(segments[split:], "/")
-		commit, resolved := sharedGitHubSnippetRead(ctx, c, c.refReads, owner+"/"+name+"@"+ref, nil, nil,
-			func(ctx context.Context) (string, error) {
-				token, err := github.RepositoryToken(ctx, owner, name)
-				if err != nil {
-					return "", err
+	return c.shared(ctx, readKey,
+		func() (gitHubSnippetFile, bool, error) {
+			commit, path := candidates[0].Ref, candidates[0].Path
+			if branchKey != "" {
+				answer, held := c.branches[branchKey]
+				if !held || c.now().Sub(answer.at) >= gitHubSnippetBranchFresh {
+					return gitHubSnippetFile{}, false, nil
 				}
-				return github.Ref(ctx, token, owner, name, ref)
-			})
-		switch {
-		case errors.Is(resolved, githubapp.ErrNoBranch):
-			continue
-		case resolved != nil:
-			return gitHubSnippetFile{}, resolved
-		}
-		var file gitHubSnippetFile
-		file, err = c.file(ctx, github, owner, name, commit, path)
-		if !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
-			return file, err
-		}
-	}
-	return gitHubSnippetFile{}, err
-}
-
-// file is path of owner/name at commit: kept, or read from GitHub through github and kept.
-func (c *gitHubSnippetFiles) file(ctx context.Context, github *githubapp.Client, owner, name, commit, path string) (gitHubSnippetFile, error) {
-	key := gitHubSnippetFileKey(owner, name, commit, path)
-	content, err := sharedGitHubSnippetRead(ctx, c, c.fileReads, key,
-		func() ([]byte, bool, error) {
+				commit, path = answer.commit, answer.path
+			}
+			key := gitHubSnippetFileKey(owner, name, commit, path)
 			if _, undrawable := c.undrawable.Get(key); undrawable {
-				return nil, true, errGitHubSnippetUndrawable
+				return gitHubSnippetFile{}, true, errGitHubSnippetUndrawable
 			}
 			content, kept := c.files.Get(key)
-			return content, kept, nil
+			return gitHubSnippetFile{commit: commit, path: path, content: content}, kept, nil
 		},
-		func(content []byte, err error) {
+		func(file gitHubSnippetFile, err error) {
+			// Each path a resolved commit holds no file at is a fact of that commit, whichever
+			// link's read found it, so a later read of it at that commit asks nothing.
+			var noFile *githubapp.NoFileError
+			if errors.As(err, &noFile) {
+				for _, missing := range noFile.Missing {
+					key := gitHubSnippetFileKey(owner, name, missing.Commit, missing.Path)
+					c.undrawable.PutSize(key, "", int64(len(key))+gitHubSnippetEntryBytes)
+				}
+				return
+			}
+			if file.commit == "" {
+				return
+			}
+			key := gitHubSnippetFileKey(owner, name, file.commit, file.path)
 			switch {
 			case err == nil:
-				c.files.PutSize(key, content, int64(len(content)+len(key))+gitHubSnippetEntryBytes)
+				c.files.PutSize(key, file.content, int64(len(file.content)+len(key))+gitHubSnippetEntryBytes)
 			case errors.Is(err, errGitHubSnippetUndrawable):
-				c.undrawable.PutSize(key, nil, int64(len(key))+gitHubSnippetEntryBytes)
+				c.undrawable.PutSize(key, "", int64(len(key))+gitHubSnippetEntryBytes)
+			default:
+				return
+			}
+			if branchKey != "" {
+				c.keepBranch(branchKey, gitHubSnippetBranch{commit: file.commit, path: file.path, at: c.now()})
 			}
 		},
-		func(ctx context.Context) ([]byte, error) {
+		func(ctx context.Context) (gitHubSnippetFile, error) {
 			token, err := github.RepositoryToken(ctx, owner, name)
 			if err != nil {
-				return nil, err
+				return gitHubSnippetFile{}, err
 			}
-			content, err := github.File(ctx, token, owner, name, commit, path)
-			var tooLarge *githubapp.ResponseTooLargeError
+			// FileAtRefs' bound holds every file within notes.MaxFileSize, so an answer past it is
+			// no fact of the file: it is returned, and logged, rather than kept as undrawable. A
+			// file's text is a decoded JSON string, so it is UTF-8 already.
+			found, err := github.FileAtRefs(ctx, token, owner, name, candidates)
 			switch {
-			case errors.Is(err, notes.ErrFileTooLarge), errors.As(err, &tooLarge):
-				return nil, errors.Join(errGitHubSnippetUndrawable, err)
+			case errors.Is(err, notes.ErrFileTooLarge), errors.Is(err, githubapp.ErrNotText):
+				return gitHubSnippetFile{commit: found.Commit, path: candidates[found.Candidate].Path},
+					errors.Join(errGitHubSnippetUndrawable, err)
 			case err != nil:
-				return nil, err
-			case !utf8.Valid(content):
-				return nil, errGitHubSnippetUndrawable
+				return gitHubSnippetFile{}, err
 			}
-			return content, nil
+			return gitHubSnippetFile{commit: found.Commit, path: candidates[found.Candidate].Path, content: found.Content}, nil
 		})
-	if err != nil {
-		return gitHubSnippetFile{}, err
-	}
-	return gitHubSnippetFile{commit: commit, path: path, content: content}, nil
 }
 
-// sharedGitHubSnippetRead answers key: from what is kept (kept, nil for a read nothing keeps),
-// else from key's read in flight in reads, which it starts with fetch when none is out. Once the
-// read has answered, keep (nil for none) is given its answer, under the same lock that takes the
-// read out of reads, so a later request finds either the read or what it kept. Each request waits
-// until the read answers or its own ctx ends, with ctx's error.
-func sharedGitHubSnippetRead[T any](
-	ctx context.Context,
-	c *gitHubSnippetFiles,
-	reads map[string]*gitHubSnippetRead[T],
-	key string,
-	kept func() (T, bool, error),
-	keep func(T, error),
-	fetch func(context.Context) (T, error),
-) (T, error) {
-	c.mu.Lock()
-	if kept != nil {
-		if value, held, err := kept(); held {
-			c.mu.Unlock()
-			return value, err
+// keepBranch keeps answer as what the link at a branch or a tag key was read at, within
+// gitHubSnippetBranchesMax (the constant's comment). The caller holds c.mu.
+func (c *gitHubSnippetFiles) keepBranch(key string, answer gitHubSnippetBranch) {
+	if _, held := c.branches[key]; !held && len(c.branches) >= gitHubSnippetBranchesMax {
+		for kept, old := range c.branches {
+			if answer.at.Sub(old.at) >= gitHubSnippetBranchFresh {
+				delete(c.branches, kept)
+			}
+		}
+		for kept := range c.branches {
+			if len(c.branches) < gitHubSnippetBranchesMax {
+				break
+			}
+			delete(c.branches, kept)
 		}
 	}
-	read, joined := reads[key]
+	c.branches[key] = answer
+}
+
+// shared answers key from what is kept (kept), else from key's read in flight, which it starts with
+// fetch when none is out and the request's ctx has not ended. Once the read has answered, keep is
+// given its answer, under the same lock that takes the read out of reads, so a later request finds
+// either the read or what it kept. Each request waits until the read answers or its own ctx ends,
+// with ctx's error.
+func (c *gitHubSnippetFiles) shared(
+	ctx context.Context,
+	key string,
+	kept func() (gitHubSnippetFile, bool, error),
+	keep func(gitHubSnippetFile, error),
+	fetch func(context.Context) (gitHubSnippetFile, error),
+) (gitHubSnippetFile, error) {
+	c.mu.Lock()
+	if file, held, err := kept(); held {
+		c.mu.Unlock()
+		return file, err
+	}
+	read, joined := c.reads[key]
 	if !joined {
-		read = &gitHubSnippetRead[T]{done: make(chan struct{})}
-		reads[key] = read
+		// A request that has ended starts no read that no one would wait on.
+		if err := ctx.Err(); err != nil {
+			c.mu.Unlock()
+			return gitHubSnippetFile{}, err
+		}
+		read = &gitHubSnippetRead{done: make(chan struct{})}
+		c.reads[key] = read
 		go func() {
 			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitHubSnippetReadTimeout)
 			defer cancel()
-			value, err := fetch(readCtx)
+			file, err := fetch(readCtx)
 			c.mu.Lock()
-			if keep != nil {
-				keep(value, err)
-			}
-			delete(reads, key)
-			read.value, read.err = value, err
+			keep(file, err)
+			delete(c.reads, key)
+			read.file, read.err = file, err
 			c.mu.Unlock()
 			close(read.done)
 		}()
@@ -442,9 +513,8 @@ func sharedGitHubSnippetRead[T any](
 	}
 	select {
 	case <-ctx.Done():
-		var zero T
-		return zero, ctx.Err()
+		return gitHubSnippetFile{}, ctx.Err()
 	case <-read.done:
-		return read.value, read.err
+		return read.file, read.err
 	}
 }

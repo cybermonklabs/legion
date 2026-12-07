@@ -52,6 +52,30 @@ test("a link alone in its paragraph gets a preview after the paragraph, and a li
   );
 });
 
+test("a link alone under emphasis gets a preview, as a rendered body draws it, and one in an emphasised sentence gets none", async () => {
+  const { drawLinkPreview, drawn } = fakeDrawer();
+  await withMarksEditor(
+    [
+      "**[strong](https://example.test/strong)**",
+      "*[emphasis](https://example.test/emphasis)*",
+      "~~[struck](https://example.test/struck)~~",
+      "[a **bold** part](https://example.test/part)",
+      "**See [the parser](https://example.test/sentence) in bold.**",
+      "**[strong](https://example.test/beside)** and more",
+    ].join("\n\n"),
+    ({ view }) => {
+      expect(drawn).toEqual([
+        "https://example.test/strong",
+        "https://example.test/emphasis",
+        "https://example.test/struck",
+        "https://example.test/part",
+      ]);
+      expect(previews(view).every(({ before }) => before === "P")).toBe(true);
+    },
+    { drawLinkPreview }
+  );
+});
+
 test("a link alone in a tight list item's only paragraph gets a preview inside the item", async () => {
   const { drawLinkPreview, drawn } = fakeDrawer();
   await withMarksEditor(

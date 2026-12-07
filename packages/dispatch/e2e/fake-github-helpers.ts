@@ -95,25 +95,23 @@ export async function fakeGithubCheckRunReads(): Promise<Record<string, Record<s
   return answer.check_runs;
 }
 
-/** What the server asked the fake GitHub for the snippets of GitHub line links since the last
- * seed, from `GET /__fixture/requests`: `contents`, by "owner/repo" and then by "<ref>:<path>",
- * each read of a file of a repository seeded with `source_files`, and `refs`, by "owner/repo" and
- * then by ref, each read of a ref of such a repository that is no 40-hex commit. Every seed
- * starts the counts again from none. */
-export async function fakeGithubSnippetReads(): Promise<{
-  readonly contents: Record<string, Record<string, number>>;
-  readonly refs: Record<string, Record<string, number>>;
-}> {
+/** How many GraphQL reads the server sent the fake GitHub for the snippets of GitHub line links
+ * since the last seed, keyed by "owner/repo" and then by blob (what a link names after `blob/`,
+ * its ref and its path), from `GET /__fixture/requests`, whose answer holds them as
+ * `{snippets: {"owner/repo": {"<blob>": <count>}}}`. A read forwarded to
+ * `DISPATCH_E2E_GITHUB_READ_THROUGH_URL` is counted too, and every seed starts the counts again
+ * from none. */
+export async function fakeGithubSnippetReads(): Promise<Record<string, Record<string, number>>> {
   const response = await fetch(
     `http://127.0.0.1:${harnessPorts().fakeGithub.port}/__fixture/requests`
   );
   if (!response.ok) {
     throw new Error(`read fake github requests: ${response.status}`);
   }
-  return (await response.json()) as {
-    contents: Record<string, Record<string, number>>;
-    refs: Record<string, Record<string, number>>;
+  const answer = (await response.json()) as {
+    snippets: Record<string, Record<string, number>>;
   };
+  return answer.snippets;
 }
 
 /** Makes the local delivery reconcile succeed against an empty acme/widgets history, so a pass that

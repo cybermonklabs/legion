@@ -100,6 +100,11 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
+`DISPATCH_E2E_GITHUB_READ_THROUGH_URL=http://127.0.0.1:<port>/graphql` sends the GraphQL read of a GitHub line link's snippet from `e2e/fake-github.ts` to that loopback endpoint, in place of the fixture's `source_files`, and answers the endpoint's status and body.
+It is how a run reads real GitHub through the App with the dev sign-in still on: the endpoint, which its runner starts, holds the App's credential, and the read names its repository in its `owner` and `name` variables, so the endpoint can refuse any repository but the one it allows.
+The fake forwards no credential, still answers the installation lookup, the token mint and every other route from its fixture, and counts each forwarded read in `GET /__fixture/requests` as it counts its own.
+Any other value stops the fake as it starts.
+
 Run the local harness with its isolated database available:
 
 ```bash

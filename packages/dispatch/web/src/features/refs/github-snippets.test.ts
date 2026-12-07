@@ -43,6 +43,14 @@ test("a line link names its repository, what it names after blob/, and its lines
   expect(
     parseGitHubLineLink("https://github.com/acme/widgets/blob/feature/snippets/a%20b.md?plain=1#L2")
   ).toEqual({ blob: "feature/snippets/a b.md", from: 2, owner: "acme", repo: "widgets", to: 2 });
+  // The repository stays as the link writes it; the server reads its canonical name.
+  expect(parseGitHubLineLink("https://github.com/Acme/Widgets/blob/main/a.ts#L3")).toEqual({
+    blob: "main/a.ts",
+    from: 3,
+    owner: "Acme",
+    repo: "Widgets",
+    to: 3,
+  });
 });
 
 test("an address that is no line link of a file is read as none", () => {
@@ -57,6 +65,11 @@ test("an address that is no line link of a file is read as none", () => {
     "https://github.com:8443/acme/widgets/blob/main/src/main.go#L1",
     "https://github.com/acme/widgets/blob/main/src/main.go#L0",
     "https://github.com/acme/widgets/blob/main/src/main.go#L1C3-L2C4",
+    // An owner Dispatch reads no repository of, and names that decode to a / or a control
+    // character (`decodedSegment`), name nothing GitHub holds.
+    "https://github.com/-acme/widgets/blob/main/src/main.go#L1",
+    "https://github.com/acme/widgets/blob/main/src%2Fmain.go#L1",
+    "https://github.com/acme/widgets/blob/main/src/ma%01in.go#L1",
     "dispatch://ACME-1",
   ]) {
     expect(parseGitHubLineLink(href)).toBeUndefined();
@@ -68,6 +81,7 @@ test("a line link alone in its paragraph is standalone, and one inside a sentenc
   const standalone = standaloneGitHubLineLink(alone);
   expect(standalone?.href).toBe(RANGE);
   expect(standalone?.anchor).toBe(alone.querySelector("a") ?? undefined);
+  expect(standalone?.outer).toBe(alone.querySelector("a") ?? undefined);
   expect(standalone?.link.blob).toBe("main/src/main.go");
   // Its own words, and white space around it, still leave it alone.
   expect(standaloneGitHubLineLink(paragraph(` <a href="${RANGE}">the parser</a> `))).toBeDefined();
@@ -76,7 +90,6 @@ test("a line link alone in its paragraph is standalone, and one inside a sentenc
     `See <a href="${RANGE}">${RANGE}</a> for the parser.`,
     `<a href="${RANGE}">${RANGE}</a> and more`,
     `<a href="${RANGE}">one</a> <a href="${RANGE}">two</a>`,
-    `<strong><a href="${RANGE}">${RANGE}</a></strong>`,
     `<a href="https://github.com/acme/widgets/blob/main/src/main.go">a file</a>`,
   ]) {
     expect(standaloneGitHubLineLink(paragraph(html))).toBeUndefined();
@@ -86,6 +99,33 @@ test("a line link alone in its paragraph is standalone, and one inside a sentenc
   const item = document.createElement("li");
   item.innerHTML = `<a href="${RANGE}">${RANGE}</a>`;
   expect(standaloneGitHubLineLink(item)).toBeUndefined();
+});
+
+test("a line link alone under emphasis is standalone, as the editor reads it, and emphasis with more words is not", () => {
+  // `**`, `*` and `~~` around the link, nested or not, and emphasis inside the link's own words:
+  // the link is still all the paragraph's words. `outer` is the outermost element it is drawn in.
+  for (const [html, outer] of [
+    [`<strong><a href="${RANGE}">${RANGE}</a></strong>`, "STRONG"],
+    [`<em><a href="${RANGE}">${RANGE}</a></em>`, "EM"],
+    [`<del><a href="${RANGE}">${RANGE}</a></del>`, "DEL"],
+    [` <strong> <em><a href="${RANGE}">${RANGE}</a></em> </strong> `, "STRONG"],
+    [`<a href="${RANGE}">the <strong>parser</strong></a>`, "A"],
+  ] as const) {
+    const standalone = standaloneGitHubLineLink(paragraph(html));
+    expect(standalone?.href, html).toBe(RANGE);
+    expect(standalone?.outer.nodeName, html).toBe(outer);
+  }
+  for (const html of [
+    `<strong>See <a href="${RANGE}">${RANGE}</a> in bold.</strong>`,
+    `<strong><a href="${RANGE}">${RANGE}</a></strong> and more`,
+    `<em><a href="${RANGE}">one</a></em> <a href="${RANGE}">two</a>`,
+    `<strong><a href="${RANGE}">one</a><a href="${RANGE}">two</a></strong>`,
+    `<span><a href="${RANGE}">${RANGE}</a></span>`,
+    `<code><a href="${RANGE}">${RANGE}</a></code>`,
+    `<a href="${RANGE}">${RANGE}</a><img src="https://example.test/a.png" alt="">`,
+  ]) {
+    expect(standaloneGitHubLineLink(paragraph(html)), html).toBeUndefined();
+  }
 });
 
 /** A link to two lines of a file the highlighter draws plain, so a row needs no worker. */
@@ -129,6 +169,22 @@ test("a link alone in a tight item's only paragraph draws its lines inside the i
   expect(drawnSources.get(first?.firstElementChild as Node)?.nodeName).toBe("A");
   expect(second?.textContent).toBe("another item");
   expect(root.querySelectorAll("ul > li")).toHaveLength(2);
+});
+
+test("a link alone under emphasis draws its lines in place of its paragraph, or of the emphasis in a tight item", () => {
+  const { asked, root } = drawnBody(
+    `<p><em><a href="${NOTES}">${NOTES}</a></em></p>` +
+      `<ul><li data-spread="false"><p><strong><a href="${NOTES}">${NOTES}</a></strong></p></li></ul>` +
+      `<p><strong>See <a href="${NOTES}">${NOTES}</a> in bold.</strong></p>`
+  );
+  expect(asked).toEqual(["main/notes.txt", "main/notes.txt"]);
+  expect(childNames(root)).toEqual(["FIGURE", "UL", "P"]);
+  expect(drawnSources.get(root.firstElementChild as Node)?.nodeName).toBe("P");
+  const item = root.querySelector("ul > li");
+  expect(childNames(item)).toEqual(["FIGURE"]);
+  expect(drawnSources.get(item?.firstElementChild as Node)?.nodeName).toBe("STRONG");
+  // The link inside a bold sentence stays a link.
+  expect(root.lastElementChild?.querySelector("a")?.getAttribute("href")).toBe(NOTES);
 });
 
 test("a link alone in a tight task item keeps the item's box beside its lines", () => {

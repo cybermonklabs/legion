@@ -26,7 +26,9 @@ export interface LinkPreviewDrawer {
 const key = new PluginKey<DecorationSet>("link-previews");
 
 /** The address of the one link `node` holds, where `node` is a paragraph whose every inline node
- *  is text under one link mark of that address; undefined for every other node. */
+ *  is text under one link mark of that address, whatever other marks it carries (a link under
+ *  emphasis is still the paragraph's one link, as a rendered body reads it); undefined for every
+ *  other node, one holding words beside the link or another inline node among them. */
 function standaloneLinkHref(node: ProseMirrorNode): string | undefined {
   if (node.type.name !== "paragraph" || node.childCount === 0) return undefined;
   let href: string | undefined;
@@ -44,13 +46,25 @@ function standaloneLinkHref(node: ProseMirrorNode): string | undefined {
 export function linkPreviewsPlugin(drawLinkPreview?: LinkPreviewDrawer) {
   // The cancel of each widget's drawing, by the widget, which its decoration's destroy calls.
   const cancels = new WeakMap<Node, () => void>();
+  // The address each textblock gets a preview of, null for none. A node never changes, and the
+  // drawer is this plugin's for good, so a block a change left as it was is not read again.
+  const previewed = new WeakMap<ProseMirrorNode, string | null>();
+  function previewOf(node: ProseMirrorNode, drawer: LinkPreviewDrawer): string | null {
+    let href = previewed.get(node);
+    if (href === undefined) {
+      const standalone = standaloneLinkHref(node);
+      href = standalone !== undefined && drawer.previews(standalone) ? standalone : null;
+      previewed.set(node, href);
+    }
+    return href;
+  }
   function decorations(doc: ProseMirrorNode): DecorationSet {
     if (drawLinkPreview === undefined) return DecorationSet.empty;
     const widgets: Decoration[] = [];
     doc.descendants((node, position) => {
       if (!node.isTextblock) return true;
-      const href = standaloneLinkHref(node);
-      if (href !== undefined && drawLinkPreview.previews(href)) {
+      const href = previewOf(node, drawLinkPreview);
+      if (href !== null) {
         widgets.push(
           Decoration.widget(
             position + node.nodeSize,

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,6 +35,10 @@ const (
 	snippetTagHead    = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
 )
 
+// snippetQuery is what GitHub is sent for a snippet: one GraphQL request, as the request recorder
+// writes it.
+const snippetQuery = "POST /graphql"
+
 // snippetLines is the file the tests read, one numbered line after another: line n reads
 // "line n", so an answer's lines say which lines they are.
 func snippetLines(count int) string {
@@ -45,15 +50,22 @@ func snippetLines(count int) string {
 }
 
 // snippetGitHub is the GitHub the snippet tests read through the App: one installation over every
-// repository, each branch at the commit branches names, and each file at the content files names,
-// by repository, commit and path. It records every request it is sent, and holds each contents read
-// until hold closes where hold is set.
+// repository, each branch or tag at the commit branches names, and each file at the content files
+// names, by repository, commit and path. It answers the GraphQL query githubapp.Client.FileAtRefs
+// sends as GitHub answered it for cybermonklabs/legion: each alias c<i> the object its ref $e<i>
+// names, null for none, as a commit with its oid and the file at $p<i> in that commit, a null file
+// with a NOT_FOUND error for a path the commit does not hold. It records every request it is sent,
+// holds each GraphQL request until hold closes where hold is set, answers a repository of gone as
+// GitHub answers one it cannot find, and answers 502 to every GraphQL request while failing is
+// set.
 type snippetGitHub struct {
 	mu       sync.Mutex
-	branches map[string]string // "owner/repo@branch" → its commit
+	branches map[string]string // "owner/repo@ref" → its commit
 	files    map[string]string // "owner/repo@commit:path" → its content
 	oversize map[string]bool   // "owner/repo@commit:path" of each file GitHub lists over 1 MiB
-	requests []string          // every request, "METHOD path?query", in the order it came
+	gone     map[string]bool   // "owner/repo" of each repository GitHub answers none of
+	failing  bool
+	requests []string // every request, "METHOD path?query", in the order it came
 	hold     chan struct{}
 }
 
@@ -71,17 +83,29 @@ func (g *snippetGitHub) since(sent int) []string {
 	return slices.Clone(g.requests[sent:])
 }
 
-// contentReads is how many requests read the contents of path of repository at ref, of every
-// request sent after the first sent.
-func (g *snippetGitHub) contentReads(sent int, repository, path, ref string) int {
-	read := "GET /repos/" + repository + "/contents/" + path + "?ref=" + ref
+// queries is how many GraphQL requests were sent after the first sent requests.
+func (g *snippetGitHub) queries(sent int) int {
 	count := 0
 	for _, request := range g.since(sent) {
-		if request == read {
+		if request == snippetQuery {
 			count++
 		}
 	}
 	return count
+}
+
+// commitOf is the commit ref names in repository: the commit a branch or a tag names, or ref itself
+// where it is a commit some file of the repository is held at; "" for none.
+func (g *snippetGitHub) commitOf(repository, ref string) string {
+	if commit, named := g.branches[repository+"@"+ref]; named {
+		return commit
+	}
+	for key := range g.files {
+		if strings.HasPrefix(key, repository+"@"+ref+":") {
+			return ref
+		}
+	}
+	return ""
 }
 
 func (g *snippetGitHub) serve(t *testing.T) http.Handler {
@@ -98,36 +122,74 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 	mux.HandleFunc("POST /app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
 		answer(w, http.StatusCreated, map[string]any{"token": "ghs_snippet", "expires_at": time.Now().Add(pastTheRun).Format(time.RFC3339)})
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		commit, held := g.branches[r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.PathValue("ref")]
-		g.mu.Unlock()
-		if !held {
-			answer(w, http.StatusUnprocessableEntity, map[string]string{"message": "No commit found for SHA: " + r.PathValue("ref")})
+	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query     string            `json:"query"`
+			Variables map[string]string `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !strings.HasPrefix(request.Query, "query GitHubSnippet(") {
+			t.Errorf("GitHub was sent a GraphQL request that is no snippet's read: %q (%v)", request.Query, err)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "application/vnd.github.sha")
-		_, _ = w.Write([]byte(commit))
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/contents/{path...}", func(w http.ResponseWriter, r *http.Request) {
-		key := r.PathValue("owner") + "/" + r.PathValue("repo") + "@" + r.URL.Query().Get("ref") + ":" + r.PathValue("path")
 		g.mu.Lock()
-		hold, oversize := g.hold, g.oversize[key]
-		content, held := g.files[key]
+		hold := g.hold
 		g.mu.Unlock()
 		if hold != nil {
 			<-hold
 		}
+		repository := request.Variables["owner"] + "/" + request.Variables["name"]
+		g.mu.Lock()
+		failing, gone := g.failing, g.gone[repository]
+		g.mu.Unlock()
 		switch {
-		case oversize:
-			answer(w, http.StatusOK, map[string]any{"type": "file", "size": notes.MaxFileSize + 1, "encoding": "none", "content": ""})
-		case !held:
-			answer(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-		default:
-			answer(w, http.StatusOK, map[string]any{
-				"type": "file", "size": len(content), "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content)),
-			})
+		case failing:
+			answer(w, http.StatusBadGateway, map[string]string{"message": "Server Error"})
+			return
+		case gone:
+			answer(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": nil}, "errors": []any{map[string]any{
+				"type": "NOT_FOUND", "path": []string{"repository"},
+				"message": fmt.Sprintf("Could not resolve to a Repository with the name '%s'.", repository),
+			}}})
+			return
 		}
+		found := map[string]any{}
+		var notFound []any
+		g.mu.Lock()
+		for index := 0; ; index++ {
+			alias := "c" + strconv.Itoa(index)
+			ref, more := request.Variables["e"+strconv.Itoa(index)]
+			if !more {
+				break
+			}
+			path := request.Variables["p"+strconv.Itoa(index)]
+			commit := g.commitOf(repository, ref)
+			if commit == "" {
+				found[alias] = nil
+				continue
+			}
+			key := repository + "@" + commit + ":" + path
+			content, held := g.files[key]
+			var file any
+			switch {
+			case g.oversize[key]:
+				file = map[string]any{"object": map[string]any{"byteSize": notes.MaxFileSize + 1, "isBinary": false, "isTruncated": false, "text": nil}}
+			case held:
+				file = map[string]any{"object": map[string]any{"byteSize": len(content), "isBinary": false, "isTruncated": false, "text": content}}
+			default:
+				notFound = append(notFound, map[string]any{
+					"type": "NOT_FOUND", "path": []string{"repository", alias, "file"},
+					"message": fmt.Sprintf("Could not resolve file for path '%s'.", path),
+				})
+			}
+			found[alias] = map[string]any{"oid": commit, "file": file}
+		}
+		g.mu.Unlock()
+		body := map[string]any{"data": map[string]any{"repository": found}}
+		if len(notFound) > 0 {
+			body["errors"] = notFound
+		}
+		answer(w, http.StatusOK, body)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		githubtest.Unexpected(t, w, r)
@@ -150,6 +212,12 @@ type snippetRig struct {
 // snippetTagHead, which holds no fix/main.go, beside the branch v1/fix at snippetSlashHead.
 func newSnippetRig(t *testing.T) *snippetRig {
 	t.Helper()
+	return newSnippetRigRenaming(t, refs.Renames{})
+}
+
+// newSnippetRigRenaming is newSnippetRig whose server is given renames, as a boot reads its pairs.
+func newSnippetRigRenaming(t *testing.T, renames refs.Renames) *snippetRig {
+	t.Helper()
 	github := &snippetGitHub{
 		branches: map[string]string{
 			snippetRepository + "@main":             snippetBranchHead,
@@ -161,8 +229,10 @@ func newSnippetRig(t *testing.T) *snippetRig {
 			snippetRepository + "@" + snippetBranchHead + ":main.go": snippetLines(30),
 			snippetRepository + "@" + snippetCommit + ":main.go":     snippetLines(30),
 			snippetRepository + "@" + snippetSlashHead + ":main.go":  snippetLines(30),
+			snippetRepository + "@" + snippetTagHead + ":README.md":  snippetLines(3),
 		},
 		oversize: map[string]bool{},
+		gone:     map[string]bool{},
 	}
 	base := githubtest.Server(t, githubtest.Spec{
 		Record: func(r *http.Request) {
@@ -179,6 +249,7 @@ func newSnippetRig(t *testing.T) *snippetRig {
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.snippet", PEM: fixtureAppPEM(t)},
 		githubAPIBase: base,
+		renames:       renames,
 	})
 	return &snippetRig{handler: handler, database: database, deps: deps, served: served, github: github}
 }
@@ -258,10 +329,19 @@ func requireNoSnippet(t *testing.T, what string, answer gitHubSnippetAnswer, bod
 	}
 }
 
+// requireQueries fails t unless GitHub was sent want requests after the first sent, each a
+// snippet's GraphQL read.
+func requireQueries(t *testing.T, github *snippetGitHub, sent, want int, what string) {
+	t.Helper()
+	if asked := github.since(sent); len(asked) != want || github.queries(sent) != want {
+		t.Errorf("%s asked GitHub %q, want %d GraphQL requests and nothing else", what, asked, want)
+	}
+}
+
 // A reader of a project whose repositories include the repository reads its lines; a reader who
-// sees no such project reads none, and the route asks GitHub nothing for them. bob is a full member
-// and alice's private project VAULT, which names acme/widgets as its default repository, lists
-// neither him nor a group of his.
+// sees no such project reads none, even of a file the process keeps, and the route asks GitHub
+// nothing for them. bob is a full member and alice's private project VAULT, which names
+// acme/widgets as its default repository, lists neither him nor a group of his.
 func TestASnippetIsReadOnlyByAReaderOfAProjectThatNamesItsRepository(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -271,13 +351,11 @@ func TestASnippetIsReadOnlyByAReaderOfAProjectThatNamesItsRepository(t *testing.
 	requireLines(t, answer, snippetCommit, 10, 20)
 
 	sent := rig.github.sent()
-	for _, ref := range []string{snippetCommit, "main"} {
+	for _, ref := range []string{snippetCommit, "main", "feature/snippets"} {
 		answer, body := rig.snippet(t, "bob", snippetRepository, ref, "main.go", 10, 20)
 		requireNoSnippet(t, "bob's read at "+ref, answer, body)
 	}
-	if asked := rig.github.since(sent); len(asked) != 0 {
-		t.Errorf("bob's reads asked GitHub %q, want nothing", asked)
-	}
+	requireQueries(t, rig.github, sent, 0, "bob's reads")
 }
 
 // The repositories of a project include the repository an issue of it names as its own: bob, who
@@ -300,26 +378,68 @@ func TestASnippetIsReadByAReaderOfAProjectWhoseIssueNamesItsRepository(t *testin
 	requireLines(t, answer, snippetCommit, 3, 3)
 }
 
-// A link at a branch reads the file at the commit the branch names when the snippet is read, and
-// the answer names that commit.
+// A project names its repository under an old name where its row was written before the rename
+// pair and the boot's pass has not rewritten it yet: here acme/gadgets, renamed to acme/widgets.
+// alice reads lines through VAULT's default repository and bob through an issue of the public
+// project OPEN, each stored under the old name, at a link to either name; bob reads none before
+// the issue names it, and GitHub is asked the new name alone.
+func TestASnippetIsReadByAReaderOfAProjectThatNamesItsRepositoryByAnOldName(t *testing.T) {
+	t.Parallel()
+	const oldName = "acme/gadgets"
+	rig := newSnippetRigRenaming(t, refs.NewRenames([]store.RepoRename{{From: oldName, To: snippetRepository}}))
+	rig.privateProjectNaming(t, "VAULT", oldName)
+	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "OPEN", "name": "Open"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create project OPEN: %d %s", created.Code, created.Body.String())
+	}
+	for _, repository := range []string{snippetRepository, oldName} {
+		answer, _ := rig.snippet(t, "alice", repository, snippetCommit, "main.go", 1, 2)
+		requireLines(t, answer, snippetCommit, 1, 2)
+		answer, body := rig.snippet(t, "bob", repository, snippetCommit, "main.go", 1, 2)
+		requireNoSnippet(t, "bob's read of "+repository+" before an issue of OPEN names it", answer, body)
+	}
+
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "OPEN", "title": "Gadgets", "repo": snippetRepository, "force": true,
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create an issue naming %s: %d %s", snippetRepository, created.Code, created.Body.String())
+	}
+	issue := decodeBody[model.Issue](t, created)
+	seedExec(t, rig.database, "the issue's repository under its old name", `update issues set repo = $2 where key = $1`, issue.Key, oldName)
+	for _, repository := range []string{snippetRepository, oldName} {
+		answer, _ := rig.snippet(t, "bob", repository, snippetCommit, "main.go", 1, 2)
+		requireLines(t, answer, snippetCommit, 1, 2)
+	}
+	for _, request := range rig.github.since(0) {
+		if strings.Contains(request, oldName) {
+			t.Errorf("GitHub was asked %q, which names the old name", request)
+		}
+	}
+}
+
+// A link at a branch reads the file at the commit the branch names, in one GraphQL request that
+// resolves the branch and reads the file in that commit, and the answer names that commit.
 func TestASnippetOfABranchIsReadAtTheCommitTheBranchNames(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
 	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	sent := rig.github.sent()
 	answer, _ := rig.snippet(t, "alice", snippetRepository, "main", "main.go", 10, 20)
 	requireLines(t, answer, snippetBranchHead, 10, 20)
-	if reads := rig.github.contentReads(sent, snippetRepository, "main.go", snippetBranchHead); reads != 1 {
-		t.Errorf("the read of main asked GitHub %q, want one contents read at %s", rig.github.since(sent), snippetBranchHead)
+	if answer.Snippet.Path != "main.go" {
+		t.Errorf("the snippet of main/main.go names the path %q, want main.go", answer.Snippet.Path)
 	}
+	sent := rig.github.sent()
+	answer, _ = rig.snippet(t, "alice", snippetRepository, "main", "main.go", 2, 3)
+	requireLines(t, answer, snippetBranchHead, 2, 3)
+	requireQueries(t, rig.github, sent, 0, "a second read of main within its fresh window")
 }
 
-// A link at a branch whose name holds a / is read at that branch's commit: the route tries the
-// ref feature, which names no commit, then feature/snippets, and answers main.go at that commit.
-// Where a shorter ref names a commit that does not hold the rest as a file (the tag v1, which holds
-// no fix/main.go), the longer ref that does (the branch v1/fix) is the answer's. Both refs name
-// snippetSlashHead, so each case reads on a rig of its own: on one rig the second would be
-// answered from the file the first kept.
+// A link at a branch whose name holds a / is read at that branch's commit, its splits all read in
+// one GraphQL request: the route asks for the ref feature, which names no commit, beside
+// feature/snippets, and answers main.go at that commit. Where a shorter ref names a commit that
+// does not hold the rest as a file (the tag v1, which holds no fix/main.go), the longer ref that
+// does (the branch v1/fix) is the answer's. Both refs name snippetSlashHead, so each case reads on
+// a rig of its own: on one rig the second would be answered from the file the first kept.
 func TestASnippetOfABranchWhoseNameHoldsASlashIsReadAtThatBranch(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"feature/snippets", "v1/fix"} {
@@ -327,18 +447,95 @@ func TestASnippetOfABranchWhoseNameHoldsASlashIsReadAtThatBranch(t *testing.T) {
 			t.Parallel()
 			rig := newSnippetRig(t)
 			rig.privateProjectNaming(t, "VAULT", snippetRepository)
-			sent := rig.github.sent()
 			answer, _ := rig.snippet(t, "alice", snippetRepository, ref, "main.go", 2, 4)
 			requireLines(t, answer, snippetSlashHead, 2, 4)
 			if answer.Snippet.Path != "main.go" {
 				t.Errorf("the snippet of %s/main.go names the path %q, want main.go", ref, answer.Snippet.Path)
 			}
-			if reads := rig.github.contentReads(sent, snippetRepository, "main.go", snippetSlashHead); reads != 1 {
-				t.Errorf("the read of %s/main.go asked GitHub %q, want one contents read of main.go at %s",
-					ref, rig.github.since(sent), snippetSlashHead)
+			if queries := rig.github.queries(0); queries != 1 {
+				t.Errorf("the read of %s/main.go asked GitHub %q, want one GraphQL request", ref, rig.github.since(0))
 			}
 		})
 	}
+}
+
+// A link at a branch of twenty names is read at that branch's commit: every split of its blob is
+// tried in the one GraphQL request, and the nineteen shorter refs, which name no commit, give way
+// to the branch.
+func TestASnippetOfABranchOfTwentyNamesIsReadAtThatBranch(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	names := make([]string, 20)
+	for index := range names {
+		names[index] = "n" + strconv.Itoa(index)
+	}
+	branch := strings.Join(names, "/")
+	rig.github.mu.Lock()
+	rig.github.branches[snippetRepository+"@"+branch] = snippetSlashHead
+	rig.github.mu.Unlock()
+	answer, _ := rig.snippet(t, "alice", snippetRepository, branch, "main.go", 2, 4)
+	requireLines(t, answer, snippetSlashHead, 2, 4)
+	if answer.Snippet.Path != "main.go" {
+		t.Errorf("the snippet of %s/main.go names the path %q, want main.go", branch, answer.Snippet.Path)
+	}
+	if queries := rig.github.queries(0); queries != 1 {
+		t.Errorf("the read of %s/main.go asked GitHub %q, want one GraphQL request", branch, rig.github.since(0))
+	}
+}
+
+// A path may hold a space, as `test data/main.go` does once a link's %20 is read, at a commit and
+// at a branch, whose split at the space's directory names no commit; a control character in the
+// blob is still 400 INVALID_QUERY.
+func TestASnippetOfAPathThatHoldsASpaceIsRead(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	rig.github.mu.Lock()
+	for _, commit := range []string{snippetCommit, snippetBranchHead} {
+		rig.github.files[snippetRepository+"@"+commit+":test data/main.go"] = snippetLines(30)
+	}
+	rig.github.mu.Unlock()
+	answer, _ := rig.snippet(t, "alice", snippetRepository, snippetCommit, "test data/main.go", 5, 6)
+	requireLines(t, answer, snippetCommit, 5, 6)
+	answer, _ = rig.snippet(t, "alice", snippetRepository, "main", "test data/main.go", 5, 6)
+	requireLines(t, answer, snippetBranchHead, 5, 6)
+	if answer.Snippet.Path != "test data/main.go" {
+		t.Errorf("the snippet of main/test data/main.go names the path %q, want test data/main.go", answer.Snippet.Path)
+	}
+
+	refused := dispatchRequest(t, rig.handler, http.MethodGet,
+		snippetTarget(snippetRepository, snippetCommit, "test\tdata/main.go", 1, 0), nil, "alice")
+	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "INVALID_QUERY") {
+		t.Errorf("a blob holding a tab answered %d %s, want 400 INVALID_QUERY", refused.Code, refused.Body.String())
+	}
+}
+
+// A link at a branch stands for the commit it was read at for gitHubSnippetBranchFresh, and is
+// read again, at the commit the branch names then, once that is past.
+func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC).UnixNano())
+	rig.served.githubSnippets.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	answer, _ := rig.snippet(t, "alice", snippetRepository, "main", "main.go", 1, 2)
+	requireLines(t, answer, snippetBranchHead, 1, 2)
+
+	rig.github.mu.Lock()
+	rig.github.branches[snippetRepository+"@main"] = snippetCommit
+	rig.github.mu.Unlock()
+	clock.Add(int64(gitHubSnippetBranchFresh - time.Second))
+	sent := rig.github.sent()
+	answer, _ = rig.snippet(t, "alice", snippetRepository, "main", "main.go", 1, 2)
+	requireLines(t, answer, snippetBranchHead, 1, 2)
+	requireQueries(t, rig.github, sent, 0, "a read of main within its fresh window")
+
+	clock.Add(int64(time.Second))
+	answer, _ = rig.snippet(t, "alice", snippetRepository, "main", "main.go", 1, 2)
+	requireLines(t, answer, snippetCommit, 1, 2)
+	requireQueries(t, rig.github, sent, 1, "a read of main once its answer is no longer fresh")
 }
 
 // A range that ends past the file's last line, or starts past it, is no snippet, while the range
@@ -355,22 +552,80 @@ func TestASnippetPastTheFilesEndIsNoSnippet(t *testing.T) {
 	}
 }
 
-// A file GitHub does not hold, and a branch that names no commit, are no snippet and no error.
+// A file the commit does not hold, a path no split's commit holds, and a branch that names no
+// commit are no snippet and no error, each read in one GraphQL request.
 func TestASnippetOfAFileGitHubCannotReadIsNoSnippet(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
 	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	sent := rig.github.sent()
-	answer, body := rig.snippet(t, "alice", snippetRepository, snippetCommit, "missing.go", 1, 2)
-	requireNoSnippet(t, "a file the commit does not hold", answer, body)
-	if reads := rig.github.contentReads(sent, snippetRepository, "missing.go", snippetCommit); reads != 1 {
-		t.Errorf("the read of missing.go asked GitHub %q, want one contents read", rig.github.since(sent))
+	for _, link := range [][2]string{{snippetCommit, "missing.go"}, {"main", "src/missing.go"}, {"no-such-branch", "main.go"}} {
+		sent := rig.github.sent()
+		answer, body := rig.snippet(t, "alice", snippetRepository, link[0], link[1], 1, 2)
+		requireNoSnippet(t, link[0]+"/"+link[1], answer, body)
+		if queries := rig.github.queries(sent); queries != 1 {
+			t.Errorf("the read of %s/%s asked GitHub %q, want one GraphQL request", link[0], link[1], rig.github.since(sent))
+		}
 	}
-	answer, body = rig.snippet(t, "alice", snippetRepository, "no-such-branch", "main.go", 1, 2)
-	requireNoSnippet(t, "a branch that names no commit", answer, body)
 }
 
-// A file over the bound the App reads a file within (notes.MaxFileSize) is no snippet, and that
+// A path a commit holds no file at is a fact of that commit, kept as the file it is not: a second
+// read of it asks GitHub nothing, and nor does a read at the commit a branch's read resolved to
+// where that read found no file. A ref that names no commit, a repository GitHub answers none of,
+// and a GitHub that did not answer are no fact of a commit, so each is asked again, and the file
+// a failed read missed is read once GitHub answers.
+func TestAFileMissingAtACommitIsReadOnceAndEveryOtherMissIsReadAgain(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	rig.privateProjectNaming(t, "GONE", "acme/gone")
+	rig.github.mu.Lock()
+	rig.github.gone["acme/gone"] = true
+	rig.github.mu.Unlock()
+	// read reads repository's ref/path as alice, who sees both projects, and answers how many
+	// GraphQL requests the read sent GitHub.
+	read := func(repository, ref, path string) int {
+		t.Helper()
+		sent := rig.github.sent()
+		answer, body := rig.snippet(t, "alice", repository, ref, path, 1, 2)
+		requireNoSnippet(t, repository+" at "+ref+"/"+path, answer, body)
+		return rig.github.queries(sent)
+	}
+	for _, row := range []struct {
+		what              string
+		repository, ref   string
+		path              string
+		first, afterwards int
+	}{
+		{"a file missing at a commit", snippetRepository, snippetCommit, "missing.go", 1, 0},
+		{"a file missing at main's commit, read at main", snippetRepository, "main", "src/missing.go", 1, 1},
+		{"the same file at the commit main resolved to", snippetRepository, snippetBranchHead, "src/missing.go", 0, 0},
+		{"a ref that names no commit", snippetRepository, "no-such-branch", "main.go", 1, 1},
+		{"a repository GitHub answers none of", "acme/gone", snippetCommit, "main.go", 1, 1},
+	} {
+		if queries := read(row.repository, row.ref, row.path); queries != row.first {
+			t.Errorf("%s: the first read sent %d GraphQL requests, want %d", row.what, queries, row.first)
+		}
+		if queries := read(row.repository, row.ref, row.path); queries != row.afterwards {
+			t.Errorf("%s: the second read sent %d GraphQL requests, want %d", row.what, queries, row.afterwards)
+		}
+	}
+
+	rig.github.mu.Lock()
+	rig.github.failing = true
+	rig.github.mu.Unlock()
+	if queries := read(snippetRepository, snippetCommit, "main.go"); queries != 1 {
+		t.Errorf("a read GitHub failed sent %d GraphQL requests, want 1", queries)
+	}
+	rig.github.mu.Lock()
+	rig.github.failing = false
+	rig.github.mu.Unlock()
+	sent := rig.github.sent()
+	answer, _ := rig.snippet(t, "alice", snippetRepository, snippetCommit, "main.go", 1, 2)
+	requireLines(t, answer, snippetCommit, 1, 2)
+	requireQueries(t, rig.github, sent, 1, "the read after GitHub answered again")
+}
+
+// A file over the bound Dispatch reads a file within (notes.MaxFileSize) is no snippet, and that
 // fact of the file at its commit is kept: a second read of it asks GitHub nothing.
 func TestASnippetOfAFileOverTheBoundIsNoSnippet(t *testing.T) {
 	t.Parallel()
@@ -382,15 +637,13 @@ func TestASnippetOfAFileOverTheBoundIsNoSnippet(t *testing.T) {
 	sent := rig.github.sent()
 	answer, body := rig.snippet(t, "alice", snippetRepository, snippetCommit, "huge.go", 1, 2)
 	requireNoSnippet(t, "a file over 1 MiB", answer, body)
-	if reads := rig.github.contentReads(sent, snippetRepository, "huge.go", snippetCommit); reads != 1 {
-		t.Fatalf("the read of huge.go asked GitHub %q, want one contents read", rig.github.since(sent))
+	if queries := rig.github.queries(sent); queries != 1 {
+		t.Fatalf("the read of huge.go asked GitHub %q, want one GraphQL request", rig.github.since(sent))
 	}
 	sent = rig.github.sent()
 	answer, body = rig.snippet(t, "alice", snippetRepository, snippetCommit, "huge.go", 1, 2)
 	requireNoSnippet(t, "a second read of a file over 1 MiB", answer, body)
-	if asked := rig.github.since(sent); len(asked) != 0 {
-		t.Errorf("the second read of huge.go asked GitHub %q, want nothing", asked)
-	}
+	requireQueries(t, rig.github, sent, 0, "the second read of huge.go")
 }
 
 // A second draw of a link at a commit, of the same lines or of others, asks GitHub nothing.
@@ -401,71 +654,87 @@ func TestASecondSnippetAtACommitAsksGitHubNothing(t *testing.T) {
 	sent := rig.github.sent()
 	answer, _ := rig.snippet(t, "alice", snippetRepository, snippetCommit, "main.go", 10, 20)
 	requireLines(t, answer, snippetCommit, 10, 20)
-	if reads := rig.github.contentReads(sent, snippetRepository, "main.go", snippetCommit); reads != 1 {
-		t.Fatalf("the first read asked GitHub %q, want one contents read", rig.github.since(sent))
+	if queries := rig.github.queries(sent); queries != 1 {
+		t.Fatalf("the first read asked GitHub %q, want one GraphQL request", rig.github.since(sent))
 	}
 	sent = rig.github.sent()
 	answer, _ = rig.snippet(t, "alice", snippetRepository, snippetCommit, "main.go", 10, 20)
 	requireLines(t, answer, snippetCommit, 10, 20)
 	answer, _ = rig.snippet(t, "alice", snippetRepository, strings.ToUpper(snippetCommit), "main.go", 5, 0)
 	requireLines(t, answer, snippetCommit, 5, 5)
-	if asked := rig.github.since(sent); len(asked) != 0 {
-		t.Errorf("the second reads asked GitHub %q, want nothing", asked)
-	}
+	requireQueries(t, rig.github, sent, 0, "the second reads")
 }
 
-// Twenty requests at once for two files at a commit, ten each, read each file from GitHub once:
-// GitHub holds both reads until the other eighteen requests wait on them, and is then sent the two
-// reads alone. The App's installation lookup and token are read first, through a read of a third
-// file, so they are no request of the twenty.
-func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
+// A read at a commit that a branch's read resolved to asks GitHub nothing: the branch's read kept
+// the file under that commit. The link at the branch and the one at its commit are two links, so
+// read cold at once each asks GitHub, but read one after the other the second asks nothing.
+func TestASnippetAtTheCommitABranchWasReadAtAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
 	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	rig.github.mu.Lock()
-	rig.github.files[snippetRepository+"@"+snippetCommit+":other.go"] = snippetLines(30)
-	rig.github.files[snippetRepository+"@"+snippetCommit+":warm.go"] = snippetLines(1)
-	rig.github.mu.Unlock()
-	answer, _ := rig.snippet(t, "alice", snippetRepository, snippetCommit, "warm.go", 1, 0)
-	requireLines(t, answer, snippetCommit, 1, 1)
-
-	joined := make(chan string, 20)
-	rig.served.githubSnippets.joined = func(key string) { joined <- key }
-	hold := make(chan struct{})
-	rig.github.mu.Lock()
-	rig.github.hold = hold
-	rig.github.mu.Unlock()
+	answer, _ := rig.snippet(t, "alice", snippetRepository, "main", "main.go", 10, 20)
+	requireLines(t, answer, snippetBranchHead, 10, 20)
 	sent := rig.github.sent()
-	type answered struct {
-		path     string
-		response *httptest.ResponseRecorder
-	}
-	answers := make(chan answered, 20)
-	for request := range 20 {
-		path := []string{"main.go", "other.go"}[request%2]
-		r := newDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, path, 10, 20), nil, "alice")
-		go func() {
-			response := httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, r)
-			answers <- answered{path: path, response: response}
-		}()
-	}
-	for range 18 {
-		testwait.Receive(t, "a request to wait on a read another request started", joined)
-	}
-	close(hold)
-	for range 20 {
-		got := testwait.Receive(t, "a snippet's answer", answers)
-		answer, _ := snippetAnswer(t, got.response)
-		requireLines(t, answer, snippetCommit, 10, 20)
-	}
-	asked := rig.github.since(sent)
-	slices.Sort(asked)
-	want := []string{
-		"GET /repos/" + snippetRepository + "/contents/main.go?ref=" + snippetCommit,
-		"GET /repos/" + snippetRepository + "/contents/other.go?ref=" + snippetCommit,
-	}
-	if !slices.Equal(asked, want) {
-		t.Errorf("the twenty requests asked GitHub %q, want %q", asked, want)
+	answer, _ = rig.snippet(t, "alice", snippetRepository, snippetBranchHead, "main.go", 3, 4)
+	requireLines(t, answer, snippetBranchHead, 3, 4)
+	requireQueries(t, rig.github, sent, 0, "a read at the commit main resolved to")
+}
+
+// Twenty requests at once for two files, ten each, read each file from GitHub once, in one GraphQL
+// request each, whether the links name a commit, a branch or a branch whose name holds a /:
+// GitHub holds both requests until the other eighteen requests wait on them, and is sent the two
+// alone. The App's installation lookup and token are read first, through a read of a file at a
+// commit, so they are no request of the twenty. Each ref reads on a rig of its own, so no case is
+// answered from what another kept.
+func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{snippetCommit, "main", "feature/snippets"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			rig := newSnippetRig(t)
+			rig.privateProjectNaming(t, "VAULT", snippetRepository)
+			commit := rig.github.commitOf(snippetRepository, ref)
+			rig.github.mu.Lock()
+			rig.github.files[snippetRepository+"@"+commit+":other.go"] = snippetLines(30)
+			rig.github.files[snippetRepository+"@"+snippetTagHead+":warm.go"] = snippetLines(1)
+			rig.github.mu.Unlock()
+			answer, _ := rig.snippet(t, "alice", snippetRepository, snippetTagHead, "warm.go", 1, 0)
+			requireLines(t, answer, snippetTagHead, 1, 1)
+
+			joined := make(chan string, 20)
+			rig.served.githubSnippets.joined = func(key string) { joined <- key }
+			hold := make(chan struct{})
+			rig.github.mu.Lock()
+			rig.github.hold = hold
+			rig.github.mu.Unlock()
+			sent := rig.github.sent()
+			type answered struct {
+				path     string
+				response *httptest.ResponseRecorder
+			}
+			answers := make(chan answered, 20)
+			for request := range 20 {
+				path := []string{"main.go", "other.go"}[request%2]
+				first := 1 + request/2
+				r := newDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, ref, path, first, first+5), nil, "alice")
+				go func() {
+					response := httptest.NewRecorder()
+					rig.handler.ServeHTTP(response, r)
+					answers <- answered{path: path, response: response}
+				}()
+			}
+			for range 18 {
+				testwait.Receive(t, "a request to wait on a read another request started", joined)
+			}
+			close(hold)
+			for range 20 {
+				got := testwait.Receive(t, "a snippet's answer", answers)
+				answer, _ := snippetAnswer(t, got.response)
+				if answer.Snippet == nil || answer.Snippet.Commit != commit || answer.Snippet.Path != got.path || len(answer.Snippet.Lines) != 6 {
+					t.Errorf("a read of %s/%s answered %+v, want six lines of %s at %s", ref, got.path, answer.Snippet, got.path, commit)
+				}
+			}
+			requireQueries(t, rig.github, sent, 2, "the twenty requests")
+		})
 	}
 }

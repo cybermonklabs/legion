@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -48,7 +47,8 @@ func snippetsTourSteps() []tourStep {
 
 // snippetRepository makes a project of the tour's own whose default repository is a repository of
 // its own, which the tour's GitHub answers as one the App reads, holding main.go with content at
-// every commit, and answers the repository's owner and name.
+// the commit a snippet's one GraphQL read names (c0, shaOne), and answers the repository's owner
+// and name.
 func (tour *routeTour) snippetRepository(t *testing.T, content string) (owner, repo string) {
 	t.Helper()
 	owner, repo = "tour", "snippet-"+uuid.NewString()[:8]
@@ -69,8 +69,13 @@ func (tour *routeTour) snippetRepository(t *testing.T, content string) (owner, r
 	}))
 	tour.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation),
 		answerJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	tour.github.answer(http.MethodGet, "/repos/"+full+"/contents/main.go", answerJSON(http.StatusOK, map[string]any{
-		"type": "file", "size": len(content), "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content)),
+	tour.github.answer(http.MethodPost, "/graphql", answerJSON(http.StatusOK, map[string]any{
+		"data": map[string]any{"repository": map[string]any{"c0": map[string]any{
+			"oid": shaOne,
+			"file": map[string]any{"object": map[string]any{
+				"byteSize": len(content), "isBinary": false, "isTruncated": false, "text": content,
+			}},
+		}}},
 	}))
 	return owner, repo
 }

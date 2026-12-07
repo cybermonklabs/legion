@@ -88,6 +88,22 @@ func (r Renames) Canonical(repo string) string {
 	return repo
 }
 
+// Spellings is every name a stored row may hold for repo, in lower case as rows store them: its
+// canonical name (Canonical), then the old name of each pair renamed to it. A row written before
+// its pair, and not yet rewritten by the boot's pass (store.RewriteRenamedRepositories), still
+// holds an old name, so a reader that matches a column against every spelling (`= any(…)`, which
+// the column's own index serves) finds the row under either name.
+func (r Renames) Spellings(repo string) []string {
+	canonical := strings.ToLower(r.Canonical(repo))
+	spellings := []string{canonical}
+	for _, pair := range r.pairs {
+		if strings.EqualFold(pair.To, canonical) {
+			spellings = append(spellings, strings.ToLower(pair.From))
+		}
+	}
+	return spellings
+}
+
 // CanonicalURL is url under the canonical name of the repository it names: url rewritten to the
 // new name of the pair whose old name it names, by the URL rule (store.RepoURLRule), else url as
 // it is given. So a write that stores a GitHub URL never stores an old name, and a URL that names

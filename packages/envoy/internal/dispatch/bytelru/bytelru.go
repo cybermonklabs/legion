@@ -23,10 +23,14 @@ import (
 	"sync"
 )
 
+// byteString is what a cache keeps: bytes, or a string, whose bytes are as immutable as a kept
+// value's must be (Get), so a value read as a string is kept with no copy.
+type byteString interface{ ~[]byte | ~string }
+
 // entry is one kept value with the key that finds it, so eviction can drop the map's entry from
 // the list's own element, and what the cache charged for it, so eviction gives back exactly what
 // the entry added.
-type entry[K comparable, V ~[]byte] struct {
+type entry[K comparable, V byteString] struct {
 	key   K
 	value V
 	size  int64
@@ -35,7 +39,7 @@ type entry[K comparable, V ~[]byte] struct {
 // Cache is the values kept by their key, least recently used first out, holding at most the
 // limit it was made with. Every method takes the cache's lock, so one cache serves every
 // goroutine of a process.
-type Cache[K comparable, V ~[]byte] struct {
+type Cache[K comparable, V byteString] struct {
 	limit int64
 
 	mu    sync.Mutex
@@ -47,7 +51,7 @@ type Cache[K comparable, V ~[]byte] struct {
 }
 
 // New is an empty cache charging at most limit bytes of entries.
-func New[K comparable, V ~[]byte](limit int64) *Cache[K, V] {
+func New[K comparable, V byteString](limit int64) *Cache[K, V] {
 	return &Cache[K, V]{limit: limit, items: make(map[K]*list.Element), order: list.New()}
 }
 

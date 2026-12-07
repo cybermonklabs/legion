@@ -1021,6 +1021,12 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // A client without Limits reads the answer as request reads a REST call's, and notes the limit
 // RateLimit reads, which is only ever a 403 or a 429: GitHub's refusal, which carries no data.
 func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
+	return c.graphQLWithin(ctx, token, query, variables, responseLimit)
+}
+
+// graphQLWithin is GraphQL reading GitHub's answer within limit bytes, for a query that bounds its
+// own answer: FileAtRefs, whose answer holds files' text (fileAtRefsResponseLimit).
+func (c *Client) graphQLWithin(ctx context.Context, token string, query string, variables map[string]any, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
@@ -1041,7 +1047,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	}
 	installation := c.TokenScope(token)
 	target := c.base + "/graphql"
-	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), limit)
 	if err != nil {
 		return body, status, header, err
 	}

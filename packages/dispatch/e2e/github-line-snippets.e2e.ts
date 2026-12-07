@@ -32,7 +32,6 @@ import { asUser } from "./users";
 
 const REPO = "acme/widgets";
 const PATH = "src/main.go";
-const OTHER_PATH = "src/other.go";
 /** The commit the fake GitHub's branches name: it derives it from the repository's architecture
  *  files, and this repository holds none (`commitFor` in `fake-github.ts`). */
 const BRANCH_HEAD = createHash("sha1").update("{}").digest("hex");
@@ -148,13 +147,35 @@ async function checkDrawn(scope: Locator, pinned: string): Promise<void> {
   await expect(scope.getByRole("alert")).toHaveCount(0);
 }
 
-/** Every answer the snippet route gives `page` from now on, by the `blob` it was asked for. */
-function snippetAnswers(page: Page): Map<string, unknown> {
-  const answers = new Map<string, unknown>();
+/** One answer of the snippet route: the whole query it answered (`queryKey`) and its body. */
+interface SnippetAnswer {
+  readonly key: string;
+  readonly body: unknown;
+}
+
+/** A snippet query as the route reads it: the blob, the first line, and the last, "" for a link
+ *  to one line, which sends none. A link at a commit, one to one line and one past the file's end
+ *  send one blob, so only the whole query tells their answers apart. */
+function queryKey(blob: string, from: string, to: string): string {
+  return `${blob}#${from}-${to}`;
+}
+
+/** The query a standalone link `href` sends the snippet route (`queryKey`). */
+function linkKey(href: string): string {
+  const url = new URL(href);
+  const [, from = "", to = ""] = /^#L(\d+)(?:-L(\d+))?$/.exec(url.hash) ?? [];
+  return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
+}
+
+/** Every answer the snippet route gives `page` from now on, in the order each arrives. */
+function snippetAnswers(page: Page): SnippetAnswer[] {
+  const answers: SnippetAnswer[] = [];
   page.on("response", async (response) => {
     const url = new URL(response.url());
     if (!/\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname)) return;
-    answers.set(url.searchParams.get("blob") ?? "", await response.json());
+    const query = url.searchParams;
+    const key = queryKey(query.get("blob") ?? "", query.get("from") ?? "", query.get("to") ?? "");
+    answers.push({ body: await response.json(), key });
   });
   return answers;
 }
@@ -225,8 +246,10 @@ async function openSurface(page: Page, surface: Surface, written: Written): Prom
     : conversationTurn(page, "message", written.message);
 }
 
-/** Opens `surface` as bob and holds it to his reading: each standalone link's answer arrives and
- *  holds no snippet and no line, and each link stays a link, with no figure. */
+/** Opens `surface` as bob and holds it to his reading: each standalone link's own query is
+ *  answered, every answer holds no snippet and no line, the page asks nothing else, and each link
+ *  stays a link, with no figure. The answers are read again last, so an answer that came late,
+ *  to a query asked again, holds no line either. */
 async function checkPlainForBob(
   browser: Browser,
   surface: Surface,
@@ -239,19 +262,30 @@ async function checkPlainForBob(
     const answers = snippetAnswers(page);
     const scope = await openSurface(page, surface, written);
     const links = linksAt(pinned);
-    const asked = [links.branch, links.slash, links.commit, links.one, links.past].map(
-      (href) => new URL(href).pathname.split("/blob/")[1] ?? ""
-    );
+    const asked = [links.branch, links.slash, links.commit, links.one, links.past].map(linkKey);
+    expect(new Set(asked).size, "each standalone link sends a query of its own").toBe(asked.length);
     await expect
-      .poll(() => asked.filter((blob) => answers.has(blob)).length, "bob's snippet answers")
+      .poll(
+        () => asked.filter((key) => answers.some((answer) => answer.key === key)).length,
+        "bob's snippet answers, one for each query"
+      )
       .toBe(asked.length);
-    for (const blob of asked) {
-      expect(answers.get(blob), `bob's answer for ${blob}`).toEqual({ snippet: null });
+    for (const key of asked) {
+      for (const answer of answers.filter((each) => each.key === key)) {
+        expect(answer.body, `bob's answer for ${key}`).toEqual({ snippet: null });
+      }
     }
     for (const href of Object.values(links)) {
       await expect(scope.locator(`a[href="${href}"]`).first()).toBeVisible();
     }
     await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(0);
+    expect(new Set(answers.map((answer) => answer.key)), "the queries bob's page sent").toEqual(
+      new Set(asked)
+    );
+    expect(
+      answers.filter((answer) => JSON.stringify(answer.body) !== JSON.stringify({ snippet: null })),
+      "every answer bob's page read, a late one among them"
+    ).toEqual([]);
   } finally {
     await bob.close();
   }
@@ -273,34 +307,83 @@ for (const surface of ["comment", "ask", "message", "document", "agent"] as cons
   });
 }
 
+/** Seeds the projects and the fake GitHub (`seedSnippets`) with two Go files of their own, so no
+ *  file another row read, which the server keeps, answers these; answers their paths. */
+async function seedTwoFiles(pinned: string): Promise<readonly [string, string]> {
+  const suffix = randomBytes(4).toString("hex");
+  const paths = [`src/twenty-${suffix}.go`, `src/other-${suffix}.go`] as const;
+  await seedSnippets(pinned, { [paths[0]]: goFile(30), [paths[1]]: goFile(30) });
+  return paths;
+}
+
+/** A comment, on an issue of SNIP of its own, of twenty line links to `paths`, ten each, link
+ *  `index` at `refOf(index)`; answers the issue's key and the comment's id. */
+async function twentyLinks(
+  paths: readonly [string, string],
+  refOf: (index: number) => string
+): Promise<{ issue: string; comment: string }> {
+  const hrefs = Array.from({ length: 20 }, (_, index) => {
+    const first = 1 + Math.floor(index / 2);
+    return `https://github.com/${REPO}/blob/${refOf(index)}/${paths[index % 2]}#L${first}-L${first + 5}`;
+  });
+  const issue = await createIssue({ project: "SNIP", title: "Twenty snippets" });
+  const comment = await createComment(issue.key, { body: hrefs.join("\n\n") });
+  return { comment: comment.id, issue: issue.key };
+}
+
+/** Opens the comment `written` names and waits until its twenty snippets are drawn. */
+async function drawTwenty(page: Page, written: { issue: string; comment: string }): Promise<void> {
+  await page.goto(`/issues/${written.issue}/conversation`);
+  const scope = await expandedComment(page, written.comment);
+  await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(20);
+}
+
 // SLOW(>=2s): draws twenty snippets, then draws them again after a reload.
 test("a page of twenty line links at a commit reads each of its two files from GitHub once, and a second draw reads none", async ({
   page,
 }) => {
   const pinned = randomBytes(20).toString("hex");
-  await seedSnippets(pinned, { [OTHER_PATH]: goFile(30), [PATH]: goFile(30) });
-  const hrefs = Array.from({ length: 20 }, (_, at) => {
-    const path = at % 2 === 0 ? PATH : OTHER_PATH;
-    const first = 1 + Math.floor(at / 2);
-    return `https://github.com/${REPO}/blob/${pinned}/${path}#L${first}-L${first + 5}`;
-  });
-  const issue = await createIssue({ project: "SNIP", title: "Twenty snippets" });
-  const comment = await createComment(issue.key, { body: hrefs.join("\n\n") });
-  const once = {
-    contents: { [REPO]: { [`${pinned}:${OTHER_PATH}`]: 1, [`${pinned}:${PATH}`]: 1 } },
-    refs: {},
-  };
+  const paths = await seedTwoFiles(pinned);
+  const written = await twentyLinks(paths, () => pinned);
+  const once = { [REPO]: Object.fromEntries(paths.map((path) => [`${pinned}/${path}`, 1])) };
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  let scope = await expandedComment(page, comment.id);
-  await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(20);
-  expect(await fakeGithubSnippetReads()).toMatchObject(once);
-  expect(Object.keys((await fakeGithubSnippetReads()).contents[REPO] ?? {})).toHaveLength(2);
-
+  await drawTwenty(page, written);
+  expect(await fakeGithubSnippetReads()).toEqual(once);
   await page.reload();
-  scope = await expandedComment(page, comment.id);
-  await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(20);
-  expect(await fakeGithubSnippetReads()).toEqual(
-    expect.objectContaining({ contents: once.contents, refs: {} })
+  const again = await expandedComment(page, written.comment);
+  await expect(again.locator("figure[data-github-snippet]")).toHaveCount(20);
+  expect(await fakeGithubSnippetReads()).toEqual(once);
+});
+
+// SLOW(>=2s): draws twenty snippets at a branch, then twenty at the commit it resolved to.
+test("a page of twenty line links at a branch reads each of its two files from GitHub once, and the same files at the branch's commit read none", async ({
+  page,
+}) => {
+  const pinned = randomBytes(20).toString("hex");
+  const paths = await seedTwoFiles(pinned);
+  const once = { [REPO]: Object.fromEntries(paths.map((path) => [`main/${path}`, 1])) };
+
+  await drawTwenty(page, await twentyLinks(paths, () => "main"));
+  expect(await fakeGithubSnippetReads()).toEqual(once);
+  // main resolved to BRANCH_HEAD, and its reads kept both files under that commit.
+  await drawTwenty(page, await twentyLinks(paths, () => BRANCH_HEAD));
+  expect(await fakeGithubSnippetReads()).toEqual(once);
+});
+
+// SLOW(>=2s): draws twenty snippets, half at a branch and half at its commit, all cold.
+test("a cold page of twenty line links to two files, half at a branch and half at its commit, reads GitHub at most once for each file and ref", async ({
+  page,
+}) => {
+  const pinned = randomBytes(20).toString("hex");
+  const paths = await seedTwoFiles(pinned);
+  // Links 0, 1, 4, 5, … at main and 2, 3, 6, 7, … at its commit: each file at both refs.
+  await drawTwenty(
+    page,
+    await twentyLinks(paths, (index) => (Math.floor(index / 2) % 2 === 0 ? "main" : BRANCH_HEAD))
   );
+  const reads = (await fakeGithubSnippetReads())[REPO] ?? {};
+  const blobs = paths.flatMap((path) => [`main/${path}`, `${BRANCH_HEAD}/${path}`]);
+  expect(Object.keys(reads).every((blob) => blobs.includes(blob))).toBe(true);
+  expect(Object.values(reads).every((count) => count === 1)).toBe(true);
+  expect(Object.values(reads).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(4);
 });

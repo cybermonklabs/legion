@@ -2,7 +2,8 @@
  * The lines of a file a GitHub line link names, drawn under the link where the link stands alone in
  * its paragraph, as GitHub draws such a link: a link to
  * `https://github.com/OWNER/REPO/blob/REF/PATH#La-Lb`, or to one line (`#La`), that is the whole
- * paragraph's content. A link inside a sentence stays a link.
+ * paragraph's content, alone or under emphasis (`**`, `*`, `~~`), in a rendered body as in the
+ * document editor. A link inside a sentence stays a link.
  *
  * The lines come from Dispatch's snippet route (`GET /api/v1/repositories/{owner}/{repo}/snippet`),
  * which answers them only to a reader who sees a project whose repositories include the link's
@@ -31,6 +32,8 @@
  * when it was read, so it is read again once it is `BRANCH_ANSWER_MS` old.
  */
 import type { GitHubSnippetLines } from "@legion/contracts";
+import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
+import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
 import { api } from "../../api/client";
 import {
@@ -42,11 +45,13 @@ import {
 import { drawCodeHighlights } from "./code-highlighting";
 import { codeLanguage } from "./code-languages";
 import { drawnSources } from "./drawn-sources";
+import { decodedSegment } from "./page-routes";
 import { rememberUpTo } from "./worker-queue";
 
 /** A GitHub line link as its address names it: the repository's owner and name as the address
  *  writes them, what it names after `blob/` (its ref and its file's path, each name unescaped),
- *  and its first and last lines, `to` equal to `from` for a link to one line. */
+ *  and its first and last lines, `to` equal to `from` for a link to one line. The server reads the
+ *  repository's canonical name itself. */
 export interface GitHubLineLink {
   readonly owner: string;
   readonly repo: string;
@@ -55,23 +60,17 @@ export interface GitHubLineLink {
   readonly to: number;
 }
 
-/** What GitHub allows in an owner's or a repository's name. */
-const GITHUB_NAME = /^[A-Za-z0-9_.-]+$/;
 /** A line anchor: `#L10` or `#L10-L20`, each a line number counted from 1. */
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
 /** A whole commit id, which names its commit for good. */
 const COMMIT = /^[0-9a-fA-F]{40}$/;
 
-/** One name of a ref or a path, unescaped, or undefined for one that names nothing a repository
- *  holds: empty, `.`, `..`, a `/` of its own, or an escape that decodes to no text. */
+/** One name of a ref or a path, unescaped (`decodedSegment`), or undefined for one that names
+ *  nothing a repository holds: one that does not decode, an empty one, one with a control
+ *  character, `.`, `..`, or one that decodes to a `/` of its own. */
 function nameOf(segment: string): string | undefined {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(segment);
-  } catch {
-    return undefined;
-  }
-  return decoded === "" || decoded === "." || decoded === ".." || decoded.includes("/")
+  const decoded = decodedSegment(segment);
+  return decoded === "." || decoded === ".." || decoded?.includes("/") === true
     ? undefined
     : decoded;
 }
@@ -79,9 +78,10 @@ function nameOf(segment: string): string | undefined {
 /**
  * The GitHub line link `href` is, or undefined for any other address: an `https` or `http` address
  * whose host is github.com as the URL parser reads it (the host rule of
- * `@legion/contracts/github-addresses`), with no port and no credentials, a path of an owner, a
- * name, `blob` and at least a ref and a file name, no query but GitHub's own `?plain=1`, and a line
- * anchor whose last line is not before its first.
+ * `@legion/contracts/github-addresses`), with no port and no credentials, a path of a repository
+ * Dispatch reads (`parseGitHubRepository`, which only decides that here), `blob` and at least a ref
+ * and a file name, no query but GitHub's own `?plain=1`, and a line anchor whose last line is not
+ * before its first.
  */
 export function parseGitHubLineLink(href: string): GitHubLineLink | undefined {
   let url: URL;
@@ -107,11 +107,8 @@ export function parseGitHubLineLink(href: string): GitHubLineLink | undefined {
     blob !== "blob" ||
     owner === undefined ||
     repo === undefined ||
-    rest.length < 2 ||
-    !GITHUB_NAME.test(owner) ||
-    !GITHUB_NAME.test(repo) ||
-    repo === "." ||
-    repo === ".."
+    parseGitHubRepository(`${owner}/${repo}`) === undefined ||
+    rest.length < 2
   ) {
     return undefined;
   }
@@ -124,13 +121,15 @@ export function parseGitHubLineLink(href: string): GitHubLineLink | undefined {
 }
 
 /** A link alone in its paragraph: the `<a>`, its address and the GitHub line link it is, the
- *  element that draws the paragraph's words (`holder`), and the task item's box drawn first in
- *  them (`box`), if any. */
+ *  element that draws the paragraph's words (`holder`), the child of `holder` the link is drawn in
+ *  (`outer`: the `<a>`, or the outermost emphasis that holds it), and the task item's box drawn
+ *  first in them (`box`), if any. */
 export interface StandaloneGitHubLineLink {
   readonly anchor: HTMLAnchorElement;
   readonly href: string;
   readonly link: GitHubLineLink;
   readonly holder: HTMLElement;
+  readonly outer: HTMLElement;
   readonly box: HTMLInputElement | undefined;
 }
 
@@ -139,34 +138,61 @@ export interface StandaloneGitHubLineLink {
  *  that holds a nested list or any other block keeps its paragraph, which is a `p` of its own. */
 const PARAGRAPH_HOLDERS = "p, li[data-spread='false']";
 
+/** The elements a painted body draws Markdown's emphasis as (`**`, `*`, `~~`). A link under them
+ *  is still its paragraph's only words, as the document editor reads a link under those marks. */
+const EMPHASIS = new Set(["STRONG", "EM", "DEL"]);
+
+/** Whether `node` is white space alone, which leaves a link alone among its siblings. */
+function blank(node: Node): boolean {
+  return node.nodeType === node.TEXT_NODE && (node.textContent ?? "").trim() === "";
+}
+
+/** The one `<a>` among `nodes`, and the node of them it is drawn in: the `<a>` itself, with
+ *  nothing beside it but white space, or an emphasis element (`EMPHASIS`) that holds the `<a>`
+ *  alone in the same way; undefined where `nodes` hold anything else, more words or a second link
+ *  among them. */
+function loneAnchor(
+  nodes: Iterable<Node>
+): { readonly anchor: HTMLAnchorElement; readonly outer: HTMLElement } | undefined {
+  let found: { readonly anchor: HTMLAnchorElement; readonly outer: HTMLElement } | undefined;
+  for (const node of nodes) {
+    if (blank(node)) continue;
+    if (found !== undefined) return undefined;
+    if (node.nodeName === "A") {
+      found = { anchor: node as HTMLAnchorElement, outer: node as HTMLElement };
+    } else if (EMPHASIS.has(node.nodeName)) {
+      const inner = loneAnchor(node.childNodes);
+      if (inner === undefined) return undefined;
+      found = { anchor: inner.anchor, outer: node as HTMLElement };
+    } else {
+      return undefined;
+    }
+  }
+  return found;
+}
+
 /**
  * The link of `holder`, an element that draws a paragraph's words (`PARAGRAPH_HOLDERS`), where the
- * link is all those words - one `<a>`, with nothing beside it but white space and, first, the box
- * a task item draws (`drawTaskCheckboxes`) - and its address is a GitHub line link; undefined for
- * every other element, a link inside a sentence among them, and a list item that holds a block,
- * whose paragraph is a `p` of its own.
+ * link is all those words - one `<a>`, alone or under emphasis (`loneAnchor`), with nothing beside
+ * it but white space and, first, the box a task item draws (`drawTaskCheckboxes`) - and its address
+ * is a GitHub line link; undefined for every other element, a link inside a sentence among them,
+ * and a list item that holds a block, whose paragraph is a `p` of its own.
  */
 export function standaloneGitHubLineLink(holder: Element): StandaloneGitHubLineLink | undefined {
   if (!holder.matches(PARAGRAPH_HOLDERS)) return undefined;
-  let anchor: HTMLAnchorElement | undefined;
-  let box: HTMLInputElement | undefined;
-  for (const child of holder.childNodes) {
-    if (child.nodeType === child.TEXT_NODE && (child.textContent ?? "").trim() === "") continue;
-    const isBox =
-      child.nodeName === "INPUT" && (child as Element).hasAttribute("data-markdown-task-checkbox");
-    if (isBox && anchor === undefined && box === undefined) {
-      box = child as HTMLInputElement;
-      continue;
-    }
-    if (child.nodeName !== "A" || anchor !== undefined) return undefined;
-    anchor = child as HTMLAnchorElement;
-  }
-  const href = anchor?.getAttribute("href");
-  if (anchor === undefined || href === null || href === undefined) return undefined;
+  const nodes = Array.from(holder.childNodes);
+  const first = nodes.find((node) => !blank(node));
+  const box =
+    first?.nodeName === "INPUT" && (first as Element).hasAttribute("data-markdown-task-checkbox")
+      ? (first as HTMLInputElement)
+      : undefined;
+  const lone = loneAnchor(box === undefined ? nodes : nodes.filter((node) => node !== box));
+  const href = lone?.anchor.getAttribute("href");
+  if (lone === undefined || href === null || href === undefined) return undefined;
   const link = parseGitHubLineLink(href);
   return link === undefined
     ? undefined
-    : { anchor, box, holder: holder as HTMLElement, href, link };
+    : { anchor: lone.anchor, box, holder: holder as HTMLElement, href, link, outer: lone.outer };
 }
 
 /** The words of a snippet's header: the repository, the file's path, the lines, and the commit
@@ -367,11 +393,12 @@ export function requestGitHubSnippet(
  * painted body, that is all the words of its paragraph (`standaloneGitHubLineLink`), and leaves
  * every other paragraph, and one whose link has no snippet, as it was. A paragraph of its own is
  * replaced by the figure, which carries a copy of a task item's box first in its header; in a tight
- * list item, which holds the paragraph's words itself, the link alone is, so the item, its box and
- * the list around it stay as they were. Each figure is a drawing of what it replaced
- * (`drawnSources`), so a repaint that keeps that keeps the figure, and its lines are coloured as a
- * code block of the file's language is. `request` is `requestGitHubSnippet`, which a test names
- * a stand-in for. Answers the cancel of every answer and colouring still owed.
+ * list item, which holds the paragraph's words itself, the link alone is, with the emphasis it is
+ * drawn in (`outer`), so the item, its box and the list around it stay as they were. Each figure
+ * is a drawing of what it replaced (`drawnSources`), so a repaint that keeps that keeps the figure,
+ * and its lines are coloured as a code block of the file's language is. `request` is
+ * `requestGitHubSnippet`, which a test names a stand-in for. Answers the cancel of every answer and
+ * colouring still owed.
  */
 export function drawGitHubSnippets(
   root: HTMLElement,
@@ -381,8 +408,8 @@ export function drawGitHubSnippets(
   for (const holder of root.querySelectorAll(PARAGRAPH_HOLDERS)) {
     const standalone = standaloneGitHubLineLink(holder);
     if (standalone === undefined) continue;
-    const { anchor, box, href, link } = standalone;
-    const replaced: HTMLElement = holder.nodeName === "P" ? standalone.holder : anchor;
+    const { box, href, link } = standalone;
+    const replaced: HTMLElement = holder.nodeName === "P" ? standalone.holder : standalone.outer;
     cancels.push(
       request(link, (snippet) => {
         if (snippet === null || !root.contains(replaced)) return;
@@ -401,12 +428,12 @@ export function drawGitHubSnippets(
   };
 }
 
-/** The document editor's drawer of a link alone in its paragraph (`LinkPreviewDrawer` of
- *  `@legion/proof-editor`): a GitHub line link's snippet, drawn into the widget the editor places
- *  under the paragraph, which stays empty where the link has none. */
-export const gitHubSnippetPreviews = {
-  previews: (href: string): boolean => parseGitHubLineLink(href) !== undefined,
-  draw(href: string, container: HTMLElement): () => void {
+/** The document editor's drawer of a link alone in its paragraph: a GitHub line link's snippet,
+ *  drawn into the widget the editor places under the paragraph, which stays empty where the link
+ *  has none. */
+export const gitHubSnippetPreviews: LinkPreviewDrawer = {
+  previews: (href) => parseGitHubLineLink(href) !== undefined,
+  draw(href, container) {
     const link = parseGitHubLineLink(href);
     if (link === undefined) return () => {};
     const cancels: (() => void)[] = [];

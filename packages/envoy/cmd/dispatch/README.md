@@ -7094,11 +7094,17 @@ Each item below names a path with its method and identity, then its purpose.
 
   The lines a GitHub line link names (`https://github.com/{owner}/{repo}/blob/{blob}#L{from}-L{to}`), which the web app draws under such a link when it stands alone in its paragraph: `200 {snippet: {commit, path, lines}}`, the lines `from` to `to` (`to` absent for one line), counted from 1, each without its line end.
   `blob` is what the link names after `blob/`, unescaped: its ref and its file's path, which the route tells apart, since a branch's name may hold a `/`.
-  A first name of 40 hexadecimal digits is the commit and the rest the path; otherwise the ref is the shortest run of the first names that names a commit holding the rest as a file, each resolved to the commit it names when the snippet is read (`commit`), and `path` is the rest.
-  `snippet` is `null`, and GitHub is asked nothing, for a caller who sees no project whose repositories include the repository: the project's default repository, or the repository one of its issues names as its own, read on every request through the read that decides which projects the caller sees.
-  `snippet` is `null` too for a blob whose ref names no commit, a file the GitHub App cannot read, a range past the file's end, and a file over 1 MiB or no UTF-8 text; the answer does not tell them apart.
-  Each process keeps the files it read by repository, commit and path, at most 32 MiB of them, the least recently read leaving first, and a request for a file or a ref whose read is out waits on that read, so a second draw at a commit asks GitHub nothing and a page of links at a commit reads each file once; a branch's commit is read again at each draw.
-  A path whose owner or name has a character GitHub does not allow is `400 INVALID_REPOSITORY`; a `blob` of fewer than two names or holding an empty, `.` or `..` name, no `from`, or a `to` before `from` is `400 INVALID_QUERY`.
+  A first name of 40 hexadecimal digits is the commit and the rest the path; otherwise the ref is the shortest run of the first names that names a commit holding the rest as a file, and `path` is the rest.
+  Every split is tried, so a ref of any number of names is read, and a path may hold a space.
+  One GitHub GraphQL request reads every such split at once, each ref resolved to its commit (`commit`) and the file read in that same commit, so the lines and the commit come from one snapshot of a branch.
+  Its answer is read within a bound that holds every split's file at 1 MiB with each byte escaped as `\u0001`, so no file within 1 MiB is refused for how GitHub escapes its text, and the `blob` bound below keeps it finite.
+  `snippet` is `null`, and GitHub is asked nothing, for a caller who sees no project whose repositories include the repository: the project's default repository, or the repository one of its issues names as its own, under its name or an old name of a rename pair, read on every request through the read that decides which projects the caller sees.
+  `snippet` is `null` too for a blob whose ref names no commit, a file the GitHub App cannot read, a range past the file's end, and a file over 1 MiB or with no whole UTF-8 text; the answer does not tell them apart.
+  Each process keeps the files it read by repository, commit and path, at most 32 MiB of them, the least recently read leaving first, and beside them the paths a commit holds no file at or no lines to draw in; what a link at a branch or a tag was read at stands for that link for 15 seconds, for at most 4,096 such links.
+  A ref that names no commit, a repository GitHub answers none of, and a GitHub that did not answer are kept nowhere, so the next request asks again.
+  A request for a ref and file whose read is out waits on that read.
+  So a page of links asks GitHub at most once for each distinct ref and file its links write, and a read at a commit asks nothing once that commit's file is kept, by an earlier read at the commit or by a branch's read that resolved to it; a push to a branch is drawn at the first draw 15 seconds after the branch was last read.
+  A path whose owner or name has a character GitHub does not allow is `400 INVALID_REPOSITORY`; a `blob` of fewer than two names or over 4,352 bytes, or holding an empty, `.` or `..` name or a control character, no `from`, or a `to` before `from` is `400 INVALID_QUERY`.
   Its `/api/v2` path is `GET /api/v2/repositories/{owner}/{repo}/snippet`.
 
 - `/api/v1/ci-reconcile/passes` (GET; cookie, trusted header, or bearer)

@@ -7,9 +7,9 @@ import { harnessPorts } from "./harness-ports";
 // commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
 // holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
 // request and as the issue GitHub also answers it as, with its head's check runs and workflow
-// runs, and the commits and contents reads of a GitHub snippet. Tests seed per-repository state
-// through /__fixture/repos and read how many times the server asked for each commit's check runs,
-// and for each snippet's refs and files, through /__fixture/requests; the server reaches this via
+// runs, and the GraphQL read of a GitHub snippet. Tests seed per-repository state through
+// /__fixture/repos and read how many times the server asked for each commit's check runs, and
+// for each snippet's file, through /__fixture/requests; the server reaches this via
 // DISPATCH_GITHUB_API_BASE.
 
 const ARCHITECTURE_DIR = ".dispatch/architecture";
@@ -109,10 +109,10 @@ interface FakeRepo {
   /** A repository Dispatch's App is not installed on: every read of it answers, but the
    *  installation lookup is GitHub's 404, so the server can reach no token for it. */
   readonly installation_missing?: boolean;
-  /** Files of the repository by path, which a GitHub snippet reads (`GET contents/{path}?ref=`)
-   *  at each commit the repository holds. A repository that names them reads a ref as GitHub
-   *  does in the commits read: a branch or a commit it holds answers, and any other ref is 422, so
-   *  Dispatch can tell a branch whose name holds a `/` from the path after it. */
+  /** Files of the repository by path, which a GitHub snippet's GraphQL read
+   *  (`query GitHubSnippet`) answers in each commit a ref of it names: a commit the repository
+   *  holds, or a branch of `branches`, at the repository's head. Any other ref names nothing, as
+   *  on GitHub, so Dispatch can tell a branch whose name holds a `/` from the path after it. */
   readonly source_files?: Record<string, string>;
 }
 
@@ -159,21 +159,120 @@ function countCheckRunRead(repo: string, sha: string): void {
   checkRunReads.set(repo, commits);
 }
 
-// "owner/repo" → "<ref>:<path>" → how many contents reads, and "owner/repo" → ref → how many
-// commits reads of a ref that is no 40-hex commit, the fake has answered for a repository that
-// names `source_files` since the last seed: what a GitHub snippet asks. GET /__fixture/requests
-// answers them as `contents` and `refs`, and every PUT /__fixture/repos empties them.
-let contentReads = new Map<string, Map<string, number>>();
-let refReads = new Map<string, Map<string, number>>();
+// "owner/repo" → blob → how many GraphQL reads of a GitHub snippet the fake has answered or
+// forwarded for that blob (what a link names after `blob/`, its first candidate's ref and path
+// joined) since the last seed. GET /__fixture/requests answers it as `snippets`, and every PUT
+// /__fixture/repos empties it.
+let snippetReads = new Map<string, Map<string, number>>();
 
-function countRead(reads: Map<string, Map<string, number>>, repo: string, what: string): void {
-  const counts = reads.get(repo) ?? new Map<string, number>();
-  counts.set(what, (counts.get(what) ?? 0) + 1);
-  reads.set(repo, counts);
+function countSnippetRead(variables: Record<string, string>): void {
+  const repo = `${variables.owner}/${variables.name}`;
+  const blob = `${variables.e0}/${variables.p0}`;
+  const blobs = snippetReads.get(repo) ?? new Map<string, number>();
+  blobs.set(blob, (blobs.get(blob) ?? 0) + 1);
+  snippetReads.set(repo, blobs);
 }
 
 function readsOf(reads: Map<string, Map<string, number>>): Record<string, Record<string, number>> {
   return Object.fromEntries([...reads].map(([repo, counts]) => [repo, Object.fromEntries(counts)]));
+}
+
+/** `DISPATCH_E2E_GITHUB_READ_THROUGH_URL`: where a GitHub snippet's GraphQL read goes in place
+ *  of the fixture's `source_files`, for an observation that must read real GitHub through the
+ *  App on a harness whose sign-in stays the dev one. It is accepted only as
+ *  `http://127.0.0.1:<port>/graphql`, a loopback endpoint that its runner starts beside the
+ *  harness and that holds the App's credential itself; any other value stops the fake as it
+ *  starts. The fake holds no credential: it forwards the read's JSON as the server sent it, with
+ *  no Authorization header, and answers the endpoint's status and body. The read's variables
+ *  `owner` and `name` name the repository, so the endpoint can refuse any other. The
+ *  installation lookup, the token mint and every other route answer from the fixture as
+ *  before. Unset or empty, the fake answers the read itself (`snippetAnswer`). */
+const readThroughURL = readThroughEndpoint(process.env.DISPATCH_E2E_GITHUB_READ_THROUGH_URL);
+
+function readThroughEndpoint(value: string | undefined): string | null {
+  if (value === undefined || value === "") return null;
+  const port = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/graphql$/.exec(value)?.[1];
+  if (port === undefined || Number(port) < 1 || Number(port) > 65_535) {
+    const wanted = "http://127.0.0.1:<port>/graphql";
+    throw new Error(
+      `DISPATCH_E2E_GITHUB_READ_THROUGH_URL must be ${wanted}, got ${JSON.stringify(value)}`
+    );
+  }
+  return value;
+}
+
+/** Forwards a snippet's GraphQL read, `body` as the server sent it, to `endpoint`, and answers
+ *  its status and body. The forward ends when the server's own request does (`signal`). */
+async function readThrough(endpoint: string, body: string, signal: AbortSignal): Promise<Response> {
+  const answer = await fetch(endpoint, {
+    body,
+    headers: { "Content-Type": "application/json" },
+    method: "POST",
+    signal,
+  });
+  return new Response(await answer.arrayBuffer(), {
+    headers: { "Content-Type": answer.headers.get("Content-Type") ?? "application/json" },
+    status: answer.status,
+  });
+}
+
+/** The commit `ref` names in `repo` for a snippet's read: a commit it holds, or a branch of
+ *  `branches` at its head; null for any other ref. */
+function snippetCommit(repo: FakeRepo, ref: string): string | null {
+  if (/^[0-9a-f]{40}$/.test(ref)) return heldCommits(repo).has(ref) ? ref : null;
+  return (repo.branches ?? ["main"]).includes(ref) ? commitFor(repo) : null;
+}
+
+/** The answer to a GitHub snippet's GraphQL read (githubapp's FileAtRefs), as GitHub gave it for
+ *  cybermonklabs/legion: each alias c<i> the commit its ref $e<i> names, null for none, with the
+ *  file at $p<i> in that commit, and a null file with a NOT_FOUND error for a path it does not
+ *  hold. A repository nobody seeded is GitHub's null repository with a NOT_FOUND error. */
+function snippetAnswer(variables: Record<string, string>): Response {
+  const repo = repos.get(`${variables.owner}/${variables.name}`);
+  if (repo === undefined) {
+    return Response.json({
+      data: { repository: null },
+      errors: [
+        { message: "Could not resolve to a Repository", path: ["repository"], type: "NOT_FOUND" },
+      ],
+    });
+  }
+  const found: Record<string, unknown> = {};
+  const errors: unknown[] = [];
+  for (let index = 0; `e${index}` in variables; index++) {
+    const alias = `c${index}`;
+    const commit = snippetCommit(repo, variables[`e${index}`] ?? "");
+    if (commit === null) {
+      found[alias] = null;
+      continue;
+    }
+    const path = variables[`p${index}`] ?? "";
+    const text = repo.source_files?.[path];
+    if (text === undefined) {
+      errors.push({
+        message: `Could not resolve file for path '${path}'.`,
+        path: ["repository", alias, "file"],
+        type: "NOT_FOUND",
+      });
+    }
+    found[alias] = {
+      file:
+        text === undefined
+          ? null
+          : {
+              object: {
+                byteSize: Buffer.byteLength(text),
+                isBinary: false,
+                isTruncated: false,
+                text,
+              },
+            },
+      oid: commit,
+    };
+  }
+  return Response.json(
+    errors.length === 0 ? { data: { repository: found } } : { data: { repository: found }, errors }
+  );
 }
 
 // FAKE_GITHUB_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
@@ -187,16 +286,14 @@ const server = Bun.serve({
       const seeded = (await request.json()) as Record<string, FakeRepo>;
       repos = new Map(Object.entries(seeded));
       checkRunReads = new Map();
-      contentReads = new Map();
-      refReads = new Map();
+      snippetReads = new Map();
       return Response.json({ ok: true });
     }
 
     if (request.method === "GET" && url.pathname === "/__fixture/requests") {
       return Response.json({
         check_runs: readsOf(checkRunReads),
-        contents: readsOf(contentReads),
-        refs: readsOf(refReads),
+        snippets: readsOf(snippetReads),
       });
     }
 
@@ -253,6 +350,15 @@ const server = Bun.serve({
     }
 
     if (request.method === "POST" && url.pathname === "/graphql") {
+      const body = await request.text();
+      const read = JSON.parse(body) as { query?: string; variables?: Record<string, string> };
+      if (read.query?.startsWith("query GitHubSnippet(") === true) {
+        const variables = read.variables ?? {};
+        countSnippetRead(variables);
+        return readThroughURL === null
+          ? snippetAnswer(variables)
+          : readThrough(readThroughURL, body, request.signal);
+      }
       return Response.json({
         data: {
           search: { issueCount: 0, nodes: [], pageInfo: { endCursor: "", hasNextPage: false } },
@@ -449,10 +555,8 @@ const server = Bun.serve({
     // As GitHub does: the bare sha for `Accept: application/vnd.github.sha` (what the Go
     // client's Ref asks for), the commit's JSON otherwise, and `422 No commit found for SHA`
     // for a commit the repository does not hold — the one answer HasCommit reads as absence.
-    // Only a 40-hex ref can be refused, but in a repository that names `source_files`: any other
-    // ref is a commit-ish, which a branch read asks this route for, and answers the repository's
-    // head as it always has. A repository that names `source_files` answers a branch it holds
-    // and refuses any other ref 422, as GitHub does, counting each such read (`refs`).
+    // Only a 40-hex ref can be refused: any other ref is a commit-ish, which a branch read asks
+    // this route for, and answers the repository's head as it always has.
     const commit = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)$/);
     if (request.method === "GET" && commit !== null) {
       const repo = repos.get(`${commit[1]}/${commit[2]}`);
@@ -464,39 +568,11 @@ const server = Bun.serve({
       if (isSHA && !heldCommits(repo).has(ref)) {
         return Response.json({ message: `No commit found for SHA: ${ref}` }, { status: 422 });
       }
-      if (!isSHA && repo.source_files !== undefined) {
-        countRead(refReads, `${commit[1]}/${commit[2]}`, ref);
-        if (!(repo.branches ?? ["main"]).includes(ref)) {
-          return Response.json({ message: `No commit found for SHA: ${ref}` }, { status: 422 });
-        }
-      }
       const sha = isSHA ? ref : commitFor(repo);
       if (request.headers.get("Accept") === "application/vnd.github.sha") {
         return new Response(sha, { headers: { "Content-Type": "application/vnd.github.sha" } });
       }
       return Response.json({ sha });
-    }
-
-    // A file of `source_files` at a commit the repository holds, as GitHub's contents read
-    // answers one under `Accept: application/vnd.github.object+json` (what the Go client's File
-    // asks for), and 404 for any other path or commit. Each read is counted (`contents`).
-    const contents = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/contents\/(.+)$/);
-    if (request.method === "GET" && contents !== null) {
-      const fullName = `${contents[1]}/${contents[2]}`;
-      const repo = repos.get(fullName);
-      const ref = url.searchParams.get("ref") ?? "";
-      const path = decodeURIComponent(contents[3] ?? "");
-      countRead(contentReads, fullName, `${ref}:${path}`);
-      const content = repo?.source_files?.[path];
-      if (repo === undefined || content === undefined || !heldCommits(repo).has(ref)) {
-        return Response.json({ message: "Not Found" }, { status: 404 });
-      }
-      return Response.json({
-        content: Buffer.from(content).toString("base64"),
-        encoding: "base64",
-        size: Buffer.byteLength(content),
-        type: "file",
-      });
     }
 
     // The architecture directory's subtree at a commit
