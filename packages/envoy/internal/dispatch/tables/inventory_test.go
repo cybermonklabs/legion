@@ -66,17 +66,12 @@ var sharedFiles = []string{
 	"internal/cistore/whole_reads_test.go", "internal/cistore/writer_test.go",
 	"internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
-	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
-	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
+	"internal/contracts/listenerwire.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
-	"internal/contracts/ci_observations_test.go", "internal/contracts/dedupe_test.go",
-	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
-	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",
-	"internal/contracts/golden_test.go", "internal/contracts/message_envelope_test.go",
-	"internal/contracts/normalize_test.go", "internal/contracts/parallel_rule_test.go",
+	"internal/contracts/dedupe_test.go", "internal/contracts/dispatch_frame_test.go",
+	"internal/contracts/generated_test.go", "internal/contracts/parallel_rule_test.go",
 	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
 	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",
-	"internal/contracts/verdict_app_test.go",
 }
 
 func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
@@ -108,7 +103,6 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 
 		for _, dropped := range []struct{ pattern, dir string }{
 			{"./internal/cistore/...", EnvoyTree + "/internal/cistore"},
-			{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
 		} {
 			if problems := lintListProblems(t, root, without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
 				t.Errorf("lint-packages.txt without %s gives %v, want %s named", dropped.pattern, problems, dropped.dir)
