@@ -86,9 +86,9 @@ type DispatchIssue struct {
 	// (OwnStatusWrite): the controller, an architect, or a person, the operator's legion issue
 	// status among them, as the write's row names it (record.OwnWriteAsker; the header of
 	// migration 20261206230000_request_asker lists each writer). A request for new work on a
-	// merged issue carries it to the request it writes. A decoded event, whose actor says who
-	// wrote it, carries none, but the event of such a write, which takes the asker its writer
-	// recorded before the write (ApplyFact's takeOwnWriteAsker).
+	// merged issue carries it to the request it writes. An event as decoded, whose actor says who
+	// wrote it, carries none. The event of such a write, as ApplyFact applies it, carries the asker
+	// its writer recorded before the write, taken from the write's row (takeOwnWriteAsker).
 	Requester claim.Role
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to at the event: its
 	// own, else its nearest ancestor's, else its project's default; empty when it resolves to none.
@@ -3324,7 +3324,9 @@ type factTurns interface {
 }
 
 // inFlightWrites exposes this daemon's own-write registry through its pool. A wrapper embedding
-// *store.Pool retains it. A pool exposing only store.TxPool has no locally active writes.
+// *store.Pool retains it. A pool that exposes only store.TxPool hides the registry, so ApplyFact
+// reads it as nil and treats no writer as active; that says nothing of whether a writer of the
+// daemon underneath is still active.
 type inFlightWrites interface {
 	InFlight() *store.InFlight
 }

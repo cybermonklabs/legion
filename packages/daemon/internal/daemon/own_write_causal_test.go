@@ -35,8 +35,8 @@ import (
 // schedule makes the two remote writes in their causal order and then applies what each actually
 // left, its route's own fact and its Dispatch event, in one legal order. The request the first
 // committed write made must survive with its asker whichever representation applies first, and
-// a later committed todo on the change it opened only reasserts the status
-// (dispatch://INFRA-6369/comment/f3e91a73-59ee-4f83-80c0-69f6a05263e0).
+// a later committed todo on the change it opened asks for the work that change is doing already,
+// so it only reasserts the status.
 
 // causalWriteOutcome is what happens to one status request on its way to Dispatch and back, which
 // decides what it leaves: only a committed write has a Dispatch event, and only a writer that had

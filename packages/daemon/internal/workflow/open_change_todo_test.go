@@ -45,12 +45,12 @@ func (r *waitRig) reassertions(issue, status string) int {
 }
 
 // A todo on a child whose next change runs, in each phase of the change's work and whoever writes
-// it, asks for the work that change is doing already, and only reasserts its status
-// (dispatch://INFRA-6369/comment/f3e91a73-59ee-4f83-80c0-69f6a05263e0). The child stays on that
-// change: at its generation, in its phase and at its status, with its change markers, its gates and
-// the controller's one request carried by it, as they were. The record takes the observation,
-// Dispatch at todo at its sequence, and one write sets the change's status back over the todo.
-// Re-entered, the child ran a new generation that was no change, and its request moved there.
+// it, asks for the work that change is doing already, and only reasserts its status. The child
+// stays on that change: at its generation, in its phase and at its status, with its change markers,
+// its gates and the controller's one request carried by it, as they were. The record takes the
+// observation, Dispatch at todo at its sequence, and one write sets the change's status back over
+// the todo. Re-entered, the child ran a new generation that was no change, and its request moved
+// there.
 func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

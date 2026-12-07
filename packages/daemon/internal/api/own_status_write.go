@@ -162,7 +162,9 @@ func callerOf(grant credential.Grant) statusWriteCaller {
 // 409 ISSUE_CHANGED with the route's own text, since its caller reads again rather than sending
 // the same request again. Any other refusal of Dispatch is answered 502 with Dispatch's code, or
 // DISPATCH_FAILED where it names none, and its message, and a write that failed before Dispatch
-// answered 502 DISPATCH_FAILED with the error, each naming the issue and the status. A record of
+// answered 502 DISPATCH_FAILED with the error, each naming the issue and the status. Among them,
+// KEY_COMMITTED says only that an earlier request under the write's key committed, which does not
+// show whether its status was written, so its text claims neither. A record of
 // the asker that fails is answered 500 RECORD_UNAVAILABLE, and nothing is written. Every write
 // leaves one line in the log, naming the route, the issue, the status, the caller and the sequence
 // it was fenced on: statusWriteLanded for a write Dispatch took, statusWriteNotLanded with the code
@@ -176,7 +178,8 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		return dispatch.Issue{}, false
 	}
 	// failed answers err, Dispatch's failure of the write or of the read before it, by what
-	// Dispatch said: either way nothing was written.
+	// Dispatch said. Nothing was written, except under KEY_COMMITTED: an earlier request under the
+	// write's key committed, and its status may or may not be among what that request wrote.
 	failed := func(err error) (dispatch.Issue, bool) {
 		var refusal *dispatch.Error
 		if !errors.As(err, &refusal) {
@@ -186,6 +189,11 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		s.log.Warn(statusWriteNotLanded, append(named, "code", refusal.Code, "error", refusal.Message)...)
 		if refusal.Code == "ISSUE_CHANGED" {
 			return notWritten(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
+		}
+		if refusal.Code == dispatch.IdempotencyKeyCommitted {
+			return notWritten(http.StatusBadGateway, refusal.Code,
+				fmt.Sprintf("Dispatch answered the status write of %s to %s %s: an earlier request under its key committed, which alone does not show whether the status was written: %s",
+					reading.Key, status, refusal.Code, refusal.Message))
 		}
 		return notWritten(http.StatusBadGateway, cmp.Or(refusal.Code, "DISPATCH_FAILED"),
 			fmt.Sprintf("Dispatch refused the status write of %s to %s: %s", reading.Key, status, refusal.Message))
@@ -442,6 +450,11 @@ type ownWriteFailure struct {
 // event records the child when the consumer delivers it. It reports why the record did not take the
 // write, or nil when it did or when there was nothing to apply. The write's event says who asked
 // (intake.OwnStatusWrite): requester, and person where a person asked through the operator's grant.
+// The fact is prepared first (Options.PrepareRepository), which reads the issue's repository and
+// applies first, from the issue's Dispatch event log, the events of an earlier status write a
+// caller asked for that the fact would pass over. A preparation that asks to be retried later
+// (intake.RetryLater) is reported 409 STATUS_APPLY_BACKOFF, and every other failed preparation 502
+// DISPATCH_FAILED, whichever of its reads failed.
 func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issue, requester claim.Role, person string) *ownWriteFailure {
 	if written.LastSeq <= 0 || !s.ownDispatchIssue(written.Key) {
 		return nil
@@ -456,7 +469,7 @@ func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issu
 		case errors.As(err, &later):
 			return &ownWriteFailure{http.StatusConflict, "STATUS_APPLY_BACKOFF", fmt.Sprintf("%s: Dispatch shows %s; %v; retry after %s", written.Key, written.Status, err, later.After)}
 		case err != nil:
-			return &ownWriteFailure{http.StatusBadGateway, "REPOSITORY_READ_FAILED", fmt.Sprintf("Dispatch shows %s %s, but its repository could not be read: %v; retry", written.Key, written.Status, err)}
+			return &ownWriteFailure{http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the daemon could not prepare its record: %v; retry", written.Key, written.Status, err)}
 		}
 		fact = prepared
 	}

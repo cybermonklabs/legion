@@ -89,18 +89,19 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 
 // A todo child whose repository cannot be read before it is recorded (the daemon's preparation
 // reads the issue's row (IssueRow) from Dispatch, the repository's Apps and its default branch from
-// GitHub) is not released: the answer names the read that failed, whatever answered it, and records
-// nothing, so the architect's retry of release_children records it. A child held back for GitHub's
-// rate limit on its repository's default-branch read (intake.RetryLater) is answered the release's
-// backoff, naming the wait.
+// GitHub, and, where a status write a caller asked for may lie unapplied, the issue's event log) is
+// not released: the answer, 502 DISPATCH_FAILED since the preparation holds more than one read,
+// names the read that failed, whatever answered it, and records nothing, so the architect's retry of
+// release_children records it. A child held back for GitHub's rate limit on its repository's
+// default-branch read (intake.RetryLater) is answered the release's backoff, naming the wait.
 func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 	for _, tc := range []struct {
 		name, code, want string
 		status           int
 		failure          error
 	}{
-		{"a read that failed", "REPOSITORY_READ_FAILED",
-			"could not read the repository of LEGION-209: read the repository Dispatch resolves for LEGION-209: Dispatch is down; retry release_children",
+		{"a read that failed", "DISPATCH_FAILED",
+			"could not prepare the record of LEGION-209: read the repository Dispatch resolves for LEGION-209: Dispatch is down; retry release_children",
 			http.StatusBadGateway, errors.New("read the repository Dispatch resolves for LEGION-209: Dispatch is down")},
 		{"a child held for GitHub's rate limit", "CHILD_RELEASE_BACKOFF",
 			"LEGION-209: prepare LEGION-209 on zeta/tools: GitHub's rate limit refused the read of its default branch; retry after 1s",

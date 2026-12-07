@@ -1186,12 +1186,11 @@ func recordedResolution(issue record.Issue) Resolution {
 // for that caller too: one re-entry, not two.
 //
 // A todo on a child whose next change runs in that live tree (runsNextChange) asks for the work
-// that change is doing already: the change carries the request that opened it, and a later todo on
-// it only reasserts its status (dispatch://INFRA-6369/comment/f3e91a73-59ee-4f83-80c0-69f6a05263e0).
-// So such a child is not re-entered: a new generation would no longer be that change, and its
-// request would move to a run that is no change (keepNextChange). A child of a tree that is not
-// live is left to admission's orphan door as before, a held child is re-entered, and admission
-// re-enters only stranded children at done, whose change no longer runs.
+// that change is doing already: the change carries the request that opened it, so a later todo on
+// it only reasserts its status. So such a child is not re-entered: a new generation would no longer
+// be that change, and its request would move to a run that is no change (keepNextChange). A child
+// of a tree that is not live is left to admission's orphan door, a held child is re-entered, and
+// admission re-enters only stranded children at done, whose change no longer runs.
 //
 // A done child's open production check stays open, at its look, through the new run, as a
 // re-admitted root's does: no look starts while the run holds the child (endLookPending,

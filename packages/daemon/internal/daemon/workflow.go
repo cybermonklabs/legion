@@ -2378,7 +2378,10 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// A listed issue's status write a caller asked for whose event the listing would pass over is
 	// applied first, as its event, from Dispatch's event log (catchUpListedOwnWrites): the listing
 	// names no actor, so in that event's place it would make the request a person's. The records
-	// are read after it, so they hold what it applied.
+	// are read after it, so they hold what it applied. An issue whose log that read cannot decode,
+	// whose log page the Dispatch client cannot read, or whose read Dispatch answers with a 5xx is
+	// left out of admission's decision with an ERROR line naming it, and the listing goes on; every
+	// other failure of the catch-up fails the listing.
 	held, err := w.catchUpListedOwnWrites(ctx, issues)
 	if err != nil {
 		return nil, err
@@ -2547,8 +2550,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			reconcile = w.admission.Recover
 		}
 		// A write the catch-up still left pending, one whose writer has not had Dispatch's answer
-		// yet, keeps its issue out of admission's decision: the listing's actorless view must not
-		// stand in for the event that says who asked, which applies when it arrives.
+		// yet or whose issue's event log the catch-up could not read, keeps its issue out of
+		// admission's decision: the listing's actorless view must not stand in for the event that
+		// says who asked, which applies when it arrives.
 		decided, err := w.outsidePendingOwnWrites(ctx, tx, listed, held)
 		if err != nil {
 			return err

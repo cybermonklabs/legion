@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -525,5 +526,69 @@ func TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker(t *testing.T)
 	}
 	if echo := applyEcho(t, h, "held-echo-after-retried-fence", statusEcho(5, "icebox")); echo.Requester != claim.RoleArchitect || !echo.StatusMove {
 		t.Fatalf("the held write's late event = %+v, want the original architect's asker and move", echo)
+	}
+}
+
+// A write sent again under its row's key that Dispatch answers KEY_COMMITTED learns only that an
+// earlier request under that key committed, which does not show whether the status was written.
+// The route answers 502 KEY_COMMITTED in words that claim neither that Dispatch refused the write
+// nor that it wrote the status, and keeps the row and its asker, for the write's event or the
+// issue's event log to settle.
+func TestKeyCommittedClaimsNeitherARefusalNorAWrite(t *testing.T) {
+	h, _, statuses := statusHarness(t)
+	earlier := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "todo", Requester: claim.RoleController,
+		Operation: "legion:set_status:" + statusChild + ":earlier"}
+	standingAsker(t, h, earlier)
+	before := askerRowsWhole(t, h, statusChild)
+	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the request under this key already ran"}
+	want := "Dispatch answered the status write of " + statusChild + " to todo KEY_COMMITTED: an earlier request under its key committed, " +
+		"which alone does not show whether the status was written: the request under this key already ran"
+	refusedSaying(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), http.StatusBadGateway, dispatch.IdempotencyKeyCommitted, want)
+	if sent := []string{earlier.Operation}; !slices.Equal(statuses.statusKeys, sent) {
+		t.Fatalf("Dispatch was sent the keys %v, want the standing write's own, %v", statuses.statusKeys, sent)
+	}
+	if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, before) {
+		t.Fatalf("the askers of %s after KEY_COMMITTED = %q, want the standing one kept, %q", statusChild, after, before)
+	}
+}
+
+// A status write that landed but whose record the daemon could not prepare is answered 502
+// DISPATCH_FAILED, saying that Dispatch shows the status, whichever read of the preparation failed:
+// the read of the issue's repository, or the catch-up that applies first, from the issue's Dispatch
+// event log, the events of an earlier write a caller asked for. A preparation that asks to be
+// retried later (intake.RetryLater) is answered 409 STATUS_APPLY_BACKOFF. Either way the route
+// applies no fact, so the write's row stays for its event to take.
+func TestALandedWriteWhoseRecordCannotBePreparedIsADispatchFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{name: "an event log the catch-up cannot read", err: errors.New("read the events of " + statusChild +
+			" after 4 to apply a status write it asked for before a later fact: UNAVAILABLE: Dispatch is starting"),
+			status: http.StatusBadGateway, code: "DISPATCH_FAILED"},
+		{name: "a repository read that failed", err: errors.New("read the repository Dispatch resolves for " + statusChild + ": GitHub answered 502"),
+			status: http.StatusBadGateway, code: "DISPATCH_FAILED"},
+		{name: "a preparation to retry later", err: &intake.RetryLater{After: time.Second, Waiting: true, Err: errors.New("an earlier write's event is not applied yet")},
+			status: http.StatusConflict, code: "STATUS_APPLY_BACKOFF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, statuses := statusHarness(t, func(opts *Options) {
+				opts.PrepareRepository = func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error) {
+					return intake.DispatchIssue{}, tc.err
+				}
+			})
+			cause := refused(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), tc.status, tc.code)
+			if want := fmt.Sprintf("Dispatch shows %s todo, but the daemon could not prepare its record: %v; retry", statusChild, tc.err); tc.code == "DISPATCH_FAILED" && cause != want {
+				t.Fatalf("the answer says %q, want %q", cause, want)
+			}
+			if want := []statusWrite{{issue: statusChild, status: "todo", seq: 4}}; !slices.Equal(statuses.writes, want) {
+				t.Fatalf("Dispatch took the writes %+v, want the one todo at sequence 4", statuses.writes)
+			}
+			if got, want := askerRows(t, h, statusChild), []string{`(4,todo,controller,"")`}; !slices.Equal(got, want) {
+				t.Fatalf("the askers of %s after the failed preparation = %q, want the write's own kept, %q", statusChild, got, want)
+			}
+		})
 	}
 }

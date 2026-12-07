@@ -34,13 +34,15 @@
 -- advances. A failed fence is logged and the next call at that reading tries it again. The
 -- daemon's own writer fences and reads again too. The message ends any chance that the standing
 -- write lands later; a write that landed before the fence stands, with its own asker. A row goes
--- only on Dispatch's own refusal of the write's first request, or of a request its key's stored
--- answer replays, since such a write never lands, or once a real event of the issue past its
--- reading applies. No row expires, and none is written over. Once its writer learns that the write
--- landed, the row keeps the sequence of the write's last event on the issue as Dispatch's answer
--- names it (landed_seq, 0 until then): every event of the write lies between its reading and that
--- sequence, so its status event, the one issue event among them, is the event the row's asker
--- belongs to.
+-- only in four cases: on Dispatch's own refusal of the write's first request, or of a request its
+-- key's stored answer replays, since such a write never lands; where the issue's Dispatch event log
+-- shows that the write never landed (intake's SettleOwnWrites, which a catch-up runs); where an
+-- acceptance's set-back cannot be queued, so its request is never sent; or once a real event of
+-- the issue past its reading applies. No row expires, and none is written over. Once its writer
+-- learns that the write landed, the row keeps the sequence of the write's last event on the issue
+-- as Dispatch's answer names it (landed_seq, 0 until then): every event of the write lies between
+-- its reading and that sequence, so its status event, the one issue event among them, is the event
+-- the row's asker belongs to.
 --
 -- Dispatch's fence makes a write's events the first after its reading, and its status event the
 -- first issue event among them, and every reading of the daemon's is a sequence Dispatch showed,

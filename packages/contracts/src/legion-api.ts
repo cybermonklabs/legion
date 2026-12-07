@@ -3088,7 +3088,12 @@ export const LegionHandoffCompleteRequest = z
  * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED`, writing
  * nothing, when the issue changed in Dispatch since that reading, and refuses an issue of another
  * Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request with no
- * `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. */
+ * `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. It answers
+ * `500 RECORD_UNAVAILABLE`, writing nothing, where the daemon could not record who asked for the
+ * write before it, and a `502` that carries Dispatch's own code where Dispatch answered the write
+ * under its key with one: `KEY_IN_FLIGHT` while an earlier request under the key still runs,
+ * `KEY_REUSED` where the key names another request, and `KEY_COMMITTED` where an earlier request
+ * under the key committed, which does not show whether the status was written. */
 export const LegionIssueStatusRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3315,7 +3320,9 @@ export const LegionRootCloseRequest = z.strictObject({
 
 /** `api.ChildRequest`, an architect's rerun_child of one issue it owns: any child of its tree for
  * the tree root's architect, and only an issue under its own issue for a child's own architect
- * (`ISSUE_NOT_OWNED` otherwise). */
+ * (`ISSUE_NOT_OWNED` otherwise). Its write of `todo` answers as `LegionIssueStatusRequest`'s does
+ * where it is not made or not known to be made: `500 RECORD_UNAVAILABLE`, or a `502` that carries
+ * `KEY_IN_FLIGHT`, `KEY_REUSED` or `KEY_COMMITTED`. */
 export const LegionChildRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

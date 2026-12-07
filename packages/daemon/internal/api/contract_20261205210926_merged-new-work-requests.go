@@ -21,8 +21,15 @@ package api
 // `409` first posts a message on the issue that fences it, after which it has landed or never
 // lands, so the caller's next reading is past it. A write through the operator's grant confirms
 // no never-merged work, since under `controller: operator` the controller's agent holds the
-// operator token too: only a person's `backlog` in Dispatch does. No request or answer shape of
-// any route changes, and no state key arrives.
+// operator token too: only a person's `backlog` in Dispatch does. `set_status`, `rerun_child` and
+// `release_children` answer `500 RECORD_UNAVAILABLE`, writing nothing, where the daemon cannot
+// record who asked before the write, and a `502` with Dispatch's own code where Dispatch answers
+// the write under its key with `KEY_IN_FLIGHT`, `KEY_REUSED` or `KEY_COMMITTED`; a `KEY_COMMITTED`
+// shows only that an earlier request under the key committed, not whether its status was written.
+// Their preparation of an issue's record now also reads its Dispatch event log, so a failed
+// preparation is answered `502 DISPATCH_FAILED` where `release_children` and the record of a
+// route's own write answered `502 REPOSITORY_READ_FAILED`. No request or answer shape of any route
+// changes, and no state key arrives.
 const mergedNewWorkRequestsContract = 20261205210926
 
 func init() {

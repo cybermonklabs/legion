@@ -32,8 +32,11 @@ import (
 )
 
 // loggedEvent is one event of an issue's Dispatch event log, as Dispatch serves it
-// (dispatch.Client.EventsAfter): its sequence, its type, and the fact the Dispatch consumer decodes
-// it to (intake.DecodeDispatchEvent), nil for an event the consumer applies nothing of.
+// (dispatch.Client.EventsAfter) and the daemon's catch-up reads it (decodeEventLog): its sequence,
+// its type, and the fact the Dispatch consumer decodes it to (intake.DecodeDispatchEvent), nil for
+// an event the consumer applies nothing of. An issue event's fact is the issue fact the catch-up
+// reads. The catch-up reads no other event's payload, so the fact of any other event is decoded
+// here, for a test that delivers it as the consumer does.
 type loggedEvent struct {
 	seq  int64
 	kind string
@@ -47,20 +50,23 @@ func loggedEventsAfter(t *testing.T, client *dispatch.HTTPClient, key string, af
 	if err != nil {
 		t.Fatalf("read the events of %s after %d: %v", key, after, err)
 	}
-	events := make([]loggedEvent, 0, len(raw))
-	for _, encoded := range raw {
-		var head struct {
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
+	project := claim.ProjectOfKey(key)
+	entries, err := decodeEventLog(project, key, raw)
+	if err != nil {
+		t.Fatalf("decode the events of %s after %d: %v", key, after, err)
+	}
+	events := make([]loggedEvent, len(entries))
+	for i, entry := range entries {
+		events[i] = loggedEvent{seq: entry.seq, kind: entry.kind}
+		if entry.issue != nil {
+			events[i].fact = *entry.issue
+			continue
 		}
-		if err := json.Unmarshal(encoded, &head); err != nil {
-			t.Fatalf("read an event of %s: %v", key, err)
-		}
-		fact, _, err := intake.DecodeDispatchEvent(claim.ProjectOfKey(key), key, encoded)
+		fact, _, err := intake.DecodeDispatchEvent(project, key, raw[i])
 		if err != nil {
-			t.Fatalf("decode the event %d of %s (%s): %v", head.Seq, key, head.Type, err)
+			t.Fatalf("decode the event %d of %s (%s) as the consumer does: %v", entry.seq, key, entry.kind, err)
 		}
-		events = append(events, loggedEvent{seq: head.Seq, kind: head.Type, fact: fact})
+		events[i].fact = fact
 	}
 	return events
 }

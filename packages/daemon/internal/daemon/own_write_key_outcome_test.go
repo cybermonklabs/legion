@@ -29,14 +29,15 @@ import (
 )
 
 // The tests of what Dispatch's keyed layer does not settle about a status write the daemon made
-// under a key (plan v10, dispatch://INFRA-6369/comment/c0007681-d563-4fbe-8941-0d5ce3b0aedc): a
-// key past its window, whose repeat Dispatch runs afresh, and KEY_COMMITTED, which says that some
-// transaction of the key's request committed and not which one. Every answer is the real scratch
-// Dispatch's. A test changes only what a day's wait or a lost answer leaves in the key's own row
-// of Dispatch's request_keys, with the statements Dispatch's own keyed-layer tests use
-// (request_keys_test.go: TestAKeyPastItsWindowIsUnusedAgain's age and loseAnswer), each scoped to
-// the one key and required to change exactly its row. No test writes committed_at, which only the
-// key's own request's transactions set, and none builds a Dispatch answer.
+// under a key: a key past its window, whose repeat Dispatch runs afresh, and KEY_COMMITTED, which
+// says that some transaction of the key's request committed and not which one. Neither settles the
+// write, so its row stands until the issue's Dispatch event log or the write's own event settles
+// it. Every answer is the real scratch Dispatch's. A test changes only what a day's wait or a lost
+// answer leaves in the key's own row of Dispatch's request_keys, with the statements Dispatch's own
+// keyed-layer tests use (request_keys_test.go: TestAKeyPastItsWindowIsUnusedAgain's age and
+// loseAnswer), each scoped to the one key and required to change exactly its row. No test writes
+// committed_at, which only the key's own request's transactions set, and none builds a Dispatch
+// answer.
 
 // scratchAgentKeyLogin is the login a scratch Dispatch keeps the keys of the shared agent bearer
 // under (Dispatch's requestKeyAgentToken): the bearer the daemon's client sends.

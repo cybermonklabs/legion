@@ -828,7 +828,10 @@ func (s *server) enterTodoChild(w http.ResponseWriter, r *http.Request, grant cr
 			s.writeFailure(w, r, http.StatusConflict, "CHILD_RELEASE_BACKOFF", fmt.Sprintf("%s: %v; retry after %s", child.Key, err, later.After))
 			return "", false
 		case err != nil:
-			s.writeFailure(w, r, http.StatusBadGateway, "REPOSITORY_READ_FAILED", fmt.Sprintf("could not read the repository of %s: %v; retry release_children", child.Key, err))
+			// The preparation reads the child's repository and, where a status write a caller asked
+			// for may lie unapplied below this view, the child's Dispatch event log (the daemon's
+			// own-write catch-up), so the answer names neither read alone.
+			s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("could not prepare the record of %s: %v; retry release_children", child.Key, err))
 			return "", false
 		}
 		observed = prepared

@@ -196,7 +196,8 @@ type Pool struct {
 	maxConns int
 	// factTurn holds the one turn this pool gives at a time to a fact (FactTurn).
 	factTurn chan struct{}
-	// inFlight counts this daemon's own writes until their writers have kept their answers.
+	// inFlight counts this daemon's own status writes while their writers' calls are active
+	// (InFlight).
 	inFlight InFlight
 	// log is where the pool's refusals (logRefusal) and Transact's lines about a commit over the
 	// pool (logOf) are written, and nil writes them to the process's default logger, as the
@@ -219,8 +220,12 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
-// InFlight is this daemon's counted set of own writes whose answers have not settled yet.
-// The API, outbox and fact handling share it through this pool.
+// InFlight is this daemon's registry of its own status writes whose writers' calls are still
+// active: a writer holds its write's operation from before it records the write's row until it has
+// kept what Dispatch's answer settled, or until its call ends without an answer (InFlight.Begin).
+// It does not hold every write whose outcome is unsettled: a write whose call ended with no answer
+// that settles it leaves the registry, and its row alone keeps it unresolved. The API, outbox and
+// fact handling share it through this pool.
 func (p *Pool) InFlight() *InFlight {
 	return &p.inFlight
 }

@@ -4053,13 +4053,16 @@ type Store interface {
 	// fenced on its reading and who asked for it, before that write goes, where no row stands at
 	// that reading of the issue, and answers the row that holds the reading and whether this call
 	// recorded it. A row that stands is answered as it is and never written over, whatever its age:
-	// its write may land, so its asker stands until Dispatch refuses that write or a real event of
-	// the issue past the reading takes it. A row another transaction commits while the insert
-	// waits on it is answered as the zero row, which is no write's own (OwnWriteAsker.SameWrite).
+	// its write may land, so its asker stands until Dispatch refuses that write, the issue's
+	// Dispatch event log shows that the write never landed (intake's SettleOwnWrites), an
+	// acceptance's set-back cannot be queued so its request is never sent, or a real event of the
+	// issue past the reading takes it. A row another transaction commits while the insert waits on
+	// it is answered as the zero row, which is no write's own (OwnWriteAsker.SameWrite).
 	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)
-	// DropOwnWriteAsker deletes asker's row, by its issue, reading and operation, where it stands:
-	// Dispatch refused that very write, so no event of it comes. A row of another operation at the
-	// reading is left.
+	// DropOwnWriteAsker deletes asker's row, by its issue, reading and operation, where it stands,
+	// once its write is known never to land, so no event of it comes: Dispatch refused that very
+	// write, the issue's Dispatch event log shows that it never landed, or its request was never
+	// sent. A row of another operation at the reading is left.
 	DropOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) error
 	// LandOwnWriteAsker keeps on asker's row, by its issue, reading and operation, where it stands,
 	// landedSeq: the sequence of the write's last event on the issue as Dispatch answered the write,
