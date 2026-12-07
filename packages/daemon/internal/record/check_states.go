@@ -35,8 +35,7 @@ func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheck
 	tag, err := tx.Exec(ctx, `insert into check_states (issue, repo, head, check_id, state, reason, roles, ci_case, dispatch_seq)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		on conflict (issue, repo, head, check_id) do update set state = excluded.state, reason = excluded.reason,
-			roles = excluded.roles, ci_case = excluded.ci_case, dispatch_seq = excluded.dispatch_seq
-		where check_states.dispatch_seq < excluded.dispatch_seq`,
+			roles = excluded.roles, ci_case = excluded.ci_case, dispatch_seq = excluded.dispatch_seq`,
 		state.Issue, state.Repo, state.Head, state.Check, state.State, state.Reason, roles, state.CICase, state.Seq)
 	if err != nil {
 		return false, fmt.Errorf("put the state of check %s of %s at %s of %s at sequence %d: %w", state.Check, state.Issue, state.Head, state.Repo, state.Seq, err)
