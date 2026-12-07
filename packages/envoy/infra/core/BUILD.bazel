@@ -73,11 +73,7 @@ go_test(
         "//packages/envoy/internal/testnats:all_files",  # keep
     ],
     embed = [":core"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
     # The forced-order runs of this package compile its tests (go_srcs of //packages/envoy/scripts).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -111,7 +107,9 @@ go_test(
 # (its step's --test_filter gives way to this -test.run, which rules_go's test main parses after
 # it): each starts testnats.HubImage through Docker (internal/testnats/image.go) and runs the task's
 # health check in the container, so the part runs outside the sandbox and reaches the network for
-# the image the job pulled. It is a line of bazel/go/services-r10-exceptions.txt (docker-subject).
+# the image the job pulled. It is a line of bazel/go/services-r10-exceptions.txt (docker-subject):
+# it starts no service, and each Postgres URL .bazelrc passes is empty in its env, so it takes none
+# from the job.
 # keep
 go_test_part(
     name = "core_image_health_test",
@@ -120,6 +118,12 @@ go_test_part(
         "-test.run",
         anchored(IMAGE_HEALTH_TESTS),
     ],
+    env = {
+        "BROKER_TEST_DATABASE_URL": "",
+        "DISPATCH_TEST_DATABASE_URL": "",
+        "LEGION_TEST_PG_DSN": "",
+    },
+    services = [],
     tags = [
         "no-sandbox",
         "requires-network",

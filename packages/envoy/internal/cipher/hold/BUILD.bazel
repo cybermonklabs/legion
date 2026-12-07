@@ -27,6 +27,7 @@ go_test(
         "verdict_internal_test.go",
     ],
     embed = [":hold"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectaccess",

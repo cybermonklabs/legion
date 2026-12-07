@@ -56,6 +56,7 @@ go_test(
         "store_test.go",
     ],
     embed = [":store"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",

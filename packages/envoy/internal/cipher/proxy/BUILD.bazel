@@ -96,6 +96,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":proxy"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",

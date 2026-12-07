@@ -380,6 +380,7 @@ go_test(
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/buildversion",

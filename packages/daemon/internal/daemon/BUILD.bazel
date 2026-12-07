@@ -801,7 +801,6 @@ go_test(
         "//packages/pi-shared:src/workspace-recreated.ts",  # keep
     ],
     embed = [":daemon"],
-    services = ["postgres"],
     # The forced-order run of TestDaemonPermissionsOnRealServers on v2.15.3 compiles its tests
     # (go_srcs of //packages/envoy/scripts).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -937,7 +936,6 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
-    services = ["postgres"],
 )
 
 # keep
@@ -948,7 +946,6 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
-    services = ["postgres"],
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
@@ -991,7 +988,7 @@ go_test_part(
 
 # The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
 # and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason.
-# Its own Postgres service puts this candidate under block-network and linux-sandbox.
+# It keeps the job's Postgres (bazel/go/services-kept.txt) until a cut brings it within its bar.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -1009,7 +1006,6 @@ go_test_part(
         "//scripts/e2e/lib:pack-plugin.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
-    services = ["postgres"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

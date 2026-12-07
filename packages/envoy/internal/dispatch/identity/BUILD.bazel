@@ -35,6 +35,7 @@ go_test(
         "person_test.go",
     ],
     embed = [":identity"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",

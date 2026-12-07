@@ -16,6 +16,7 @@ go_test(
     name = "reread_test",
     srcs = ["reread_test.go"],
     embed = [":reread"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",

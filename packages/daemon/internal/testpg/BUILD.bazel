@@ -25,6 +25,7 @@ go_test(
         "template_test.go",
     ],
     embed = [":testpg"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",

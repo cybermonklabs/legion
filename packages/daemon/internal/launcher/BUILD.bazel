@@ -148,12 +148,11 @@ go_test(
     # empty memory filesystem for each test (--sandbox_tmpfs_path=/run/legion-test) and
     # .github/actions/setup-bazel makes the mount point. A run without that configuration needs a
     # writable /run/legion-test of its own, or its role-namespace tests fail at their start.
-    # It takes no block-network yet: its tests read the job's Postgres (testdb) on the runner's
-    # loopback, which a network namespace of its own would hide.
     env = {
         "LAUNCHER_TEST_LAYOUT_BASE": "/run/legion-test",
         "LAUNCHER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },  # keep
+    services = ["postgres"],
     # starts-process names each TestPGDisk test whose passing run starts its own cluster
     # (newPGDiskRig, through legion-testpg's pg_ctl start), which services-start.jsonl must then
     # hold; launcher_norace_test inherits them and runs none of those tests.

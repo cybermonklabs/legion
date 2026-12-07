@@ -30,6 +30,7 @@ go_test(
         "node_answer_test.go",
     ],
     embed = [":asks"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",

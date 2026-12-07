@@ -258,6 +258,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":dispatch_lib"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/going",

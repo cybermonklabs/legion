@@ -1619,7 +1619,6 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
     ],
-    services = ["postgres"],
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -1763,7 +1762,8 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Only api_test takes its own Postgres in the first pilot; no sibling part moves with it.
+# api_test reads the job's Postgres (bazel/go/services-kept.txt), so each part names the server it
+# starts itself.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -1772,7 +1772,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
-    services = [],
+    services = ["postgres"],
 )
 
 # keep
@@ -1783,7 +1783,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
-    services = [],
+    services = ["postgres"],
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
@@ -1798,7 +1798,7 @@ go_test_part(
         anchored(REPOSITORY_WALKS),
     ],
     data = ["//:tree"],
-    services = [],
+    services = ["postgres"],
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
@@ -1812,16 +1812,14 @@ go_test_part(
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    services = [],
+    services = ["postgres"],
     tags = ["exclusive"],
 )
 
-# The priorities read's bounds, on the second Postgres that preloads pg_stat_statements. The
-# target's env names DISPATCH_PG_STAT_DATABASE_URL as its server's variable (storetest's
-# DatabaseURLFromEnv), which envoy-go's race-impossible step passes beside the service's
-# DISPATCH_TEST_DATABASE_URL to the unit's one bazel test; where it is unset, as in a run of this
-# target that names only DISPATCH_TEST_DATABASE_URL, that one is the server. A target's env wins
-# over --test_env, so the target names the variable, never the URL.
+# The priorities read's bounds, on the second Postgres that preloads pg_stat_statements, which the
+# target starts (postgres_pg_stat, whose URL is DISPATCH_PG_STAT_DATABASE_URL). Its env names that
+# variable as its server's (storetest's DatabaseURLFromEnv), so its tests read that server, not the
+# one DISPATCH_TEST_DATABASE_URL names.
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -1836,7 +1834,7 @@ go_test_part(
         ]),
     ],
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
-    services = [],
+    services = ["postgres_pg_stat"],
 )
 
 # The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
@@ -1863,7 +1861,7 @@ go_test_part(
             "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),
     ],
-    services = [],
+    services = ["postgres"],
 )
 
 # The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
@@ -1880,7 +1878,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    services = [],
+    services = ["postgres"],
     tags = ["exclusive"],
 )
 
@@ -1926,7 +1924,7 @@ go_test_part(
         ":commands_go_srcs",
         "//packages/envoy:tree",
     ],
-    services = [],
+    services = ["postgres"],
 )
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual

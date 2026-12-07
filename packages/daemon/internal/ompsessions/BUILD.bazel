@@ -54,13 +54,11 @@ go_test(
         "OMPSESSIONS_TEST_PGBOUNCER": "$(rlocationpath //bazel/postgres:bin_pgbouncer)",
         "OMPSESSIONS_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
     },
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    services = ["postgres"],
     # starts-process names each top-level test whose passing run starts a server process of its
     # own, which services-start.jsonl must then hold (testservicetiming): the pools of
     # TestEveryPoolPinsItsSearchPath.
     tags = [
-        "no-sandbox",
-        "requires-network",
         "starts-process:pgbouncer:TestEveryPoolPinsItsSearchPath",
     ],  # keep
     deps = [

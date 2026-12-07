@@ -37,6 +37,7 @@ go_test(
         "stream_test.go",
     ],
     embed = [":events"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

@@ -223,6 +223,7 @@ go_test(
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
     embed = [":supervise"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",

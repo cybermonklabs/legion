@@ -232,6 +232,7 @@ go_test(
         ":commands_go_srcs",  # keep
     ],
     embed = [":loadtest_lib"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",

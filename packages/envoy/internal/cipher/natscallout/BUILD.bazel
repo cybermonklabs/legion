@@ -74,11 +74,7 @@ go_test(
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
     embed = [":natscallout"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
     # The forced-order runs of this package compile its tests (go_srcs of //packages/envoy/scripts).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = select({
@@ -558,9 +554,5 @@ go_test_part(
         "-test.run",
         anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
     ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )

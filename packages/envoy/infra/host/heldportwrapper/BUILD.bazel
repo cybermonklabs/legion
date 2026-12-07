@@ -36,6 +36,7 @@ go_test(
         "//packages/envoy:listener_go_srcs",  # keep
     ],
     embed = [":heldportwrapper_lib"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/cmdtest",

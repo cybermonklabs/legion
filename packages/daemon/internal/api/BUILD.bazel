@@ -318,6 +318,7 @@ go_test(
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     embed = [":api"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",

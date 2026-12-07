@@ -220,6 +220,7 @@ go_test(
         "//packages/daemon:legion_go_srcs",  # keep
     ],
     embed = [":sandbox"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

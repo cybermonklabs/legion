@@ -21,6 +21,7 @@ go_test(
     name = "deliveryaudit_test",
     srcs = ["deliveryaudit_test.go"],
     data = glob(["testdata/**"]),
+    services = ["postgres"],
     deps = [
         ":deliveryaudit",
         "//packages/envoy/internal/bus",

@@ -30,6 +30,7 @@ go_test(
         "slack_channels_test.go",
     ],
     embed = [":projectaccess"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",

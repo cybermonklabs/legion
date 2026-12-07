@@ -35,6 +35,7 @@ go_test(
         "sweep_wait_test.go",
     ],
     embed = [":redeliver"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",

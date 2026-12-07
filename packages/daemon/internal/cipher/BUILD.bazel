@@ -33,6 +33,7 @@ go_test(
     # (keySetAnswersFile).
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
     embed = [":cipher"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/testlog",

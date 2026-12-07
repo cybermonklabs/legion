@@ -72,6 +72,7 @@ go_test(
         "stopwatch_test.go",
     ],
     embed = [":session"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",

@@ -164,6 +164,7 @@ go_test(
     # its own (startLogged, awaitReady), which services-start.jsonl must then hold
     # (testservicetiming); without --config=natslive none of them is in the binary.
     tags = [
+        "block-network",
         "starts-process:nats:TestClusteredNatsHubCluster",
         "starts-process:nats:TestClusteredNatsHubRouteAuthorizationRendersAndRuns",
         "starts-process:nats:TestClusteredNatsHubRoutesKeepTheirPingBesideACallout",

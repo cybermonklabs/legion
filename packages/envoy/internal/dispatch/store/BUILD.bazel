@@ -208,6 +208,7 @@ go_test(
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
     ],
     embed = [":store"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

@@ -48,6 +48,7 @@ go_test(
     env = {
         "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
     },
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",

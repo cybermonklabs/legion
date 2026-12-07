@@ -34,6 +34,7 @@ go_test(
         "testdb_test.go",
     ],
     embed = [":testdb"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testpool",

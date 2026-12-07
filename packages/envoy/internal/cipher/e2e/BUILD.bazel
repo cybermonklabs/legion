@@ -7,6 +7,7 @@ go_test(
         "groups_e2e_test.go",
         "release_compat_test.go",
     ],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",

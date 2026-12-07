@@ -22,6 +22,7 @@ go_test(
         "two_builds_test.go",
     ],
     embed = [":dashboard"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",

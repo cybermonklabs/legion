@@ -6,6 +6,7 @@ go_test(
         "seed_test.go",
         "shape_file_test.go",
     ],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",

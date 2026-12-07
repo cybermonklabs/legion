@@ -49,12 +49,7 @@ go_test(
         "store_contract_test.go",
     ],
     embed = [":seed"],
-    # Its tests run every NATS server in the test process; the target keeps these tags until it
-    # takes block-network, when the services pilot moves it.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["block-network"],  # keep
     # The forced-order runs of this package compile its tests (go_srcs of //packages/envoy/scripts).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [

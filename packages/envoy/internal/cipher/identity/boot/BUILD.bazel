@@ -38,6 +38,7 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":boot"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",

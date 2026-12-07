@@ -16,6 +16,7 @@ go_test(
         "parallel_rule_test.go",
     ],
     embed = [":natsversion"],
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
