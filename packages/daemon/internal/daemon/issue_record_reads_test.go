@@ -2,17 +2,76 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+// seedChainOffTheIssuesBranch records CAPTURE-1 in implementing with a plan of tasks a and b, b
+// needing a, so b alone merges (record.StoredPlan.Merging), each running at its implementer's step
+// on its own slug's branch, legion/CAPTURE-1.a and legion/CAPTURE-1.b. Task x of the plan started
+// first and took the issue's own branch legion/CAPTURE-1 (record.Store.AssignTaskBranch), and was
+// then stopped and deleted, as a later version that removes it does, so no task holds the issue's
+// branch (record.StoredPlan.TaskOfBranch). x's #86 on that branch is recorded closed at head-x on
+// main, at GitHub's clock of its close, closedAt.
+func seedChainOffTheIssuesBranch(t *testing.T, pool *store.Pool, closedAt time.Time) {
+	t.Helper()
+	records := record.NewStore()
+	v := record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, id := range []string{"x", "a", "b"} {
+		task := record.PlanTask{Issue: "CAPTURE-1", Generation: 1, Task: id, PlanVersion: 1, BlockText: "Task " + id + ".", State: record.TaskWaiting}
+		if id == "b" {
+			task.Needs = []string{"a"}
+		}
+		tasks = append(tasks, task)
+		steps = append(steps, record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation"})
+	}
+	closed := openOn(86, "legion/CAPTURE-1", "head-x")
+	closed.Base, closed.State, closed.HeadUpdatedAt = "main", record.PullRequestClosed, closedAt
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
+			Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+			return err
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, record.NameAgents(nil, steps, nil)); err != nil {
+			return err
+		}
+		for _, give := range []struct{ task, branch string }{{"x", "legion/CAPTURE-1"}, {"a", "legion/CAPTURE-1.a"}, {"b", "legion/CAPTURE-1.b"}} {
+			branch, err := records.AssignTaskBranch(ctx, tx, "CAPTURE-1", 1, give.task)
+			if err != nil {
+				return err
+			}
+			if branch != give.branch {
+				return fmt.Errorf("task %s took %s, want %s", give.task, branch, give.branch)
+			}
+			if err := records.MoveTask(ctx, tx, "CAPTURE-1", 1, give.task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		if err := records.StopTask(ctx, tx, "CAPTURE-1", 1, "x", "task x was removed by a later version"); err != nil {
+			return err
+		}
+		if err := records.DeleteTasks(ctx, tx, "CAPTURE-1", 1, []string{"x"}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, closed)
+	}); err != nil {
+		t.Fatalf("seed CAPTURE-1, its tasks a and b off the issue's branch and x's #86 closed there: %v", err)
+	}
+}
 
 // Each read of an issue's records holds the pull request its caller asks for, on an issue of two
 // tasks beside two pull requests of no task. CAPTURE-1's tasks a and b hold a's #86 on
@@ -31,6 +90,12 @@ import (
 //     hands #88 under its own target, and nothing under b's (startReadFailed).
 //   - With a's #86 open on GitHub and none recorded, as a lost opened leaves it, the read of task a
 //     applies its opened and reads it back as a's (issuePullRequestFromRecord).
+//   - On a plan of tasks a and b, b needing a, each on its own slug's branch since task x, which
+//     took the issue's branch, was removed (seedChainOffTheIssuesBranch), no task holds the issue's
+//     branch. Its #86 there is recorded closed and GitHub lists it open again, as when the start
+//     read listed it open and it closed and reopened before its read: the read of that branch
+//     (issuePullRequestOnBranch) applies the reopen, which the workflow records there since b alone
+//     merges (workflow's pullRequestOpened), and reads #86 back open from the branch's row.
 //
 // The fault it catches is a read that holds the pull request of a task its caller did not ask for,
 // or another pull request of no task than the one on the branch it was asked for. Its controls:
@@ -39,9 +104,13 @@ import (
 // nothing and the third hands nothing under its own target; judgedTaskSelectedByRecord judging the
 // plan's first task in place of the one that merges, under which the read that names no task holds
 // a's #86; issueRecord judging the zero task in place of the named one, under which the reads of
-// task a hold nothing; and issueRecordOnBranch reading, for a branch no task holds, the issue's
-// first pull request that names no task (PullRequestNamingNoTask), under which the read of
-// legion/CAPTURE-1.x does not hold #89.
+// task a hold nothing; issueRecordOnBranch reading, for a branch no task holds, the issue's first
+// pull request that names no task (PullRequestNamingNoTask), under which the read of
+// legion/CAPTURE-1.x does not hold #89; and issuePullRequestFromRecord reading back, after the
+// opened it applied, the record of the task its read judged (issueRecord of the task the branch
+// holds, or issueRecordSelectedTask for a run with no plan rows) in place of the branch's row,
+// under which the read of the issue's own branch on the chain holds nothing, though the reopen
+// recorded #86 open there.
 func TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor(t *testing.T) {
 	t.Parallel()
 	a, _ := record.TaskOf("a")
@@ -137,6 +206,24 @@ func TestEachReadOfAnIssuesRecordHoldsThePullRequestItIsAskedFor(t *testing.T) {
 		mu.Unlock()
 		if err != nil || number(pr) != 86 || pr.Task != "a" {
 			t.Fatalf("the read of task a, with a's #86 open on GitHub and none recorded, holds %+v, %v after listing %v; want a's #86 as its opened recorded it", pr, err, heads)
+		}
+	})
+
+	t.Run("the read of the issue's own branch that no task holds reads back the pull request GitHub reopened there", func(t *testing.T) {
+		t.Parallel()
+		pool := isolatedOutboxPool(t)
+		reopenedAt := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC)
+		seedChainOffTheIssuesBranch(t, pool, reopenedAt.Add(-time.Hour))
+		var listed atomic.Int32
+		w := readRuntime(pool, pullRequestStandIn(t, "head-x", reopenedAt, &listed).URL, quietLogger())
+
+		pr, err := w.issuePullRequestOnBranch(context.Background(), "CAPTURE-1", "legion/CAPTURE-1")
+		if recorded := pullOn(t, pool, "legion/CAPTURE-1"); recorded.Number != 86 || recorded.State != record.PullRequestOpen {
+			t.Fatalf("the record holds #%d %s on legion/CAPTURE-1 after the read, want #86 open: the workflow records the reopen there while b alone merges", recorded.Number, recorded.State)
+		}
+		if err != nil || number(pr) != 86 || pr.State != record.PullRequestOpen || pr.Branch != "legion/CAPTURE-1" {
+			t.Fatalf("the read of legion/CAPTURE-1, with #86 recorded closed there and open on GitHub again, holds %+v, %v after %d lists; want #86 read back open from the branch's row",
+				pr, err, listed.Load())
 		}
 	})
 }

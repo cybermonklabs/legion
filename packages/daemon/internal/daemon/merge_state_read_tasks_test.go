@@ -104,7 +104,7 @@ func mergeReadsSettled(w *workflowRuntime) bool {
 // open on main at a head of its own, a's #86 at head-a on legion/CAPTURE-1 and b's #87 at head-b on
 // legion/CAPTURE-1.b, and b's step is the one the implementer's latest row runs
 // (seedTwoTasksOnMain). The reads are asked as the engine asks them, by a fact applied through the
-// runtime's engine (readRuntime).
+// runtime's engine, whose reads are wired as the daemon's are (readRuntime, wireMergeStateReads).
 //
 // A synchronize of a's #86 to head-a2 owes a read of #86 (workflow's askMergeState): the ladder
 // reads #86 alone and records GitHub's `behind` on a's row at head-a2, and leaves b's row as it
@@ -117,12 +117,14 @@ func mergeReadsSettled(w *workflowRuntime) bool {
 //
 // The faults it catches are a read keyed by its issue alone, and a read that selects its pull
 // request from the issue rather than from the branch that asked. With the branch dropped from the
-// key (queueMergeState, or queueBaseMergeStates, keying the read by mergeTarget{issue: ...} alone),
-// a's read, and the batch's two places, are one read of the row of no branch, which CAPTURE-1 has
-// none of: GitHub is asked nothing and a's row holds no answer. Reading issueRecordSelectedTask
-// instead of the branch's record also reads nothing, since neither of the two tasks is the one
-// task that merges. With the engine naming the pull request by its issue alone (askMergeState or
-// basePush asking with no branch), the reads are of no branch's row again.
+// key (queueMergeState, or queueBaseMergeStates, keying the read by mergeTarget{issue: ...} alone,
+// or the daemon's wiring of the engine's read of one pull request dropping it on its way to
+// queueMergeState, wireMergeStateReads), a's read, and the batch's two places, are one read of the
+// row of no branch, which CAPTURE-1 has none of: GitHub is asked nothing and a's row holds no
+// answer. Reading issueRecordSelectedTask instead of the branch's record also reads nothing, since
+// neither of the two tasks is the one task that merges. With the engine naming the pull request by
+// its issue alone (askMergeState or basePush asking with no branch), the reads are of no branch's
+// row again.
 func TestTwoPullRequestsOfOneIssueAreEachReadAnsweredAndReadAgainOnTheirOwn(t *testing.T) {
 	t.Parallel()
 

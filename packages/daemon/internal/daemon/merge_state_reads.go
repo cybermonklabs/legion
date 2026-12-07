@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // mergeStateLadderReads is how many times one climb of the ladder reads GitHub's merge state for a
@@ -91,6 +92,17 @@ func mergeTargetOf(pr record.PullRequest) mergeTarget {
 // compareMergeTargets orders targets by their issues and then their branches.
 func compareMergeTargets(a, b mergeTarget) int {
 	return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.branch, b.branch))
+}
+
+// wireMergeStateReads gives cfg the runtime's two merge-state queues, which the engine asks for
+// its reads of GitHub's merge state on the commit of a fact: a read of one pull request by its
+// issue and its branch (Config.ReadMergeState, queueMergeState), and the reads of a base's batch
+// (Config.ReadBaseMergeStates, queueBaseMergeStates). It is the one place either is set:
+// openWorkflow wires the daemon's engine with it, and the daemon's tests wire theirs with it too,
+// so a test of the merge-state reads drives the wiring the daemon runs.
+func (w *workflowRuntime) wireMergeStateReads(cfg *workflow.Config) {
+	cfg.ReadMergeState = w.queueMergeState
+	cfg.ReadBaseMergeStates = w.queueBaseMergeStates
 }
 
 // queueMergeState is what the workflow asks for when a fact of one pull request owes a read of

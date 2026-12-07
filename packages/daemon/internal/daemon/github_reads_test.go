@@ -77,9 +77,10 @@ func mergeStateStandIn(t *testing.T, state string) *httptest.Server {
 
 // readRuntime is a workflow runtime over pool whose GitHub reads go to api, logging to log. Its
 // engine stands in for the whole workflow and is given the runtime's own merge-state queues, of
-// one pull request and of a base's batch, so a fact a test applies asks for the read it asks for
-// in production; the queues are empty and nothing reads them until a test starts readMergeStates.
-// Its reads of a pull request and of a base's rules are conditional, as the daemon's are.
+// one pull request and of a base's batch, wired as the daemon's engine is (wireMergeStateReads), so
+// a fact a test applies asks for the read it asks for in production; the queues are empty and
+// nothing reads them until a test starts readMergeStates. Its reads of a pull request and of a
+// base's rules are conditional, as the daemon's are.
 func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
 	w := &workflowRuntime{
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
@@ -94,8 +95,9 @@ func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntim
 // engineOver gives w the engine readRuntime gives it, writing through records, and applies the
 // facts w's reads make with it (workflowRuntime.handlers).
 func (w *workflowRuntime) engineOver(records record.Store) {
-	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-		ReadMergeState: w.queueMergeState, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log)
+	cfg := workflow.Config{Project: "CAPTURE", Repositories: testRepositories}
+	w.wireMergeStateReads(&cfg)
+	w.engine = workflow.New(records, cfg, w.log)
 	w.handlers = []intake.Handler{w.engine}
 }
 
