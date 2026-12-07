@@ -60,11 +60,13 @@ type credentialToken struct {
 	least        int
 }
 
-// credentialTokens are the token shapes the common secret scanners name.
+// credentialTokens are the token shapes the common secret scanners name. Each prefix starts with
+// a literal of its own (knownCredentialRuns skips to those), so the two AWS prefixes are two rows.
 var credentialTokens = []credentialToken{
 	{`gh[pousr]_`, `[A-Za-z0-9]`, 36},   // GitHub personal, OAuth, user-to-server, installation and refresh tokens
 	{`github_pat_`, `[A-Za-z0-9_]`, 22}, // GitHub fine-grained personal tokens
-	{`(?:AKIA|ASIA)`, `[A-Z0-9]`, 16},   // AWS access key ids, long-term and temporary
+	{`AKIA`, `[A-Z0-9]`, 16},            // AWS access key ids, long-term
+	{`ASIA`, `[A-Z0-9]`, 16},            // AWS access key ids, temporary
 	{`ya29\.`, `[A-Za-z0-9_.\-]`, 1},    // Google OAuth access tokens
 	{`xoxd-`, `[A-Za-z0-9%/+=-]`, 1},    // Slack d cookies, whose base64 body a -b d=… argument often carries URL-encoded
 	{`xox[a-z]-`, `[A-Za-z0-9-]`, 1},    // Slack tokens, every xox prefix: xoxa, xoxb, xoxc, xoxd, xoxe, xoxp, xoxr, xoxs
@@ -80,14 +82,111 @@ const pemPrivateKey = `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?s:.*?)(?:----
 var knownCredential, knownCredentialAtCut = credentialPatterns()
 
 func credentialPatterns() (whole, atCut *regexp.Regexp) {
-	wholes := []string{pemPrivateKey}
 	starts := make([]string, 0, len(credentialTokens))
 	for _, token := range credentialTokens {
-		wholes = append(wholes, token.prefix+token.body+"{"+strconv.Itoa(token.least)+",}")
 		starts = append(starts, token.prefix+token.body+"*")
 	}
-	return regexp.MustCompile(strings.Join(wholes, "|")), regexp.MustCompile(`(?:` + strings.Join(starts, "|") + `)\z`)
+	return regexp.MustCompile(strings.Join(credentialWholes(), "|")), regexp.MustCompile(`(?:` + strings.Join(starts, "|") + `)\z`)
 }
+
+// credentialWholes is each alternative of knownCredential, in its order.
+func credentialWholes() []string {
+	wholes := []string{pemPrivateKey}
+	for _, token := range credentialTokens {
+		wholes = append(wholes, token.prefix+token.body+"{"+strconv.Itoa(token.least)+",}")
+	}
+	return wholes
+}
+
+// knownCredentialAnchored is knownCredential held to the start of the text it reads, and
+// credentialAnchors the literal each of its alternatives starts with, less any that starts with
+// another: every match of knownCredential starts where one of them occurs, which is where
+// knownCredentialRuns tries it.
+var knownCredentialAnchored, credentialAnchors = credentialAnchoring()
+
+func credentialAnchoring() (*regexp.Regexp, []string) {
+	var anchors []string
+	for _, alternative := range credentialWholes() {
+		literal, _ := regexp.MustCompile(alternative).LiteralPrefix()
+		if literal == "" {
+			// An alternative with no literal start leaves no place to skip to.
+			return nil, nil
+		}
+		anchors = append(anchors, literal)
+	}
+	slices.Sort(anchors)
+	kept := anchors[:0]
+	for _, anchor := range anchors {
+		if len(kept) == 0 || !strings.HasPrefix(anchor, kept[len(kept)-1]) {
+			kept = append(kept, anchor)
+		}
+	}
+	return regexp.MustCompile(`\A(?:` + strings.Join(credentialWholes(), "|") + `)`), kept
+}
+
+// knownCredentialRuns is knownCredential.FindAllStringIndex(text, -1): every match, leftmost
+// first and none overlapping. It tries the pattern, held to its start, only where an anchor
+// occurs, in order, and goes on after each match, as FindAll does: the leftmost place a match can
+// start is the leftmost anchor that one starts at, and there the held pattern chooses as the
+// whole does. A text with no anchor costs one search for each anchor and no regular expression.
+// Where anchors stand closer than one in denseAnchorBytes, trying each costs more than the whole
+// pattern's one pass, so the rest of the text goes to FindAll, which from a place no match spans
+// answers what the whole text's FindAll answers after it: the pattern reads nothing before its
+// start and only \z after it.
+func knownCredentialRuns(text string) [][]int {
+	if knownCredentialAnchored == nil {
+		return knownCredential.FindAllStringIndex(text, -1)
+	}
+	next := make([]int, len(credentialAnchors))
+	for i := range next {
+		next[i] = -2
+	}
+	var runs [][]int
+	tries := 0
+	for at := 0; at < len(text); {
+		if tries > denseAnchorTries && tries*denseAnchorBytes > at {
+			for _, match := range knownCredential.FindAllStringIndex(text[at:], -1) {
+				runs = append(runs, []int{at + match[0], at + match[1]})
+			}
+			return runs
+		}
+		start := -1
+		for i, anchor := range credentialAnchors {
+			if next[i] == -1 {
+				continue
+			}
+			if next[i] < at {
+				found := strings.Index(text[at:], anchor)
+				if found < 0 {
+					next[i] = -1
+					continue
+				}
+				next[i] = at + found
+			}
+			if start < 0 || next[i] < start {
+				start = next[i]
+			}
+		}
+		if start < 0 {
+			break
+		}
+		tries++
+		if match := knownCredentialAnchored.FindStringIndex(text[start:]); match != nil {
+			runs = append(runs, []int{start, start + match[1]})
+			at = start + match[1]
+			continue
+		}
+		at = start + 1
+	}
+	return runs
+}
+
+// denseAnchorTries anchored tries pass before knownCredentialRuns judges how close its anchors
+// stand, and denseAnchorBytes is the fewest bytes a try must cover on average to go on trying.
+const (
+	denseAnchorTries = 1024
+	denseAnchorBytes = 16
+)
 
 // Redactor redacts the text a session wrote. The zero Redactor names credentials of a known shape
 // alone, which is all a projection of a stored row can name.
@@ -208,7 +307,7 @@ func redactRuns(text string, values []string, atCut bool) string {
 			at += found + 1
 		}
 	}
-	for _, match := range knownCredential.FindAllStringIndex(text, -1) {
+	for _, match := range knownCredentialRuns(text) {
 		mark(match[0], match[1])
 	}
 	if atCut {
