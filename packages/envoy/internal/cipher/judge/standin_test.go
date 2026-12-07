@@ -519,11 +519,12 @@ type fakeRequests struct {
 	// (JudgePolicy and JudgeProject), the method's name and whether its context was under
 	// the judge's bound on Dispatch (requests.UnderJudgeDispatch).
 	bounded []boundedCall
-	// applied, logged and denied are the rows of each write, in order (written), and refusals
-	// the reason each denial gave its agent; given is every verdict the run itself gave a
-	// write, which the machine never takes.
+	// applied, logged and denied are the rows of each write, in order (written), refusals the
+	// reason each denial gave its agent and denials what each rests on; given is every verdict
+	// the run itself gave a write, which the machine never takes.
 	applied, logged, denied []map[string]any
 	refusals                []string
+	denials                 []requests.JudgeDenial
 	given                   []string
 }
 
@@ -681,7 +682,7 @@ func (f *fakeRequests) transact(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, _ requests.JudgeRead) (requests.Decision, error) {
+func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, _ string) (requests.Decision, error) {
 	f.mu.Lock()
 	reads, commit, clk := f.applyTakes, f.commitTakes, f.clock
 	f.mu.Unlock()
@@ -737,7 +738,7 @@ func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[st
 	return requests.JudgedLog{Write: wrote, Verdict: verdict}, f.logErr
 }
 
-func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string, _ requests.JudgeRead) (requests.Decision, error) {
+func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, _ string, denial requests.JudgeDenial) (requests.Decision, error) {
 	if err := f.transact(ctx); err != nil {
 		return requests.Decision{}, err
 	}
@@ -749,6 +750,7 @@ func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string,
 	}
 	f.denied = append(f.denied, f.written(judged, verdict))
 	f.refusals = append(f.refusals, why)
+	f.denials = append(f.denials, denial)
 	if f.denyErr != nil {
 		return requests.Decision{}, f.denyErr
 	}
@@ -874,13 +876,25 @@ func theOneRow(t *testing.T, f *fakeRequests) map[string]any {
 
 // theOneRefusal is the single refusal a run wrote through DenyJudged — the judge's final no — as
 // the verdict it carried and the reason it gave the agent, and fails when the run wrote anything
-// else.
+// else, or named the refusal another kind than its row says it is: the model's verdict where the
+// model was asked, and else a final check of the run.
 func theOneRefusal(t *testing.T, f *fakeRequests) (map[string]any, string) {
 	t.Helper()
 	applied, logged := f.rows()
 	denied, refusals := f.refused()
 	if len(applied) != 0 || len(logged) != 0 || len(denied) != 1 {
 		t.Fatalf("the run applied %d decisions, logged %d rows and refused %d requests; want one refusal and nothing else", len(applied), len(logged), len(denied))
+	}
+	want := requests.DeniedByCheck
+	if asked, _ := denied[0]["asked"].(bool); asked {
+		want = requests.DeniedByVerdict
+	}
+	f.mu.Lock()
+	got := f.denials[0]
+	f.mu.Unlock()
+	if got != want {
+		said := map[requests.JudgeDenial]string{requests.DeniedByVerdict: "the model's verdict", requests.DeniedByCheck: "a final check of the run"}
+		t.Fatalf("the run's refusal rests on %s; want %s, since the model was asked: %v", said[got], said[want], denied[0]["asked"])
 	}
 	return denied[0], refusals[0]
 }

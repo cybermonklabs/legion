@@ -2190,35 +2190,41 @@ func (m *Machine) ApplyPageDecision(ctx context.Context, recordID string, approv
 // an approval can commit and grant nothing (decider.judgedRow). The caller's own map is left
 // as it was.
 //
-// read is what the judge read before it decided (JudgeRead): the decision commits only under the
-// scope digest it read and the policy revision its checks read. A fenced set of another revision
-// is ErrJudgeRevisionMoved, and a scope that changed ErrScopeChanged; each writes nothing.
-//
 // This is the judge's one approval. A record its keys' judge tags do not let it decide is refused
 // with record.ErrNotJudgeable and nothing is written; a record a person decided first, or one
 // that expired, comes back as ErrTerminal or ErrExpired, and one the judge no longer holds as
 // ErrJudgeHoldEnded, which are the ordinary answers for a judge that lost the race and no fault
 // of its (D10). Each of those writes nothing, and the judge records its reasoning with LogJudged,
 // which hands a request it holds to its person, or with DenyJudged, which refuses it.
-func (m *Machine) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, read JudgeRead) (Decision, error) {
-	return m.applyDecision(ctx, recordID, true, byJudge(modelID, auditDetail(judged), read))
+func (m *Machine) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, shownDigest string) (Decision, error) {
+	who := byJudge(modelID, auditDetail(judged))
+	who.scopeDigest = shownDigest
+	return m.applyDecision(ctx, recordID, true, who)
 }
 
-// JudgeRead is what the model judge read of a request before it decided: Revision, the revision
-// of the policy set its checks read (policyrev.Head.Revision), and Digest, the request's
-// ScopeDigest (RecordScope). The judge's approval and its denial commit only while the set they
-// are fenced under is of that revision and gives the request that digest, so no decision the
-// judge's checks made under one revision commits under another.
-type JudgeRead struct {
-	Revision int64
-	Digest   string
-}
+// JudgeDenial is what a refusal of the model judge's rests on (DenyJudged). Whatever it rests on,
+// a refusal is held to the checks the judge's approval is held to, run again under the set the
+// refusal is fenced under (record.MayJudge, currentPolicyAdmits): one they refuse the judge
+// writes nothing, and one they deny by policy commits as that set's own denial, with its reason.
+// What a refusal rests on decides only a request they let the judge decide.
+type JudgeDenial int
 
-// ErrJudgeRevisionMoved is a decision of the model judge refused, writing nothing, because the
-// committed policy revision the decision is fenced under is not the one the judge's checks read
-// (JudgeRead.Revision): what the judge checked may not be what the policy says now, and the
-// judge's run hands the request to its person.
-var ErrJudgeRevisionMoved = errors.New("the committed policy revision is not the one the model judge's checks read")
+const (
+	// DeniedByVerdict is the model's own deny, which the scope digest the judge read binds: it
+	// commits where the fenced set's checks let the judge decide the request.
+	DeniedByVerdict JudgeDenial = iota
+	// DeniedByCheck is a final check of the judge's run, made before any model was asked: it
+	// commits only where the fenced set's checks deny the request too, and where they let the
+	// judge decide it, it writes nothing (ErrJudgeCheckNoLongerDenies), since no verdict of the
+	// model's stands behind it.
+	DeniedByCheck
+)
+
+// ErrJudgeCheckNoLongerDenies is a refusal that a final check of the model judge's run made
+// (DeniedByCheck) and that the set it is fenced under does not make: under that set the judge's
+// checks let the judge decide the request. It writes nothing, and the judge's run hands the
+// request to its person.
+var ErrJudgeCheckNoLongerDenies = errors.New("the policy this decision is fenced under does not deny the request as the model judge's check did")
 
 // JudgeHold is how long the model judge holds a request it decides, from the moment the request
 // is written (requests.judge_until): while it lasts the request is on no person's list and no
@@ -2247,11 +2253,12 @@ var ErrRequestersGroupUnread = errors.New("who may ask for it names a Google gro
 // (LogJudged) or the end of the hold. why is the sentence its agent reads in the request's
 // decision detail — what the judge found, and that this request will not be granted — since no
 // person is asked about it. judged is the judge's verdict, written as the request.judged row in
-// the same transaction, as ApplyJudgeDecision writes it beside an approval, and read is what the
-// judge read before it decided, held as ApplyJudgeDecision holds it.
-func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string, read JudgeRead) (Decision, error) {
-	who := byJudge(modelID, auditDetail(judged), read)
-	who.refusal = why
+// the same transaction, as ApplyJudgeDecision writes it beside an approval. denial is what the
+// refusal rests on (JudgeDenial), which, with the checks the fenced set makes again, decides
+// whether it commits as the judge's, commits as that set's own denial or writes nothing.
+func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, shownDigest string, denial JudgeDenial) (Decision, error) {
+	who := byJudge(modelID, auditDetail(judged))
+	who.refusal, who.scopeDigest, who.denial = why, shownDigest, denial
 	return m.applyDecision(ctx, recordID, false, who)
 }
 
@@ -2575,15 +2582,11 @@ type decider struct {
 	// decision's own transaction (D11); nil for a person, who writes no such row.
 	judged auditDetail
 	// refusal is why the judge refused a request it holds (DenyJudged), written as the
-	// denial's detail for its agent to read; empty for every other decision.
-	refusal string
-	// scopeDigest is the scope digest the decider was shown (the page's) or read (the judge's,
-	// JudgeRead.Digest), which the decision's set must give the record.
+	// denial's detail for its agent to read, and denial what that refusal rests on; refusal is
+	// empty, and denial read by nothing, for every other decision.
+	refusal     string
+	denial      JudgeDenial
 	scopeDigest string
-	// revision is the policy revision the judge's checks read (JudgeRead.Revision), which the
-	// set the judge's decision is fenced under must be; zero for a person, whose page signs the
-	// scope alone.
-	revision int64
 }
 
 // bySession is the decider of a decision a person made on the broker's own approval page under
@@ -2593,11 +2596,11 @@ func bySession(session store.BrowserSessionRef) decider {
 	return decider{login: session.Login, session: session}
 }
 
-// byJudge is the decider of a decision the model judge made: the id of the model, the verdict
-// it wrote and what it read before it decided. No login is ever recorded for it — the judge is
-// no person, and the person who would otherwise have decided is named nowhere in what it writes.
-func byJudge(modelID string, judged auditDetail, read JudgeRead) decider {
-	return decider{modelID: modelID, judged: judged, scopeDigest: read.Digest, revision: read.Revision}
+// byJudge is the decider of a decision the model judge made: the id of the model and the verdict
+// it wrote. No login is ever recorded for it — the judge is no person, and the person who would
+// otherwise have decided is named nowhere in what it writes.
+func byJudge(modelID string, judged auditDetail) decider {
+	return decider{modelID: modelID, judged: judged}
 }
 
 // judgedRow is the judge's verdict as the request.judged row of this decision's own transaction
@@ -2767,10 +2770,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// the one deciding may decide this record at all (decisionFacts: the person rule for a person;
 	// for the model judge's grant its project rule, asked again afresh and under judgeDispatch).
 	// The transaction checks that the request still hangs off the enrollment read here, and makes
-	// another attempt when it moved. The judge's refusal reads none of it: a refusal grants
-	// nothing, its reason reaches only the agent that asked, and the transaction reads the facts
-	// only to grant (requester), so the judge refuses for good whatever project the request
-	// belongs to, and a Dispatch outage cannot turn a final refusal into a hand-over.
+	// another attempt when it moved. The judge's refusal reads no project rule: a refusal grants
+	// nothing, and its reason reaches only the agent that asked, so the judge refuses for good
+	// whatever project the request or its credential belongs to. It reads only what the policy's
+	// checks of it need (projectFacts: the states of the projects its names are tagged with, which
+	// asks Dispatch nothing for a request that names no tagged secret).
 	pre, err := m.readRowFacts(ctx, decisionKey, recordID)
 	if err != nil {
 		return Decision{}, false, err
@@ -2779,13 +2783,15 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// transaction, as Create and every release do (restrictedOperator), for the enrollment the
 	// read above found holding the request: a restricted member's request left pending from
 	// before the broker asked is then the policy's denial, restricted-member, and no grant is
-	// written for a release to refuse. A denial asks nothing, since it releases nothing. The
-	// transaction decides by this answer only while the request still hangs off that enrollment,
-	// and makes another attempt when it moved. It is asked first, on the same reads as
-	// decisionFacts (decisionReads: one judgeDispatch bound for the judge, afresh), so the
-	// project facts' atDecision read is the last read of Dispatch before the transaction and the
-	// facts the decision rests on are under projectaccess.CacheTTL old when it is made. The
-	// judge's refusal reads neither, so it builds no reads at all.
+	// written for a release to refuse. So does the judge's refusal that a final check of its run
+	// made (DeniedByCheck), since the policy denying a restricted member is one such check; a
+	// person's denial, and the model's, ask nothing, since they release nothing and a restricted
+	// member's request stays refused. The transaction decides by this answer only while the
+	// request still hangs off that enrollment, and makes another attempt when it moved. It is
+	// asked first, on the same reads as the project facts (decisionReads: one judgeDispatch bound
+	// for the judge, afresh), so the project facts' atDecision read is the last read of Dispatch
+	// before the transaction and the facts the decision rests on are under projectaccess.CacheTTL
+	// old when it is made.
 	//
 	// A person's decision asks Dispatch about the deciding person as well, after the person rule:
 	// a person Dispatch calls a restricted member is no approver of a secret and decides none
@@ -2798,19 +2804,24 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	var facts projectFacts
 	var deciderRestricted bool
 	var deciderUnread error
-	if approve || !who.isJudge() {
-		reads, cancel := m.decisionReads(ctx, who)
-		defer cancel()
-		if approve {
-			if restricted, err = m.restrictedOperator(reads, pre.holder); err != nil {
-				return Decision{}, false, err
-			}
+	reads, cancel := m.decisionReads(ctx, who)
+	defer cancel()
+	if approve || who.isJudge() && who.denial == DeniedByCheck {
+		if restricted, err = m.restrictedOperator(reads, pre.holder); err != nil {
+			return Decision{}, false, err
 		}
+	}
+	switch {
+	case approve || !who.isJudge():
 		if facts, err = m.decisionFacts(reads, recordID, who, pre, set); err != nil {
 			return Decision{}, false, err
 		}
 		if !who.isJudge() {
 			deciderRestricted, deciderUnread = m.restrictedPerson(reads, record.CanonicalLogin(who.login))
+		}
+	default:
+		if facts, err = m.projectFacts(reads, pre.holder, pre.names, set); err != nil {
+			return Decision{}, false, err
 		}
 	}
 	// READ COMMITTED whatever the pool's default: the second read below and the fence each take a
@@ -2914,9 +2925,9 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if err := verifyObject(); err != nil {
 			return Decision{}, false, err
 		}
-		// The judge's grant is held to the bound its keys' judge tags give it; its refusal
-		// is not, since a refusal grants nothing. Whether it may write at all is the hold's,
-		// read below once the request's own state has been.
+		// The judge's grant is held here to the bound its keys' judge tags give it. Its refusal
+		// is held to the same bound further down, after the hold's own read, since a refusal of
+		// a request the judge does not hold is the hold's to answer (ErrJudgeHoldEnded).
 		if approve {
 			// The keys the judge decided are the ones its request needed a decision for, as
 			// the request's own rows hold them; a key the session got at once beside them is
@@ -2974,18 +2985,13 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if who.scopeDigest != digest {
 		return Decision{}, false, ErrScopeChanged
 	}
-	// The judge's checks decided under the revision it read (JudgeRead.Revision), which the scope
-	// digest does not cover: a requesters tag or an owner, say. Under the committed head of another
-	// revision, after a catch-up or a load that landed during the run, the judge decides nothing.
-	if who.isJudge() && set.Head.Revision != who.revision {
-		return Decision{}, false, fmt.Errorf("decide record %s under revision %d, read under %d: %w", recordID, set.Head.Revision, who.revision, ErrJudgeRevisionMoved)
-	}
-	// An approval's names, which a restricted member's denial, currentPolicyAdmits, the target
-	// check and decidedUnder all read from this one read. The requests row is locked `for update`
-	// from the read above until this transaction ends, so they are the rows the judge's check
-	// above read too. A denial reads none of them.
+	// The names of an approval and of the judge's refusal, which a restricted member's denial,
+	// currentPolicyAdmits, record.MayJudge, the target check and decidedUnder all read from this
+	// one read. The requests row is locked `for update` from the read above until this transaction
+	// ends, so they are the rows the judge's check above read too. A person's denial reads none of
+	// them.
 	var requested []requestedSecret
-	if approve {
+	if approve || who.isJudge() {
 		if requested, err = requestedSecrets(ctx, tx, requestID); err != nil {
 			return Decision{}, false, err
 		}
@@ -2993,17 +2999,28 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// Approval and denial bind the same effective lifetime, including its current default.
 	lifetime := defaultLifetime(set, identifiers, parsed.LifetimeSeconds)
 	// denied is set when the current policy denies one of the names because the secret's
-	// requesters tag no longer lists this session, or because Dispatch calls the session's person
-	// a restricted member: the approval is recorded as the request's own denial below rather than
-	// refused, since no login could approve such a name. A restricted member's approval is that
-	// denial before the policy is read, naming the request's first name, so it writes no grant
-	// whatever its names: currentPolicyAdmits passes over a name the policy no longer serves, so a
-	// request whose every name left the policy has no name for Evaluate to deny, and would
-	// otherwise be granted. currentPolicyAdmits still runs, so its refusals (the judge's own two,
-	// a withheld name no one may approve now) leave the request pending, and a name it denies is
-	// the one the denial names.
+	// requesters tag no longer lists this session, because Dispatch calls the session's person
+	// a restricted member, or because the name's project is one the session may not see: the
+	// decision is recorded as the request's own denial below, that policy's and with its reason,
+	// since no login could approve such a name. A restricted member's request is that denial
+	// before the policy is read, naming the request's first name, so it writes no grant whatever
+	// its names: currentPolicyAdmits passes over a name the policy no longer serves, so a request
+	// whose every name left the policy has no name for Evaluate to deny, and would otherwise be
+	// granted. currentPolicyAdmits still runs, so its refusals (the judge's own two, a withheld
+	// name no one may approve now) leave the request pending, and a name it denies is the one the
+	// denial names.
+	//
+	// The judge's refusal is held to the checks its approval is, under set: currentPolicyAdmits
+	// here, and record.MayJudge below, once the hold has let the judge write at all, as for its
+	// approval above. A refusal they refuse the judge writes nothing, one they deny commits as
+	// set's own denial, whatever the judge's run checked or its model answered, and one they let
+	// the judge decide commits as the judge's when it is the model's verdict, which the scope
+	// digest binds (DeniedByVerdict). A final check of the run that set's checks do not make again
+	// is no refusal of set's, and with no verdict of the model's behind it, it writes nothing and
+	// the request goes to its person (ErrJudgeCheckNoLongerDenies). A revision that changes none of
+	// these answers changes nothing of the decision.
 	var denied *policyDenial
-	if approve {
+	if approve || who.isJudge() {
 		if enr.Restricted {
 			denied = &policyDenial{name: requested[0].name, reason: policy.CallerReason(policy.ReasonRestrictedMember)}
 		}
@@ -3011,8 +3028,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if err != nil {
 			return Decision{}, false, err
 		}
-		// The project answers decisionFacts read before this transaction keep their own bound at
-		// this use (factsHeld), whatever the wait for the locks above took.
+		// The project answers read before this transaction keep their own bound at this use
+		// (factsHeld), whatever the wait for the locks above took.
 		if err := m.factsHeld(facts); err != nil {
 			return Decision{}, false, err
 		}
@@ -3028,6 +3045,14 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		return Decision{}, false, fmt.Errorf("decide record %s: %w", recordID, ErrJudgeHoldEnded)
 	case !who.isJudge() && held:
 		return Decision{}, false, fmt.Errorf("decide record %s: %w", recordID, ErrJudgeHolds)
+	}
+	if who.isJudge() && !approve {
+		if err := record.MayJudge(parsed, obj, set.JudgeSeconds, neededADecision(requested)); err != nil {
+			return Decision{}, false, fmt.Errorf("judge record %s: %w", recordID, err)
+		}
+		if who.denial == DeniedByCheck && denied == nil {
+			return Decision{}, false, fmt.Errorf("decide record %s: %w", recordID, ErrJudgeCheckNoLongerDenies)
+		}
 	}
 	// An approval that would grant holds the request's target to the profile it is given under,
 	// as Create held it to the profile the request was made under: the request may have waited
@@ -3218,11 +3243,13 @@ const PolicyDeniedActor = "broker:policy"
 // otherwise it expires, or its session cancels it and asks again). requester carries the names the
 // session's operator withheld from it, each human tier to the session, so a withheld name that the
 // request got automatically before the withhold is its owner's to approve (anyone's, for a shared
-// secret), whoever the record waits on. A denial releases nothing, so ApplyPageDecision does
-// not ask. A name the current policy grants at once, denies or no longer serves names no
-// approver, so it leaves the approval to the record's approver; Values refuses a grant of the last
-// two at its first read. The one deny it answers for is a name the requesters tag no longer lists
-// this session for (*policyDenial): no owner change could put it back in the session's reach, so
+// secret), whoever the record waits on. A person's denial releases nothing, so ApplyPageDecision
+// does not ask; the judge's refusal asks, so a refusal its run's checks made commits only where
+// set denies the request too (applyDecisionAttempt). A name the current policy grants at once,
+// denies or no longer serves names no approver, so it leaves the approval to the record's
+// approver; Values refuses a grant of the last two at its first read. The one deny it answers for
+// is a name the requesters tag no longer lists this session for (*policyDenial): no owner change
+// could put it back in the session's reach, so
 // ApplyPageDecision records the request denied rather than leaving a card no one can answer. That
 // deny is read in a pass of its own over every name, ahead of every refusal below, because a
 // request holding such a name has to be answered however its other names read: in one pass the
