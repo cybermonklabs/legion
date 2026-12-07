@@ -59,8 +59,14 @@ export async function listing(
     bound: "listing",
     cwd: dispatchPackage,
     // Nothing of the shell's environment reaches the listing, and nothing needs to: a listing
-    // runs no `globalSetup`, so it starts no stack and reads no port.
-    env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", ...environment },
+    // runs no `globalSetup`, server or browser. Host mode avoids probing unshare/ip, unless a
+    // caller explicitly requests the network behavior it is testing.
+    env: {
+      HOME: process.env.HOME ?? "",
+      PATH: process.env.PATH ?? "",
+      DISPATCH_E2E_BROWSER_NETWORK: "host",
+      ...environment,
+    },
     from,
   });
   if (code !== 0) {

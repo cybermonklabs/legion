@@ -359,6 +359,37 @@ test(
 );
 
 test(
+  "a reaper that exits after ready refuses later handovers and leaves no list behind",
+  async () => {
+    const directory = makeDirectory();
+    const { said, starter } = await startStarter(
+      `
+      const pid = await reaper.reaperStarted();
+      process.kill(pid, "SIGKILL");
+      let refused = "";
+      while (refused === "") {
+        const turn = Promise.withResolvers();
+        setImmediate(turn.resolve);
+        await turn.promise;
+        try {
+          reaper.reapIfAbandoned("after ready", { commands: [["true"]] });
+        } catch (error) {
+          refused = error.message;
+        }
+      }
+      console.log(JSON.stringify({ refused }));
+      `,
+      { ...process.env, TMPDIR: directory }
+    );
+    expect(String(said.refused)).toContain("after it said it was ready");
+    expect(String(said.refused)).toContain("killed now would leave every server");
+    await stderrToEnd(starter);
+    expect(reaperDirectories(directory)).toEqual([]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
   "the reaper runs the commands of what is still handed over, the last handed over first",
   async () => {
     const directory = makeDirectory();

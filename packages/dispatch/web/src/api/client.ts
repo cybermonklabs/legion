@@ -1066,11 +1066,12 @@ export class DispatchApiClient {
     const caller = init.signal ?? undefined;
     const signal =
       caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
-    const key = new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
+    const key =
+      init.body instanceof FormData && this.upload !== undefined
+        ? new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER)
+        : null;
     const asking =
-      init.body instanceof FormData && this.upload !== undefined && key !== null
-        ? this.askReceived(key, limit, signal, () => movedAt, moved)
-        : undefined;
+      key === null ? undefined : this.askReceived(key, limit, signal, () => movedAt, moved);
     try {
       return await readAnswer(
         await this.answered(path, { ...init, signal }, moved, timing, uploaded)

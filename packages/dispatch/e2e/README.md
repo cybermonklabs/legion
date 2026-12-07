@@ -86,8 +86,10 @@ deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts`
 switch). It also starts
 `e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
-Off CI, each Chromium project's browser runs in a network namespace of its own
-(`e2e/browser-namespace.ts`): Chromium fails every request that is waiting for a
+Off CI, each local Chromium project's browser runs in a network namespace of its own
+(`e2e/browser-namespace.ts`), except when `PLAYWRIGHT_BASE_URL` names a deployment outside loopback:
+that mode uses the host's network so Chromium can reach the deployment.
+Chromium fails every request that is waiting for a
 connection with `net::ERR_NETWORK_CHANGED` when its namespace gains or loses an
 address, which a machine running docker does all day, and a lazy chunk that fails
 that way reloads the page under the row. The namespace holds a loopback device and
@@ -98,7 +100,9 @@ applies the browser's own `--host-resolver-rules`; a page still opens
 namespace, `unshare` with `--map-user` (util-linux 2.38) and `ip`. Where the
 machine makes none, the run says so once and Chromium shares the host's network.
 `DISPATCH_E2E_BROWSER_NETWORK` chooses instead: `own` makes a machine that cannot
-an error, and `host` runs Chromium on the host's network, as CI does. A row or a
+an error, and `host` runs Chromium on the host's network, as CI does.
+Either explicit value takes precedence over the deployed-URL default.
+A row or a
 file that sets `launchOptions` of its own builds them with `chromiumLaunchOptions`,
 since they replace the project's whole, and a Chromium launch that does not start
 through the namespace while it is in use fails by name (the paragraph of
@@ -520,8 +524,10 @@ Each paragraph below holds the record of one setting of `e2e/playwright.config.t
 Every Chromium project but `visual` and `visual-phone` sets its `launchOptions` through
 `chromiumLaunchOptions` (`e2e/browser-namespace.ts`), which names `e2e/browser-namespace.sh` as
 the executable where the run's browser network is its own, so off CI the browser gets the
-network namespace the paragraph on it under "End-to-end tests" describes; on CI, or under
-`DISPATCH_E2E_BROWSER_NETWORK=host`, it returns the options as given. The two visual projects run
+network namespace the paragraph on it under "End-to-end tests" describes; on CI, for a deployed
+URL outside loopback, or under `DISPATCH_E2E_BROWSER_NETWORK=host`, it returns the options as given.
+An explicit `own` or `host` overrides either default.
+The two visual projects run
 in the review's container, which has a network namespace of its own already. A row's or a file's
 own `launchOptions` replace the project's whole, so one written without `chromiumLaunchOptions`
 would start Chromium on the host's network with nothing said. The config therefore installs
@@ -1158,11 +1164,18 @@ the stack's loopback ports through `e2e/visual-relay.ts` (the script's head says
 outside the container reaches the rows, and every one of them skips itself, because the host's
 browser builds, fonts and GPU stack are not the image's and its shots would be a different
 rendering of the same page (the skip and its message are in the spec).
-They are declared unconditionally, never behind the variable that turns the rows on.
+The script preserves the previous run record for `--last-failed` and accepts
+`--last-failed-file FILE` or `--last-failed-file=FILE` (or `PLAYWRIGHT_LAST_RUN_OUTPUT_FILE`).
+A successful comparison must rewrite that record after the container started; an untouched stale
+record cannot pass a run that compared nothing.
+`--list` needs no record because it lists rows without running them.
+Output and record paths must resolve inside the mounted repository; the script refuses external
+paths before starting the container rather than writing into its disposable filesystem.
+Both projects are declared unconditionally, never behind the variable that turns the rows on.
 `e2e/__tests__/row-configurations.test.ts` lists `e2e/playwright.config.ts` in a subprocess whose environment
-is cut to `HOME`, `PATH` and `DISPATCH_E2E_PROCESSES`, so a project declared only when a
-variable is set is invisible to that guard: its rows would never be checked for a duplicate
-configuration while the test still read green.
+is cut to `HOME`, `PATH`, the browser-free listing's explicit host-network selection and
+`DISPATCH_E2E_PROCESSES`, so a project declared only when another variable is set is invisible to
+that guard: its rows would never be checked for a duplicate configuration while the test still read green.
 They sit after `aloneProjects` in a group of their own rather than among the parallel
 projects, because `parallelProjects` in `e2e/playwright.config.ts` is the projects that run as wide as the run's own
 workers and each of these caps its own workers at one, for the reason below.

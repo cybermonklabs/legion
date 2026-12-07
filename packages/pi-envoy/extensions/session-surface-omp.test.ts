@@ -1277,9 +1277,14 @@ test.skipIf(skip)(
   "a Send reading `GIT_DIR` and a launch `.env` value answers with neither set",
   async () => {
     let limitMs = 0;
+    const firstCleanup: Cleanup = [];
+    const closeFirst = async () => {
+      for (const step of firstCleanup.splice(0).reverse()) await step();
+    };
+    caseCleanup.push(closeFirst);
     const session = await startSession({
       env: { GIT_DIR: "/elsewhere/.git" },
-      teardown: caseCleanup,
+      teardown: firstCleanup,
       prepare: async ({ workspace }) => {
         const left = Math.ceil(timeLeft());
         limitMs = left === DEFAULT_SHELL_LIMIT_MS ? left + 1 : left;
@@ -1296,6 +1301,7 @@ test.skipIf(skip)(
     );
     // The session's one command, armed with the `.env`'s limit, and ended by its own end.
     expect(await session.shellRecord()).toEqual([{ index: 0, armedMs: limitMs, endedBy: "exit" }]);
+    await closeFirst();
 
     const limited = await startSession({
       teardown: caseCleanup,
@@ -1431,6 +1437,7 @@ test.skipIf(skip)(
   async () => {
     const session = await startSession({
       env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
+      teardown: caseCleanup,
     });
     const released = path.join(session.workspace, "released");
     const command =
@@ -1540,6 +1547,7 @@ test.skipIf(skip)("a broadcast runs no command", async () => {
 test.skipIf(skip)("a `!sleep` holds none of the session's other Dispatch messages", async () => {
   const session = await startSession({
     env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
+    teardown: caseCleanup,
   });
   const release = path.join(session.workspace, "release");
   try {

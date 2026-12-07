@@ -166,14 +166,14 @@ function ensureReaper(): Reaper {
   const own: Reaper = { child, list, started: started.promise };
   let ready = false;
   const fail = (why: string): void => {
-    if (ready || own.failed !== undefined) return;
+    if (own.failed !== undefined) return;
     clearTimeout(hangGuard);
     own.failed = new Error(
       `The Dispatch e2e harness cannot start: its reaper (bun ${reaperScript}) ${why}, so a run ` +
         "killed now would leave every server it started running."
     );
     rmSync(dirname(list), { force: true, recursive: true });
-    started.reject(own.failed);
+    if (!ready) started.reject(own.failed);
   };
   // A hang guard, not a verdict: a reaper that has said nothing by then is stopped and named,
   // where the run's start would otherwise wait on it for ever. Bun's own start takes well under a
@@ -194,7 +194,9 @@ function ensureReaper(): Reaper {
     started.resolve(child.pid ?? 0);
   });
   child.once("exit", (code, signal) =>
-    fail(`exited ${code ?? signal} before it said it was ready`)
+    fail(
+      `exited ${code ?? signal} ${ready ? "after it said it was ready" : "before it said it was ready"}`
+    )
   );
   child.once("error", (error) => fail(`did not start: ${error.message}`));
   // The rejection is the caller's to see wherever it awaits `reaperStarted`; this keeps it from

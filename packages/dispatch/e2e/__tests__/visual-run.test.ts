@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -19,7 +19,7 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 // What e2e/visual-run.sh tells a reader of a failed run: where a failed row's shots are, if a row
 // ran and failed; that it never says shots exist, since it cannot tell that a row ran; that a zero
-// exit which left no run record of Playwright's fails; and that however the run ends, the stack it
+// exit which left no fresh run record of Playwright's fails (a --list needs none); and however the run ends, the stack it
 // started is stopped. The script runs whole, as CI runs it, with `bun` and `docker` standing in on
 // PATH: the stand-in `bun` prints the stack's last variable for `e2e/harness-up.ts` and holds the
 // stack up as the real one does, writing its pid to `STUB_STACK_PID` where that is set, and
@@ -30,8 +30,8 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // are set.
 //
 // Each run is of a copy of the script in a package tree of its own, which the script works in:
-// a run removes the run record in its results directory before the container starts, and a run
-// of this package's own script would remove a person's record of their last run.
+// the records and output belong to that run alone. A run must keep the previous record intact
+// for --last-failed, then require LastRunReporter to rewrite it, even if its contents stay equal.
 //
 // The last row runs the script with the real `docker`, and holds a navigation of the container's
 // own browser while the host adds and removes a network (its comment says how).
@@ -40,6 +40,10 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const docker = hostTool("docker");
 const stubs = mkdtempSync(join(tmpdir(), "visual-run-"));
 afterAll(() => rmSync(stubs, { force: true, recursive: true }));
+const rowCleanup: (() => void)[] = [];
+afterEach(() => {
+  for (const cleanup of rowCleanup.splice(0).reverse()) cleanup();
+});
 
 writeFileSync(
   join(stubs, "bun"),
@@ -61,6 +65,9 @@ writeFileSync(
   `#!/bin/sh
 [ -z "$STUB_DOCKER_STARTED" ] || echo $$ > "$STUB_DOCKER_STARTED"
 [ -z "$STUB_DOCKER_HOLD" ] || sleep "$STUB_DOCKER_HOLD"
+if [ -n "$STUB_DOCKER_INPUT" ]; then
+  [ "$(cat "$STUB_DOCKER_INPUT")" = '{"status":"failed","failedTests":["previous-row"]}' ] || exit 91
+fi
 if [ "$STUB_DOCKER_STATUS" = 0 ] && [ -n "$STUB_DOCKER_RECORD" ]; then
   mkdir -p "$(dirname "$STUB_DOCKER_RECORD")" && echo '{"status":"passed","failedTests":[]}' > "$STUB_DOCKER_RECORD"
 fi
@@ -84,7 +91,15 @@ function scriptTree(): string {
 function visualRun(
   status: number,
   args: readonly string[],
-  { record, tree = scriptTree() }: { readonly record?: string; readonly tree?: string } = {}
+  {
+    record,
+    input,
+    tree = scriptTree(),
+  }: {
+    readonly record?: string;
+    readonly input?: string;
+    readonly tree?: string;
+  } = {}
 ) {
   return runBounded({
     argv: ["sh", "e2e/visual-run.sh", ...args],
@@ -94,6 +109,7 @@ function visualRun(
       HOME: process.env.HOME,
       PATH: `${stubs}:/usr/bin:/bin`,
       STUB_DOCKER_RECORD: record,
+      STUB_DOCKER_INPUT: input,
       STUB_DOCKER_STATUS: String(status),
       TMPDIR: stubs,
     },
@@ -122,9 +138,10 @@ test(
     const relative = await visualRun(1, ["--output", "./e2e/elsewhere"]);
     expect(relative.code).toBe(1);
     expect(relative.stderr).toContain(shotsUnder("packages/dispatch/e2e/elsewhere"));
-    const absolute = await visualRun(1, [`--output=${stubs}/results`]);
+    const tree = scriptTree();
+    const absolute = await visualRun(1, [`--output=${tree}/results`], { tree });
     expect(absolute.code).toBe(1);
-    expect(absolute.stderr).toContain(shotsUnder(`${stubs}/results`));
+    expect(absolute.stderr).toContain(shotsUnder(`${tree}/results`));
   },
   rowLimit("short", "short")
 );
@@ -312,8 +329,8 @@ test(
   rowLimit("short", "short")
 );
 
-// A record an earlier run left is that run's: the script removes it before the container starts,
-// so a run that wrote none fails even where one was there before it.
+// A record an earlier run left is that run's: without a rewrite after the container started,
+// it must pass no run, but stays available as input for a later --last-failed.
 test(
   "a run record an earlier run left passes no run that wrote none",
   async () => {
@@ -326,8 +343,56 @@ test(
     const run = await visualRun(0, [], { tree });
     expect(run.code).toBe(1);
     expect(run.stderr).toContain("without writing e2e/test-results/.last-run.json.");
+    expect(readFileSync(join(tree, "e2e/test-results/.last-run.json"), "utf8")).toBe(
+      '{"status":"passed","failedTests":[]}'
+    );
   },
   rowLimit("short")
+);
+
+test(
+  "--last-failed keeps its input and accepts a fresh record at the default or either explicit file spelling",
+  async () => {
+    for (const args of [
+      ["--last-failed"],
+      ["--last-failed", "--last-failed-file", "e2e/previous.json"],
+      ["--last-failed", "--last-failed-file=e2e/previous.json"],
+    ]) {
+      const tree = scriptTree();
+      const record = args.length === 1 ? "e2e/test-results/.last-run.json" : "e2e/previous.json";
+      mkdirSync(dirname(join(tree, record)), { recursive: true });
+      writeFileSync(join(tree, record), '{"status":"failed","failedTests":["previous-row"]}');
+      const run = await visualRun(0, args, { tree, record, input: record });
+      expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    }
+  },
+  rowLimit("short", "short", "short")
+);
+
+test(
+  "a --list needs no run record, but --list taken as another option's value still does",
+  async () => {
+    expect((await visualRun(0, ["--list"])).code).toBe(0);
+    expect((await visualRun(0, ["--grep", "--list"])).code).toBe(1);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "an output or last-failed file outside the mounted repository is refused explicitly",
+  async () => {
+    for (const args of [
+      [`--output=${stubs}/outside`],
+      ["--last-failed-file", `${stubs}/outside.json`],
+      ["--output=../../../outside"],
+    ]) {
+      const run = await visualRun(0, args);
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain("resolves outside the mounted repository");
+      expect(run.stderr).toContain("choose a path inside it");
+    }
+  },
+  rowLimit("short", "short", "short")
 );
 
 // The status is the container's, and the stack stops, even when the lines cannot be written: a
@@ -423,10 +488,8 @@ test(
 test(
   "a Ctrl-C to a running run stops its stack and exits 130, with an --output that starts with a dash too",
   async () => {
-    const dashed = join(mkdtempSync(join(stubs, "tree-")), "packages/dispatch");
-    mkdirSync(join(dashed, "e2e"), { recursive: true });
+    const dashed = scriptTree();
     mkdirSync(join(dashed, "-x"));
-    copyFileSync(join(dispatchPackage, "e2e/visual-run.sh"), join(dashed, "e2e/visual-run.sh"));
     for (const [cwd, args] of [
       [scriptTree(), []],
       [dashed, ["--output=-x"]],
@@ -577,6 +640,11 @@ hostGate({ programs: ["docker"] }).describe("the visual harness's own network", 
           return new Response("", { status: 404 });
         },
       });
+      const stopServer = () => {
+        release.resolve();
+        server.stop(true);
+      };
+      rowCleanup.push(stopServer);
 
       const directory = networkRun();
       const bin = join(directory, "bin");
@@ -610,6 +678,16 @@ esac
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
+      const stopScript = () => {
+        if (script.exitCode === null && script.signalCode === null && script.pid !== undefined) {
+          try {
+            process.kill(-script.pid, "SIGTERM");
+          } catch {
+            // Its group has gone already.
+          }
+        }
+      };
+      rowCleanup.push(stopScript);
       let stdout = "";
       let stderr = "";
       script.stdout.setEncoding("utf8").on("data", (chunk: string) => {
@@ -658,13 +736,7 @@ esac
         });
       } finally {
         release.resolve();
-        if (script.exitCode === null && script.signalCode === null && script.pid !== undefined) {
-          try {
-            process.kill(-script.pid, "SIGTERM");
-          } catch {
-            // Its group has gone already.
-          }
-        }
+        stopScript();
         if (network !== undefined) {
           await runBounded({
             argv: [dockerPath, "network", "rm", network],
@@ -672,7 +744,7 @@ esac
             from: import.meta.url,
           });
         }
-        server.stop(true);
+        stopServer();
       }
     },
     rowLimit("imagePull", "short", "short", "short", "short")

@@ -323,12 +323,48 @@ async function pageUpload(
     { ...process.env },
     dir
   );
-  const line = lastLine(stdout);
   let driven: PageUpload | undefined;
-  try {
-    driven = line === null ? undefined : JSON.parse(line);
-  } catch {
-    driven = undefined;
+  // A runtime can print beside the driver's diagnostic. As in run-matrix's driverLine, read
+  // backwards for its own JSON line, not merely the last line of stdout. Validate the fields
+  // consumed below so malformed diagnostics cannot turn a run that did nothing into success.
+  for (const line of stdout.trim().split("\n").reverse()) {
+    let candidate: PageUpload | null;
+    try {
+      candidate = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      typeof candidate !== "object" ||
+      candidate === null ||
+      candidate.client !== "Chromium" ||
+      !["landed", "unfinished", "driver failed"].includes(candidate.ended) ||
+      typeof candidate.ms !== "number" ||
+      !Number.isFinite(candidate.ms) ||
+      (candidate.error !== null && typeof candidate.error !== "string") ||
+      !Array.isArray(candidate.attempts) ||
+      !candidate.attempts.every(
+        (attempt) =>
+          typeof attempt === "object" &&
+          attempt !== null &&
+          Number.isSafeInteger(attempt.n) &&
+          typeof attempt.startedAt === "number" &&
+          (attempt.key === null || typeof attempt.key === "string") &&
+          (attempt.endedAt === null || typeof attempt.endedAt === "number") &&
+          (attempt.ended === null || typeof attempt.ended === "string")
+      ) ||
+      typeof candidate.asks !== "object" ||
+      candidate.asks === null ||
+      !Number.isSafeInteger(candidate.asks.sent) ||
+      !Number.isSafeInteger(candidate.asks.failed) ||
+      typeof candidate.asks.answered !== "object" ||
+      candidate.asks.answered === null ||
+      Array.isArray(candidate.asks.answered) ||
+      !Object.values(candidate.asks.answered).every((count) => Number.isSafeInteger(count))
+    )
+      continue;
+    driven = candidate;
+    break;
   }
   return {
     ended: driven?.ended ?? "driver printed no line",
@@ -361,6 +397,7 @@ async function run(tree: string): Promise<boolean> {
     proxy = await startProxy({ to: { host: "127.0.0.1", port: Number(port) }, rate: LINE_RATE });
     await api.createProject({ key: "KE", name: "k-e2e" });
     const issue = await api.createIssue({ project: "KE", title: "Uploads on a slow line" });
+    let ranAll = true;
     for (const upload of UPLOADS) {
       proxy.stopEach(upload.stopAfter ?? undefined);
       const before = proxy.connections.length;
@@ -368,6 +405,7 @@ async function run(tree: string): Promise<boolean> {
         upload.client === "dispatch command"
           ? await commandUpload(tree, upload, issue.key, server, proxy, dir)
           : await pageUpload(upload, issue.key, server, proxy, dir);
+      if (outcome.ended === "driver printed no line") ranAll = false;
       const stored = await api.listIssueArtifacts(issue.key);
       const versions =
         stored.find((artifact) => artifact.name === upload.name)?.versions?.length ?? 0;
@@ -388,7 +426,7 @@ async function run(tree: string): Promise<boolean> {
       };
       console.log(JSON.stringify(line));
     }
-    return true;
+    return ranAll;
   } catch (error) {
     console.error(`k-e2e could not run: ${errorText(error)}`);
     return false;

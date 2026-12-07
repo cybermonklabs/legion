@@ -67,8 +67,13 @@ export interface LineProxy {
 function drained(socket: Socket, wrote: boolean): Promise<void> {
   if (wrote || socket.destroyed) return Promise.resolve();
   const { promise, resolve } = Promise.withResolvers<void>();
-  socket.once("drain", resolve);
-  socket.once("close", resolve);
+  const done = () => {
+    socket.off("drain", done);
+    socket.off("close", done);
+    resolve();
+  };
+  socket.once("drain", done);
+  socket.once("close", done);
   return promise;
 }
 

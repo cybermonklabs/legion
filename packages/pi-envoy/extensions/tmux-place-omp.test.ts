@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, readFile, symlink } from "node:fs/promises";
+import { mkdir, readFile, readlink, symlink } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Cleanup,
@@ -12,6 +12,7 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until as waitUntil } from "@legion/test-fixtures/wait";
 
 // Where a session sits in tmux, as the real Oh My Pi reports it (envoy-client's `readTmuxPlace`,
@@ -28,15 +29,17 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // the binary, except on GitHub Actions, where the pi-envoy job supplies them; the rows over
 // `fixtures/tmux/` need none of the three.
 // The case runs that one tmux binary for every command it sends, and the session in the pane
-// finds it as `tmux`, through a directory holding only a link to it, first on the pane's PATH. The
-// caller's PATH is never searched for one: a wrapper there (mise's shim, a dotfiles script) can run
-// another tmux in the case's environment than the one it runs for its caller, and tmux 3.8 writes
-// a window's layout in another form than tmux 3.7c and earlier, so such a run reads a form nobody
-// chose. The version the case holds the layout's form to is the case's server's own.
+// finds it as `tmux`, through a directory holding only a link to it, first on the pane's PATH.
+// Only the explicit LEGION_TEST_TMUX selection is resolved on the caller's PATH (or against its
+// working directory for a relative path), before the case changes HOME or PATH. No implicit tmux
+// is selected: a wrapper can run another version, and tmux 3.8 writes a window's layout in another
+// form than tmux 3.7c and earlier. The version the case holds is the case's server's own.
 // This file imports no `nats`: the session's NATS connection is the binary's own, in a process of
 // its own, which no mock in a test process reaches.
 const ompNats = ompNatsGuard();
-const tmuxBinary = process.env.LEGION_TEST_TMUX || null;
+const namedTmux = process.env.LEGION_TEST_TMUX;
+const tmuxBinary = namedTmux ? path.resolve(Bun.which(namedTmux) ?? namedTmux) : null;
+const resolutionDirectory = temporaryDirectories("tmux-path-resolution");
 const skip = ompNats.skip || (tmuxBinary === null && !ompNats.onActions);
 
 /** The binary, NATS server and tmux a case runs against; throws on GitHub Actions without them. */
@@ -493,3 +496,18 @@ test.each([
   });
   expect(layoutPanes(layout)).toHaveLength(2);
 });
+
+// Run this row alone with an explicit tmux (a throwaway executable suffices) to check selection
+// and the pane's PATH link without starting Oh My Pi, NATS, or a tmux server.
+test.skipIf(tmuxBinary === null)(
+  "the explicitly selected tmux stays executable through the pane's PATH link",
+  async () => {
+    if (tmuxBinary === null) throw new Error("LEGION_TEST_TMUX names no executable");
+    const directory = await tmuxDirectoryFor(resolutionDirectory(), tmuxBinary);
+    const link = path.join(directory, "tmux");
+    const target = await readlink(link);
+    expect(path.isAbsolute(target)).toBe(true);
+    expect(target).toBe(tmuxBinary);
+    expect(await versionLine(link)).toBe(await versionLine(tmuxBinary));
+  }
+);

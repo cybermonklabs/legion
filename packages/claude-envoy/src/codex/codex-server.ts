@@ -308,15 +308,44 @@ function waitForRecord(
   })
 }
 
+/** How a fact `within` waits on ended: its value, or the error it rejected with. */
+type Outcome<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: unknown }
+
+/** A fact read once (`observe`): its outcome once it has one, and the waiter of each `within`
+ *  still waiting on it, which that `within` takes off again when it ends. */
+interface Observed<T> {
+  outcome?: Outcome<T>
+  readonly waiters: Set<(outcome: Outcome<T>) => void>
+}
+
+/** `fact` with the one reaction it ever gets: a `within` that ends on a stop or its deadline takes
+ *  its own waiter off, so repeated waits on a fact that never settles leave nothing behind on it. */
+function observe<T>(fact: Promise<T>): Observed<T> {
+  const observed: Observed<T> = { waiters: new Set() }
+  const settle = (outcome: Outcome<T>): void => {
+    observed.outcome = outcome
+    for (const waiter of observed.waiters) waiter(outcome)
+    observed.waiters.clear()
+  }
+  fact.then(
+    (value) => settle({ ok: true, value }),
+    (error: unknown) => settle({ ok: false, error }),
+  )
+  return observed
+}
+
 export async function runCodexEnvoyServer(): Promise<void> {
   const pluginRoot = process.cwd()
   const stateDirectory = stateDirectoryFor(pluginRoot)
   const codexPid = process.ppid
   /** Whether the codex process is the shared app server, read once, without holding the event
    *  loop. */
-  const sharedness = sharedAppServerLater(codexPid)
+  const sharedness = observe(sharedAppServerLater(codexPid))
   /** The codex process's start, read once: it never changes while this server, its child, runs. */
   const codexStarted = processStartedLater(codexPid)
+  const observedCodexStart = observe(codexStarted)
   const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
   /** This server's entry, once `waitForOwnership` published it. */
@@ -336,19 +365,31 @@ export async function runCodexEnvoyServer(): Promise<void> {
   // `startSignal`, and the client's stop gate from `stopping.signal` too.
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
-  /** Settles once this server is asked to stop. */
-  const stopAsked = Promise.withResolvers<undefined>()
-  stopping.signal.addEventListener("abort", () => stopAsked.resolve(undefined), { once: true })
-  /** `fact` (one of the reads of a process above, whose `ps` may never answer), or undefined once
-   *  this server is asked to stop or `ms` has passed: a `ps` that hangs holds neither a stop nor a
-   *  caller past its own deadline. */
-  const within = async <T>(fact: Promise<T>, ms?: number): Promise<T | undefined> => {
-    const timer = Promise.withResolvers<undefined>()
-    const id = ms === undefined ? undefined : setTimeout(() => timer.resolve(undefined), ms)
+  /** `fact` (one of the reads of a process above, observed once), or undefined once this server is
+   *  asked to stop or `ms` has passed: a `ps` that hangs holds neither a stop nor a caller past its
+   *  own deadline. A fact that has settled answers as it settled, even once a stop was asked. */
+  const within = async <T>(fact: Observed<T>, ms?: number): Promise<T | undefined> => {
+    const known = fact.outcome
+    if (known !== undefined) {
+      if (known.ok) return known.value
+      throw known.error
+    }
+    if (stopping.signal.aborted) return undefined
+    const { promise, resolve, reject } = Promise.withResolvers<T | undefined>()
+    const waiter = (outcome: Outcome<T>): void => {
+      if (outcome.ok) resolve(outcome.value)
+      else reject(outcome.error)
+    }
+    const stop = (): void => resolve(undefined)
+    fact.waiters.add(waiter)
+    stopping.signal.addEventListener("abort", stop, { once: true })
+    const id = ms === undefined ? undefined : setTimeout(stop, ms)
     try {
-      return await Promise.race([fact, stopAsked.promise, timer.promise])
+      return await promise
     } finally {
       clearTimeout(id)
+      fact.waiters.delete(waiter)
+      stopping.signal.removeEventListener("abort", stop)
     }
   }
 
@@ -401,7 +442,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
       : await readCodexSessionRecord(recordFile)
     const current =
       read !== undefined &&
-      recordOfProcess(read, await within(codexStarted, DISPATCH_TOOL_TIMEOUT_MS))
+      recordOfProcess(read, await within(observedCodexStart, DISPATCH_TOOL_TIMEOUT_MS))
         ? read
         : undefined
     // A Codex that names no thread on the call (older than 0.154.0) acts as the record's session,
@@ -447,7 +488,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
     const owning = await waitForOwnership(
       serversDirectory,
       process.pid,
-      (await within(processStartedLater(process.pid))) ?? null,
+      (await within(observe(processStartedLater(process.pid)))) ?? null,
       stopping.signal,
       (entry) => {
         self = entry

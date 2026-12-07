@@ -17,6 +17,7 @@ import {
   sharedAppServer,
   sharedAppServerLater,
 } from "../src/codex/codex-session-record"
+import { shellWord } from "../src/send-arguments"
 import { processReads, processStarted, processStartedLater } from "../src/session-identity"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -42,7 +43,7 @@ const saved = { ...processReads }
 /** A stand-in `ps` at `name` running `body` (sh), which logs each call to `<name>.calls`. */
 function standInPs(name: string, body: string): string {
   const path = join(root, name)
-  writeFileSync(path, `#!/bin/sh\necho "$*" >> '${path}.calls'\n${body}\n`)
+  writeFileSync(path, `#!/bin/sh\necho "$*" >> ${shellWord(`${path}.calls`)}\n${body}\n`)
   chmodSync(path, 0o755)
   return path
 }
@@ -140,14 +141,22 @@ describe("with no /proc, the server's read of a process", () => {
   test("in the owner probe, a start not read says nothing, is not kept, and is read again", async () => {
     noProc(answering)
     processReads.spawn = failingSpawn("EAGAIN")
-    const entry = { pid: process.pid, seq: 1, started: "ps:another start" }
-    // The read fails: the start says nothing either way, so the server is alive.
-    expect(serverAlive(entry)).toBe(true)
-    // With ps working again, the probe reads anew rather than keeping the failure, and the start
-    // it reads is not the entry's: the pid was used again.
-    processReads.spawn = saved.spawn
-    await until("the owner probe to read the start ps gives now", () => !serverAlive(entry))
-    expect(serverAlive(entry)).toBe(false)
+    const holder = Bun.spawn(["sh", "-c", "read line"], { stdin: "pipe" })
+    const entry = { pid: holder.pid, seq: 1, started: "ps:another start" }
+    try {
+      // The read fails: the start says nothing either way, so the server is alive.
+      expect(serverAlive(entry)).toBe(true)
+      // With ps working again, the probe reads anew rather than keeping the failure, and the start
+      // it reads is not the entry's: the pid was used again.
+      processReads.spawn = saved.spawn
+      await until("the owner probe to read the start ps gives now", () => !serverAlive(entry))
+      expect(serverAlive(entry)).toBe(false)
+    } finally {
+      holder.kill()
+      await holder.exited
+      // ESRCH clears this owned pid's cached start without affecting another file's process.
+      serverAlive({ pid: holder.pid, started: null })
+    }
   })
 })
 
@@ -163,7 +172,9 @@ describe("with no /proc, the line ps printed of a process's arguments", () => {
     ] as const) {
       const printed = join(root, `ps-args-${isShared}`)
       writeFileSync(printed, capture.stdout)
-      noProc(standInPs(`ps-prints-${isShared}`, `case "$2" in args=) cat '${printed}' ;; esac`))
+      noProc(
+        standInPs(`ps-prints-${isShared}`, `case "$2" in args=) cat ${shellWord(printed)} ;; esac`),
+      )
       expect(sharedAppServer(process.pid, 60_000)).toBe(isShared)
       expect(await sharedAppServerLater(process.pid)).toBe(isShared)
     }
@@ -182,7 +193,7 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
         dispatch: {
           enabled: true,
           serverUrl: "http://127.0.0.1:9",
-          token: `!touch '${marker}'; sleep 30; printf token`,
+          token: `!touch ${shellWord(marker)}; sleep 30; printf token`,
         },
       }),
     )

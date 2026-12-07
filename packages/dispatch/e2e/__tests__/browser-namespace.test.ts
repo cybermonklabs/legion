@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
+import { holdRefusedPort } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import {
@@ -108,6 +109,27 @@ test("the browser's network is its own where this machine makes one, unless CI o
   expect(() => browserNetwork({ [browserNetworkVariable]: "none" }, makes)).toThrow(
     `${browserNetworkVariable} is "none"`
   );
+});
+
+test("a deployed URL outside loopback uses the host without a namespace probe, unless explicitly overridden", () => {
+  const unexpectedProbe = () => {
+    throw new Error("a deployed browser must not probe unshare/ip");
+  };
+  for (const url of ["https://dispatch.example", "http://192.0.2.10:8080"]) {
+    expect(browserNetwork({ PLAYWRIGHT_BASE_URL: url }, unexpectedProbe)).toBe("host");
+    expect(
+      browserNetwork({ PLAYWRIGHT_BASE_URL: url, [browserNetworkVariable]: "own" }, unexpectedProbe)
+    ).toBe("own");
+    expect(
+      browserNetwork(
+        { PLAYWRIGHT_BASE_URL: url, [browserNetworkVariable]: "host" },
+        unexpectedProbe
+      )
+    ).toBe("host");
+  }
+  for (const host of ["localhost", "127.0.0.1", "127.12.0.9", "[::1]"]) {
+    expect(browserNetwork({ PLAYWRIGHT_BASE_URL: `http://${host}:8080` }, makes)).toBe("own");
+  }
 });
 
 // The main process decides, and a worker reads its decision: a worker inherits the main process's
@@ -411,21 +433,59 @@ test(
   rowLimit("short")
 );
 
+test("the proxy closes an early EOF during negotiation", async () => {
+  const proxy = await listening(loopbackSocksServer([]));
+  for (const partial of [Buffer.alloc(0), Buffer.from([5]), Buffer.from([5, 1, 0, 5, 1])]) {
+    const socket = createConnection({ host: "127.0.0.1", port: proxy });
+    try {
+      const closed = Promise.withResolvers<void>();
+      socket.once("close", closed.resolve);
+      socket.end(partial);
+      socket.resume();
+      await closed.promise;
+      expect(socket.destroyed).toBe(true);
+    } finally {
+      socket.destroy();
+    }
+  }
+});
+
+test("an established proxy tunnel keeps the answer after the client half-closes", async () => {
+  const far = await listening(
+    createServer({ allowHalfOpen: true }, (socket) => {
+      socket.resume();
+      socket.on("end", () => socket.end("answered after EOF"));
+    })
+  );
+  const proxy = await listening(loopbackSocksServer([]));
+  const { code, socket } = await connectThrough(proxy, "127.0.0.1", far);
+  try {
+    expect(code).toBe(0);
+    const answer = readBytes(socket, "answered after EOF".length);
+    socket.end("request");
+    expect((await answer).toString()).toBe("answered after EOF");
+  } finally {
+    socket.destroy();
+  }
+});
+
 test(
   "the proxy refuses an address off loopback, a name nothing maps, and says a refused port refused",
   async () => {
     const proxy = await listening(loopbackSocksServer([]));
-    // Port 1 of loopback: below 1024, where no unprivileged program can bind, and served by
-    // nothing on these machines, so every connection to it is refused. A port a row freed would
-    // be any program's to take.
-    for (const [host, port, code] of [
-      ["10.0.0.1", 80, 2],
-      ["example.com", 80, 2],
-      ["127.0.0.1", 1, 5],
-    ] as const) {
-      const { code: answered, socket } = await connectThrough(proxy, host, port);
-      expect({ host, code: answered }).toEqual({ host, code });
-      socket.destroy();
+    const refused = holdRefusedPort();
+    try {
+      for (const [host, port, code] of [
+        ["10.0.0.1", 80, 2],
+        ["example.com", 80, 2],
+        ["127.0.0.1", refused.port, 5],
+      ] as const) {
+        const { code: answered, socket } = await connectThrough(proxy, host, port);
+        expect({ host, code: answered }).toEqual({ host, code });
+        socket.destroy();
+      }
+    } finally {
+      refused.release();
     }
   },
   rowLimit("short")
@@ -435,3 +495,43 @@ test("the launcher starts the headless shell for a headless launch and Chromium 
   expect(chromiumExecutable(["--headless", "--no-sandbox"])).toMatch(/chrome-headless-shell$/);
   expect(chromiumExecutable(["--no-sandbox"])).toMatch(/\/chrome$/);
 });
+
+for (const [signal, status] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+] as const) {
+  test(
+    `a launcher child ending with ${signal} exits ${status}, not 1`,
+    async () => {
+      const bin = directory();
+      // `launch` runs this unshare in place of the namespace command. No browser or namespace
+      // starts, but the launcher's real child and its signal forwarding/exit path do.
+      // POSIX `kill -s` takes the name without its SIG prefix.
+      writeFileSync(join(bin, "unshare"), `#!/bin/sh\nkill -s ${signal.slice(3)} $$\n`, {
+        mode: 0o755,
+      });
+      const run = await runBounded({
+        argv: [
+          "sh",
+          "-c",
+          'exec 3>/dev/null 4>/dev/null; exec "$@"',
+          "browser-signal",
+          process.execPath,
+          join(import.meta.dir, "../browser-namespace.ts"),
+          "launch",
+          "--headless",
+        ],
+        bound: "short",
+        env: {
+          HOME: process.env.HOME,
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          TMPDIR: bin,
+        },
+        from: import.meta.url,
+      });
+      expect({ code: run.code, stderr: run.stderr }).toEqual({ code: status, stderr: "" });
+    },
+    rowLimit("short")
+  );
+}

@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// receivingBodies is every keyed request whose body this process is reading now, by whom its key
-// belongs to (requestKeyLogin) and the key: how much of each body has arrived. A client holds each
-// attempt of a write to a silence bound, and an upload's client sees its body go out only as its
+// receivingBodies tracks each keyed request from receiving.start until its keyed handler returns,
+// by whom its key belongs to (requestKeyLogin) and the key: how much of each body has arrived.
+// A client holds each attempt of a write to a silence bound, and sees its body go out only as its
 // connection takes it, into buffers that hold megabytes ahead of the line; so while it waits it
 // asks GET /api/v2/request-keys/{key}/received, or its /api/v1 path, whether the body still
 // arrives (envoy-client's #askReceived, the page's askReceived), and only a number that grew
@@ -98,8 +98,9 @@ var (
 )
 
 // getRequestKeyReceived answers how much of the body of the caller's own keyed request under {key}
-// this process has read so far, while it reads it: 404 KEY_NOT_RECEIVING once the body has
-// arrived whole or ended, before it began, under another caller's key, or in another process.
+// this process has read so far, until the keyed request completes or ends. The count can be complete
+// while the handler still runs. It answers 404 KEY_NOT_RECEIVING after the request ends, before it
+// began, under another caller's key, or in another process.
 func (s *server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {

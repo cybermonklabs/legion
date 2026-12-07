@@ -190,10 +190,14 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
   // interrupted start's message is the only account of what it was waiting for
   // (`interruptedBefore`), so it is written here, to fd 2 at once, before anything else.
   if (failure !== undefined) {
-    writeSync(
-      2,
-      `${named}: the start ended: ${failure instanceof Error ? failure.message : String(failure)}\n`
-    );
+    try {
+      writeSync(
+        2,
+        `${named}: the start ended: ${failure instanceof Error ? failure.message : String(failure)}\n`
+      );
+    } catch {
+      // Closed stderr must not prevent the stacks from stopping or the signal from exiting.
+    }
   }
   // Stacks that are up are stopped keeping what a failed run keeps, since nothing here knows how
   // the run ended: the log directories of a run of more than one stack (a run of one stack, such

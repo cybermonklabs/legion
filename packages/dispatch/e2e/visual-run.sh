@@ -108,6 +108,9 @@ exports_fifo="${TMPDIR:-/tmp}/dispatch-visual-exports.$$"
 sockets=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-visual-relay.XXXXXX")
 sockets_in_container=/tmp/dispatch-visual-relay
 relay_fifo="${TMPDIR:-/tmp}/dispatch-visual-relay.$$"
+# A successful non-listing run must rewrite its record after this marker, without deleting the
+# previous record --last-failed reads.
+run_stamp=""
 
 # The stack goes down however this script ends, and this waits for it: its Postgres and its Go
 # servers are that process's own children (e2e/harness-up.ts), so they are gone only once it is,
@@ -121,6 +124,7 @@ cleanup() {
     wait "$pid" 2>/dev/null || true
   done
   rm -f "$exports_fifo" "$relay_fifo" "$seed_json"
+  [ -z "$run_stamp" ] || rm -f "$run_stamp"
   rm -rf "$sockets"
 }
 trap cleanup EXIT
@@ -184,7 +188,7 @@ done
 # The listeners whose names carry no `DISPATCH_E2E_` prefix (e2e/harness-ports.ts), and CI, which
 # the config reads for its retry count.
 forwarded="$forwarded DEV_OIDC_ISSUER_PORT FAKE_BROKER_PORT FAKE_EMBEDDER_PORT FAKE_ENVOY_PORT"
-forwarded="$forwarded FAKE_GITHUB_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT CI"
+forwarded="$forwarded FAKE_GITHUB_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT CI PLAYWRIGHT_LAST_RUN_OUTPUT_FILE"
 # The ports the relay carries: every forwarded variable a harness listener's port is named by
 # (`harnessVariables`, e2e/harness-ports.ts, each ending `_PORT` or `_PORT_<process>`) that holds
 # one. A port nothing listens on costs a socket nobody connects to.
@@ -215,12 +219,11 @@ IFS= read -r line <&4 || line=""
   exit 1
 }
 
-# The run's output directory, read from the arguments before the container starts, since two
-# things below need it: the run record a zero exit must leave there, and the line a failed run
-# prints. Playwright writes a failed row's `-actual.png`, `-expected.png` and `-diff.png` under it,
-# and its `.last-run.json` there once it has run (`LastRunReporter`, the first project's
-# `outputDir`): `e2e/test-results` (e2e/playwright.config.ts's `outputDir`, beside the config)
-# unless `--output` names another, read from this package, where the run works.
+# The run's output directory and LastRunReporter record, read before the container starts.
+# Playwright 1.64.1 reads the previous record for --last-failed before clearing its output
+# directory, then rewrites it onEnd, even when unchanged. --last-failed-file overrides the
+# record's path (relative to this package), then PLAYWRIGHT_LAST_RUN_OUTPUT_FILE, else the first
+# project's outputDir/.last-run.json. A --list run writes no record.
 # The loop reads the arguments as Playwright's `test` command does: `--output=DIR` and `--output
 # DIR`, the last one wins, an empty value names nothing, arguments after `--` are no options, and
 # the word after an option that takes a value is that value, whatever it looks like - so
@@ -235,10 +238,13 @@ IFS= read -r line <&4 || line=""
 playwright_value_options=" --add-reporter --browser -c --config -g --grep -G --grep-invert --global-timeout -j --workers --last-failed-file --max-failures --output --project --repeat-each --reporter --retries --run-agents --shard --test-list --test-list-invert --timeout --trace --tsconfig --ui-host --ui-port --update-source-method "
 playwright_optional_options=" --debug --only-changed --shuffle -u --update-snapshots "
 output=""
+last_failed_file=${PLAYWRIGHT_LAST_RUN_OUTPUT_FILE:-}
+listing=""
 next=""
 for arg in "$@"; do
   case $next in
     output) output=$arg ;;
+    last_failed_file) last_failed_file=$arg ;;
   esac
   if [ -n "$next" ]; then
     next=""
@@ -248,6 +254,9 @@ for arg in "$@"; do
     --) break ;;
     --output=*) output=${arg#--output=} ;;
     --output) next=output ;;
+    --last-failed-file=*) last_failed_file=${arg#--last-failed-file=} ;;
+    --last-failed-file) next=last_failed_file ;;
+    --list) listing=1 ;;
     --*=*) ;;
     --*)
       case $playwright_value_options in
@@ -273,22 +282,37 @@ for arg in "$@"; do
   esac
 done
 results=${output:-e2e/test-results}
+record=${last_failed_file:-${results%/}/.last-run.json}
+# Only the repository is mounted at the same path on both sides. Normalize paths (including
+# existing symlinks) before accepting them: an output or record outside it would otherwise be
+# written into the container's disposable filesystem, not the caller's directory.
+for path in "$results" "$record"; do
+  mounted=$(realpath -m -- "$path")
+  case $mounted in
+    "$root" | "$root"/*) ;;
+    *)
+      printf '%s\n' "e2e/visual-run.sh: output or last-failed file $path resolves outside the mounted repository $root; choose a path inside it." >&2
+      exit 2
+      ;;
+  esac
+done
+case $record in
+  /*) record_on_host=$record ;;
+  *) record_on_host=$package/$record ;;
+esac
 
 # What the container runs: Playwright's own CLI on the two visual projects, with this script's
 # arguments. `VISUAL_RUN_PROBE` is the seam e2e/__tests__/visual-run.test.ts's network row starts
 # the container through: it names a node script of this tree, which runs there in Playwright's
 # place with the same arguments, in the container a review run starts with every `docker run`
-# argument a review run takes. No Playwright runs then, so no run record is removed or required,
+# argument a review run takes. No Playwright runs then, so no run record is required,
 # and the script exits with the probe's status.
 if [ -n "${VISUAL_RUN_PROBE:-}" ]; then
   set -- "$VISUAL_RUN_PROBE" "$@"
 else
-  # Playwright writes the run record only once it has run, so a zero exit that left no record
-  # compared nothing: a container whose command ended before Playwright started (a Node that does
-  # not run e2e/visual-relay.ts's `import.meta.main` branch did exactly that, and made this whole
-  # command pass with no comparison). A record an earlier run left is removed first, which costs
-  # nothing a run would keep: Playwright empties its output directory as each run starts.
-  rm -f -- "$results/.last-run.json"
+  # Keep the previous record intact: --last-failed needs its failedTests as input. A marker
+  # distinguishes a record this run rewrote from one a container that ran nothing left untouched.
+  run_stamp=$(mktemp "$sockets/run-started.XXXXXX")
   set -- node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
     --project=visual --project=visual-phone "$@"
 fi
@@ -326,8 +350,9 @@ docker run --rm --network none --ipc=host --user "$(id -u):$(id -g)" \
 # inherits that.
 trap '' PIPE
 [ -z "${VISUAL_RUN_PROBE:-}" ] || exit "$status"
-if [ "$status" -eq 0 ] && [ ! -f "$results/.last-run.json" ]; then
-  printf '%s\n' "e2e/visual-run.sh: Playwright exited 0 without writing $results/.last-run.json." >&2 || :
+if [ "$status" -eq 0 ] && [ -z "$listing" ] && \
+  [ -z "$(find "$record_on_host" -newer "$run_stamp" -type f -print 2>/dev/null)" ]; then
+  printf '%s\n' "e2e/visual-run.sh: Playwright exited 0 without writing $record." >&2 || :
   status=1
 fi
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the

@@ -17,12 +17,14 @@ const origin = `http://127.0.0.1:${process.env.DISPATCH_E2E_PORT}`;
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
-  await page.goto(`${origin}/start`);
+  await page.goto(`${origin}/start`, { timeout: 0 });
   // Answered once the server holds all six of the page's requests.
   await fetch(`${origin}/held`);
-  const sent = page.waitForRequest((request) => request.url() === `${origin}/target`);
-  const navigation = page.goto(`${origin}/target`).then(
-    async () => ({ text: await page.locator("body").innerText() }),
+  const sent = page.waitForRequest((request) => request.url() === `${origin}/target`, {
+    timeout: 0,
+  });
+  const navigation = page.goto(`${origin}/target`, { timeout: 0 }).then(
+    async () => ({ text: await page.locator("body").innerText({ timeout: 0 }) }),
     (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) })
   );
   await sent;

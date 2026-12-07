@@ -1,12 +1,17 @@
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { killGroup } from "@legion/envoy-client/process-group"
+import type { Subprocess } from "bun"
 
 /** The package root, whose `scripts/build.ts` builds the plugin. */
 const PACKAGE = resolve(import.meta.dir, "..")
 
 let scratch: string | undefined
 let build: Promise<string> | undefined
+let child: Subprocess<"ignore", "ignore", "pipe"> | undefined
+let removing: Promise<void> | undefined
+let cancelled = false
 
 /**
  * Where code Bun runs may live: `tmpdir()`, unless its path holds a `?` or a `\`, then the nearest
@@ -33,19 +38,24 @@ function runnableTmpdir(): string {
  * The plugin the real-binary rows load into Claude Code: a fresh `scripts/build.ts --out` build of
  * this tree, whose `legion/` is the generated plugin tree and whose `dist/` holds the built hooks
  * and MCP server. The first case that asks builds it, once for every file of the run, and
- * `removeBuiltPlugin` removes it after the last (`built-plugin-preload.ts`). Nothing commits
- * `dist/`, and a pull request's tree carries main's last build of `legion/`, never its own: a row
- * run on the package directory fails in a checkout with no `dist/` and runs old hooks in one with
- * an old `dist/`, and a hand-written copy of either would prove nothing. The build writes outside
- * the repository, as `build.ts` requires, under `runnableTmpdir()`.
+ * `removeBuiltPlugin` removes it after the last (`built-plugin-preload.ts`). Neither `dist/`
+ * nor `legion/` is committed: a row run on the package directory fails in a fresh checkout and
+ * can run old hooks where an earlier build remains. A hand-written copy of either would prove
+ * nothing. The build writes outside the repository, as `build.ts` requires, under
+ * `runnableTmpdir()`.
  */
 export function builtPlugin(): Promise<string> {
+  if (removing !== undefined) return removing.then(() => builtPlugin())
   build ??= (async () => {
+    cancelled = false
     scratch = await mkdtemp(join(runnableTmpdir(), "claude-envoy-plugin-"))
+    if (cancelled) throw new Error("plugin build was stopped by cleanup")
     const out = join(scratch, "plugin")
     const script = join(PACKAGE, "scripts", "build.ts")
-    const child = Bun.spawn([process.execPath, script, "--out", out], {
+    child = Bun.spawn([process.execPath, script, "--out", out], {
       cwd: runnableTmpdir(),
+      detached: true,
+      stdin: "ignore",
       stdout: "ignore",
       stderr: "pipe",
     })
@@ -56,10 +66,24 @@ export function builtPlugin(): Promise<string> {
   return build
 }
 
-/** Removes the build `builtPlugin` made, if any; the next `builtPlugin` builds afresh. */
-export async function removeBuiltPlugin(): Promise<void> {
-  const made = scratch
-  scratch = undefined
-  build = undefined
-  if (made !== undefined) await rm(made, { recursive: true, force: true })
+/** Stops and reaps any build in flight before removing its scratch; a later caller builds afresh. */
+export function removeBuiltPlugin(): Promise<void> {
+  if (removing !== undefined) return removing
+  const pending = build
+  if (pending === undefined) return Promise.resolve()
+  cancelled = true
+  if (child !== undefined && child.exitCode === null && child.signalCode === null) {
+    killGroup(child.pid)
+  }
+  removing = (async () => {
+    await pending.catch(() => undefined)
+    const made = scratch
+    scratch = undefined
+    child = undefined
+    build = undefined
+    if (made !== undefined) await rm(made, { recursive: true, force: true })
+  })().finally(() => {
+    removing = undefined
+  })
+  return removing
 }

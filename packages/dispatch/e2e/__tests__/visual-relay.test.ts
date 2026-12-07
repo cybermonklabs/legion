@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
+import { holdRefusedPort } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { readyLine, relayPortsToSockets, relaySocketsToPorts } from "../visual-relay";
@@ -17,10 +18,6 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 const relay = join(import.meta.dir, "..", "visual-relay.ts");
 const opened: Server[] = [];
 const directory = temporaryDirectories("visual-relay");
-
-/** A loopback port nothing listens on, so every connection to it is refused: below 1024, where
- *  no unprivileged program can bind, and port 1 (tcpmux) is served by nothing on these machines. */
-const refusedPort = 1;
 
 afterEach(() => {
   for (const server of opened.splice(0)) server.close();
@@ -95,7 +92,12 @@ test("connections at once keep their own bytes", async () => {
 });
 
 test("a port nothing listens on closes the connection rather than holding it open", async () => {
-  expect(await exchange(await bridge(refusedPort), "anyone there")).toBe("");
+  const refused = holdRefusedPort();
+  try {
+    expect(await exchange(await bridge(refused.port), "anyone there")).toBe("");
+  } finally {
+    refused.release();
+  }
 });
 
 /** Runs the CLI with `args` as a bounded child of this row, and answers its exit status and what

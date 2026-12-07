@@ -144,9 +144,9 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
-	// RequestKeyNotReceiving is the {key} of GET /api/v2/request-keys/{key}/received under which
-	// the process asked reads no body of the caller's now: none began, it arrived whole or
-	// ended, or another process reads it.
+	// RequestKeyNotReceiving is the {key} of GET /api/v2/request-keys/{key}/received with no
+	// active keyed request for this caller in this process: none began, the request completed
+	// or ended, or another process reads it.
 	RequestKeyNotReceiving = Condition{"request key receiving no body"}
 )
 

@@ -28,16 +28,17 @@
  *      127.0.0.1`, and `e2e/served-addresses.e2e.ts`'s `MAP *.example.test 127.0.0.1:<port>`.
  *
  *  `DISPATCH_E2E_BROWSER_NETWORK` chooses: `own` for this namespace, `host` for the host's
- *  network. Unset, it is `host` on CI, where no job asked for this namespace and a job's browser
- *  runs in a container of its own, and elsewhere `own` where this machine lets this user make it,
- *  else `host`, said once on the run's output with the reason (an issue pod's runtime may refuse
- *  an unprivileged user namespace). Firefox and WebKit, and the visual review's Chromium, which
- *  runs in a container with no network of its own (`e2e/visual-run.sh`), are started as before. */
+ *  network. Unset, it is `host` on CI, where a job's browser runs in its own container, and for
+ *  a deployed PLAYWRIGHT_BASE_URL outside loopback, which this proxy cannot reach. Elsewhere it
+ *  is `own` where this machine lets this user make it, else `host`, said once with the reason
+ *  (an issue pod's runtime may refuse an unprivileged user namespace). Firefox and WebKit, and
+ *  the visual review's Chromium, which runs in its own container network (`e2e/visual-run.sh`),
+ *  are started as before. */
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createConnection, createServer, isIPv4, type Server } from "node:net";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -100,9 +101,10 @@ export function namespaceRefusal(): string | undefined {
 }
 
 /** The network a run's Chromium gets: what `DISPATCH_E2E_BROWSER_NETWORK` names; unset, `host`
- *  on CI, else `own` unless `refusal` says why this machine makes no namespace. A decision made
- *  here is written into `env`, so it is made once: Playwright's main process loads the config
- *  first, and every worker it starts inherits that environment and reads the decision rather
+ *  on CI or for a deployed URL outside loopback, else `own` unless `refusal` says why this machine
+ *  makes no namespace. A decision made here is written into `env`, so it is made once:
+ *  Playwright's main process loads the config first, and every worker it starts inherits that
+ *  environment and reads the decision rather
  *  than probing again, so a worker cannot fall back on its own with no line said. The fallback
  *  is said on stderr: stdout carries what a `--list --reporter=json` run prints, which a line of
  *  its own there would make no JSON. Any other value is refused rather than read as either. */
@@ -119,6 +121,13 @@ export function browserNetwork(
     );
   }
   if (env.CI) return "host";
+  if (
+    env.PLAYWRIGHT_BASE_URL &&
+    loopbackTarget(new URL(env.PLAYWRIGHT_BASE_URL).hostname.replace(/^\[|\]$/g, ""), 0, []) ===
+      undefined
+  ) {
+    return "host";
+  }
   const refused = refusal();
   const decided: BrowserNetwork = refused === undefined ? "own" : "host";
   env[browserNetworkVariable] = decided;
@@ -377,6 +386,8 @@ export function loopbackTarget(
  *  it (`loopbackTarget`), and refuses the rest. */
 export function loopbackSocksServer(rules: readonly ResolverRule[]): Server {
   return createServer({ allowHalfOpen: true }, (client) => {
+    const ended = () => client.destroy();
+    client.once("end", ended);
     let buffered = Buffer.alloc(0);
     let greeted = false;
     const refuse = (code: number) => {
@@ -426,6 +437,11 @@ export function loopbackSocksServer(rules: readonly ResolverRule[]): Server {
       upstream.once("error", failed);
       upstream.once("connect", () => {
         upstream.off("error", failed);
+        if (client.destroyed) {
+          upstream.destroy();
+          return;
+        }
+        client.off("end", ended);
         client.write(reply(socks.succeeded));
         if (early.length > 0) upstream.write(early);
         pipeBoth(client, upstream);
@@ -479,18 +495,20 @@ function registryExecutable(bundle: unknown, name: string): string | undefined {
 function runAsChild(command: readonly string[], then: () => void): void {
   const [program, ...args] = command;
   const child = spawn(program ?? "", args, { stdio: ["inherit", "inherit", "inherit", 3, 4] });
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.on(signal, () => child.kill(signal));
-  }
+  const forwarded = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => {
+    const forward = () => child.kill(signal);
+    process.on(signal, forward);
+    return { signal, forward };
+  });
   child.on("error", (error) => {
     console.error(`e2e/browser-namespace.ts: ${program}: ${error.message}`);
     then();
     process.exit(127);
   });
   child.on("exit", (code, signal) => {
+    for (const { signal, forward } of forwarded) process.off(signal, forward);
     then();
-    if (signal !== null) process.kill(process.pid, signal);
-    process.exit(code ?? 1);
+    process.exit(code ?? (signal === null ? 1 : 128 + constants.signals[signal]));
   });
 }
 

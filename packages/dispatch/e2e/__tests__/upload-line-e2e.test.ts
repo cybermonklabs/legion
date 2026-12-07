@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import type { DriverAttempt } from "../tools/upload-line/kit";
 import type { ConnectionRecord } from "../tools/upload-line/proxy";
@@ -9,6 +12,7 @@ import {
   type PlannedUpload,
   UPLOADS,
 } from "../tools/upload-line/run-e2e";
+import { rowLimit, runBounded } from "./bounded-subprocess";
 
 // The runner of INFRA-5478's check `k-e2e` (e2e/tools/upload-line/run-e2e.ts): its uploads are
 // the check's, and it pairs each attempt a client sent with the proxy's connection that carried
@@ -17,6 +21,7 @@ import {
 
 const KiB = 1 << 10;
 const MiB = 1 << 20;
+const directory = temporaryDirectories("upload-line-run-result");
 
 /** An upload as the check's sentence names it. */
 function named(upload: PlannedUpload): string {
@@ -141,3 +146,102 @@ test("the stopped line's Chromium attempts of Job ke2e each take their own conne
   ]);
   expect(paired.map((each) => each.forwardedAfterCutMs)).toEqual([null, null, null, null, null]);
 });
+
+test(
+  "the runner prints every diagnostic but fails missing or malformed driver results, not a valid stopped upload",
+  async () => {
+    const root = directory();
+    const e2e = join(root, "packages/dispatch/e2e");
+    const tools = join(e2e, "tools/upload-line");
+    mkdirSync(tools, { recursive: true });
+    mkdirSync(join(root, "packages/envoy-client/bin"), { recursive: true });
+    mkdirSync(join(root, "packages/dispatch/web/dist"), { recursive: true });
+    const source = join(import.meta.dir, "../tools/upload-line");
+    // The runner is unchanged source in a checkout of this row's own. Its stack/API stand in for
+    // infrastructure; its real process and each driver subprocess decide the observed status.
+    copyFileSync(join(source, "run-e2e.ts"), join(tools, "run-e2e.ts"));
+    for (const file of ["kit.ts", "proxy.ts", "run-matrix.ts", "record-attempts.ts"]) {
+      symlinkSync(join(source, file), join(tools, file));
+    }
+    symlinkSync(join(import.meta.dir, "../../node_modules"), join(root, "node_modules"));
+    writeFileSync(
+      join(root, "packages/envoy-client/bin/dispatch.ts"),
+      'console.log("command ran");'
+    );
+    writeFileSync(join(root, "packages/dispatch/web/dist/index.html"), "");
+    writeFileSync(join(root, "pg_ctl"), "");
+    writeFileSync(
+      join(e2e, "harness-pool.ts"),
+      `
+      let server;
+      export async function startStacks() {
+        server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+        return [{ env: { DISPATCH_E2E_PORT: String(server.port) } }];
+      }
+      export async function stopStacks() { server.stop(true); }
+    `
+    );
+    writeFileSync(
+      join(e2e, "api.ts"),
+      `
+      export const baseUrl = "http://127.0.0.1:" + process.env.DISPATCH_E2E_PORT;
+      export async function createProject() {}
+      export async function createIssue() { return { key: "KE-1" }; }
+      export async function listIssueArtifacts() { return []; }
+    `
+    );
+    writeFileSync(
+      join(tools, "drive-page.ts"),
+      `
+      process.stdout.write(process.env.DRIVER_OUTPUT ?? "");
+      console.error("driver diagnostic");
+    `
+    );
+    const stopped = JSON.stringify({
+      client: "Chromium",
+      ended: "unfinished",
+      ms: 3,
+      error: "the line stopped",
+      attempts: [],
+      asks: { sent: 0, answered: {}, failed: 0 },
+    });
+    for (const [output, code] of [
+      ["", 1],
+      ["null\n", 1],
+      ['{"client":"Chromium","ended":"landed","attempts":{}}\n', 1],
+      [`${stopped}\nruntime said something afterwards\n`, 0],
+    ] as const) {
+      const run = await runBounded({
+        argv: [process.execPath, join(tools, "run-e2e.ts"), `--tree=${root}`],
+        bound: "short",
+        env: {
+          HOME: root,
+          PATH: process.env.PATH,
+          TMPDIR: root,
+          DISPATCH_E2E_PG_BIN: root,
+          DRIVER_OUTPUT: output,
+        },
+        from: import.meta.url,
+      });
+      expect({ code: run.code, stderr: run.stderr }).toEqual({ code, stderr: "" });
+      const lines = run.stdout
+        .trim()
+        .split("\n")
+        .slice(1)
+        .map((line) => JSON.parse(line));
+      expect(lines).toHaveLength(UPLOADS.length);
+      const pages = lines.filter((line) => line.client === "Chromium");
+      expect(pages.map((line) => line.ended)).toEqual(
+        code === 0
+          ? ["unfinished", "unfinished"]
+          : ["driver printed no line", "driver printed no line"]
+      );
+      expect(pages.map((line) => line.said)).toEqual(
+        code === 0
+          ? ["the line stopped", "the line stopped"]
+          : ["driver diagnostic", "driver diagnostic"]
+      );
+    }
+  },
+  rowLimit("short", "short", "short", "short")
+);

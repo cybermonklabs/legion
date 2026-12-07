@@ -14,8 +14,8 @@
  *  the child's PATH answers as a server starting up does while a hold file exists and runs the
  *  real psql otherwise; once the held server's postmaster has written its pid and a held `psql`
  *  has been refused, the child SIGKILLs that postmaster and prints what the start answered. The
- *  template's row holds from the start; the stack's sets the hold as the stack's data directory
- *  appears, so the template is made by the real psql first. The third hands the provider a
+ *  template's row holds from the start; the stack's shim refuses only URLs for worker-0 from
+ *  the start, so template queries still reach the real psql. The third hands the provider a
  *  binaries directory whose `pg_ctl` refuses to stop the template's server and runs the real one
  *  for everything else; the child then stops that server with the real `pg_ctl` before it exits,
  *  and the row requires the server's own log to say it shut down. They need
@@ -95,10 +95,6 @@ const until = async (fact) => {
 const data = join(dir, target === "template" ? "template" : "worker-0", "pgdata");
 let killed = null;
 if (target !== "stopfails") {
-  if (target === "stack") {
-    await until(() => existsSync(data) || settled);
-    writeFileSync(hold, "");
-  }
   const pidFile = join(data, "postmaster.pid");
   await until(() => (existsSync(pidFile) && existsSync(calls)) || settled);
   if (!settled) {
@@ -167,7 +163,7 @@ for (const row of [
         writeFileSync(
           join(shims, "psql"),
           `#!/bin/sh
-if [ -e "${hold}" ]; then
+if [ -e "${hold}" ] && { [ "${row.target}" = template ] || case "$*" in *worker-0*) true ;; *) false ;; esac; }; then
   echo held >> "${calls}"
   echo 'psql: error: connection to server at "127.0.0.1" failed: FATAL:  the database system is starting up' >&2
   exit 2
@@ -176,7 +172,7 @@ exec "${realPsql}" "$@"
 `
         );
         chmodSync(join(shims, "psql"), 0o755);
-        if (row.target === "template") writeFileSync(hold, "");
+        writeFileSync(hold, "");
         const { code, named, stderr, stdout } = await runBounded({
           argv: [process.execPath, child, harnessPostgres, row.target, dir, hold, calls],
           bound: "oneDatabase",
