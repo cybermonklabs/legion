@@ -1687,7 +1687,7 @@ The reference rows that the pull-request lane's legs run after their own are the
 
 They need what the embedder job's own rows need and nothing more: one Chromium install, one stack on the harness's own Postgres with its connection limit read by the job's step, the server the job builds so the harness finds it current, its contracts build, and the dashboard it downloads and places.
 So they run in that job, after its own target, and not in a job of their own, which would repeat each of those steps and take this workflow past the 64,000 bytes .github/scripts/check-workflow-files.sh holds it to.
-The target is `exclusive`: both targets run in the checkout's packages/dispatch (bazel/sh/defs.bzl, `step_test`) and write the same e2e/test-results, so Bazel runs this one alone, after `e2e_embedder`.
+The target is `exclusive`: both targets run in the checkout's packages/dispatch (`bazel/sh/defs.bzl#step_test`) and write the same e2e/test-results, so Bazel runs this one alone, after `e2e_embedder`.
 Its rows upload no blob report, as the embedder job's own do not, and a failure of either target fails that job, whose conclusion ci.yaml's dispatch-browser-pr reads.
 
 The target runs `bun run e2e:ask-card:run`, Playwright over the four spec files in two projects: `chromium`, which runs every row of them but the one tagged `@phone-only`, and `iphone`, which runs the rows tagged `@phone`, as the shard job's pull-request lane names the two (.github/scripts/dispatch-browser-shard-suite.sh).
