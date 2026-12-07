@@ -94,6 +94,8 @@ type namedRequests struct {
 	conn *nats.Conn
 }
 
+func (j namedRequests) connection() *nats.Conn { return j.conn }
+
 // JetStreamOn is conn's legacy JetStream context, built with opts, with its requests named
 // (namedRequests). Every legacy JetStream context this package builds is built here. A caller
 // outside the package that sends a request through a context of its own builds the context here
