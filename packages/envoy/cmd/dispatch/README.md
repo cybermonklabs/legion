@@ -3808,6 +3808,10 @@ Migration `20261206125702_merge_window_passes_mint_retry` adds `merge_window_pas
 It is additive: the release before names its columns of the table and reads neither, so the two roll side by side, a row that release writes leaves both as they were, and rolling back past it is an image rollback alone.
 A nullable column with no default is a catalog change that rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
 
+Migrations `20261207200400_merge_bot_groups`, `20261207200415_merge_bot_outcomes` and `20261207200433_merge_bot_queue_reads` create the merge bot's three tables (`mergebot.Store`): `merge_bot_groups`, the group the bot chose for a repository at a pass of the merge window that judged it, keyed by repository and group id; `merge_bot_outcomes`, how each pull-request head ended, keyed by repository, number and head, with `kind` held to `landed`, `left_own_failure` and `left_other`; and `merge_bot_queue_reads`, each queue read's entries by merge group, keyed by repository and the read's start.
+Each file's header names its columns.
+They are new tables: nothing existing is read, locked or rewritten, the release before neither reads nor writes them, so the two roll side by side, and rolling back past them is an image rollback alone; each census answers `0`.
+
 Migration `20261206010000_priority_tuples_priority_members_exclusive` creates `priority_members_mark_exclusive`, the function of every twin of a trigger that takes the lock of `priority_members` exclusive, and `priority_tuples_priority_members_exclusive`, the immediate twin of `priority_tuples_priority_members` (`20261203101733`); the paragraphs of the lock below say why.
 It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`, and its census answers `0`.
 It sorts before the stored fields' migrations so that every twin exists by the commit of `20261206010101`, which creates the first triggers that take the lock shared.

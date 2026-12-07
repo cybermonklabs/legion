@@ -78,6 +78,14 @@ type Evaluator struct {
 	// (fingerprintOf): buildversion.ConnectionBuild, the stamped commit, when empty, so a release
 	// judges every repository again once. A test sets it to stand for another release.
 	Build string
+	// OnEvaluation, when set, is called once for each repository whose snapshot a pass evaluates
+	// (judge), inside the lease merge-window, right after the evaluation and before the pass plans
+	// or posts any check run of the repository: with the pass's context for the repository, the
+	// repository, the snapshot as the pass judged it and that snapshot's evaluation. A pass that
+	// evaluates no repository calls it for none. The pass waits for it, so a call that waits on
+	// GitHub delays every post of the pass. It is the merge bot's seam (package mergebot, which
+	// imports this one); this package imports nothing of the bot.
+	OnEvaluation func(ctx context.Context, repo string, s Snapshot, e Evaluation)
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -650,6 +658,9 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
+	if e.OnEvaluation != nil {
+		e.OnEvaluation(ctx, m.repo, s, evaluation)
+	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
 	p := &publication{member: m, lease: lease, all: carried && asked}

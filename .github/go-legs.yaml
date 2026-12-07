@@ -400,6 +400,8 @@ packages/envoy:
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/conflicts/conflictstest
+      - internal/dispatch/mergebot
+      - internal/dispatch/mergebot/mergebotstore
       - internal/nettimeout
       - legiontasks
       - tlstimeout/tlstimeouttest

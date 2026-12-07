@@ -17612,6 +17612,204 @@
         }
       }
     },
+    "/api/v2/merge-bot/groups": {
+      "get": {
+        "description": "Not built yet: every authenticated request is answered 501 NOT_BUILT, and the read reads nothing. Once built, the groups of ready pull requests the merge bot chose for repo (owner/name) at the passes of the merge window on day (YYYY-MM-DD, UTC), oldest first: each group's id, the pass's time, the base it is built on, its members in order with their delivery ranks, its size N, the failure rate p it read and the sample p was read over, the pull requests it left out with why, and its mode.",
+        "operationId": "getApiV2MergeBotGroups",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeBotGroupsV2"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NOT_BUILT": 501,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/merge-bot/shadow": {
+      "get": {
+        "description": "Not built yet: every authenticated request is answered 501 NOT_BUILT, and the read reads nothing. Once built, the merge bot's print-only day of repo (owner/name) on day (YYYY-MM-DD, UTC): the groups the bot recorded beside GitHub's merge-group runs of that day, from the queue reads that hold which pull requests each merge group held and the outcome of each pull-request head that ended.",
+        "operationId": "getApiV2MergeBotShadow",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeBotShadowV2"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NOT_BUILT": 501,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/messages/{id}": {
       "get": {
         "description": "Read the conversation a message belongs to, by the id of any message in it, issue-less or not: the thread root's own fields at top level with its delivery attempts, and replies, the messages replying to it, oldest first, each with its own attempts. include=blocks adds blocks, the current blocks of the message the id names, in body order, from and to UTF-16 code units into its stored body, ref absent for a direct message's block; a message owed a block index answers indexed false and no blocks. An issue thread is read by any caller. A direct (issue-less) thread is read whole by a credential holding the person scope, since the conversation is that person's own; every other credential names its session in session= and reads only one whose root targets that session or that it replied in (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN), a guard against reading another session's conversation by mistake, not an authorization boundary. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one message that carries it (409 ID_AMBIGUOUS where two or more do). 404 MESSAGE_NOT_FOUND for an id no message has.",
@@ -38428,6 +38626,294 @@
         ],
         "type": "object"
       },
+      "MergeBotGroupV2": {
+        "additionalProperties": false,
+        "properties": {
+          "base_sha": {
+            "type": "string"
+          },
+          "failure_rate": {
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "left_out": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotLeftOutV2"
+            },
+            "type": "array"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotMemberV2"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "pass_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sample": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "pass_at",
+          "base_sha",
+          "members",
+          "size",
+          "failure_rate",
+          "sample",
+          "left_out",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "MergeBotGroupsV2": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotGroupV2"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "type": "object"
+      },
+      "MergeBotLeftOutV2": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "MergeBotMemberV2": {
+        "additionalProperties": false,
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "rank": {
+            "$ref": "#/components/schemas/MergeBotRankV2"
+          }
+        },
+        "required": [
+          "number",
+          "head",
+          "rank"
+        ],
+        "type": "object"
+      },
+      "MergeBotOutcomeV2": {
+        "additionalProperties": false,
+        "properties": {
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "group_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "group_sha": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "head": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "landed",
+              "left_own_failure",
+              "left_other"
+            ],
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "run": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "test": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "number",
+          "head",
+          "kind",
+          "ended_at",
+          "group_sha",
+          "group_id",
+          "run",
+          "test"
+        ],
+        "type": "object"
+      },
+      "MergeBotQueueEntryV2": {
+        "additionalProperties": false,
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "position": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number",
+          "head",
+          "position"
+        ],
+        "type": "object"
+      },
+      "MergeBotQueueGroupV2": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotQueueEntryV2"
+            },
+            "type": "array"
+          },
+          "group_sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_sha",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "MergeBotQueueReadV2": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotQueueGroupV2"
+            },
+            "type": "array"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "read_at",
+          "groups"
+        ],
+        "type": "object"
+      },
+      "MergeBotRankV2": {
+        "additionalProperties": false,
+        "properties": {
+          "board_rank": {
+            "type": "string"
+          },
+          "has_issue": {
+            "type": "boolean"
+          },
+          "issue_key": {
+            "type": "string"
+          },
+          "known": {
+            "type": "boolean"
+          },
+          "priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "known",
+          "unread",
+          "has_issue",
+          "issue_key",
+          "project",
+          "priority",
+          "board_rank"
+        ],
+        "type": "object"
+      },
+      "MergeBotShadowV2": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotGroupV2"
+            },
+            "type": "array"
+          },
+          "outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotOutcomeV2"
+            },
+            "type": "array"
+          },
+          "queue_reads": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotQueueReadV2"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups",
+          "queue_reads",
+          "outcomes"
+        ],
+        "type": "object"
+      },
       "Message": {
         "additionalProperties": false,
         "properties": {
@@ -46584,6 +47070,7 @@
       "NOT_AN_ISSUE_MESSAGE": 409,
       "NOT_APPROVER": 403,
       "NOT_AUTHOR": 403,
+      "NOT_BUILT": 501,
       "NOT_DOCUMENT": 400,
       "NOT_FOUND": 404,
       "NOT_PLAN_DOCUMENT": 409,
