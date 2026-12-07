@@ -946,12 +946,12 @@ func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
 }
 
 // assertKeywordFillReadsTheLog holds the keyword fill the seed ran over its log (settleKeywordFill,
-// the server's own textversions.FillToHorizon) to reading every event: its cursor stands at the
-// newest event, which the fill reaches only past every event before it, since it stops at the
-// first event whose payload its rules cannot read and the seed fails with its error. Every version
-// it wrote is of an item the database holds, and no issue has two, since the seed writes each
-// issue's title once: a version of an item no row holds, or a second of an issue, would be one the
-// filler events started of nothing that happened to the item.
+// the batches of the server's own fill, textversions.FillToHorizonUnpaced) to reading every event:
+// its cursor stands at the newest event, which the fill reaches only past every event before it,
+// since it stops at the first event whose payload its rules cannot read and the seed fails with its
+// error. Every version it wrote is of an item the database holds, and no issue has two, since the
+// seed writes each issue's title once: a version of an item no row holds, or a second of an issue,
+// would be one the filler events started of nothing that happened to the item.
 //
 // Negative control: with the filler turns' types put back to `issue.created`, `issue.updated`,
 // `comment.created`, `message.created` and `artifact.version.created`, every filler event carrying
