@@ -840,7 +840,9 @@ The value is read at boot, so a new value takes effect at the evaluator's first 
 Both are set or neither; unset, approval is a standing approving review in every repository.
 A repository of `DISPATCH_MERGE_WINDOW_REPOS` whose rules require a check of that name is in check mode (`mergewindow.Ready`), and every other one stays in review mode.
 A repository's cutover is the step at which its rules require the check, and nothing in Dispatch changes for it: the window reads the rules at each evaluation.
-Dispatch refuses to start with one set without the other, an App id that is not a positive whole number, the name `merge-window`, or either one set while `DISPATCH_MERGE_WINDOW_REPOS` names no repository, naming the settings.
+Dispatch refuses to start with one set without the other, an App id that is not a positive whole number or is above 2147483647, the most GitHub's GraphQL `Int` holds, the name `merge-window`, or either one set while `DISPATCH_MERGE_WINDOW_REPOS` names no repository, naming the settings.
+Set both, and run a Dispatch release that reads the check, before any repository's rules require it.
+From the first complete pass after the restart that reads the settings, the reconcile reads the check at each pull request it reads, in review mode too, so a repository's pull requests hold a read of it when its cutover comes.
 
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
@@ -861,6 +863,8 @@ Six tables hold the facts, beside `pull_request_heads`, which stays the record o
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
 `pull_request_window_facts` holds draft, fork, stack, queue, closed-head and head/base conflict observations.
 It also stores complete historical approval evidence separately from standing opinions, with the first-approved boundary and a freshness timestamp.
+With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`): the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
+Beside that read it keeps the greatest run id a checks settlement asked a read of the check for, and when, until a read answers the ask.
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
 `merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
@@ -894,6 +898,10 @@ A pass due while the lease is held elsewhere, by a sibling's refresh say, stays 
 A refresh notification (`delivery.MergeWindowRefreshChannel`) wakes one refresh (`WindowReconcile.Refresh`), at least two seconds after the last read began, under the same lease, deadline and pacing as a complete pass.
 For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, and each open pull request with an approval whose approval history is out of date (`approval_history_at` differs from `updated_at`), then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
 A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit or the refresh's deadline ends it and marks unread each approval it did not read, and any other failure leaves its other reads to run.
+In a repository in check mode, a checks settlement at a pull request's head that names a run of the approval check, which the last read there does not hold or holds still running, asks a refresh for one direct read of that pull request (`approval_check_asked`), so the run counts within a refresh, not at the next complete pass.
+Each run id asks at most once and a newer one asks again, so a run of that name by another App, which no read returns, asks once.
+The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request: a read that did not write leaves the check to the next complete pass.
+An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
@@ -943,8 +951,18 @@ GraphQL's `mergeable` field supplies GitHub's conflict answer in the same read, 
 An `UNKNOWN`, null or absent answer retains the last pair while GitHub computes the next answer.
 Only a pair matching the head row's current head and base applies.
 A push or retarget therefore does not reuse a conflict from a different pair.
+With an approval check configured, the same fields also ask GitHub for the check at the pull request's head (`delivery.windowApprovalCheckSelection`): the head branch's last commit, the check suites there of the configured App, each with its own App and commit, and each suite's latest run of the check's name.
+The suites are filtered by the App alone: GitHub's suite filter by name (`CheckSuiteFilter.checkName`) selects a suite by its own name, not by a run's, and on 2026-12-07 it answered no suite at a head of cybermonklabs/legion where the runs' filter by that name (`CheckRunFilter.checkName`) found three runs.
+A filter is a request, not proof: a run counts only where GitHub's answer names the configured App as its suite's App and the pull request's head (`headRefOid`) as its suite's commit, and of those the run with the greatest id is the newest.
+An answer GitHub refused a part of, one whose last commit is not the head, or one with more than five suites or five runs is no read: it marks the check unread, never that no run counts.
+The read is written with the other facts under the same event fence, at the head it read, and the window reads it only at the head row's head.
+In check mode a pull request with no read of the check at its head has it unread where its head's checks name a run of the check's name, or its last read found a run at another head; with neither, it has no run of the check.
+In a repository in check mode the complete pass also reads directly each open pull request whose head's checks name a run of the check that the last read at that head does not hold, or holds still running where the checks say it completed, each whose check is unread, and each whose last read found a run at another head: the listener's CI record keys runs by name and names no App, so GitHub's answer decides.
+A run of that name by another App is read again at each pass while the head's checks name it, since no read holds it.
+In review mode, or with no approval check, the pass reads nothing more, and with none configured every query is byte for byte the query of a window without one.
 A reconcile write does not replace head or review facts an event wrote after the read began.
 The listener's CI record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
+It also supplies the checks of a head with a run of the approval check read there.
 An absent, expired or failed CI read does not establish readiness.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
@@ -957,6 +975,7 @@ One repository's failed read does not stop the next one's; a rate limit, on a Gr
 
 Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile sends no query, and 40 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute, and a pass's queries cost one primary point each, of an installation's 5,000 an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
+On 2026-12-07 a search of 20 open approved pull requests of cybermonklabs/legion answered `rateLimit.cost` 1 both asking `number headRefOid` alone and asking the approval check's suites and runs too (five of each).
 Each pass logs its queries, points, GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
 It counts head lookups that returned or stamped a row separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`).
 The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.

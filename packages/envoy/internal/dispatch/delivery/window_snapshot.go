@@ -46,19 +46,21 @@ var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.Rep
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
 // (WindowSnapshotInput), with the rank of each issue the pull requests name, read with a's rename
 // pairs, so that the read also gives each pull request's linking issue (windowLinkedFrom), in the
-// one statement of the head rows. It reads in one read-only REPEATABLE READ transaction, so the
-// facts and the queue record it reads are one snapshot of the database: a queue read writes both
-// in one transaction, and one that commits between two of its statements changes neither, rather
-// than leaving facts older than the record, which BuildSnapshot would take for a record a later
-// queue fact contradicts. cmd/dispatch's main loads the evaluator's snapshots through the
-// process's own Attributor.
+// one statement of the head rows, and with a's approval check (WithApprovalCheck), so that in a
+// repository in check mode it holds each pull request with that mode's approval evidence and that
+// evidence (windowCheckEvidence, windowPullRequest). It reads in one read-only REPEATABLE READ
+// transaction, so the facts and the queue record it reads are one snapshot of the database: a
+// queue read writes both in one transaction, and one that commits between two of its statements
+// changes neither, rather than leaving facts older than the record, which BuildSnapshot would take
+// for a record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's snapshots
+// through the process's own Attributor.
 func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
 	defer tx.Rollback(ctx)
-	read, err := readWindow(ctx, tx, a.windowQuery, repo)
+	read, err := readWindow(ctx, tx, a.windowQuery, repo, a.approvalCheck)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
@@ -94,18 +96,42 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 // checked time, whether a link's read of it is owed and the selected in-repository stack layer
 // come from that read; this adapter neither rereads a head's issue link nor chooses a different
 // stack branch. A queue stay comes from the same row as the pull request's queue facts, and the
-// merge queue from the last read of it recorded.
+// merge queue from the last read of it recorded. The approval check is the read's, and each pull
+// request's approval check is read only where the repository is in check mode for it
+// (windowCheckMode): in review mode, and with no approval check, every pull request is what it
+// was before the window had one.
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
-	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, Issues: map[string]mergewindow.IssueFacts{}}
+	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
+	var check mergewindow.ApprovalCheck
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks
+		if windowCheckMode(r.RequiredChecks, read.ApprovalCheck) {
+			check = read.ApprovalCheck
+		}
 	}
 	for _, p := range read.PullRequests {
-		pr := mergewindow.SnapshotPullRequest{PullRequest: windowPullRequest(p), IssueKey: windowIssueKey(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
+		pull := windowPullRequest(p)
+		if check.Name != "" {
+			pull = withWindowApprovalCheck(pull, p, check)
+		}
+		pr := mergewindow.SnapshotPullRequest{PullRequest: pull, IssueKey: windowIssueKey(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
 		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
 		in.PullRequests = append(in.PullRequests, pr)
 	}
 	return in
+}
+
+// withWindowApprovalCheck is pr, windowPullRequest's answer for p, in a repository in check mode
+// for check: with its approval check as that mode reads it (windowApprovalCheck), GitHub's run of
+// check at its head, or the check unread (mergewindow.UnreadApprovalCheck).
+func withWindowApprovalCheck(pr mergewindow.PullRequest, p WindowPullRequest, check mergewindow.ApprovalCheck) mergewindow.PullRequest {
+	run, unread := windowApprovalCheck(p, check)
+	if unread {
+		pr.Unread = append(slices.Clone(pr.Unread), mergewindow.UnreadApprovalCheck)
+		slices.Sort(pr.Unread)
+	}
+	pr.ApprovalCheck = run
+	return pr
 }
 
 // windowIssueKey is the issue the window ranks p by: the issue its head row names, else, once a
@@ -129,7 +155,9 @@ func windowIssueKey(p WindowPullRequest) string {
 // approvals, each with the time it was given, its facts at the head they were read at (none, and
 // its state unread, where no facts row is), GitHub's conflict answer at its head and base, and its
 // stack, known where it was read at its head and base. Only the layer selected by ReadWindow keeps
-// a HeadRef, so forks and alternate candidates cannot define a second chain.
+// a HeadRef, so forks and alternate candidates cannot define a second chain. Its Unread holds no
+// approval check, a mark a read of one left in the facts included: review mode reads none, and in
+// check mode withWindowApprovalCheck adds the one that mode reads.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{Number: p.Head.Number, Head: p.Head.HeadSHA, HeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef}
 	if !p.SelectedLayer {
@@ -146,6 +174,9 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 		return pr
 	}
 	pr.FactsHead, pr.Queued, pr.QueueHead, pr.ChecksHead, pr.Unread = f.HeadSHA, f.Queued, f.QueueHead, f.ChecksHead, f.Unread
+	if slices.Contains(pr.Unread, mergewindow.UnreadApprovalCheck) {
+		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
+	}
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
 	pr.Conflicting = f.Conflicting
 	if f.approvalHistory != nil {

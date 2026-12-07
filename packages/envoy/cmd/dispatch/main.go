@@ -662,12 +662,14 @@ func main() {
 	// App's key is missing, since the window then does not run (githubapp.New answers no client, and
 	// the same list starts the window below). Both Attributors take this one list,
 	// this process's and the API's (built.MergeWindowRepos), so every writer that marks a link owes
-	// the window the same reads, and a window that does not run is owed none.
-	mergeWindow := boot.MergeWindowRepos
+	// the window the same reads, and a window that does not run is owed none. This process's also
+	// takes the window's approval check, none where the window does not run: its evaluator's
+	// snapshots read approval by it, and its intake asks the reconcile for reads of it.
+	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
 	if appCfg == nil || appCfg.PEM == "" {
-		mergeWindow = nil
+		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
 	}
-	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow)
+	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck)
 
 	// document_search (migration 20261101182447) holds each document's latest search vector,
 	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
@@ -1607,7 +1609,7 @@ func main() {
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
-			WithHeads(attributor, broker)
+			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.

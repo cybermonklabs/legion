@@ -2,6 +2,7 @@ package mergewindow
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +48,9 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 // ParseApprovalCheck reads the approval check's setting: name, the check run's name, and appID,
 // the GitHub App whose run of it counts, each trimmed, with repos, the window's repository list.
 // Both blank is no approval check, review mode in every repository (ApprovalCheck{}). Otherwise
-// both are set, appID is a positive whole number, name is not CheckRunName, the window's own
+// both are set, appID is a positive whole number no greater than math.MaxInt32, the most GitHub's
+// GraphQL Int holds (the reconcile's read filters check suites by it, CheckSuiteFilter.appId, and
+// GitHub refuses every read whose id is past that), name is not CheckRunName, the window's own
 // check run, and repos names a repository; anything else is refused, saying which.
 func ParseApprovalCheck(name, appID string, repos []string) (ApprovalCheck, error) {
 	name, appID = strings.TrimSpace(name), strings.TrimSpace(appID)
@@ -62,6 +65,8 @@ func ParseApprovalCheck(name, appID string, repos []string) (ApprovalCheck, erro
 		return ApprovalCheck{}, fmt.Errorf("the App id %q has no approval check: set both or neither", appID)
 	case err != nil || id < 1:
 		return ApprovalCheck{}, fmt.Errorf("the App id %q is not a positive whole number", appID)
+	case id > math.MaxInt32:
+		return ApprovalCheck{}, fmt.Errorf("the App id %q is above %d, the most GitHub's GraphQL Int holds", appID, math.MaxInt32)
 	case name == CheckRunName:
 		return ApprovalCheck{}, fmt.Errorf("the approval check %q is the merge window's own check run", name)
 	case len(repos) == 0:

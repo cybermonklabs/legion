@@ -76,6 +76,11 @@ They write it with the other facts under the same event fence.
 `MERGEABLE` clears that pair.
 `UNKNOWN` or no answer retains the last pair.
 `ReadWindow` reads that answer only at the head row's head and base.
+With an approval check configured (`WindowReconcile.WithApprovalCheck`, `Attributor.WithApprovalCheck`), the search and direct read also request GitHub's check run of it at the head: the configured App's check suites at the head branch's last commit, each with its own App and commit, and each suite's latest run of the check's name.
+A run counts only where the answer itself names that App and the head; an answer GitHub refused a part of, or whose last commit is not the head, marks the check unread rather than answering no run.
+The read is stored in `pull_request_window_facts` (`approval_check_*`) under the same event fence, and `Attributor.LoadWindowSnapshot` reads it only at the head row's head and only in a repository whose rules require the check.
+There a pull request with a run of the check read at its head, or with the check unread, is read into the snapshot as an approved one is in review mode.
+In such a repository a checks settlement that names a run of the check the stored read does not hold asks the refresh for one direct read (`approval_check_asked`), once per run id, and a complete read also reads directly each pull request whose head's checks name such a run, since the listener's CI record names no App.
 A failed search or rules read does not advance the repository's last complete read time.
 A complete read revalidates an unchanged, complete short first page of the default branch's rules with a conditional read, and reuses the decoded rules only for the same repository, branch and App installation.
 Each complete read and each refresh counts every HTTP request it sends to GitHub, by endpoint, repository, installation and answer, through an observer on the read's context (`githubapp.WithRequestObserver`), and logs the counts as `requests`.

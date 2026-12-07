@@ -36,7 +36,9 @@ func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any
 
 // windowWritersPull copies pull, omits an unrequested mergeable field, and applies
 // windowWritersOnly to its requested latest opinions. It projects historical review fields,
-// writer authority and states, with cursor-based pagination, without changing the fixture.
+// writer authority and states, with cursor-based pagination, without changing the fixture. It
+// answers the approval check as GitHub filters it (windowApprovalCheckAnswered), and none where
+// the query asks for none.
 func windowWritersPull(query string, pull map[string]any, readers map[string]bool, cursor string) map[string]any {
 	answered := maps.Clone(pull)
 	asked := false
@@ -48,6 +50,11 @@ func windowWritersPull(query string, pull map[string]any, readers map[string]boo
 	}
 	if !asked {
 		delete(answered, "mergeable")
+	}
+	if check, ok := pull["approvalCheck"].(map[string]any); ok && strings.Contains(query, "approvalCheck:") {
+		answered["approvalCheck"] = windowApprovalCheckAnswered(query, check)
+	} else {
+		delete(answered, "approvalCheck")
 	}
 	reviews, _ := pull["latestOpinionatedReviews"].(map[string]any)
 	if reviews != nil && strings.Contains(query, "latestOpinionatedReviews(") {

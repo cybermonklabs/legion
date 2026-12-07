@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  With `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` set, the
+  merge window's reconcile reads the approval check from GitHub's check run in the same GraphQL
+  fields as each pull request's reviews: the configured App's check suites at the head branch's
+  last commit, each with its own App and commit, and each suite's latest run of the check. A run
+  counts only where GitHub's answer names that App and the pull request's head, and the newest is
+  the one with the greatest id; an answer GitHub refused a part of, or whose last commit is not the
+  head, leaves the check unread rather than answering no run. The read is stored with the window's
+  facts at the head it was made at (migration `20261207014407`), and in a repository whose rules
+  require the check the window's snapshot takes approval from it, and holds a pull request whose
+  only approval is that check. There a checks settlement that names a run of the check the stored
+  read does not hold asks for one direct read of the pull request, once per run id, and each
+  complete pass also reads each pull request whose head's checks name such a run. With neither
+  setting set, the window asks GitHub nothing more than before.
+time: 2026-12-07T01:59:13Z
+custom:
+    Issue: INFRA-8208
