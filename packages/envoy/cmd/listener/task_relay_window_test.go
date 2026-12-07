@@ -73,7 +73,7 @@ func watchRelayThrough(t *testing.T, relay *taskRelay, log *slog.Logger) (*kvwat
 func TestATaskWrittenAsTheRelaysReadStartsIsStillRelayedOnceTheReadCompletes(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_task_window"
-	rewritten, stored, marker := "legion-infra-infra-8444-1-implementer", "legion-infra-infra-8444-2-implementer", "legion-infra-infra-8444-3-implementer"
+	rewritten, stored, marker := "legion-acme-acme-1-1-implementer", "legion-acme-acme-1-2-implementer", "legion-acme-acme-1-3-implementer"
 	rig := newTaskRig(t)
 	js, kv := createTaskBucket(t, rig.url)
 	session := startTaskStandIn(t, rig.url, sessionID)
@@ -153,7 +153,7 @@ func TestATaskWrittenAsTheRelaysReadStartsIsStillRelayedOnceTheReadCompletes(t *
 func TestATaskRelayUnderTheListenersGrantCompletesItsReadAndKeepsTheWindowWrite(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "test-machine", "ses_task_granted_window"
-	rewritten, purged := "legion-infra-infra-8444-4-implementer", "legion-infra-infra-8444-5-implementer"
+	rewritten, purged := "legion-acme-acme-1-4-implementer", "legion-acme-acme-1-5-implementer"
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
 	admin := testnats.Connect(t, granted.AdminURL)

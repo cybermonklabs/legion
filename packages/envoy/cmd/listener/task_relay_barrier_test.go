@@ -18,7 +18,7 @@ import (
 // alone (testwait).
 func TestTheTaskRelayDropsTheReadBarrier(t *testing.T) {
 	t.Parallel()
-	first, second := "legion-infra-infra-8444-6-implementer", "legion-infra-infra-8444-7-implementer"
+	first, second := "legion-acme-acme-1-6-implementer", "legion-acme-acme-1-7-implementer"
 	rig := newTaskRig(t)
 	js, kv := createTaskBucket(t, rig.url)
 	relay := rig.tasks

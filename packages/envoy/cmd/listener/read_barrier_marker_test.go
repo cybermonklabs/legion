@@ -266,7 +266,7 @@ func TestEveryCacheOfTheListenerTakesNoRowFromAReadBarrierMarker(t *testing.T) {
 		`"checks":{"build":{"name":"build","check_run_id":42,"url":"https://github.com/acme/widgets/runs/42","status":"completed","conclusion":"success","observed_at":"2026-09-28T13:00:00Z"}},`+
 		`"suites":{},"last_event_at":`+strconv.FormatInt(now.Add(-time.Minute).UnixMilli(), 10)+`,`+
 		`"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1}`))
-	const claim = "legion-infra-barrier-marker-implementer"
+	const claim = "legion-acme-barrier-marker-implementer"
 	taskRevision := putTask(t, tasks, claim, 1)
 
 	interestIDs := func() []string {
