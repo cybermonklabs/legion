@@ -747,6 +747,20 @@ function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
   );
 }
 
+/** What the rows of the history above and among the turns show, as far as it sets their
+ *  height: the top row's kind and error line, and each missing-turns line's. The follow hook
+ *  holds the reader's turn in place when it changes (`useLiveFollow`'s `historyRows`). */
+function historyRowsKey(
+  top: EarlierTurns | undefined,
+  gaps: ReadonlyMap<string, GapControl> | undefined
+): string {
+  const rows = [top === undefined ? "" : `${top.kind} ${top.kind === "page" && top.error}`];
+  for (const [id, gap] of gaps ?? []) {
+    rows.push(`${id} ${gap.kind} ${gap.kind === "gap" && gap.error}`);
+  }
+  return rows.join("\n");
+}
+
 export interface StopPresentation {
   readonly control: { readonly busy: boolean; readonly press: () => void } | undefined;
   /** A previous press's outcome can still be visible when the next turn offers Stop. */
@@ -850,6 +864,7 @@ export function AgentThread({
     earlierIds,
     front,
     historyPages,
+    historyRows: historyRowsKey(earlierTurns, gapControls),
     initialPlace,
     onPlace,
     ownSendCount,

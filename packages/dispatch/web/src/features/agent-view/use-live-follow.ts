@@ -154,6 +154,19 @@ function showsIds(element: HTMLElement, ids: readonly string[]): boolean {
   return shown.length === ids.length && shown.every((id, index) => id === ids[index]);
 }
 
+/** The turn that holds `place`: the turn of its id, or else the stored turn it was written as.
+ *  Not a `[data-message-id="…"]` selector: the key is the session's to choose, and nothing
+ *  promises it is a valid CSS string. */
+function placedTurn(element: HTMLElement, place: LivePlace): HTMLElement | undefined {
+  let fallback: HTMLElement | undefined;
+  for (const candidate of element.querySelectorAll<HTMLElement>(TURN_SELECTOR)) {
+    const id = candidate.getAttribute(TURN_ID_ATTRIBUTE);
+    if (id === place.id) return candidate;
+    if (id === place.dispatchTurn) fallback = candidate;
+  }
+  return fallback;
+}
+
 /**
  * Whether the view still waits for the transcript it is to put a reader back into: it holds a
  * place and draws no turn at all.
@@ -175,6 +188,7 @@ export function useLiveFollow({
   earlierIds,
   front,
   historyPages = 0,
+  historyRows = "",
   initialPlace,
   onPlace,
   ownSendCount,
@@ -199,6 +213,11 @@ export function useLiveFollow({
    */
   front: boolean;
   historyPages?: number | undefined;
+  /** What the rows the history draws among the turns show, as far as it sets their height
+   *  (`historyRowsKey` in `AgentThread.tsx`). The browser's own scroll anchoring is off there,
+   *  so a row above the reader's turn that grows or shrinks would carry the turn with it: on a
+   *  change, the hook puts that turn back where the reader had it. */
+  historyRows?: string | undefined;
   /** Where this session's reader was when the view last reported, from the view's entry in
    *  `live-views.ts`, or `null` for a reader who was following the live end. Read at the first
    *  render: the shell mounts one view per session (`MountedLiveViews` keys each by its
@@ -235,6 +254,10 @@ export function useLiveFollow({
   const previousSends = useRef(ownSendCount);
   const previousReplays = useRef(replayCount);
   const previousPages = useRef(historyPages);
+  const previousRows = useRef(historyRows);
+  // The `scrollTop` at which the hook last read or put the reader's place. A box that moved
+  // since then was moved by the reader, whose scroll event has yet to report the new place.
+  const heldAt = useRef<number | null>(null);
   const landing = useRef<Landing>(NO_LANDING);
   // Where the box was when an anchored landing last read it, so a move of the reader's own
   // settles the landing.
@@ -421,7 +444,10 @@ export function useLiveFollow({
         following.current = false;
         setAtEnd(false);
       }
-      if (wasFollowing || source === "scroll") remember(rememberTurn(element));
+      if (wasFollowing || source === "scroll") {
+        remember(rememberTurn(element));
+        heldAt.current = element.scrollTop;
+      }
       return false;
     },
     [follow, moveToLiveEnd, remember, setScrollFloor]
@@ -450,19 +476,7 @@ export function useLiveFollow({
         takeAsSeen();
         setAtEnd(false);
       }
-      // Not a `[data-message-id="…"]` selector: the key is the session's to choose, and nothing
-      // promises it is a valid CSS string.
-      let turn: HTMLElement | undefined;
-      let fallback: HTMLElement | undefined;
-      for (const candidate of element.querySelectorAll<HTMLElement>(TURN_SELECTOR)) {
-        const id = candidate.getAttribute(TURN_ID_ATTRIBUTE);
-        if (id === place?.id) {
-          turn = candidate;
-          break;
-        }
-        if (id === place?.dispatchTurn) fallback = candidate;
-      }
-      turn ??= fallback;
+      const turn = place === null ? undefined : placedTurn(element, place);
       if (place === null || turn === undefined) {
         moveToLiveEnd(element);
         return;
@@ -477,18 +491,35 @@ export function useLiveFollow({
         const padded = padForLanding(element, viewportTop, delta);
         putTheBoxAt(element, target);
         landingTop.current = element.scrollTop;
+        heldAt.current = element.scrollTop;
         const kind = atLiveEnd(element) ? "anchored" : "settled";
         if (kind !== current.kind || padded !== current.padded) {
           landing.current = replaceScrollLanding(landing.current, { kind, padded });
         }
       } else {
         moveTheBox(element, delta);
+        heldAt.current = element.scrollTop;
         observe(element);
       }
       if (!following.current) countUnseen();
     },
     [countUnseen, moveToLiveEnd, observe, takeAsSeen]
   );
+
+  /**
+   * Keep the reader's turn where it is across a change of the rows the history draws among the
+   * turns (`historyRows`). A box that moved since the hook last read or put the place is left
+   * alone: that move is the reader's, and its scroll event reports the place it leaves them at.
+   */
+  const holdPlace = useCallback((element: HTMLElement) => {
+    const place = remembered.current;
+    if (place === null || element.scrollTop !== heldAt.current) return;
+    const turn = placedTurn(element, place);
+    if (turn === undefined) return;
+    const top = turn.getBoundingClientRect().top - element.getBoundingClientRect().top;
+    moveTheBox(element, top - place.top);
+    heldAt.current = element.scrollTop;
+  }, []);
 
   /**
    * Start where this view was left: the reader comes back to the turn they were on, and the
@@ -645,6 +676,8 @@ export function useLiveFollow({
     previousReplays.current = replayCount;
     const prepended = historyPages !== previousPages.current;
     previousPages.current = historyPages;
+    const rowsChanged = historyRows !== previousRows.current;
+    previousRows.current = historyRows;
     const captured = prepended && landing.current.kind === "captured" ? landing.current : null;
     if (captured !== null) landing.current = captured.current;
     const cameToFront = front && !wasFront.current;
@@ -731,14 +764,23 @@ export function useLiveFollow({
       moveToLiveEnd(element);
       return;
     }
-    // Every change of the list, not only a change of its last id: a turn updated under one id
-    // counts once, and an id that left the list is simply absent.
-    if (!following.current) countUnseen();
+    if (!following.current) {
+      // A row of the history that changed above the reader's turn would have carried it off. A
+      // landing or a rebuild still to settle puts the turn back itself.
+      if (rowsChanged && landingKind === "settled" && pendingRebuild.current === null) {
+        holdPlace(element);
+      }
+      // Every change of the list, not only a change of its last id: a turn updated under one
+      // id counts once, and an id that left the list is simply absent.
+      countUnseen();
+    }
   }, [
     contentIds,
     countUnseen,
     front,
     historyPages,
+    historyRows,
+    holdPlace,
     moveToLiveEnd,
     observe,
     ownSendCount,
