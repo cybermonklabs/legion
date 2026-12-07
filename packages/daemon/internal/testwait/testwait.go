@@ -17,9 +17,11 @@
 // there because Go's alarm panics without printing a running test's log, so a cleanup that
 // outlasted the margin would otherwise take the message with it. The text is one line: a newline
 // in what or in the reading is written as \n. The reading prints as %+v prints it at its top level;
-// below the top a pointer prints what it points to only where that is a basic value or one that
-// prints by a Format, Error or String method, and any other pointer prints as its address
-// (describe), so a callback that needs fields behind one copies them while it holds that object's
+// below the top it reads a basic value or calls a Format, Error or String method behind a pointer
+// of an exported field, which prints <nil> where it is nil and its address otherwise, and it reads
+// nothing behind an unexported field (no method of its value, no pointer it holds) and no struct,
+// slice or map behind any pointer (describe). A reading that holds such an exported pointer to a
+// value a goroutine still writes must be a snapshot its caller takes, copied under that value's
 // lock. After the failure of any wait here that gives up, Receive's included, the test's output
 // carries the goroutine stacks as the wait gave up, the dump Go's alarm would print had the wait
 // not given up before it: the waiting goroutine's, then those its test started, bounded

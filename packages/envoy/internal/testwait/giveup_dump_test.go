@@ -13,8 +13,9 @@ import (
 // A wait that gives up shows a reader where the test was waiting and what it last read: after its
 // failure come the goroutine stacks as it gave up, the waiting goroutine's first, naming the
 // function the wait was called from, and then the goroutine the test started that holds the fact
-// back; and its last read prints the time a pointer field holds, and <nil>, not their addresses.
-// A wait that holds prints no stacks, and a later wait begun past the margin says it prints none.
+// back; and its last read prints the time an exported pointer field holds, and <nil>, not their
+// addresses. A wait that holds prints no stacks, and a later wait begun past the margin says it
+// prints none.
 // The child's waits read a clock it moves (stepClock), so the margin passes at a step of the child.
 // This row's file uses only the package's API that has no stack dump, so the same row, run through
 // an overlay at a commit without the dump, fails by name. It logs the child's whole output, which
@@ -41,7 +42,7 @@ func TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds(t *testing.T) {
 		t.Errorf("the child printed the goroutine stacks %d times, want once: for the wait that gave up, and not for the wait that held or the one begun past the margin", n)
 	}
 	gaveUp := "testwait: " + name + "until: gave up waiting for the fact that never comes 30s before the test binary's deadline; last read: " +
-		"{heard:2026-11-25 10:18:06 +0000 UTC missing:<nil>}"
+		"{Heard:2026-11-25 10:18:06 +0000 UTC Missing:<nil>}"
 	if !slices.Contains(strings.Split(stderr.String(), "\n"), gaveUp) || !strings.Contains(stdout.String(), gaveUp+"\n") {
 		t.Errorf("the child wrote no give-up line, on stderr and as its failure, whose last read holds the time and the nil:\n%s", gaveUp)
 	}
@@ -80,10 +81,11 @@ func TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds(t *testing.T) {
 }
 
 // heardReading is the snapshot the child's wait hands describe: a pointer to a time it heard, which
-// the wait's callback owns, and a nil pointer for one it never heard. describe prints the time the
-// one holds and <nil> for the other, not an address.
+// the wait's callback owns, and a nil pointer for one it never heard, each in an exported field,
+// whose pointer describe follows. describe prints the time the one holds and <nil> for the other,
+// not an address.
 type heardReading struct {
-	heard, missing *time.Time
+	Heard, Missing *time.Time
 }
 
 // TestAGiveUpDumpChild is the child of TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds. Its first
@@ -123,7 +125,7 @@ func awaitTheFactThatNeverComes(t *testing.T, stepped *stepClock, end time.Time)
 			t.Log("forcing fired: the clock is at the margin, and the fact has not come")
 		}
 		heard := time.Date(2026, 11, 25, 10, 18, 6, 0, time.UTC)
-		return heardReading{heard: &heard}, false
+		return heardReading{Heard: &heard}, false
 	})
 }
 

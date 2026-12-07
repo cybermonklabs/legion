@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"slices"
 	"unicode/utf8"
-	"unsafe"
 )
 
 // descriptionLimit is the most bytes a give-up prints of its last reading, descriptionCut
@@ -20,21 +19,24 @@ const descriptionCut = "<the reading is cut here, at 4 KiB>"
 // Describe is how a give-up prints a wait's last reading: as fmt's %+v prints it at its top level,
 // so a pointer to a struct, an array, a slice or a map prints & and what it points to, a map
 // prints its entries in the order %+v sorts their keys, and a value with a Format, Error or String
-// method prints by it. Below the top, where %+v prints any pointer as its address, a pointer
-// prints what it points to where that is a basic value (a bool, a number or a string) or a value
-// with a Format, Error or String method, such as a *time.Time, and <nil> where it is nil; any other
-// pointer prints as its address, as %+v prints it, so a give-up reads no struct, slice or map
-// behind a pointer that the code under test may still write. A method of an unexported field is
-// called as one of an exported field is. A slice or map met again inside its own printing prints
-// <cycle>, and the text stops at descriptionLimit with descriptionCut.
+// method prints by it. Below the top, where %+v prints any pointer as its address, a pointer of an
+// exported field prints the basic value it points to (a bool, a number or a string), or prints by
+// a Format, Error or String method, as a *time.Time does, <nil> where it is nil, and its address
+// otherwise; an element of a slice or a map counts as an exported field's unless an unexported
+// field holds that slice or map. Describe reads nothing behind an unexported field: it calls no
+// method of the field's value or of anything in it, and follows no pointer in it, so the field
+// prints as %+v prints it, a pointer as its address (<nil> where it is nil), and a basic value, a
+// struct, a slice or a map the field holds by value as what it holds. No struct, slice or map
+// behind any pointer is read. Since Describe reads what an exported field's pointer points to, a
+// reading that holds such a pointer to a value a goroutine still writes must be a snapshot its
+// caller takes. A slice or map met again inside its own printing prints <cycle>, and the text
+// stops at descriptionLimit with descriptionCut.
 func Describe(value any) string {
 	if value == nil {
 		return "<nil>"
 	}
-	root := reflect.New(reflect.TypeOf(value)).Elem()
-	root.Set(reflect.ValueOf(value))
 	d := describer{path: map[place]bool{}}
-	d.top(root)
+	d.top(reflect.ValueOf(value))
 	return string(d.out)
 }
 
@@ -94,12 +96,13 @@ func (d *describer) top(v reflect.Value) {
 	d.value(v)
 }
 
-// value prints v, part of the reading or the reading itself where top leaves it to value.
+// value prints v, part of the reading or the reading itself where top leaves it to value. A value
+// reached through an unexported field is one reflect lets no caller interface, so it prints by no
+// method (printsByMethod) and, where it is a pointer, as its address.
 func (d *describer) value(v reflect.Value) {
 	if d.cut {
 		return
 	}
-	v = readable(v)
 	switch v.Kind() {
 	case reflect.Invalid:
 		d.text("<nil>")
@@ -118,7 +121,7 @@ func (d *describer) value(v reflect.Value) {
 	case reflect.Interface:
 		d.value(v.Elem())
 	case reflect.Pointer:
-		if basic(v.Elem().Kind()) {
+		if v.CanInterface() && basic(v.Elem().Kind()) {
 			d.value(v.Elem())
 			return
 		}
@@ -204,23 +207,9 @@ func (d *describer) within(v reflect.Value, print func()) {
 	print()
 }
 
-// readable is v with its methods callable and its fields addressable, so a value with a Format,
-// Error or String method prints by it wherever it sits: an unexported field's value, which reflect
-// lets no caller interface or call, is read through its address, and a struct or an array that has
-// no address (an interface's or a map's value) is copied to one that does, so its fields have one.
-func readable(v reflect.Value) reflect.Value {
-	if !v.CanInterface() && v.CanAddr() {
-		v = reflect.NewAt(v.Type(), unsafe.Pointer(v.UnsafeAddr())).Elem()
-	}
-	if v.CanInterface() && !v.CanAddr() && (v.Kind() == reflect.Struct || v.Kind() == reflect.Array) {
-		addressed := reflect.New(v.Type()).Elem()
-		addressed.Set(v)
-		v = addressed
-	}
-	return v
-}
-
-// printsByMethod reports whether v prints by a Format, Error or String method, as %+v prints it.
+// printsByMethod reports whether v prints by a Format, Error or String method, as %+v prints it:
+// a value reached through an unexported field, which reflect lets no caller interface, prints by
+// none.
 func printsByMethod(v reflect.Value) bool {
 	if !v.CanInterface() {
 		return false
