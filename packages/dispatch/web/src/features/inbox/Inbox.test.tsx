@@ -6549,6 +6549,63 @@ test("?item= naming a thread row keeps that row while a pointer moving over the 
   }
 });
 
+// The one read draws every row of the reader's own Inbox, its asks and its thread rows alike, and
+// the column takes its first row in the commit that draws them: by the time there is a row to
+// press, the column shows one. The read that lands between a press's stages is a refetch of the
+// one read, here with a newer question that would draw above the pressed row.
+test("a one read held during a row press cannot move the list or its column before that row's click", async () => {
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  const newer = inboxIssue("ask-c", "CORE-3", "Which name?", {
+    created_at: "2026-09-12T00:00:00Z",
+  });
+  let served = rows;
+  const listOpenAsks = mockInboxReads(() => served);
+  const getAsk = mockAskReads([...rows, newer]);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox("/?assignee=everyone");
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    expect(address()).toBe("/?item=ask-a&assignee=everyone");
+    const age = shortRow("ask-b").querySelector("time");
+    if (age === null) throw new Error("ask-b has no age to press");
+    // Send only the native stages of this press so the one read lands after the move, before
+    // the down. A complete user-event click cannot insert the read at that boundary.
+    fireEvent.pointerMove(age);
+    served = [newer, ...rows];
+    await act(async () => {
+      await refetchInboxReads(queryClient);
+    });
+    expect(rowIds()).toEqual(["ask-a", "ask-b"]);
+    expect(selectedIds()).toEqual(["ask-a"]);
+    fireEvent.pointerDown(age);
+    expect(rowIds()).toEqual(["ask-a", "ask-b"]);
+    expect(selectedIds()).toEqual(["ask-a"]);
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-a")).toBeTruthy();
+    // Release the raw press that let the read land between its stages; user-event would add another press.
+    fireEvent.pointerUp(age);
+    // Send only this press's click in the release's task, before the hold's release timer can run.
+    fireEvent.click(age);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(address()).toBe("/?item=ask-b&assignee=everyone");
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+    // Released, the list draws the read that landed during the press, and the pick stays.
+    await waitFor(() => expect(rowIds()).toEqual(["ask-c", "ask-a", "ask-b"]));
+    expect(selectedIds()).toEqual(["ask-b"]);
+  } finally {
+    unmount();
+    narrow();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    listOpenAsks.mockRestore();
+  }
+});
+
 test("a one read that answers no entries at all (`entries: null`) still lets the column take its first row", async () => {
   const narrow = widenToReadingPane();
   // Somebody else's question, which the read of the open asks lists while the filter shows
