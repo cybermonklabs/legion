@@ -144,8 +144,8 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("every answer and decline names its ask after the ask's opening event", func(t *testing.T) {
 		assertAnswersAndDeclinesNameTheirAsks(t, first)
 	})
-	t.Run("the newest status move of every issue in backlog or icebox is into the status it stands in", func(t *testing.T) {
-		assertStatusMovesEndInTheStatus(t, first)
+	t.Run("every issue's updates end in its row, and only an issue in backlog or icebox is re-ranked after its newest move", func(t *testing.T) {
+		assertIssueUpdatesEndInTheRow(t, first)
 	})
 	t.Run("every project's default assignee is a person who has signed in", func(t *testing.T) {
 		var unknown int
@@ -1236,33 +1236,38 @@ func assertAnswersAndDeclinesNameTheirAsks(t *testing.T, database *store.Store) 
 	}
 }
 
-// assertStatusMovesEndInTheStatus holds the seed's status moves to what the backlog move read
-// (api's backlogMoveLateral) finds of them. A status move is an `issue.updated` event whose payload
-// names `status` in `changed`, which are the lateral's own conditions beside the status. Every
-// issue that stands in `backlog` or `icebox` has a status move, and its newest one, by seq, is into
-// the status the issue stands in: so the event the lateral stops at is the issue's newest move.
-// Every other issue's newest move, where it has one, is into its status too. At least one issue in
-// backlog or icebox holds newer events after its newest move, so a read that stops at the move
-// reads fewer events than one that reads all of them, and at least one move into backlog or icebox
-// is on an issue that stands elsewhere now. Each move's payload decodes as the payload of the
-// status write (model.IssueEventPayload), with no field the type does not know, and names its
-// issue, its status, the status alone in `changed`, and its own seq as the issue's last_seq.
-func assertStatusMovesEndInTheStatus(t *testing.T, database *store.Store) {
+// assertIssueUpdatesEndInTheRow holds the seed's `issue.updated` events to what the backlog move
+// read (api's backlogMoveLateral) finds of them and to their issues' rows. Each is a status move,
+// whose payload names `status` alone in `changed`, which are the lateral's own conditions beside
+// the status, or a re-rank, whose payload names `rank` alone; a move changes the status the update
+// before it left (triage, where every issue is created, before the first) and keeps its rank, and a
+// re-rank changes the rank and keeps the status. Every issue that stands in `backlog` or `icebox`
+// has a status move, and its newest one, by seq, is into the status the issue stands in: so the
+// event the lateral stops at is the issue's newest move, and at least one move into backlog or
+// icebox is on an issue that stands elsewhere now. A re-rank comes only after the newest move of
+// an issue that stands in backlog or icebox, and at least one such issue holds one, so a read
+// through events_issue_state, which holds every `issue.updated`, walks entries above the move that
+// events_backlog_moves does not hold. The newest update of every issue leaves it in the status and
+// at the rank its row holds. Each payload decodes as the payload of the patch route's write
+// (model.IssueEventPayload), with no field the type does not know, names its issue and its own seq
+// as the issue's last_seq, and carries an empty `thread_logins` on a move and none on a re-rank,
+// as that route writes them.
+func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	type issueRow struct {
-		status  string
-		lastSeq int
+	type state struct {
+		seq          int
+		status, rank string
 	}
-	rows, err := database.Pool.Query(ctx, `select key, status, last_seq from issues`)
+	rows, err := database.Pool.Query(ctx, `select key, status, rank from issues`)
 	if err != nil {
 		t.Fatalf("read the issues: %v", err)
 	}
-	issues := map[string]issueRow{}
+	issues := map[string]state{}
 	for rows.Next() {
 		var key string
-		var row issueRow
-		if err := rows.Scan(&key, &row.status, &row.lastSeq); err != nil {
+		var row state
+		if err := rows.Scan(&key, &row.status, &row.rank); err != nil {
 			t.Fatalf("read the issues: %v", err)
 		}
 		issues[key] = row
@@ -1271,73 +1276,105 @@ func assertStatusMovesEndInTheStatus(t *testing.T, database *store.Store) {
 		t.Fatalf("read the issues: %v", err)
 	}
 
-	type move struct {
-		seq    int
-		status string
-	}
-	newest := map[string]move{}
-	var moves, backlogElsewhere int
+	// moved is each issue's newest status move, last its newest update and reranked how many
+	// re-ranks it holds.
+	moved, last, reranked := map[string]state{}, map[string]state{}, map[string]int{}
+	var moves, reranks, backlogElsewhere int
 	rows, err = database.Pool.Query(ctx, `
-		select e.issue_key, e.seq, e.payload->>'status', e.payload::text from events e
-		where `+statusMoveEvent+`
+		select e.issue_key, e.seq, e.payload::text from events e
+		where e.type = 'issue.updated'
 		order by e.issue_key, e.seq
 	`)
 	if err != nil {
-		t.Fatalf("read the status moves: %v", err)
+		t.Fatalf("read the issue updates: %v", err)
 	}
 	for rows.Next() {
-		var key, status, raw string
+		var key, raw string
 		var seq int
-		if err := rows.Scan(&key, &seq, &status, &raw); err != nil {
-			t.Fatalf("read the status moves: %v", err)
+		if err := rows.Scan(&key, &seq, &raw); err != nil {
+			t.Fatalf("read the issue updates: %v", err)
 		}
-		moves++
 		decoder := json.NewDecoder(strings.NewReader(raw))
 		decoder.DisallowUnknownFields()
 		var payload model.IssueEventPayload
-		switch err := decoder.Decode(&payload); {
-		case err != nil:
-			t.Errorf("the status move of %s at seq %d does not decode as the status write's payload: %v\n%s", key, seq, err, raw)
-		case payload.Key != key || payload.Status != status || payload.LastSeq != seq ||
-			!slices.Equal(payload.Changed, []string{"status"}):
-			t.Errorf("the status move of %s at seq %d names issue %s, status %s, last_seq %d and changed %v",
-				key, seq, payload.Key, payload.Status, payload.LastSeq, payload.Changed)
+		if err := decoder.Decode(&payload); err != nil {
+			t.Errorf("the update of %s at seq %d does not decode as the patch route's payload: %v\n%s", key, seq, err, raw)
+			continue
 		}
-		if slices.Contains(model.IssueStatusesParked, status) && !slices.Contains(model.IssueStatusesParked, issues[key].status) {
-			backlogElsewhere++
+		if payload.Key != key || payload.LastSeq != seq {
+			t.Errorf("the update of %s at seq %d names issue %s and last_seq %d", key, seq, payload.Key, payload.LastSeq)
 		}
-		newest[key] = move{seq: seq, status: status}
+		before, updated := last[key]
+		if !updated {
+			before.status = model.IssueStatusTriage
+		}
+		now := state{seq: seq, status: payload.Status, rank: payload.Rank}
+		switch {
+		case slices.Equal(payload.Changed, []string{"status"}):
+			moves++
+			switch {
+			case reranked[key] > 0:
+				t.Errorf("the status move of %s at seq %d comes after a re-rank of it", key, seq)
+			case now.status == before.status || updated && now.rank != before.rank:
+				t.Errorf("the status move of %s at seq %d leaves it in %s at rank %q, after %s at rank %q",
+					key, seq, now.status, now.rank, before.status, before.rank)
+			case payload.ThreadLogins == nil || len(payload.ThreadLogins) != 0:
+				t.Errorf("the status move of %s at seq %d carries thread_logins %#v, not []", key, seq, payload.ThreadLogins)
+			}
+			if slices.Contains(model.IssueStatusesParked, now.status) && !slices.Contains(model.IssueStatusesParked, issues[key].status) {
+				backlogElsewhere++
+			}
+			moved[key] = now
+		case slices.Equal(payload.Changed, []string{"rank"}):
+			reranks++
+			reranked[key]++
+			switch {
+			case !updated:
+				t.Errorf("the re-rank of %s at seq %d comes before any status move of it", key, seq)
+			case now.rank == before.rank || now.status != before.status:
+				t.Errorf("the re-rank of %s at seq %d leaves it in %s at rank %q, after %s at rank %q",
+					key, seq, now.status, now.rank, before.status, before.rank)
+			case payload.ThreadLogins != nil:
+				t.Errorf("the re-rank of %s at seq %d carries thread_logins %#v, which a write of the rank alone does not", key, seq, payload.ThreadLogins)
+			}
+		default:
+			t.Errorf("the update of %s at seq %d names %v in changed, not the status alone or the rank alone", key, seq, payload.Changed)
+		}
+		last[key] = now
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the status moves: %v", err)
+		t.Fatalf("read the issue updates: %v", err)
 	}
 
-	var inBacklog, followed int
+	var inBacklog, rerankedInBacklog int
 	for key, issue := range issues {
-		last, moved := newest[key]
+		if newest, updated := last[key]; updated && (newest.status != issue.status || newest.rank != issue.rank) {
+			t.Errorf("%s stands in %s at rank %q, and its newest update, at seq %d, leaves it in %s at rank %q",
+				key, issue.status, issue.rank, newest.seq, newest.status, newest.rank)
+		}
 		if !slices.Contains(model.IssueStatusesParked, issue.status) {
-			if moved && last.status != issue.status {
-				t.Errorf("%s stands in %s, and its newest status move, at seq %d, is into %s", key, issue.status, last.seq, last.status)
+			if reranked[key] > 0 {
+				t.Errorf("%s stands in %s and holds %d re-ranks, which only an issue in backlog or icebox takes", key, issue.status, reranked[key])
 			}
 			continue
 		}
 		inBacklog++
-		switch {
-		case !moved:
+		switch move, hasMove := moved[key]; {
+		case !hasMove:
 			t.Errorf("%s stands in %s and has no status move", key, issue.status)
-		case last.status != issue.status:
-			t.Errorf("%s stands in %s, and its newest status move, at seq %d, is into %s", key, issue.status, last.seq, last.status)
-		case issue.lastSeq > last.seq:
-			followed++
+		case move.status != issue.status:
+			t.Errorf("%s stands in %s, and its newest status move, at seq %d, is into %s", key, issue.status, move.seq, move.status)
+		case reranked[key] > 0:
+			rerankedInBacklog++
 		}
 	}
-	t.Logf("%d status moves, %d of them into backlog or icebox on an issue that stands elsewhere; %d issues in backlog or icebox, %d with newer events after their newest move",
-		moves, backlogElsewhere, inBacklog, followed)
+	t.Logf("%d status moves, %d of them into backlog or icebox on an issue that stands elsewhere; %d issues in backlog or icebox, %d of them with re-ranks after their newest move, %d re-ranks",
+		moves, backlogElsewhere, inBacklog, rerankedInBacklog, reranks)
 	if inBacklog == 0 {
 		t.Fatal("no seeded issue stands in backlog or icebox, so this check proves nothing")
 	}
-	if followed == 0 {
-		t.Error("no issue in backlog or icebox holds an event newer than its newest status move")
+	if rerankedInBacklog == 0 {
+		t.Error("no issue in backlog or icebox holds a re-rank after its newest status move, so events_issue_state holds no entry above a move that events_backlog_moves does not")
 	}
 	if backlogElsewhere == 0 {
 		t.Error("no move into backlog or icebox is on an issue that stands elsewhere now")

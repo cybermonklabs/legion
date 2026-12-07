@@ -539,3 +539,38 @@ test("U15: Redo falls through to ProseMirror after Undo during the first build b
     }
   );
 });
+
+test("U16: Undo puts the caret where the step it takes back saved it, past a step a peer emptied", async () => {
+  await withTwoEditors(
+    "Alpha\n\nBravo\n\nCharlie",
+    (room) => {
+      const { alice, bob, sync } = room;
+      const manager = managerOf(alice) as EditorUndoManager;
+      const place = (index: number, offset: number) => {
+        const start =
+          endOfParagraph(alice.state.doc, index) - alice.state.doc.child(index).content.size;
+        alice.dispatch(
+          alice.state.tr.setSelection(TextSelection.create(alice.state.doc, start + offset))
+        );
+      };
+      place(0, 1);
+      alice.dispatch(alice.state.tr.insertText("X"));
+      manager.closeStep();
+      place(1, 2);
+      alice.dispatch(alice.state.tr.insertText("Y"));
+      manager.closeStep();
+      sync();
+      // The peer deletes the Y, so Undo skips that step and takes back the X.
+      const y = endOfParagraph(bob.state.doc, 1) - "Yavo".length;
+      bob.dispatch(bob.state.tr.delete(y, y + 1));
+      sync();
+      place(2, 3);
+      expect(press(alice, "Mod-z").defaultPrevented).toBe(true);
+      sync();
+      expectText(room, "Alpha", "Bravo", "Charlie");
+      expect(alice.state.selection.$anchor.parent.textContent).toBe("Alpha");
+      expect(alice.state.selection.$anchor.parentOffset).toBe(1);
+    },
+    SHARED
+  );
+});
