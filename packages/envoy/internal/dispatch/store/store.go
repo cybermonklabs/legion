@@ -279,6 +279,21 @@ func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateSet(ctx, embeddedMigrations, version)
 }
 
+// MigrateSet is Migrate over set, a directory laid out as the embedded one (its files under
+// migrations/), in place of the embedded set. Tests leave a store as a release whose migrations
+// differ from this tree's left it through it, and a later Migrate applies this tree's set over it,
+// as the next release's boot does over that deployment (storetest's OpenAtSendRequestKeyColumn,
+// OpenAtQuestionMapRevisionsPending and OpenAtQuestionMapRevisionsFirstText).
+func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
+	return s.migrate(ctx, set)
+}
+
+// Migrations is the embedded directory Migrate applies, its files under migrations/, for a test
+// that builds such a set from it (MigrateSet).
+func Migrations() fs.FS {
+	return migrationFiles
+}
+
 // embeddedMigrations answers the embedded set as pgmigrate.LoadBuilt reads it, or LoadBuilt's
 // refusal of it and no migration, and makes that load once per process, at its first call: every
 // later call answers the same slice, or the same error. Every Migrate and MigrateThrough of the
