@@ -1476,9 +1476,10 @@ func main() {
 	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
 	// The reference forms drain: each comment, ask, issue message and document a build that
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
-	// (refs_forms_owed), and each one the release before settled that reads an issue's Decisions
+	// (refs_forms_owed), each one the release before settled that reads an issue's Decisions
 	// page as no more than its document (refs_decisions_forms_owed, and refs_decisions_forms_seed_owed
-	// for the text stored before it). A loop of its own under a
+	// for the text stored before it), and each one the release before indexed without the
+	// reference forms of this release's node kinds (refs_store_forms_owed). A loop of its own under a
 	// lease of its own, on the block index's interval: a period a process of the previous release
 	// served under the block index's lease would otherwise drain none of it, and a document's row
 	// is settled only by this build's own index of the document.
