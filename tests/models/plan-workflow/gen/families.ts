@@ -10,7 +10,7 @@
  *   bun tests/models/plan-workflow/gen/families.ts shards <family> <count> <shard> [--out <dir>]
  *     writes shard <shard> of <count> of a named family into shards/: the plans i of the family
  *     with i mod <count> == <shard>, in order, in plans_<shard>.qnt, and the main modules
- *     approved_<shard>.qnt and variant2_<shard>.qnt, which check them under one text each as the
+ *     approved_<shard>.qnt and variant3_<shard>.qnt, which check them under one text each as the
  *     deeper run checks a plan family; refusing any shard of more than 2,000 plans. The deeper
  *     run writes the shard it checks at run time: no shard is committed (README.md, "Files").
  *
@@ -2801,7 +2801,7 @@ function renderFamilyModule(
 // ---------------------------------------------------------------------------
 
 /** The texts of a shard's main modules, one module each: the deeper run checks a shard under these. */
-const SHARD_TEXTS = ["approved", "variant2"] as const;
+const SHARD_TEXTS = ["approved", "variant3"] as const;
 type ShardText = (typeof SHARD_TEXTS)[number];
 
 /**
@@ -2830,15 +2830,18 @@ export const SHARD_HOLDS = [
 
 /**
  * For each text of SHARD_TEXTS, the `violate` properties that a shard's main module of that text declares beside
- * SHARD_HOLDS, each by its name: those that every shard of the text keeps at the family's bounds. Not measured yet:
- * these are the lists INFRA-1232 normal alone keeps, and the shards' build Jobs measure the family's (README.md, "Run
- * it", the table of the deep parts). The deeper run's TLC checks each of them on every shard of the text in its one run
- * with the `hold` properties, whose step passes every property the module declares, so this is the one place that says
- * which. A change here changes the shard modules' text, which families.test.ts pins by its hash.
+ * SHARD_HOLDS, each by its name: those that no plan of the family breaks at the family's bounds. The approved text's
+ * list is measured: its 16 shards held it with the `hold` properties in TLC (build Jobs from commit 55d12270), and
+ * `onlyAllowedStarts` breaks on the family's plan p662, `noSilentStuck` on p6406 (README.md, "The deep run's parts").
+ * `variant3`'s is not measured yet: it is the list that the 16 shards of `variant2` held in TLC (build Jobs from
+ * commit c148bbc1), and the shards' build Jobs measure `variant3`'s. The deeper run's TLC checks each of them on every
+ * shard of the text in its one run with the `hold` properties, whose step passes every property the module declares,
+ * so this is the one place that says which. A change here changes the shard modules' text, which families.test.ts
+ * pins by its hash.
  */
 export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
-  approved: ["attestedMerge", "onlyAllowedStarts", "oneRetroPerMerge", "noSilentStuck"],
-  variant2: ["attestedMerge", "onlyAllowedStarts", "oneRetroPerMerge", "completion", "noSilentStuck"],
+  approved: ["attestedMerge", "oneRetroPerMerge"],
+  variant3: ["attestedMerge", "oneRetroPerMerge", "noSilentStuck"],
 };
 
 /** Shard `shard` of `count` of `plans`: the plans i of `plans` with i mod count == shard, in order. */

@@ -46,10 +46,22 @@ module workflow_test {
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wc from "./workflow"
-  // Variant2: the variant's rules and the candidate rules for findings 1, 2 and 6 (README.md, "The three texts").
+  // Variant2: the variant's rules and the candidate rules for findings 1, 2 and 6 (README.md, "The four texts").
   import workflow(PLANS = examplePlans, TEXTS = Set("variant2"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as v2 from "./workflow"
+  // Variant2, unreduced and reduced, and variant3, the second with its own rule v3-return-together in place of
+  // v2-return-earlier (README.md, "The four texts"), on plan p6031 of the family ci_shape_1232 (examples.qnt,
+  // `returnsTogether`, finding 8).
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant2"), SETUPS = List(), DROP = "", FOCUS = "",
+    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as v2t from "./workflow"
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant2"), SETUPS = List(), DROP = "", FOCUS = "",
+    REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as v2tr from "./workflow"
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant3"), SETUPS = List(), DROP = "", FOCUS = "",
+    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as v3 from "./workflow"
 
   pure def accepts(p) = w::accepts(p, "approved")
   pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle") and accepts(shared))
@@ -73,6 +85,9 @@ module workflow_test {
   // Variant2 refuses what the variant refuses.
   pure val variant2RefusalsTest = assert(examplePlans.foldl(true, (ok, p) =>
     ok and refusals(p, "variant2") == refusals(p, "variant")))
+  // Variant3 refuses what the variant refuses.
+  pure val variant3RefusalsTest = assert(examplePlans.concat([returnsTogether]).foldl(true, (ok, p) =>
+    ok and refusals(p, "variant3") == refusals(p, "variant")))
   pure val targetsTest = assert(and {
     targets(fiveTasks, 0) == Set(), targets(fiveTasks, 7) == Set(3), targets(fiveTasks, 8) == Set(3),
     targets(attestation, 2) == Set(0, 1), targets(mergeCycle, 2) == Set(0),
@@ -123,7 +138,7 @@ module workflow_test {
     }
   }
   pure val factsTest = assert(and {
-    examplePlans.foldl(true, (ok, p) => ok and factsAgree(p)),
+    examplePlans.concat([returnsTogether]).foldl(true, (ok, p) => ok and factsAgree(p)),
     w::facts(w::planSetup(defaultPlan, "approved")).defaultShape == Set(0),
     w::facts(w::planSetup(independent, "approved")).defaultShape == Set(),
     w::facts(w::planSetup(nestedRepair, "approved")).addBranch.get(3) == Set(3),
@@ -165,7 +180,8 @@ module workflow_test {
     shapeIs(earlyChain, 4, 0, 1, 4, 0, 2, 3),
     shapeIs(reviewByImplementer, 1, 0, 1, 3, 0, 1, 1),
     shapeIs(sharedImplementer, 2, 0, 1, 4, 1, 2, 1),
-    shapeIs(shared, 2, 0, 1, 2, 1, 2, 1)
+    shapeIs(shared, 2, 0, 1, 2, 1, 2, 1),
+    shapeIs(returnsTogether, 3, 0, 1, 5, 0, 1, 2)
   })
 
   action report(s, pushes) = w::acquire(s).then(w::pass(s, pushes))
@@ -437,7 +453,7 @@ module workflow_test {
     .then(vr::ciReport(2, "pass")).then(vr::lastDone(2)).then(vr::merge(2))
     .expect(vr::state.head.get(1).contains(11) and not(vr::state.mainSet.contains(11)) and vr::viol == Set())
 
-  // Variant2's candidate rules (README.md, "The three texts"), each by the acts of its finding above.
+  // Variant2's candidate rules (README.md, "The four texts"), each by the acts of its finding above.
   // v2-return-earlier: the failed test before the implementation step returns nothing, and the task goes on to the
   // implementation; the test runs again on it (`confirm`), and the task merges with that pass.
   run variant2ReturnEarlierTest = v2::initPlan(stale).then(v2::startTask(0)).then(v2::acquire(0))
@@ -459,4 +475,51 @@ module workflow_test {
     .then(v2::stop(0)).then(v2::restart(0)).then(v2::startTask(0)).then(v2::acquire(0)).then(v2::pass(0, false))
     .then(v2::settle(0)).then(v2::ciReport(0, "fail")).then(v2::ciNotice(0))
     .expect(v2::completion and v2::didStopNoReturn and v2::viol == Set())
+  // Finding 8 (README.md, "Findings"): variant2's counterexample of onlyAllowedStarts on plan p6031 of the family. Task
+  // 1's tester runs again on the second implementer's commit (`confirm`), and it and task 0's tester both fail task 1:
+  // one settle returns task 1 twice, each return alone, to its first implementation step for its own tester's failure
+  // (v2-return-earlier) and to its last one for task 0's (R24), so that both implementation steps are Ready.
+  run returnsTogetherFindingTest = v2t::initPlan(returnsTogether).then(v2t::startTask(2)).then(v2t::startTask(1))
+    .then(v2t::acquire(4)).then(v2t::acquire(1)).then(v2t::pass(4, false)).then(v2t::settle(2))
+    .then(v2t::ciReport(2, "pass")).then(v2t::lastDone(2)).then(v2t::pass(1, true)).then(v2t::settle(1))
+    .then(v2t::acquire(2)).then(v2t::pass(2, false)).then(v2t::settle(1)).then(v2t::acquire(3))
+    .then(v2t::reportFailure(3, Set(), 1)).then(v2t::settle(1)).then(v2t::acquire(2)).then(v2t::pass(2, false))
+    .then(v2t::settle(1)).then(v2t::acquire(3)).then(v2t::pass(3, true)).then(v2t::settle(1)).then(v2t::startTask(0))
+    .then(v2t::confirm(1, 1)).then(v2t::acquire(0)).then(v2t::acquire(2)).then(v2t::reportFailure(0, Set(1), -1))
+    .then(v2t::reportFailure(2, Set(1), -1)).then(v2t::settle(0))
+    .expect(not(v2t::onlyAllowedStarts) and v2t::state.sst.get(1) == v2t::Ready and
+      v2t::state.sst.get(3) == v2t::Ready and v2t::viol == Set("onlyAllowedStarts"))
+  run returnsTogetherReducedFindingTest = v2tr::initPlan(returnsTogether).then(v2tr::startTask(2))
+    .then(v2tr::startTask(1)).then(v2tr::acquire(4)).then(v2tr::acquire(1)).then(v2tr::pass(4, false))
+    .then(v2tr::settle(2)).then(v2tr::ciReport(2, "pass")).then(v2tr::lastDone(2)).then(v2tr::pass(1, true))
+    .then(v2tr::settle(1)).then(v2tr::acquire(2)).then(v2tr::pass(2, false)).then(v2tr::settle(1))
+    .then(v2tr::acquire(3)).then(v2tr::reportFailure(3, Set(), 1)).then(v2tr::settle(1)).then(v2tr::acquire(2))
+    .then(v2tr::pass(2, false)).then(v2tr::settle(1)).then(v2tr::acquire(3)).then(v2tr::pass(3, true))
+    .then(v2tr::settle(1)).then(v2tr::startTask(0)).then(v2tr::confirm(1, 1)).then(v2tr::acquire(0))
+    .then(v2tr::acquire(2)).then(v2tr::reportFailure(0, Set(1), -1)).then(v2tr::reportFailure(2, Set(1), -1))
+    .then(v2tr::settle(0))
+    .expect(not(v2tr::onlyAllowedStarts) and v2tr::state.sst.get(1) == v2tr::Ready and
+      v2tr::state.sst.get(3) == v2tr::Ready and v2tr::viol == Set("onlyAllowedStarts"))
+  // v3-return-together (finding 8, README.md, "Findings"): the acts of variant2's counterexample on plan p6031. Task 1's
+  // tester runs again on the second implementer's commit (`confirm`), and it and task 0's tester both fail task 1 in
+  // one settle: task 1 goes back to the earliest step that either names, its first implementation step, and its later
+  // steps are reset, so that only that step is Ready. Task 1 runs again, task 0's tester reads it again (`rejoin`),
+  // and task 0 merges.
+  run variant3ReturnTogetherTest = v3::initPlan(returnsTogether).then(v3::startTask(2)).then(v3::startTask(1))
+    .then(v3::acquire(4)).then(v3::acquire(1)).then(v3::pass(4, false)).then(v3::settle(2))
+    .then(v3::ciReport(2, "pass")).then(v3::lastDone(2)).then(v3::pass(1, true)).then(v3::settle(1))
+    .then(v3::acquire(2)).then(v3::pass(2, false)).then(v3::settle(1)).then(v3::acquire(3))
+    .then(v3::reportFailure(3, Set(), 1)).then(v3::settle(1)).then(v3::acquire(2)).then(v3::pass(2, false))
+    .then(v3::settle(1)).then(v3::acquire(3)).then(v3::pass(3, true)).then(v3::settle(1)).then(v3::startTask(0))
+    .then(v3::confirm(1, 1)).then(v3::acquire(0)).then(v3::acquire(2)).then(v3::reportFailure(0, Set(1), -1))
+    .then(v3::reportFailure(2, Set(1), -1)).then(v3::settle(0))
+    .expect(v3::onlyAllowedStarts and v3::state.pos.get(1) == 0 and v3::state.sst.get(1) == v3::Ready and
+      v3::state.sst.get(2) == v3::Idle and v3::state.sst.get(3) == v3::Idle and v3::state.rep.get(2) == v3::noRep and
+      v3::state.rep.get(3) == v3::noRep and v3::state.waitOn.get(0) == Set(1) and v3::viol == Set())
+    .then(v3::acquire(1)).then(v3::pass(1, true)).then(v3::settle(1)).then(v3::acquire(2)).then(v3::pass(2, false))
+    .then(v3::settle(1)).then(v3::acquire(3)).then(v3::pass(3, true)).then(v3::settle(1)).then(v3::confirm(1, 1))
+    .then(v3::rejoin(0)).then(v3::acquire(0)).then(v3::acquire(2)).then(v3::pass(0, false)).then(v3::pass(2, false))
+    .then(v3::settle(0)).then(v3::settle(1)).then(v3::tellAttested(1)).then(v3::ciReport(1, "pass"))
+    .then(v3::lastDone(1)).then(v3::ciReport(0, "pass")).then(v3::lastDone(0)).then(v3::merge(0))
+    .expect(v3::didMerge and v3::viol == Set())
 }

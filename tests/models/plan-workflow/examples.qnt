@@ -121,6 +121,15 @@ module examples {
     Map(0 -> td(Set()).with("sub", true).with("subAgent", 7),
         1 -> td(Set()).with("parent", 0), 2 -> td(Set()).with("parent", 0)),
     Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(2, 0, Other, 1)))
+  // Plan p6031 of the family ci_shape_1232 (README.md, "Findings", 8), by hand: a tester alone (task 0) that needs
+  // tasks 1 and 2, and so attests task 1; task 1 an implementer, a tester and a second implementer; task 2 one step
+  // of the owner. Once task 1's tester runs again on the second implementer's commit, it and task 0's tester both
+  // fail task 1, and one settle decides both returns (variant3's rule v3-return-together). It is kept out of
+  // examplePlans, which sim_deep.qnt runs under each text, so that no run of another text changes.
+  pure val returnsTogether = example("returns-together",
+    Map(0 -> td(Set(1, 2)), 1 -> td(Set()), 2 -> td(Set())),
+    Map(0 -> sd(0, 0, Test, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(1, 1, Test, 3), 3 -> sd(1, 2, Impl, 4),
+        4 -> sd(2, 0, Other, 0)))
 
   pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
     afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
@@ -224,6 +233,10 @@ module examples {
     // v2-ci-stop: a failed CI result on the task with no implementation step.
     fixture("stopped-variant2", stopped, "variant2", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
       Set("completion")),
+    // v3-return-together: finding 8 (README.md, "Findings") in variant3, on plan p6031 of the family ci_shape_1232
+    // with the family's bounds, one failed report for each step.
+    fixture("returns-together-variant3", returnsTogether, "variant3", noBounds.with("k", 1),
+      Set("onlyAllowedStarts")),
     // refuse-cycle
     fixture("plain-cycle", plainCycle, "approved", noBounds, Set("completion")),
     // refuse-needs-part

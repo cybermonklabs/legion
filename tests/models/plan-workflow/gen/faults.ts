@@ -18,7 +18,7 @@ export const MODEL_DIR = join(import.meta.dir, "..");
 interface Fault {
   /** The name of the rule, refusal or action, as workflow.qnt spells it. */
   name: string;
-  /** The requirements of the root spec that the rule states, the variant's finding, or (variant2) the model's. */
+  /** The requirements of the root spec that the rule states, the variant's finding, or (variant2, variant3) the model's. */
   cites: string;
   /** What the rule requires; the fault drops it. */
   rule: string;
@@ -336,6 +336,13 @@ export const FAULTS: Fault[] = [
     rule: "where no fix can start because the task has no implementation step, Legion stops the task and tells its owner",
     breaks: "completionOnFixtures",
     fixture: "stopped-variant2",
+  },
+  {
+    name: "v3-return-together",
+    cites: "R7, R24, finding 8, INFRA-6542 R5, variant3",
+    rule: "returns that land on one task are decided together: a failed attestation names the last implementation step at or before the failed step, the task goes back to the earliest step that any of them names, and every later step of the task is reset",
+    breaks: "onlyAllowedStartsOnFixtures",
+    fixture: "returns-together-variant3",
   },
   {
     name: "refuse-cycle",

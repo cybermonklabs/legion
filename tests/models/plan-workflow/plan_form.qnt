@@ -129,11 +129,13 @@ module plan_form {
     released != events
   }
 
-  // The texts with the variant's rules (workflow.qnt, `useVariant`): `variant`, and `variant2`, which states three
-  // more rules on top of them (workflow.qnt, `useVariant2`; README.md, "The three texts").
-  pure def isVariant(text: str): bool = Set("variant", "variant2").contains(text)
+  // The texts with the variant's rules (workflow.qnt, `useVariant`): `variant`; `variant2`, which states three more
+  // rules on top of them (workflow.qnt, `useVariant2`); and `variant3`, which is `variant2` with its own rule in place
+  // of `v2-return-earlier` (workflow.qnt, `useVariant3`; README.md, "The four texts").
+  pure def isVariant(text: str): bool = Set("variant", "variant2", "variant3").contains(text)
 
-  // R14; the variant changes only these pure admission predicates here, and variant2 refuses what the variant refuses.
+  // R14; the variant changes only these pure admission predicates here, and variant2 and variant3 refuse what the
+  // variant refuses.
   pure def refusals(p: Plan, text: str): Set[str] = {
     val ts = taskIds(p)
     val ss = stepIds(p)

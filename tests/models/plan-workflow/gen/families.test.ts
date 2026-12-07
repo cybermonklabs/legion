@@ -380,7 +380,7 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
   expect(sizes.reduce((a, b) => a + b)).toBe(16_377);
 
   // The files of `families.ts shards ci_shape_1232 16 3`, whose hash is that of
-  // `cat approved_3.qnt plans_3.qnt variant2_3.qnt | sha256sum` in the directory it writes.
+  // `cat approved_3.qnt plans_3.qnt variant3_3.qnt | sha256sum` in the directory it writes.
   const args = ["shards", "ci_shape_1232", "16", "3"];
   expect(parseArgs(args)).toEqual({
     command: "shards",
@@ -397,11 +397,11 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
     renderShard("ci_shape_1232", FAMILIES.ci_shape_1232, 16, 3, plans, writeCommand(args))
   );
   const files = (await readdir(out)).sort();
-  expect(files).toEqual(["approved_3.qnt", "plans_3.qnt", "variant2_3.qnt"]);
+  expect(files).toEqual(["approved_3.qnt", "plans_3.qnt", "variant3_3.qnt"]);
   const hash = createHash("sha256");
   for (const file of files) hash.update(await readFile(join(out, file)));
   expect(hash.digest("hex")).toBe(
-    "e8cbc3b9b9f326a342916841e4394daa3b5c72f563cca18c68bfdcd0ff405be6"
+    "88e9a8dddc300f10cdaf419f70eeab7500748cb1982204067412f3fc0e4573a4"
   );
   // Each main module declares each `hold` property of README.md's table of properties (its Kind
   // column), which the deeper run's TLC checks on a shard.

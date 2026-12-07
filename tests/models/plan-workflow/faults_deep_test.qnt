@@ -6,7 +6,7 @@
 // `deep_fault` binds `workflow.qnt` with deep.qnt's constants (`REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED`,
 // `WITNESS_FLAGS = true`, etc.), `DROP = FAULT`, `FOCUS = FIXTURE`, and `SETUPS = ONE` holding that one fixture
 // alone so `wf::initSetup(ONE[0])` runs the initial state and admission check (`wf::admits`) that deep.qnt runs
-// from that fixture, with the fault dropped, without re-checking the other 34 fixtures on every sample.
+// from that fixture, with the fault dropped, without re-checking the other 35 fixtures on every sample.
 // `repeat-attestation` and `take-offer` have no fixture (`FIXTURE = ""`) and start from `early`, one of
 // deep.qnt's own setups. Every act goes through `act`, which refuses any move that `enabledWork` does not
 // offer under `chains+uncoded`, so a test fails whenever a fault's fixture hides its break under the deeper
@@ -145,6 +145,9 @@ module faults_deep_test {
   import deep_fault(FAULT = "v2-return-earlier", FIXTURE = "stale-variant2") as ve
   import deep_fault(FAULT = "v2-retro-once", FIXTURE = "independent-variant2") as vo
   import deep_fault(FAULT = "v2-ci-stop", FIXTURE = "stopped-variant2") as vcs
+
+  // Variant3 candidate rule.
+  import deep_fault(FAULT = "v3-return-together", FIXTURE = "returns-together-variant3") as vrt
 
   // Refusals and action fault.
   import deep_fault(FAULT = "refuse-cycle", FIXTURE = "plain-cycle") as rc
@@ -341,6 +344,18 @@ module faults_deep_test {
   run v2CiStopDeepTest = vcs::init.then(vcs::startTask(0)).then(vcs::acquire(0))
     .then(vcs::pass(0, false)).then(vcs::settle(0)).then(vcs::ciReport(0, "fail"))
     .then(vcs::ciNotice(0)).expect(not(vcs::completionOnFixtures))
+
+  // Variant3 candidate rule: the acts of variant2's counterexample on plan p6031, under the reduction it was found
+  // in (finding 8, README.md, "Findings").
+  run v3ReturnTogetherDeepTest = vrt::init.then(vrt::startTask(2)).then(vrt::startTask(1))
+    .then(vrt::acquire(4)).then(vrt::acquire(1)).then(vrt::pass(4, false)).then(vrt::settle(2))
+    .then(vrt::ciPassed(2)).then(vrt::lastDone(2)).then(vrt::pass(1, true)).then(vrt::settle(1))
+    .then(vrt::acquire(2)).then(vrt::pass(2, false)).then(vrt::settle(1)).then(vrt::acquire(3))
+    .then(vrt::reportFailure(3, Set(), 1)).then(vrt::settle(1)).then(vrt::acquire(2)).then(vrt::pass(2, false))
+    .then(vrt::settle(1)).then(vrt::acquire(3)).then(vrt::pass(3, true)).then(vrt::settle(1))
+    .then(vrt::startTask(0)).then(vrt::confirm(1, 1)).then(vrt::acquire(0)).then(vrt::reportFailure(0, Set(1), -1))
+    .then(vrt::acquire(2)).then(vrt::reportFailure(2, Set(1), -1)).then(vrt::settle(0))
+    .expect(not(vrt::onlyAllowedStartsOnFixtures))
 
   // Refusals and action fault.
   run refuseCycleDeepTest = rc::init.expect(not(rc::completionOnFixtures))

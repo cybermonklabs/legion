@@ -79,7 +79,8 @@ module workflow {
     "v-targets-done",    // Early-start arm: variants.go canFinalize
     "v2-return-earlier", // Finding 1: variant2's candidate rule (INFRA-6542 R5)
     "v2-retro-once",     // Finding 2: variant2's candidate rule (INFRA-6542 R5)
-    "v2-ci-stop"         // Finding 6: variant2's candidate rule (INFRA-6542 R5)
+    "v2-ci-stop",        // Finding 6: variant2's candidate rule (INFRA-6542 R5)
+    "v3-return-together" // R7, R24: variant3's candidate rule for the break of v2-return-earlier (INFRA-6542 R5)
   )
   // A guard of rule `name` of RULES: `condition`, or true in a run that drops the rule.
   pure def rule(w: WorkflowState, name: str, condition: bool): bool = condition or name == w.info.drop
@@ -139,12 +140,16 @@ module workflow {
   pure val noFix: Fix = { st: "none", from: Set(), gotRep: false, pushed: false }
   pure val noProbe: ProbeBack = { phase: Wait, pos: -1, base: Set(), readOnly: Set() }
   pure def arg(id: int): Args = { id: id, push: false, targets: Set(), ret: -1, res: "" }
-  // The run's text, from the state's constant part: `variant` and `variant2` apply the variant's rules
-  // (plan_form.qnt, `isVariant`), and only `variant2` its own three (README.md, "The three texts").
+  // The run's text, from the state's constant part: `variant`, `variant2` and `variant3` apply the variant's rules
+  // (plan_form.qnt, `isVariant`); `variant2` and `variant3` the rules of variant2 for findings 2 and 6
+  // (`useVariant2`); only `variant2` its `v2-return-earlier`, and only `variant3` its own rule in place of that one
+  // (`useVariant3`; README.md, "The four texts").
   pure def useVariant(w: WorkflowState): bool = isVariant(w.info.text)
   pure def variantRule(w: WorkflowState, name: str): bool = useVariant(w) and not(rule(w, name, false))
-  pure def useVariant2(w: WorkflowState): bool = w.info.text == "variant2"
+  pure def useVariant2(w: WorkflowState): bool = Set("variant2", "variant3").contains(w.info.text)
   pure def variant2Rule(w: WorkflowState, name: str): bool = useVariant2(w) and not(rule(w, name, false))
+  pure def useVariant3(w: WorkflowState): bool = w.info.text == "variant3"
+  pure def variant3Rule(w: WorkflowState, name: str): bool = useVariant3(w) and not(rule(w, name, false))
 
   pure def owner(p: Plan, t: int): int = {
     val parent = p.tasks.get(t).parent
@@ -456,11 +461,14 @@ module workflow {
       w.info.positionsOf.get(task(w, s)).contains(ret))))
   // R24: a failed attestation returns its task to its last implementation step, which can come after the failed
   // step (finding 1, README.md, "Findings"; R7 returns a task only to an earlier step). Variant2's candidate rule
-  // (INFRA-6542 R5), `v2-return-earlier`: to the last implementation step at or before the failed step's group, and
-  // nowhere (-1) where there is none (a red test first, plan `stale`).
+  // (INFRA-6542 R5), `v2-return-earlier`, and in its place variant3's, `v3-return-together` (R7, R24), which names
+  // the same step for one failure: to the last implementation step at or before the failed step's group, and
+  // nowhere (-1) where there is none (a red test first, plan `stale`). `settle` decides together the returns that
+  // land on one task in variant3.
   pure def ownReturn(w, s) = {
     val t = task(w, s)
-    if (variant2Rule(w, "v2-return-earlier"))
+    val earlier = if (useVariant3(w)) variant3Rule(w, "v3-return-together") else variant2Rule(w, "v2-return-earlier")
+    if (earlier)
       w.info.implOf.get(t).map(u => position(w, u)).filter(g => g <= position(w, s)).fold(-1, (a, g) => maxInt(a, g))
     else implPos(w, lastOf(w, t))
   }
@@ -472,10 +480,10 @@ module workflow {
       val t = task(w, s)
       val late = if (variantRule(w, "v-late-defect")) failedTargets.filter(j => w.phase.get(j) == Done) else Set()
       val failed = failedTargets.exclude(late)
-      // Finding 1, variant2's candidate rule (INFRA-6542 R5, v2-return-earlier): a failure of its own task that
-      // returns nothing (`ownReturn`) lets the task go on to its next group (`ok`, as a late defect does). The step
-      // loses its pass, and the failure stays in `failed`, so that the step runs again after the task's
-      // implementation (`staleStep`): a later attestation must pass.
+      // Finding 1, the candidate rule of variant2 (INFRA-6542 R5, v2-return-earlier) and of variant3
+      // (v3-return-together): a failure of its own task that returns nothing (`ownReturn`) lets the task go on to its
+      // next group (`ok`, as a late defect does). The step loses its pass, and the failure stays in `failed`, so that
+      // the step runs again after the task's implementation (`staleStep`): a later attestation must pass.
       val goesOn = failed.contains(t) and ownReturn(w, s) == -1
       val updated = w.with("sst", w.sst.set(s, Reported))
         .with("rep", w.rep.set(s, { ok: goesOn or (late != Set() and failed == Set()), failed: failed, ret: ret,
@@ -555,12 +563,21 @@ module workflow {
   // R7, R7a, R24, R25: act on all reports once, at the group barrier.
   pure def canSettle(w, t) = w.phase.get(t) == Run and not(isSub(w, t)) and
     not(w.paused.contains(t)) and (not(openFix(w, t)) or not(w.fix.get(t).gotRep)) and batchSettles(w, t)
+  // The step that task t's own group returns t to when the group settles (`settleGroup`): the earliest step that its
+  // failed reports name, and after a drained fix that pushed or got a report the step after the first implementation
+  // step; -1 where it returns t nowhere, or where a fix that waits or runs takes the group's failures.
+  pure def groupReturn(before: WorkflowState, t: int): int = {
+    val failed = failedIn(before, t).filter(s => not(before.rep.get(s).toFix))
+    val f = before.fix.get(t)
+    val resume = implPos(before, firstOf(before, t)) + 1
+    if (failed != Set() and openFix(before, t)) -1
+    else earliest(failed.map(s => localReturn(before, s)).union(addIf(f.st == "drain" and (f.pushed or f.gotRep), resume)))
+  }
   pure def settleGroup(before: WorkflowState, after: WorkflowState, t: int, returned: Set[int]): WorkflowState = {
     val failed = failedIn(before, t).filter(s => not(before.rep.get(s).toFix))
     val f = before.fix.get(t)
     val drained = f.st == "drain"
-    val resume = implPos(before, firstOf(before, t)) + 1
-    val dest = earliest(failed.map(s => localReturn(before, s)).union(addIf(drained and (f.pushed or f.gotRep), resume)))
+    val dest = groupReturn(before, t)
     val cleared = if (drained) after.with("fix", after.fix.set(t, noFix)) else after
     val unhandled = failed.exists(s => {
       val r = before.rep.get(s)
@@ -599,12 +616,17 @@ module workflow {
       val advanced = batch.fold(w, (x, u) => settleGroup(w, x, u, returned))
       val reset = returned.fold(advanced, (x, j) => {
         val first = firstOf(w, j)
+        // R7, R24, variant3's candidate rule (INFRA-6542 R5, v3-return-together): returns that land on one task are
+        // decided together. The return that j's own group of this batch made (`groupReturn`, which `settleGroup`
+        // applied above and no step has taken yet) and this one send j to the earlier step of the two, and `enter`
+        // (`resetTarget`) resets every step of j from there on, so that none is Ready before its earlier steps pass.
+        val own = if (variant3Rule(w, "v3-return-together") and batch.contains(j)) groupReturn(w, j) else -1
         // An already queued return shares its rework; a fix at the destination gets the report.
         val updated = if (w.repairing.contains(j)) x
           else if (first >= 0 and first == lastOf(w, j) and openFix(w, j))
             x.with("fix", x.fix.setBy(j, f => f.with("gotRep", true)))
               .with("repairing", x.repairing.union(Set(j)))
-          else resetTarget(x, j, implPos(w, lastOf(w, j)))
+          else resetTarget(x, j, earliest(Set(implPos(w, lastOf(w, j)), own)))
         tellFailure(updated, j)
       })
       val updated = scheduleRechecks(w, reset, returned)
@@ -643,9 +665,9 @@ module workflow {
   pure def stepsWithStalePass(w: WorkflowState): Set[int] = w.passes
     .filter(v => w.phase.get(v.target) != Done and not(w.head.get(v.target).subseteq(v.rd))).map(v => v.step)
   // F-A (fixes.go stale/confirmations): a reported step s of task t that must run again: its pass is stale, or its
-  // failure returned t to a later implementation step whose repair is done, or (variant2, v2-return-earlier)
-  // returned nothing, before t's implementation steps. `withStalePass` is `stepsWithStalePass(w)` and `barrier` is
-  // `defaultBarrier(w, t)`.
+  // failure returned t to a later implementation step whose repair is done, or (variant2, v2-return-earlier; variant3,
+  // v3-return-together) returned nothing, before t's implementation steps. `withStalePass` is `stepsWithStalePass(w)`
+  // and `barrier` is `defaultBarrier(w, t)`.
   pure def staleStep(w, t, s, withStalePass, barrier) = {
     val r = w.rep.get(s)
     // model.go fixed: after an own return, an earlier attester rereads the repair. A failure that returned nothing
@@ -732,8 +754,9 @@ module workflow {
     {
       val w = state
       val merging = rule(w, "separate-merge", w.info.mergesBy.contains(t))
-      // Finding 2 (README.md, "Findings"), variant2's candidate rule (INFRA-6542 R5, v2-retro-once): a task's retro
-      // starts once, so a later pass of its last step, after GitHub refused its merge (R13), starts the merger alone.
+      // Finding 2 (README.md, "Findings"), variant2's candidate rule (INFRA-6542 R5, v2-retro-once), which variant3
+      // applies too: a task's retro starts once, so a later pass of its last step, after GitHub refused its merge
+      // (R13), starts the merger alone.
       val retro = merging and not(rule(w, "merge-retro", false)) and
         (not(useVariant2(w)) or rule(w, "v2-retro-once", w.retros.get(t) == 0))
       val updated = w.with("phase", w.phase.set(t, if (merging) Merging else Done))
@@ -887,9 +910,9 @@ module workflow {
     {
       val w = state
       val told = w.with("notices", w.notices.union(Set((t, "told")))).with("ci", w.ci.set(t, "fail-noticed"))
-      // Finding 6 (README.md, "Findings"), variant2's candidate rule (INFRA-6542 R5, v2-ci-stop): where no fix can
-      // start because the task has no implementation step, no step can make the CI pass it waits for (R7a), so
-      // Legion stops the task and tells its owner.
+      // Finding 6 (README.md, "Findings"), variant2's candidate rule (INFRA-6542 R5, v2-ci-stop), which variant3
+      // applies too: where no fix can start because the task has no implementation step, no step can make the CI
+      // pass it waits for (R7a), so Legion stops the task and tells its owner.
       val stops = variant2Rule(w, "v2-ci-stop") and firstOf(w, t) == -1
       recordStep(if (stops) stopOne(told, t, "no-return") else told, "ciNotice", arg(t))
     }

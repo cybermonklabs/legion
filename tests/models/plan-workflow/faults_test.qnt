@@ -93,6 +93,14 @@ module faults_test {
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vor from "./workflow"
   import fault_basis(POLICY = "variant2", FAULT = "v2-ci-stop", REDUCED = false, CI_FAILURES = 1) as vcs from "./faults"
   import fault_basis(POLICY = "variant2", FAULT = "v2-ci-stop", REDUCED = true, CI_FAILURES = 1) as vcsr from "./faults"
+  // v3-return-together runs plan p6031 (examples.qnt, `returnsTogether`), which is no plan of examplePlans that
+  // fault_basis binds: workflow.qnt bound as fault_basis binds it, on that plan, unreduced and reduced.
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant3"), SETUPS = List(), DROP = "v3-return-together",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
+    STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrt from "./workflow"
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant3"), SETUPS = List(), DROP = "v3-return-together",
+    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
+    STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrtr from "./workflow"
   import fault_basis(POLICY = "approved", FAULT = "refuse-cycle", REDUCED = false, CI_FAILURES = 1) as rc from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-cycle", REDUCED = true, CI_FAILURES = 1) as rcr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-needs-part", REDUCED = false, CI_FAILURES = 1) as rp from "./faults"
@@ -456,6 +464,27 @@ module faults_test {
   run ciStopReducedTest = vcsr::initPlan(stopped).then(vcsr::startTask(0)).then(vcsr::acquire(0)).then(vcsr::stop(0))
     .then(vcsr::restart(0)).then(vcsr::startTask(0)).then(vcsr::acquire(0)).then(vcsr::pass(0, false))
     .then(vcsr::settle(0)).then(vcsr::ciReport(0, "fail")).then(vcsr::ciNotice(0)).expect(not(vcsr::completion))
+
+  // Finding 8: variant2's break of onlyAllowedStarts over the family, on plan p6031, by the acts of its counterexample.
+  // Task 1's tester runs again on the second implementer's commit (`confirm`), and it and task 0's tester both fail
+  // task 1; one settle returns task 1 to its last implementation step, whose earlier tester failed.
+  run returnTogetherTest = vrt::initPlan(returnsTogether).then(vrt::startTask(2)).then(vrt::startTask(1))
+    .then(vrt::acquire(4)).then(vrt::acquire(1)).then(vrt::pass(4, false)).then(vrt::settle(2))
+    .then(vrt::ciReport(2, "pass")).then(vrt::lastDone(2)).then(vrt::pass(1, true)).then(vrt::settle(1))
+    .then(vrt::acquire(2)).then(vrt::pass(2, false)).then(vrt::settle(1)).then(vrt::acquire(3))
+    .then(vrt::reportFailure(3, Set(), 1)).then(vrt::settle(1)).then(vrt::acquire(2)).then(vrt::pass(2, false))
+    .then(vrt::settle(1)).then(vrt::acquire(3)).then(vrt::pass(3, true)).then(vrt::settle(1)).then(vrt::startTask(0))
+    .then(vrt::confirm(1, 1)).then(vrt::acquire(0)).then(vrt::acquire(2)).then(vrt::reportFailure(0, Set(1), -1))
+    .then(vrt::reportFailure(2, Set(1), -1)).then(vrt::settle(0)).expect(vrt::viol.contains("onlyAllowedStarts"))
+  run returnTogetherReducedTest = vrtr::initPlan(returnsTogether).then(vrtr::startTask(2)).then(vrtr::startTask(1))
+    .then(vrtr::acquire(4)).then(vrtr::acquire(1)).then(vrtr::pass(4, false)).then(vrtr::settle(2))
+    .then(vrtr::ciReport(2, "pass")).then(vrtr::lastDone(2)).then(vrtr::pass(1, true)).then(vrtr::settle(1))
+    .then(vrtr::acquire(2)).then(vrtr::pass(2, false)).then(vrtr::settle(1)).then(vrtr::acquire(3))
+    .then(vrtr::reportFailure(3, Set(), 1)).then(vrtr::settle(1)).then(vrtr::acquire(2)).then(vrtr::pass(2, false))
+    .then(vrtr::settle(1)).then(vrtr::acquire(3)).then(vrtr::pass(3, true)).then(vrtr::settle(1))
+    .then(vrtr::startTask(0)).then(vrtr::confirm(1, 1)).then(vrtr::acquire(0)).then(vrtr::acquire(2))
+    .then(vrtr::reportFailure(0, Set(1), -1)).then(vrtr::reportFailure(2, Set(1), -1)).then(vrtr::settle(0))
+    .expect(vrtr::viol.contains("onlyAllowedStarts"))
 
   run refuseCycleTest = rc::initPlan(plainCycle).then(rc::stop(0)).then(rc::restart(0)).expect(not(rc::completion))
   run refuseCycleReducedTest = rcr::initPlan(plainCycle).then(rcr::stop(0)).then(rcr::restart(0)).expect(not(rcr::completion))
