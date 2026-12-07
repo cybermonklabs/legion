@@ -91,7 +91,8 @@ If that version is higher than `pmdoc.BuiltSchemaVersion()`, only the type-node 
 Those reads are `schemanodes.Read` and `schemanodes.StoreTypesIn`, which reads the version first in its one batch and applies the same rule (`schemaReadOptions`).
 An invalid value for a known field still fails, and an equal or lower version leaves the decode strict.
 A migration that adds a key to the schema's type nodes raises the block schema version, so a build that does not declare the key can still read them.
-`20261203111020_graph_supertags_ask_waits_on_person` (below) is the one migration that added a key at the same version: it added `waits_on_person` at version 15 before the type-node reads were strict, and every build whose type-node reads are strict declares the key (`SupertagAttributes.WaitsOnPerson`).
+Two migrations from before the type-node reads were strict added keys without a raise: `20261115130000_graph_supertags_element_versions` added `since` and `creatable_since`, and `20261203111020_graph_supertags_ask_waits_on_person` (below) added `waits_on_person` at version 15.
+Every build whose type-node reads are strict declares those keys, in `SupertagAttributes` and, for an attribute node, in the `pmdoc.BlockAttributeSchema` that `AttributeAttributes` embeds.
 
 Priority nodes use the same strict decoder with `prioritystore.Attributes`.
 `prioritystore.AttributesPatch` leaves a field unchanged when its pointer is nil.
