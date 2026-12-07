@@ -66,7 +66,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -81,7 +80,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -4160,8 +4158,8 @@ const (
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
 // count is held to one. The other ten are not observable, and this row says so rather than
-// pretending: refs-forms-decisions is a timer loop whose passes, on a database owing nothing, are
-// a read of each of its two live queues and a count of each, and one pass of its bootstrap queue,
+// pretending: refs-forms-store is a timer loop whose passes, on a database owing nothing, are
+// a read of each of its three live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
 // issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
 // boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
@@ -4276,7 +4274,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-forms-decisions", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed and refs_decisions_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
+		{"refs-forms-store", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed and refs_store_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
@@ -7897,10 +7895,10 @@ func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duratio
 func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *testing.T) {
 	t.Parallel()
 	_, natsURL := multiprocessNATS(t)
-	key, pemText := githubapptest.Key(t)
+	key, pemText := githubtest.Key(t)
 	const clientID = "Iv1.multiprocess"
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, clientID, nil)
-	failed := webhook.Record(githubapptest.Attempt{GUID: "guid-orphaned-claim", Event: "push", Payload: []byte(`{}`)},
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
+	failed := webhook.Record(githubtest.Attempt{GUID: "guid-orphaned-claim", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
 	proxy := startHeldRedeliveryProxy(t, webhook.URL())
 	env := githubAppEnv(t, proxy.server.URL)
@@ -8045,12 +8043,12 @@ func TestARateLimitOneProcessMetStopsTheOtherFromCallingGitHub(t *testing.T) {
 }
 
 // rateLimitRetryAfterSeconds is the Retry-After, in seconds, the GitHub stand-in answers an
-// exhausted limit with: the longest wait the processes honour (serverwait.MaxWait, an hour, past
-// which they hold GitHub's to it), staged state they judge against their own clocks, not a wait.
+// exhausted limit with. It is staged state the processes judge against their own clocks, not
+// a wait in the test.
 // It is longer than the multiprocess job's go test -timeout (20 minutes), the one lane this row
 // runs in, so B's read, however late a loaded machine makes it after A's, comes inside the limit A
 // met.
-const rateLimitRetryAfterSeconds = int(serverwait.MaxWait / time.Second)
+const rateLimitRetryAfterSeconds = 3600
 
 // ───── the database's clock ────────────────────────────────────────────────
 

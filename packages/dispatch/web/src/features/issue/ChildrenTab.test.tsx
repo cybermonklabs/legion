@@ -95,7 +95,7 @@ function renderChildren() {
 test("ChildrenTab shows each child's subtree progress, activity, and PR link", async () => {
   // The GitHub App cannot read the repository: GitHubLink must still render the link itself.
   const githubRest = spyOn(api, "githubRest").mockRejectedValue(
-    new ApiError(503, { code: "GITHUB_TOKEN_UNAVAILABLE", error: "no installation" })
+    new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
   );
   const view = renderChildren();
   try {

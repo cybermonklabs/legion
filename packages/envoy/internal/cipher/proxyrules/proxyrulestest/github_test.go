@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -75,7 +75,7 @@ func TestTheGitHubStandAnswersTheInstallationsItWasGiven(t *testing.T) {
 // answers for, and a key of this row's own, which is what the minter signs its App JWT with.
 func gitHubAppValue(t *testing.T) string {
 	t.Helper()
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
 	if err != nil {
 		t.Fatal(err)
@@ -735,8 +735,12 @@ func appJWT(t *testing.T, key *rsa.PrivateKey, iat, exp time.Time) string {
 // eleven minutes, an installation token the stand minted, none at all, and any token at a stand
 // given no key. It records every call either way, so a check reads what reached it.
 func TestTheGitHubStandAnswersTheAppOnlyToItsKey(t *testing.T) {
-	appKey, _ := githubapptest.Key(t)
-	otherKey, _ := githubapptest.Key(t)
+	appKey, _ := githubtest.Key(t)
+	// githubtest.Key answers one key for each test binary, so the other key is made here.
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
 	keyed := newService(t, ServiceOptions{Plain: true})
 	keyed.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, AppKey: &appKey.PublicKey}).Answer)
 	keyless := newService(t, ServiceOptions{Plain: true})
@@ -1205,7 +1209,7 @@ func TestTheGitHubStandCountsAndAnswersRateLimitsAsGitHubDoes(t *testing.T) {
 			Installations:    map[string]int64{"acme-org": 7},
 			AppInstallations: map[string]map[string]int64{"654321": {"zed-org": 9}},
 		})
-		key, _ := githubapptest.Key(t)
+		key, _ := githubtest.Key(t)
 		jwtOf := func(app string) string {
 			t.Helper()
 			signed, err := githubappjwt.Sign(app, key, time.Now())
@@ -1515,7 +1519,7 @@ func TestTheGitHubStandClosesAWindowOnRequest(t *testing.T) {
 
 	t.Run("GET /app/installations and an access_tokens request signed with the App's JWT count in no calls, the second in mints", func(t *testing.T) {
 		rig := newCountingRig(t, GitHubOptions{})
-		key, _ := githubapptest.Key(t)
+		key, _ := githubtest.Key(t)
 		jwt, err := githubappjwt.Sign("123456", key, time.Now())
 		if err != nil {
 			t.Fatal(err)

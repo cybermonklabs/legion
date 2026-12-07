@@ -323,10 +323,11 @@ where it read the core counter before it failed, so the pass before them still r
 installation the list no longer holds is forgotten with them. A reading that fails in a counter's
 last minute still counts as that minute's reading, so a failing installation is read once there
 rather than pass after pass. An installation that a secondary limit holds, because GitHub
-answered one of the daemon's calls with that installation's token with one, is sent nothing until
-the end GitHub asked for (its `Retry-After`, else a minute, at most an hour), and its line carries
-the hold as its `error`; a primary limit holds no reading, since its refusal still names the spent
-counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
+answered one of the daemon's calls with that installation's token with one, is sent nothing for
+the full wait GitHub names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no
+requests remaining, else one minute.
+Its line carries the hold as its `error`. A primary limit holds no reading, since its refusal still
+names the spent counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
 GitHub's whole body, is cut at a whole character and ends with the length it was cut from. Each
 pass lists every App before it reads any installation, then reads the installations of every App
 in a counter's last minute first, the soonest reset first, then the rest. When the daemon holds an
@@ -1357,6 +1358,11 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   identity for one of its own session, and a launch into a pod that carries that identity carries
   no Dispatch token
   ([The daemon's own Dispatch credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+  Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
+  may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
+  its own, each role trades its pod's identity for one of its own session, and no launch carries an
+  Envoy token
+  ([The daemon's own Envoy credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
 - **The providers Secret**, `legion-<project>-providers` in the namespace (`<project>` lowercased
   with everything but letters and digits removed, `legion-widgets-providers` here), holds, under
   `session_store: postgres`, the key `session_dsn_secret` names, with the session database's

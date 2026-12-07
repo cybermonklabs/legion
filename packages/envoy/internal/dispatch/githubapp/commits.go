@@ -18,9 +18,10 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 )
 
 // readRepositoryJSON performs one GET of path (an API path under the API origin) with an
@@ -39,8 +40,8 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 	return body, status, nil
 }
 
-// PollResponseLimit bounds the body of polled GitHub reads, in place of the generic
-// responseLimit (1 MiB), which a head with many check runs would fail at every pass, for ever.
+// PollResponseLimit bounds polled GitHub reads, including each page of the check and
+// status listings, in place of the generic responseLimit (1 MiB).
 // A page is 100 objects, and a check run carries both an output.summary and an output.text,
 // each of which GitHub caps at 65,535 characters: a full page at both caps is about 13 MB of
 // text before the JSON around it. Sixteen MiB is that bound with room over it, derived from
@@ -50,27 +51,8 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // requests is well under it) and share it, since one bound is one thing to reason about.
 const PollResponseLimit = 16 << 20
 
-// objectsPerPage is the page size the polled reads ask GitHub for, its own maximum: a head with
-// few checks is then one request, and a page holding exactly this many says another page may
-// follow.
+// objectsPerPage is GitHub's maximum page size for checks and commit statuses.
 const objectsPerPage = 100
-
-// readConditionalRepositoryJSON is readRepositoryJSON made conditional: it sends the ETag the
-// caller remembered from this path's last answer and returns the answer's own ETag beside the
-// body, with 304 Not Modified handled, since the caller reads that status itself. It reads
-// within PollResponseLimit rather than responseLimit.
-func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path, repoFull, etag string) ([]byte, int, string, error) {
-	body, status, header, err := c.ReadConditionalWithin(ctx, token, path, etag, PollResponseLimit)
-	if err != nil {
-		return nil, status, "", err
-	}
-	if err := checkRepositoryResponseAt(status, header, body, repoFull, c.base+path, c.limitNow(), http.StatusNotModified); err != nil {
-		return nil, status, "", err
-	}
-	// GitHub repeats the ETag on a 304; when it does not, the empty value travels to the caller,
-	// which decides whether to keep the one it had.
-	return body, status, header.Get("ETag"), nil
-}
 
 // CheckRepositoryResponse classifies one repository read's answer. A 200, or a status the caller
 // names in handled and reads itself, is no error. A 403 or 404 is ErrRepositoryUnreadable — the
@@ -89,13 +71,20 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 	if status == http.StatusOK || slices.Contains(handled, status) {
 		return nil
 	}
-	if status == http.StatusForbidden || status == http.StatusNotFound {
-		if limited := rateLimitAt(status, header, body, now); limited != nil {
+	if limited := rateLimitAt(status, header, body, now); limited != nil {
+		if status == http.StatusForbidden {
 			return limited
 		}
+		return fmt.Errorf("GET %s: %w", ShownBody(target), limited)
+	}
+	return checkRepositoryStatus(status, body, repoFull, target)
+}
+
+func checkRepositoryStatus(status int, body []byte, repoFull, target string) error {
+	if status == http.StatusForbidden || status == http.StatusNotFound {
 		return fmt.Errorf("%w: %s", ErrRepositoryUnreadable, repoFull)
 	}
-	if err := checkResponseAt(status, header, body, now); err != nil {
+	if err := checkStatus(status, body); err != nil {
 		return fmt.Errorf("GET %s: %w", ShownBody(target), err)
 	}
 	return nil
@@ -123,12 +112,13 @@ var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 // every page carries status.
 //
 // GitHub's 422 whose errors name the Comparison `not_available` ("Sorry, this diff is taking too
-// long to generate", testdata/compare-not-available.json) means the branch does not contain sha
-// too, and answers false with no error, as "ahead" does. The compare is three-dot: GitHub builds
-// its diff from the merge base of branch and sha to sha. Where branch contains sha, that merge base
-// is sha itself, so the diff is empty, and an empty diff is never too long to generate. So GitHub
-// answers `not_available` only where branch does not contain sha, and a caller stores that answer
-// as it stores any other (delivery's commit_holds keeps it for good).
+// long to generate", internal/githubtest/testdata/compare-not-available.json) means the branch
+// does not contain sha too, and answers false with no error, as "ahead" does. The compare is
+// three-dot: GitHub builds its diff from the merge base of branch and sha to sha. Where branch
+// contains sha, that merge base is sha itself, so the diff is empty, and an empty diff is never
+// too long to generate. So GitHub answers `not_available` only where branch does not contain sha,
+// and a caller stores that answer as it stores any other (delivery's commit_holds keeps it for
+// good).
 //
 // A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable, and a 404 returns
 // ErrCompareNotFound wrapped together with it, so a caller can tell the two apart while every
@@ -179,8 +169,8 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 // compareNotAvailable reports whether body is GitHub's answer that it cannot build a comparison's
 // diff: a JSON object whose `errors` hold one with resource `Comparison` and code `not_available`.
 // GitHub sends it with a 422 and the message "Server Error: Sorry, this diff is taking too long to
-// generate." (testdata/compare-not-available.json). A body that is not JSON, or whose errors name
-// no such comparison, is not it.
+// generate." (internal/githubtest/testdata/compare-not-available.json). A body that is not JSON,
+// or whose errors name no such comparison, is not it.
 func compareNotAvailable(body []byte) bool {
 	var answer struct {
 		Errors []struct {
@@ -230,14 +220,14 @@ func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) 
 		return false, ErrNoAppKey
 	}
 	target := c.base + repoPath(owner, repo) + "/commits/" + url.PathEscape(sha)
-	body, status, header, err := c.request(ctx, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeSHA, "", nil, responseLimit)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token), accept: mediaTypeSHA})
 	if err != nil {
 		return false, err
 	}
 	if status == http.StatusUnprocessableEntity && noCommitForSHA(body) {
 		return false, nil
 	}
-	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, target, c.limitNow()); err != nil {
+	if err := checkRepositoryStatus(status, body, owner+"/"+repo, target); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -294,112 +284,148 @@ func repoPath(owner, repo string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 }
 
-// pageNumber is the page a caller asked for, counting from one: a caller that counted from zero,
-// or below, asks GitHub for the first page rather than for a page GitHub does not name.
-func pageNumber(page int) int {
-	if page < 1 {
-		return 1
+// PageLimitError means GitHub named a next page after the caller's final page.
+type PageLimitError int
+
+func (limit PageLimitError) Error() string {
+	return fmt.Sprintf("the listing did not end within %d pages", int(limit))
+}
+
+// CommitCheckRuns lists every run of the commit, including earlier attempts
+// (filter=all). before runs ahead of each page when supplied.
+func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.CheckRun, error) {
+	var runs []github.CheckRun
+	if err := c.scanCommitCheckRuns(ctx, token, owner, repo, sha, maxPages, before, appendPage(&runs)); err != nil {
+		return nil, err
 	}
-	return page
+	return runs, nil
 }
 
-// ObjectPage is one page of a conditional read of GitHub check objects or commit statuses: the
-// objects as contracts.GithubCIObservation or contracts.GithubStatusObservation takes them, the
-// answer's ETag, whether GitHub answered 304 Not Modified (Objects is then empty), and whether the
-// page was full, so a caller knows another page may follow.
-type ObjectPage struct {
-	Objects     []map[string]any
-	ETag        string
-	NotModified bool
-	Full        bool
+// ScanCommitCheckRuns calls visit for each linked page of a commit's check runs.
+// A caller that selects only a few runs need not keep all of the other pages.
+func (c *Client) ScanCommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, visit func([]github.CheckRun)) error {
+	return c.scanCommitCheckRuns(ctx, token, owner, repo, sha, maxPages, nil, visit)
 }
 
-// CommitCheckRuns reads page page (1-based) of GET
-// /repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100, conditional on etag.
-// filter=all, not GitHub's default latest, because a run Envoy's listener never recorded may be
-// an earlier attempt of a check that has since run again.
-func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage, error) {
-	if c == nil {
-		return ObjectPage{}, ErrNoAppKey
-	}
-	repoFull := owner + "/" + repo
-	path := repoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
-		"/check-runs?filter=all&per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
-	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
-		var answer struct {
-			CheckRuns []map[string]any `json:"check_runs"`
-		}
-		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, fmt.Errorf("decode the check_runs of %s: %w", repoFull, ShownErr(err))
-		}
-		return answer.CheckRuns, nil
-	})
+func (c *Client) scanCommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func(), visit func([]github.CheckRun)) error {
+	return scanCommitObjects(ctx, c, token, owner, repo, sha, "/check-runs?filter=all", "check_runs", maxPages, before, visit,
+		func(body []byte) ([]github.CheckRun, error) {
+			var answer struct {
+				Runs []github.CheckRun `json:"check_runs"`
+			}
+			err := json.Unmarshal(body, &answer)
+			return answer.Runs, err
+		}, func(run *github.CheckRun) string {
+			switch {
+			case run.GetID() <= 0:
+				return "id"
+			case run.GetName() == "":
+				return "name"
+			case run.GetStatus() == "":
+				return "status"
+			}
+			return ""
+		})
 }
 
-// CommitCheckSuites reads page page (1-based) of GET
-// /repos/{owner}/{repo}/commits/{sha}/check-suites?per_page=100, conditional on etag.
-func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage, error) {
-	if c == nil {
-		return ObjectPage{}, ErrNoAppKey
-	}
-	repoFull := owner + "/" + repo
-	path := repoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
-		"/check-suites?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
-	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
-		var answer struct {
-			CheckSuites []map[string]any `json:"check_suites"`
-		}
-		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, fmt.Errorf("decode the check_suites of %s: %w", repoFull, ShownErr(err))
-		}
-		return answer.CheckSuites, nil
-	})
-}
-
-// CommitStatuses reads page page (1-based) of GET
-// /repos/{owner}/{repo}/commits/{sha}/status?per_page=100, conditional on etag: GitHub's combined
-// status of the commit, whose statuses list holds the newest status of each context. Only that
-// list is decoded, each status as GitHub lists it (context, state, created_at, target_url,
-// description); the combined state beside it is GitHub's verdict over those statuses, which no
-// caller reads. A token without Commit statuses is answered 403, which is ErrRepositoryUnreadable
-// as every 403 here is.
-func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage, error) {
-	if c == nil {
-		return ObjectPage{}, ErrNoAppKey
-	}
-	repoFull := owner + "/" + repo
-	path := repoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
-		"/status?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
-	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
-		var answer struct {
-			Statuses []map[string]any `json:"statuses"`
-		}
-		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, fmt.Errorf("decode the statuses of %s: %w", repoFull, ShownErr(err))
-		}
-		return answer.Statuses, nil
-	})
-}
-
-// readObjectPage reads one page of a commit's check objects or commit statuses: path is the page's
-// whole API path, and objects decodes the answer GitHub sends, {"total_count":n,"<key>":[…]}, into
-// the objects under the one key that listing carries. The caller passes that decode rather than
-// the key's name, so a listing nobody has written a decode for cannot be asked for at all, where a
-// name this function chose a field by could answer no objects and no error. Each decode takes the
-// objects alone into maps, as the webhook's own bodies reach contracts.GithubCIObservation:
-// total_count is GitHub's count of the whole list, which the page size and Full already say what
-// a caller needs of.
-func (c *Client) readObjectPage(ctx context.Context, token, path, repoFull, etag string, objects func([]byte) ([]map[string]any, error)) (ObjectPage, error) {
-	body, status, answerETag, err := c.readConditionalRepositoryJSON(ctx, token, path, repoFull, etag)
+// CommitCheckSuites lists every check suite of the commit.
+func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.CheckSuite, error) {
+	var suites []github.CheckSuite
+	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/check-suites", "check_suites", maxPages, before, appendPage(&suites),
+		func(body []byte) ([]github.CheckSuite, error) {
+			var answer struct {
+				Suites []github.CheckSuite `json:"check_suites"`
+			}
+			err := json.Unmarshal(body, &answer)
+			return answer.Suites, err
+		}, func(suite *github.CheckSuite) string {
+			switch {
+			case suite.GetID() <= 0:
+				return "id"
+			case suite.GetStatus() == "":
+				return "status"
+			}
+			return ""
+		})
 	if err != nil {
-		return ObjectPage{}, err
+		return nil, err
 	}
-	if status == http.StatusNotModified {
-		return ObjectPage{ETag: answerETag, NotModified: true}, nil
-	}
-	decoded, err := objects(body)
+	return suites, nil
+}
+
+// CommitStatuses lists the statuses of the commit from GitHub's combined
+// status endpoint. The combined state itself is not used.
+func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.RepoStatus, error) {
+	var statuses []github.RepoStatus
+	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/status", "statuses", maxPages, before, appendPage(&statuses),
+		func(body []byte) ([]github.RepoStatus, error) {
+			var answer struct {
+				Statuses []github.RepoStatus `json:"statuses"`
+			}
+			err := json.Unmarshal(body, &answer)
+			return answer.Statuses, err
+		}, func(status *github.RepoStatus) string {
+			switch {
+			case status.GetID() <= 0:
+				return "id"
+			case status.GetContext() == "":
+				return "context"
+			case status.GetState() == "":
+				return "state"
+			}
+			return ""
+		})
 	if err != nil {
-		return ObjectPage{}, err
+		return nil, err
 	}
-	return ObjectPage{Objects: decoded, ETag: answerETag, Full: len(decoded) == objectsPerPage}, nil
+	return statuses, nil
+}
+
+func appendPage[Item any](items *[]Item) func([]Item) {
+	return func(page []Item) {
+		if *items == nil {
+			*items = page
+		} else {
+			*items = append(*items, page...)
+		}
+	}
+}
+
+func scanCommitObjects[Item any](ctx context.Context, c *Client, token, owner, repo, sha, endpoint, field string, maxPages int, before func(), visit func([]Item), decode func([]byte) ([]Item, error), missing func(*Item) string) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	path := repoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + endpoint
+	repoFull := owner + "/" + repo
+	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
+		if before != nil {
+			before()
+		}
+		page, response, err := readCommitPage(ctx, c, token, target, repoFull, field, decode, missing)
+		if err != nil {
+			return nil, false, err
+		}
+		visit(page)
+		return response, false, nil
+	})
+}
+
+func readCommitPage[Item any](ctx context.Context, c *Client, token, target, repoFull, field string, decode func([]byte) ([]Item, error), missing func(*Item) string) ([]Item, *github.Response, error) {
+	body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
+	if err == nil {
+		err = checkRepositoryStatus(status, body, repoFull, target)
+	}
+	if err != nil {
+		return nil, response, err
+	}
+	items, err := decode(body)
+	if err != nil {
+		return nil, response, fmt.Errorf("decode the %s of %s: %w", field, repoFull, ShownErr(err))
+	}
+	for i := range items {
+		if member := missing(&items[i]); member != "" {
+			return nil, response, fmt.Errorf("decode the %s of %s: item %d is missing %s", field, repoFull, i+1, member)
+		}
+	}
+	return items, response, nil
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // backfillRun is one deploy run the backfill fake serves, created at created.
@@ -27,7 +28,7 @@ func backfillRun(id int64, created time.Time) map[string]any {
 
 // backfillFake is GitHub's run listing and jobs endpoint for the deploy workflow, as GitHub serves
 // them: a created=A..B window's runs newest first, perPage at a time keyed on the request's page
-// (GitHub's page size, not the client's: workflowRunsPageSize is a constant a test cannot shrink),
+// (GitHub's page size, not the page size of githubapp.Client.ListWorkflowRuns, which a test cannot shrink),
 // with the window's whole count as total_count. It records every listing request's window and page
 // and every jobs request, and refuses a listing request with a rate limit while limit says so.
 type backfillFake struct {
@@ -90,6 +91,9 @@ func (f *backfillFake) list(w http.ResponseWriter, r *http.Request) {
 	})
 	start := min((page-1)*f.perPage, len(inWindow))
 	end := min(start+f.perPage, len(inWindow))
+	if end < len(inWindow) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
 	mustEncode(f.t, w, map[string]any{"total_count": len(inWindow), "workflow_runs": inWindow[start:end]})
 }
 

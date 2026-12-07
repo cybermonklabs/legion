@@ -51,7 +51,7 @@ func tokenlessStorage(t *testing.T, answer http.HandlerFunc) (location string, c
 func artifactAPI(t *testing.T, handler http.HandlerFunc) (string, *Client) {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("new client: %v", err)

@@ -2,13 +2,12 @@ package cireconcile
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -202,7 +201,7 @@ func verifyHeadKey(head contracts.CIHead) string {
 // that installation's heads alone, and a limit on the App's ends the pass.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, c *counts) (answer headAnswer, what string, err error, stopped, goOn bool) {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
-	if at := stopAt(err, githubapp.AppScope); at != nil {
+	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return headAnswer{}, "", nil, true, at.scope != githubapp.AppScope
 	}
 	if err != nil {
@@ -217,7 +216,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// unpaced count leaves no gap between requests (pace).
 	answer, err = r.readWhole(ctx, pull, c)
 	if err != nil {
-		if at := stopAt(err, scope); at != nil {
+		if at := r.stopAt(err, scope); at != nil {
 			return headAnswer{}, "", nil, true, at.scope != githubapp.AppScope
 		}
 		if ctx.Err() != nil {
@@ -471,26 +470,12 @@ func permanentVerifyFailure(err error) bool {
 // runningSuite names a check suite that has not completed and has runs in it
 // (latest_check_runs_count above zero), and answers "" when there is none. A suite another App
 // leaves queued with no run of its own holds nothing, as it holds nothing in the record.
-func runningSuite(suites []object) string {
-	for _, raw := range suites {
-		if status, _ := raw["status"].(string); status == "" || status == "completed" {
-			continue
-		}
-		if count, ok := jsonCount(raw["latest_check_runs_count"]); ok && count > 0 {
-			return fmt.Sprint(raw["id"])
+func runningSuite(suites []github.CheckSuite) string {
+	for i := range suites {
+		suite := &suites[i]
+		if status := suite.GetStatus(); status != "" && status != "completed" && suite.GetLatestCheckRunsCount() > 0 {
+			return strconv.FormatInt(suite.GetID(), 10)
 		}
 	}
 	return ""
-}
-
-// jsonCount is a JSON number as a decoded object carries it.
-func jsonCount(value any) (float64, bool) {
-	switch n := value.(type) {
-	case float64:
-		return n, true
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	}
-	return 0, false
 }

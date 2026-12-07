@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/go-github/v93/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -335,7 +337,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			"retry_in", retry.String(), "error", err)
 	}
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
-	if at := stopAt(err, githubapp.AppScope); at != nil {
+	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return at
 	}
 	if err != nil {
@@ -351,7 +353,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
 	answer, err := r.readWhole(ctx, pull, c)
 	if err != nil {
-		if at := stopAt(err, scope); at != nil {
+		if at := r.stopAt(err, scope); at != nil {
 			return at
 		}
 		if !r.cutShort(ctx, c) {
@@ -472,10 +474,9 @@ func (r *Reconciler) githubName(row string) string {
 // head's read -- each carries its repository's full_name, in GitHub's case -- remembers it for
 // the row's later heads, and answers it split into owner and name. A read that answered no suite
 // names nothing, and the row's own name stands.
-func (r *Reconciler) learnGitHubName(row string, suites []object) (owner, name string, ok bool) {
-	for _, suite := range suites {
-		repository, _ := suite["repository"].(map[string]any)
-		fullName, _ := repository["full_name"].(string)
+func (r *Reconciler) learnGitHubName(row string, suites []github.CheckSuite) (owner, name string, ok bool) {
+	for i := range suites {
+		fullName := suites[i].Repository.GetFullName()
 		owner, name, err := refs.SplitGitHubRepo(fullName)
 		if err != nil {
 			continue
