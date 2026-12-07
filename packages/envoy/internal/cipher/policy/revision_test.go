@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,13 +13,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -635,40 +644,43 @@ func TestOnlyAFullyLoadedProfileGenerationCanActivate(t *testing.T) {
 	}
 }
 
+// TestOneGenerationCannotNameDifferentPolicyConfigs: each configurationRows row changes one setting
+// as the broker reads it (config.LoadPolicyInputs) and boots the process cmd/cipherd builds from it
+// (configurationRig.deploy and machine); the fixture stores and the profiles file's entries stay as
+// the row arranged them. That process at the head's generation is refused
+// (store.ErrPolicyConfiguration); at the next generation it activates, and the row's outcome then
+// shows the changed policy: the outcome under the row's first process differs from the one under
+// the activated process, which records its revision on each request. The excluded runtime rows
+// after them keep the configured identity.
 func TestOneGenerationCannotNameDifferentPolicyConfigs(t *testing.T) {
 	t.Parallel()
-	changes := map[string]func(*policy.Configuration){
-		"store": func(c *policy.Configuration) { c.StoreProvider = "gcp-secret-manager" }, "prefix": func(c *policy.Configuration) { c.Prefix = "other/" }, "second_prefix": func(c *policy.Configuration) { c.SecondPrefix = "other/" }, "key": func(c *policy.Configuration) { c.KeySelection = "another-key" }, "source_prefix": func(c *policy.Configuration) { c.SourcePrefix = "other:" }, "second_source_prefix": func(c *policy.Configuration) { c.SecondSourcePrefix = "other:" }, "services": func(c *policy.Configuration) { c.RegisteredServices = []string{"service"} }, "service_accounts": func(c *policy.Configuration) { c.ServiceAccounts = map[string]string{"KEY": "account@example.com"} }, "project_checks": func(c *policy.Configuration) { c.ProjectChecks = true }, "uppercase": func(c *policy.Configuration) { c.UppercaseNamesOff = true }, "service_delegation": func(c *policy.Configuration) { c.ServiceEnrollers = map[string]string{"launch": "service"} }, "signin": func(c *policy.Configuration) { c.SignInOff = true }, "github_switch": func(c *policy.Configuration) { c.GitHubAppFieldOff = true }, "github_requesters": func(c *policy.Configuration) { c.GitHubAppFieldRequesters = []string{"ada@example.com"} }, "github_secrets": func(c *policy.Configuration) { c.GitHubAppFieldSecrets = []string{"KEY"} },
-	}
-	for name, change := range changes {
-		t.Run(name, func(t *testing.T) {
+	for _, row := range configurationRows {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRevisionRig(t)
-			if name == "signin" {
-				r.retag("KEY", policy.TagTier, policy.TierHuman)
+			r := &configurationRig{revisionRig: newRevisionRig(t)}
+			c := row.arrange(r)
+			gen := r.head().ProfileGeneration + 1
+			settings := with(deploymentSettings, c.base)
+			old := r.deploy(settings, generation(t, gen, c.profiles))
+			r.loader = old.loader
+			if got := c.outcome(r.current(), old); got != c.old {
+				t.Fatalf("under the first process the outcome is %q, want %q", got, c.old)
 			}
-			r.current()
-			other := r.loader
-			change(&other.Configuration)
-			other.Services = other.Configuration.RegisteredServices
-			other.ServiceAccounts = other.Configuration.ServiceAccounts
-			other.ProjectChecks = other.Configuration.ProjectChecks
-			other.UppercaseNamesOff = other.Configuration.UppercaseNamesOff
-			if name == "prefix" {
-				other.Prefix = other.Configuration.Prefix
-			}
-			if _, err := r.start(other); !errors.Is(err, store.ErrPolicyConfiguration) {
+			settings = with(settings, c.change)
+			if _, err := r.start(r.deploy(settings, generation(t, gen, c.profiles)).loader); !errors.Is(err, store.ErrPolicyConfiguration) {
 				t.Fatalf("configuration conflict started: %v", err)
 			}
-			other.Profiles = generation(t, 1, "")
-			c, err := r.start(other)
+			changed := r.deploy(settings, generation(t, gen+1, c.profiles))
+			activated, err := r.start(changed.loader)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.Get().Head.ConfigurationDigest == r.currentDigest() {
+			if activated.Get().Head.ConfigurationDigest == r.currentDigest() {
 				t.Fatal("higher generation did not bind changed configuration")
 			}
-			requestWithConfiguration(t, r, c, other.Configuration, name)
+			if got := c.outcome(activated, changed); got != c.new {
+				t.Fatalf("under the activated process the outcome is %q, want %q; the first process's was %q", got, c.new, c.old)
+			}
 		})
 	}
 	for _, name := range []string{"clock", "counter", "value_read_failure", "equivalent_replica"} {
@@ -703,53 +715,357 @@ func TestOneGenerationCannotNameDifferentPolicyConfigs(t *testing.T) {
 	}
 }
 
-// Every accepted higher-generation configuration reaches a real request machine. These
-// authorization options are the configuration object used for that request, not just a digest
-// fixture; namespace/uppercase changes refuse the name, and sign-in-off denies a human ask.
-func requestWithConfiguration(t *testing.T, r *revisionRig, current *policy.Current, configuration policy.Configuration, row string) {
-	t.Helper()
-	enrollment, key := ciphertest.InsertSession(t, r.st.Pool, "ada@example.com")
-	machine := &requests.Machine{
-		Store: r.st, Policy: current, Secrets: r.secrets, Clock: r.clock, PendingTTL: 24 * time.Hour,
+// deploymentSettings are the settings every configurationRows row starts from: the rig's memory
+// store under policytest.Prefix. The file path locates values, the descriptor leaves it out, and no
+// process here opens it: deploy hands each memory process the rig's own store.
+var deploymentSettings = map[string]string{
+	"BROKER_SECRETS_STORE":       memory.Name,
+	"BROKER_SECRETS_PREFIX":      policytest.Prefix,
+	"BROKER_MEMORY_SECRETS_FILE": "/fixture/values-never-opened.json",
+}
+
+// awsSettings move a deployment onto Secrets Manager under policytest.Prefix, on awstest.KeyARN.
+var awsSettings = map[string]string{
+	"BROKER_SECRETS_STORE":       awsstore.Name,
+	"BROKER_MEMORY_SECRETS_FILE": "",
+	"BROKER_SECRETS_KMS_KEY_ARN": awstest.KeyARN,
+}
+
+const (
+	// otherPrefix and movedPrefix are two more namespaces of the rig's memory store, neither
+	// nesting with policytest.Prefix: the one the prefix row moves the store to, and the one the
+	// second_prefix row's store move leaves.
+	otherPrefix = "example/other-secrets/"
+	movedPrefix = "example/moved-secrets/"
+	// otherKeyARN is a second KMS key of awstest.KeyARN's account.
+	otherKeyARN = "arn:aws:kms:us-east-1:111122223333:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+	// workerAccount is the pods' account BROKER_SERVICES binds to the worker service, and
+	// launcherAccount the account BROKER_SERVICE_LOGINS logs in as the launcher service.
+	workerAccount   = "system:serviceaccount:fixture:worker"
+	launcherAccount = "system:serviceaccount:fixture:launcher"
+)
+
+// with is settings with changes set over them, as a new map.
+func with(settings, changes map[string]string) map[string]string {
+	merged := maps.Clone(settings)
+	maps.Copy(merged, changes)
+	return merged
+}
+
+// under is s, a policytest fixture under policytest.Prefix, stored under prefix instead.
+func under(prefix string, s memory.Secret) memory.Secret {
+	s.Name = prefix + strings.TrimPrefix(s.Name, policytest.Prefix)
+	return s
+}
+
+// configurationRig is a revisionRig whose processes boot from settings (deploy): beside the rig's
+// memory store, a row may set a Secrets Manager fixture and a stand-in of Dispatch's project access.
+type configurationRig struct {
+	*revisionRig
+	aws      *awstest.Local
+	dispatch *projectaccesstest.Server
+}
+
+// deployment is one broker process as it boots: config.LoadPolicyInputs' one parse of its
+// settings, the policy.Loader cmd/cipherd's policyLoader builds from it, and the project-access
+// client BROKER_PROJECT_ACCESS_URL configures (nil for none).
+type deployment struct {
+	inputs   config.PolicyInputs
+	loader   policy.Loader
+	projects projectaccess.Access
+}
+
+// deploy boots settings with profiles: the store BROKER_SECRETS_STORE names, as its backend opens
+// it (the rig's memory store, or r.aws on the key its configuration selects), with the prefix, the
+// registered services, the service-account bindings, the uppercase names and the project check
+// cmd/cipherd gives its loader.
+func (r *configurationRig) deploy(settings map[string]string, profiles policy.Profiles) deployment {
+	r.t.Helper()
+	inputs, err := config.LoadPolicyInputs(func(name string) string { return settings[name] })
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	d := deployment{inputs: inputs}
+	var secrets secretstore.Store
+	switch inputs.Secrets.Store() {
+	case memory.Name:
+		secrets = r.secrets
+	case awsstore.Name:
+		secrets = awsstore.Store{Client: r.aws, KMS: r.aws, KeyARN: inputs.Secrets.KeySelection()}
+	default:
+		r.t.Fatalf("no fixture of the store %s", inputs.Secrets.Store())
+	}
+	if inputs.ProjectAccessURL != "" {
+		d.projects = projectaccess.New(inputs.ProjectAccessURL, r.dispatch.Account, nil)
+	}
+	d.loader = policy.Loader{
+		Revisions: r.st, Configuration: inputs.Configuration, Store: secrets, Prefix: inputs.Secrets.Prefix(),
+		Services: inputs.Configuration.RegisteredServices, ServiceAccounts: inputs.ServiceAccountSecrets, Profiles: profiles,
+		ProjectChecks: d.projects != nil, UppercaseNamesOff: inputs.Configuration.UppercaseNamesOff,
+	}
+	return d
+}
+
+// machine is the request machine d's process runs over current, as cmd/cipherd wires it: the
+// source rule of its store's two source prefixes, its service bindings and enrollers, its sign-in
+// switch, its GitHub-field settings and its project-access client.
+func (r *configurationRig) machine(current *policy.Current, d deployment) *requests.Machine {
+	sourcePrefix, secondSourcePrefix := d.inputs.Secrets.SourcePrefixes()
+	return &requests.Machine{
+		Store: r.st, Policy: current, Secrets: d.loader.Store, Clock: r.clock, PendingTTL: 24 * time.Hour,
 		Audience: "https://revision-broker.example", Skew: time.Minute, Replay: (&enroll.Service{Store: r.st}).Replay,
-		Subjects: ciphertest.Identities(t), SourcePrefix: configuration.SourcePrefix, SecondSourcePrefix: configuration.SecondSourcePrefix,
-		SignInOff: configuration.SignInOff, GitHubAppFieldOff: configuration.GitHubAppFieldOff,
-		GitHubAppFieldRequesters: strings.Join(configuration.GitHubAppFieldRequesters, " "),
-		GitHubAppFieldSecrets:    strings.Join(configuration.GitHubAppFieldSecrets, " "),
-		ServiceEnrollers:         map[string][]string{},
-	}
-	for enroller, services := range configuration.ServiceEnrollers {
-		machine.ServiceEnrollers[enroller] = strings.Fields(services)
-	}
-	signed, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "KEY", Actions: []string{"inject"}}}, "use the activated configuration", "", nil, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := machine.Create(t.Context(), enrollment, signed, "")
-	if row == "prefix" || row == "uppercase" {
-		if !errors.Is(err, policy.ErrUnknownSecret) {
-			t.Fatalf("activated name policy = %+v %v", request, err)
-		}
-		return
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "granted"
-	if row == "signin" {
-		want = "denied"
-	}
-	if request.State != want {
-		t.Fatalf("activated policy request=%+v, want %s", request, want)
-	}
-	var revision int64
-	if err := r.st.Pool.QueryRow(t.Context(), `select policy_revision from requests where id=$1`, request.ID).Scan(&revision); err != nil {
-		t.Fatal(err)
-	}
-	if revision != current.Get().Head.Revision {
-		t.Fatalf("request revision=%d, activated revision=%d", revision, current.Get().Head.Revision)
+		Subjects: ciphertest.Identities(r.t), SourcePrefix: sourcePrefix, SecondSourcePrefix: secondSourcePrefix,
+		ServicesByAccount: d.inputs.ServicesByAccount, ServiceEnrollers: d.inputs.ServiceEnrollers,
+		SignInOff: d.inputs.Configuration.SignInOff, GitHubAppFieldOff: d.inputs.Configuration.GitHubAppFieldOff,
+		GitHubAppFieldRequesters: d.inputs.GitHubAppFieldRequesters, GitHubAppFieldSecrets: d.inputs.GitHubAppFieldSecrets,
+		Projects: d.projects,
 	}
 }
+
+// signed is a request object for name signed with key for m's audience.
+func (r *configurationRig) signed(m *requests.Machine, key *ecdsa.PrivateKey, name string) string {
+	r.t.Helper()
+	signed, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}}}, "use the activated configuration", "", nil, time.Now())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return signed
+}
+
+// recorded fails unless request recorded the revision m's policy serves.
+func (r *configurationRig) recorded(m *requests.Machine, request requests.Request) {
+	r.t.Helper()
+	var revision int64
+	if err := r.st.Pool.QueryRow(r.t.Context(), `select policy_revision from requests where id=$1`, request.ID).Scan(&revision); err != nil {
+		r.t.Fatal(err)
+	}
+	if revision != m.Policy.Get().Head.Revision {
+		r.t.Fatalf("request revision=%d, the process's revision=%d", revision, m.Policy.Get().Head.Revision)
+	}
+}
+
+// created is the state of enrollment's request for name, or unknown where the policy serves no
+// such name.
+func (r *configurationRig) created(m *requests.Machine, enrollment string, key *ecdsa.PrivateKey, name string) string {
+	r.t.Helper()
+	request, err := m.Create(r.t.Context(), enrollment, r.signed(m, key, name), "")
+	if errors.Is(err, policy.ErrUnknownSecret) {
+		return "unknown"
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.recorded(m, request)
+	return request.State
+}
+
+// asks is name=outcome for each of names, each asked for by a session of ada's of its own (created).
+func (r *configurationRig) asks(m *requests.Machine, names ...string) string {
+	r.t.Helper()
+	outcomes := make([]string, 0, len(names))
+	for _, name := range names {
+		enrollment, key := ciphertest.InsertSession(r.t, r.st.Pool, "ada@example.com")
+		outcomes = append(outcomes, name+"="+r.created(m, enrollment, key, name))
+	}
+	return strings.Join(outcomes, " ")
+}
+
+// podAsks is WORKER_KEY=outcome asked for by a pod workerAccount runs, which a launcher logged in
+// as the launcher service enrolled.
+func (r *configurationRig) podAsks(m *requests.Machine) string {
+	r.t.Helper()
+	key := ciphertest.NewSigningKey(r.t)
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	credentialID, enrollment := uuid.New(), uuid.NewString()
+	if _, err := r.st.Pool.Exec(r.t.Context(), `insert into launcher_credentials (id, service, host, key_thumbprint, public_jwk, expires_at)
+		values ($1,'launcher','cluster.example',$2,'{}'::jsonb, now() + interval '30 days')`, credentialID, uuid.NewString()); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.st.Pool.Exec(r.t.Context(), `insert into enrollments (id, kind, runtime_id, thumbprint, subject, launcher_credential_id, lease_expires_at)
+		values ($1,'pod',$2,$3,$4,$5, now() + interval '1 hour')`, enrollment, uuid.NewString(), thumbprint, workerAccount, credentialID); err != nil {
+		r.t.Fatal(err)
+	}
+	return "WORKER_KEY=" + r.created(m, enrollment, key, "WORKER_KEY")
+}
+
+// narrowed is the outcome of APP_KEY asked for by a session of ada's with the github_app field of
+// a release before --target (requests.Machine.CreateNarrowed): the request's state, or the setting
+// that refused the field.
+func (r *configurationRig) narrowed(m *requests.Machine) string {
+	r.t.Helper()
+	enrollment, key := ciphertest.InsertSession(r.t, r.st.Pool, "ada@example.com")
+	request, err := m.CreateNarrowed(r.t.Context(), enrollment, r.signed(m, key, "APP_KEY"), "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true})
+	switch {
+	case err == nil:
+		r.recorded(m, request)
+		return request.State
+	case err.Error() == requests.ErrGitHubAppFieldRefused.Error():
+		return "refused by BROKER_GITHUB_APP_FIELD=off"
+	case errors.Is(err, requests.ErrGitHubAppFieldRefused):
+		for _, setting := range []string{"BROKER_GITHUB_APP_FIELD_SECRETS", "BROKER_GITHUB_APP_FIELD_REQUESTERS"} {
+			if strings.Contains(err.Error(), setting+" does not name") {
+				return "refused by " + setting
+			}
+		}
+	}
+	r.t.Fatal(err)
+	return ""
+}
+
+// heldGrant is a live grant and the enrollment that holds it.
+type heldGrant struct{ id, enrollment string }
+
+// granted is the grant of name m answers a session of ada's at once.
+func (r *configurationRig) granted(m *requests.Machine, name string) heldGrant {
+	r.t.Helper()
+	enrollment, key := ciphertest.InsertSession(r.t, r.st.Pool, "ada@example.com")
+	request, err := m.Create(r.t.Context(), enrollment, r.signed(m, key, name), "")
+	if err != nil || request.State != "granted" || request.GrantID == nil {
+		r.t.Fatalf("Create(%s) = %+v, %v; want a grant at once", name, request, err)
+	}
+	return heldGrant{id: *request.GrantID, enrollment: enrollment}
+}
+
+// released is the outcome of a release of g's KEY through m: the value it reads, or that the grant
+// ended because the policy serves KEY from a source its frozen one does not count as.
+func (r *configurationRig) released(m *requests.Machine, g heldGrant) string {
+	r.t.Helper()
+	release, err := m.Values(r.t.Context(), g.id, g.enrollment, requests.ReleaseCall{})
+	switch {
+	case err == nil:
+		return "released " + release.Values["KEY"]
+	case errors.Is(err, requests.ErrGrantNotLive) && strings.Contains(err.Error(), "is now served from another source"):
+		return "ended: source moved"
+	}
+	r.t.Fatal(err)
+	return ""
+}
+
+// configurationCase is one row of configurationRows as its arrange left it: the settings both
+// processes add to deploymentSettings (base), the one setting the activated process changes
+// (change), the profiles file's entries at every generation, and the outcome each process decides,
+// first (old) and activated (new).
+type configurationCase struct {
+	base, change map[string]string
+	profiles     string
+	outcome      func(*policy.Current, deployment) string
+	old, new     string
+}
+
+// configurationRows are TestOneGenerationCannotNameDifferentPolicyConfigs' rows, one for each
+// setting of the descriptor's members. source_prefix and second_source_prefix are no settings:
+// each store derives them from BROKER_SECRETS_PREFIX and BROKER_SECRETS_SECOND_PREFIX
+// (secretstore.Config.SourcePrefixes), so no deployment varies one alone. The prefix row moves
+// source_prefix with its prefix; the second_prefix row's grant across a store move counts only
+// through both derived prefixes (requests' sourceRule), and ends under its first process, which
+// reads no second prefix.
+var configurationRows = []struct {
+	name    string
+	arrange func(*configurationRig) configurationCase
+}{
+	{"store", func(r *configurationRig) configurationCase {
+		r.aws = awstest.NewLocal(awstest.Secret("STORED_ON_AWS", "ada@example.com", policy.TierAgent, "aws-value"))
+		return configurationCase{change: awsSettings, outcome: func(c *policy.Current, d deployment) string { return r.asks(r.machine(c, d), "KEY", "STORED_ON_AWS") },
+			old: "KEY=granted STORED_ON_AWS=unknown", new: "KEY=unknown STORED_ON_AWS=granted"}
+	}},
+	{"prefix", func(r *configurationRig) configurationCase {
+		r.secrets.Put(under(otherPrefix, policytest.Secret("OTHER_PREFIX_KEY", "ada@example.com", policy.TierAgent, "other-prefix-value")))
+		return configurationCase{change: map[string]string{"BROKER_SECRETS_PREFIX": otherPrefix},
+			outcome: func(c *policy.Current, d deployment) string {
+				return r.asks(r.machine(c, d), "KEY", "OTHER_PREFIX_KEY")
+			},
+			old: "KEY=granted OTHER_PREFIX_KEY=unknown", new: "KEY=unknown OTHER_PREFIX_KEY=granted"}
+	}},
+	{"second_prefix", func(r *configurationRig) configurationCase {
+		// The store moved from movedPrefix: a process on it froze two grants of KEY under its
+		// source there before the row's first process, which serves KEY under policytest.Prefix.
+		r.secrets.Put(under(movedPrefix, policytest.Secret("KEY", "ada@example.com", policy.TierAgent, "moved-value")))
+		before := r.deploy(with(deploymentSettings, map[string]string{"BROKER_SECRETS_PREFIX": movedPrefix}), generation(r.t, 1, ""))
+		current, err := r.start(before.loader)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		m := r.machine(current, before)
+		grants := []heldGrant{r.granted(m, "KEY"), r.granted(m, "KEY")}
+		return configurationCase{change: map[string]string{"BROKER_SECRETS_SECOND_PREFIX": movedPrefix},
+			outcome: func(c *policy.Current, d deployment) string {
+				g := grants[0]
+				grants = grants[1:]
+				return r.released(r.machine(c, d), g)
+			},
+			old: "ended: source moved", new: "released value"}
+	}},
+	{"key", func(r *configurationRig) configurationCase {
+		onOther := awstest.Secret("ON_OTHER_KEY", "ada@example.com", policy.TierAgent, "other-key-value")
+		onOther.KmsKeyID = otherKeyARN
+		r.aws = awstest.NewLocal(awstest.Secret("KEY", "ada@example.com", policy.TierAgent, "value"), onOther)
+		return configurationCase{base: awsSettings, change: map[string]string{"BROKER_SECRETS_KMS_KEY_ARN": otherKeyARN},
+			outcome: func(c *policy.Current, d deployment) string { return r.asks(r.machine(c, d), "KEY", "ON_OTHER_KEY") },
+			old:     "KEY=granted ON_OTHER_KEY=unknown", new: "KEY=unknown ON_OTHER_KEY=granted"}
+	}},
+	{"services", func(r *configurationRig) configurationCase {
+		r.retag("KEY", policy.TagRequesters, "ada@example.com worker")
+		return configurationCase{change: map[string]string{"BROKER_SERVICES": "worker=" + workerAccount},
+			outcome: func(c *policy.Current, d deployment) string { return r.asks(r.machine(c, d), "KEY") },
+			old:     "KEY=unknown", new: "KEY=granted"}
+	}},
+	{"service_accounts", func(r *configurationRig) configurationCase {
+		r.retag("KEY", policy.TagRequesters, "ada@example.com worker")
+		return configurationCase{base: map[string]string{"BROKER_SERVICES": "worker=" + workerAccount},
+			change:  map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "KEY=dev-ada@fixture-project.iam.gserviceaccount.com"},
+			outcome: func(c *policy.Current, d deployment) string { return r.asks(r.machine(c, d), "KEY") },
+			old:     "KEY=granted", new: "KEY=unknown"}
+	}},
+	{"project_checks", func(r *configurationRig) configurationCase {
+		r.dispatch = projectaccesstest.NewServer(r.t, map[string]projectaccesstest.Row{"TEAM": {Visibility: "public"}}, nil)
+		r.retag("KEY", policy.TagProject, "TEAM")
+		return configurationCase{change: map[string]string{"BROKER_PROJECT_ACCESS_URL": r.dispatch.URL},
+			outcome: func(c *policy.Current, d deployment) string { return r.asks(r.machine(c, d), "KEY") },
+			old:     "KEY=unknown", new: "KEY=granted"}
+	}},
+	{"uppercase", func(r *configurationRig) configurationCase {
+		return configurationCase{change: map[string]string{"BROKER_UPPERCASE_NAMES": "off"},
+			outcome: func(c *policy.Current, d deployment) string { return r.asks(r.machine(c, d), "KEY") },
+			old:     "KEY=granted", new: "KEY=unknown"}
+	}},
+	{"service_delegation", func(r *configurationRig) configurationCase {
+		r.secrets.Put(policytest.Secret("WORKER_KEY", "worker", policy.TierAgent, "worker-value"))
+		return configurationCase{base: map[string]string{"BROKER_SERVICES": "worker=" + workerAccount, "BROKER_SERVICE_LOGINS": "launcher=" + launcherAccount},
+			change:  map[string]string{"BROKER_SERVICE_ENROLLERS": "launcher=worker"},
+			outcome: func(c *policy.Current, d deployment) string { return r.podAsks(r.machine(c, d)) },
+			old:     "WORKER_KEY=denied", new: "WORKER_KEY=granted"}
+	}},
+	{"signin", func(r *configurationRig) configurationCase {
+		r.retag("KEY", policy.TagTier, policy.TierHuman)
+		return configurationCase{change: map[string]string{"BROKER_SIGNIN": "off"},
+			outcome: func(c *policy.Current, d deployment) string { return r.asks(r.machine(c, d), "KEY") },
+			old:     "KEY=pending", new: "KEY=denied"}
+	}},
+	{"github_switch", func(r *configurationRig) configurationCase {
+		r.secrets.Put(policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+		return configurationCase{base: map[string]string{"BROKER_GITHUB_APP_FIELD_SECRETS": "APP_KEY"}, change: map[string]string{"BROKER_GITHUB_APP_FIELD": "off"},
+			profiles: policytest.AppProfile("APP_KEY"), outcome: func(c *policy.Current, d deployment) string { return r.narrowed(r.machine(c, d)) },
+			old: "granted", new: "refused by BROKER_GITHUB_APP_FIELD=off"}
+	}},
+	{"github_requesters", func(r *configurationRig) configurationCase {
+		// A shared App, which ada does not own: the field is answered for her only where the
+		// requesters list names her.
+		r.secrets.Put(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+		return configurationCase{base: map[string]string{"BROKER_GITHUB_APP_FIELD_SECRETS": "APP_KEY"}, change: map[string]string{"BROKER_GITHUB_APP_FIELD_REQUESTERS": "ada@example.com"},
+			profiles: policytest.AppProfile("APP_KEY"), outcome: func(c *policy.Current, d deployment) string { return r.narrowed(r.machine(c, d)) },
+			old: "refused by BROKER_GITHUB_APP_FIELD_REQUESTERS", new: "granted"}
+	}},
+	{"github_secrets", func(r *configurationRig) configurationCase {
+		r.secrets.Put(policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+		return configurationCase{change: map[string]string{"BROKER_GITHUB_APP_FIELD_SECRETS": "APP_KEY"},
+			profiles: policytest.AppProfile("APP_KEY"), outcome: func(c *policy.Current, d deployment) string { return r.narrowed(r.machine(c, d)) },
+			old: "refused by BROKER_GITHUB_APP_FIELD_SECRETS", new: "granted"}
+	}},
+}
+
 func (r *revisionRig) currentDigest() string {
 	_, digest, err := r.loader.Configuration.Descriptor()
 	if err != nil {
