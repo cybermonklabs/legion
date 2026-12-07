@@ -239,8 +239,8 @@ def differs(want, have):
 
 
 failed = False
-for kind, directories in (("tree", trees), ("context_tree", context_trees), ("go_tree", go_trees)):
-    names = {"tree": "TREES", "context_tree": "CONTEXT_TREES", "go_tree": "GO_TREES"}[kind]
+for kind, names, directories in (("tree", "TREES", trees), ("context_tree", "CONTEXT_TREES", context_trees),
+                                 ("go_tree", "GO_TREES", go_trees)):
     for directory in directories:
         if directory not in packages:
             print(f"::error::{directory or '//'} is no Bazel package, so it holds no {kind}: give it a BUILD.bazel, or take it out of {names} in bazel/tree-aggregates.sh")

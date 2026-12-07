@@ -129,7 +129,7 @@ The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, ha
 `lint` and `priority-conflicts` run on every change.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
-Pull-request-only jobs (`dispatch-browser-pr`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
+The jobs only a pull request runs (`dispatch-browser-pr` and `changelog-fragments`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when `changes` failed or reported `selector_failed=true`, or when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -2130,7 +2130,7 @@ The job shares `ci-job-test.yaml` with the test job
 run one after another, and a check that mostly waits - on a fetch, a build, a container - keeps
 the runner's other cores idle while it runs as a step of its own. Each command makes its own
 temporary directory (mktemp); the pool gives it none. The lint and envoy-go-build jobs queue their
-independent checks this way (#7133, INFRA-7842), and each job's note says which and why:
+independent checks this way, and each job's note says which and why:
 .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order and
 .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group. text-checks queues
 none: its checks are targets of its one Bazel unit, which Bazel runs beside each other
@@ -2169,6 +2169,12 @@ before its command ended is a failure, and the pool ends that command's session 
 goes to another. `start --minutes <n>` bounds one command as a step's timeout-minutes did and
 hands it HARNESS_POOL_DEADLINE_MS. The runner ends a step's leftover processes only at the job's
 end, so a command outlives the step that queued it and the job's timeout-minutes still bounds it.
+
+A pooled step whose command is a script of more than one line holds that script as the body of a shell function, `pooled_<name>` with each `-` of the entry's name a `_`, which the step exports and queues as `bash -e -c pooled_<name>`.
+ShellCheck reads a function body as code, where it reads a here-document's body as data, so actionlint's ShellCheck lints the script as it lints a step's own `run:`.
+`export -f` hands the function to the pooled `bash` through the environment, which the pool's own processes pass on unchanged.
+`bash -e` runs it as GitHub runs a step's own `run:` script.
+The `pooled_` prefix keeps the function from shadowing a command it runs (`gofmt`) or a function of .github/scripts/harness-pool.sh.
 
 A command belongs in the pool when nothing else in the job writes what it reads and it reads
 nothing of its parents. One that needs an earlier step is queued after it, and a step that
@@ -3218,18 +3224,15 @@ The formal-models job runs where Bazel reaches a target of its one unit,
 runs every model of the manifest, one leg each.
 No step runs the unit with bazel test: its targets say what the models read, as
 tests/models/manifest.json names it.
-`//.github/ci/jobs:formal-models_steps` holds the manifest and every file of the fixture model's
-directory, tests/models/fixture (`//tests/models:tree`), every file of the airlock model's
-directory, internal/cipher/proxyrules/lean, with airlock.go, the airlock's fuzz input and its fault
-patches (the proxyrules package's `all_files`), the other code paths the manifest lists
-(modelreplay/fixturelock's `all_files` and internal/fold's), the axioms script, the Lean toolchain
-pin, the models command's Go sources and module files, and the files the job's steps read.
+`//.github/ci/jobs:formal-models_steps` holds what the models command reads beside the files the
+job's steps read; the comment above it in .github/ci/jobs/BUILD.bazel lists them file by file.
 The unit's Go comparison targets, `//packages/envoy/modelreplay/fixturelock:fixturelock_test`,
 `//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test` and `proxyrules_fuzz_test`,
 hold each package a comparison compiles and every package it imports, and
 `//packages/envoy/internal/cipher/proxyrules:airlock_model` the Lean project.
 A change to any of those starts the job; a change to none of them does not.
-The models command no longer narrows the models to those a change reaches (`--changed-since`):
+The select step passes the models command no `--changed-since`, so no run narrows the models to
+those a change reaches:
 Bazel decides whether the job runs, and one leg for each model keeps one model's cost from failing
 another.
 A pull request whose changes select it needs no label.

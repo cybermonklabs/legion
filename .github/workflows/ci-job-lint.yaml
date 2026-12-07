@@ -157,7 +157,7 @@ jobs:
       # found (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request). The checkout
       # keeps no credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}
         run: |
@@ -263,7 +263,7 @@ jobs:
       # imports no source of packages/cipher-client by one, no tracked file but
       # packages/envoy/docker/Dockerfile names the package's old name, and no other package.json
       # stands under packages/dispatch. A file anywhere in the repository can break the second and
-      # the fourth, so the census runs here, in the job no filter gates, on every change. After the
+      # the fourth, so the census runs here, in a job that runs on every change. After the
       # install: it parses imports with the workspace's typescript. It reads the tracked files with
       # git ls-files and git grep from the working tree, so the checkout's depth is enough.
       - name: Check the names census of the Dispatch web package

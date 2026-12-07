@@ -51,9 +51,10 @@
 #                              change.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
-#                              of every package under its directory, and each go_tree aggregate
-#                              the go_library targets under its directory: the script's --check
-#                              mode passes, and the script with no argument writes what they lack.
+#                              of every package under its directory, each context_tree aggregate
+#                              their context_files, and each go_tree aggregate the go_library
+#                              targets under its directory: the script's --check mode passes, and
+#                              the script with no argument writes what they lack.
 #   lock-inputs                bun.lock, the root package.json, each workspace package.json, each
 #                              file: tarball a manifest installs and each patch under patches/ are
 #                              inputs of every Bun test target that installs (rdeps): one tagged

@@ -396,11 +396,11 @@ func serverVariable() string {
 	return DatabaseURLEnv
 }
 
-// serverFromEnv reads the server's variable (serverVariable) for ready and eagerServer: raw is its
-// value, set is whether it names one, and err, where it does not parse, is a fixed text that
-// carries nothing of the URL. url.Parse's error quotes the URL, and even the error it wraps can (an
-// invalid port's quotes what follows the authority's last colon, which for a password holding an
-// unescaped '#', '/' or '?' is the password's first part).
+// serverFromEnv reads the server's variable (serverVariable) for ready, eagerServer and
+// findOrMakeOpen: raw is its value, set is whether it names one, and err, where it does not parse,
+// is a fixed text that carries nothing of the URL. url.Parse's error quotes the URL, and even the
+// error it wraps can (an invalid port's quotes what follows the authority's last colon, which for a
+// password holding an unescaped '#', '/' or '?' is the password's first part).
 func serverFromEnv() (raw string, set bool, err error) {
 	variable := serverVariable()
 	raw = os.Getenv(variable)

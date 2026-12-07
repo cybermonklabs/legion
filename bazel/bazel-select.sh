@@ -514,7 +514,7 @@ def answer():
     mode = record["mode"] if record else "failed"
     if failure is None:
         if mode in ALONE:
-            wanted = {job for name, jobs in jobs_by_output.items() for job in jobs if name == ALONE[mode]}
+            wanted = set(jobs_by_output.get(ALONE[mode], []))
             missing = sorted(wanted - set(units))
         else:
             missing = sorted({job for jobs in jobs_by_output.values() for job in jobs} - set(units))
@@ -585,7 +585,7 @@ def answer():
             except Failed as error:
                 failure = str(error)
     elif failure is None and mode in ALONE:
-        for job in {job for job in jobs_by_output.get(ALONE[mode], [])}:
+        for job in jobs_by_output.get(ALONE[mode], []):
             whole[job] = record["why"]
     elif failure is None:
         whole = {job: record["why"] for job in units}

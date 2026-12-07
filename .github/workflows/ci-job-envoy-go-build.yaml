@@ -51,8 +51,8 @@ on:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
           (ci.yaml's input of the same name, which main-bypass-check.yaml passes). The
-          edited-migrations check uses it as its base and passes that base to the pmdoc
-          differential. A dispatch on main must name it; a dispatch on another branch that
+          migration-base step uses it as the base and hands it to the edited-migrations check and
+          the pmdoc differential. A dispatch on main must name it; a dispatch on another branch that
           names none compares with the branch's merge base with main.
         type: string
         required: false
