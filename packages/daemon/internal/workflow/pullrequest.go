@@ -755,12 +755,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// request on a branch replaces no row. A generation's clear saves deleted merge evidence in
 	// the issue's snapshot (clearPullRequests); that evidence alone opens no production check.
 	// Before entry into verifying, keepMergeOfRun selects the merge of the set that its checks
-	// read. The boot's sweep (sweepMerged)
-	// writes the snapshot too, for an issue that awaits its merge and holds none, a merge a release
-	// before recorded on the pull request's row alone: it writes it from the merged row of the task
-	// that merges (record.Store.MergePullRequestRow), which is that task's merge by the read
-	// itself, and never from a row that merged into another issue's branch
-	// (record.PullRequest.MergedIntoIssueBase).
+	// read. The take of a merge (closeMerged) fills the fields the snapshot lacks too, the whole
+	// merge where the issue holds none, for a merge a release before recorded on the pull request's
+	// row alone, which the move into merging and the boot's sweep (sweepMerged) take: it fills them
+	// from the merged row of the task that merges (completeSnapshotFromRow), and never from a row
+	// that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase).
 	if s.walk.Merges {
 		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}
 		written, err := e.store.PutMergeSnapshot(ctx, tx, pr.Issue, merge)
@@ -1093,7 +1092,9 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // boot has taken the links of the running issues (AwaitBoot), the merge moves the issue nowhere
 // either: it waits in merging, and the boot's sweep takes it. Its callers never
 // pass a merge recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase):
-// that merge is no merge of the issue, which stays where it stands.
+// that merge is no merge of the issue, which stays where it stands. It first completes an
+// incomplete merge snapshot from pr (completeSnapshotFromRow), so every reading of the close at
+// this merge reads the merge the close will read.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// An issue held from merging is awaiting its merge still (awaitsMerge, the one
 	// predicate written over that wait), and the move goes on from the phase itself, so every
@@ -1104,6 +1105,9 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 	// Only the copy in hand leaves the hold here: the task keeps its place, its merge, which a hold
 	// keeps too (moveTask), and the move below writes the move to verifying or done.
 	s.issue.Phase, s.issue.Hold = phase.Merging, nil
+	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
+		return nil, err
+	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree)
 	if err != nil {
 		return nil, err

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live proof for stopping a turn. Run on Linux with Go, Bun, Git history, Chromium, the
-# pinned Oh My Pi and a loopback LEGION_TEST_PG_DSN with pgvector. No provider key is used.
+# pinned Oh My Pi and a loopback LEGION_TEST_PG_DSN with pgvector. Claude checks use a real gateway.
 # LIVE_STOP_OLD_WEB_COMMIT is required: use the production Dispatch healthz commit.
 # See scripts/e2e/README.md for comparison builds, check selection and evidence.
 set +x
@@ -12,10 +12,15 @@ umask 077
 for name in $(compgen -e); do
   case $name in
     PATH | HOME | XDG_CACHE_HOME | TMPDIR | LEGION_TEST_PG_DSN | LEGION_E2E_NATS_BIN | LEGION_TEST_OMP | LIVE_STOP_ONLY | LIVE_STOP_BASE_COMMIT | LIVE_STOP_OLD_WEB_COMMIT | LIVE_STOP_RELEASED_PI_ENVOY | LIVE_STOP_CHROMIUM | LIVE_STOP_BUILD_CACHE) ;;
+    LIVE_STOP_CLAUDE_GATEWAY | ANTHROPIC_BASE_URL | LIVE_STOP_CLAUDE_KEY_FILE | LIVE_STOP_CLAUDE_MODEL | LIVE_STOP_CLAUDE_TMUX | LIVE_STOP_CLAUDE_KIND) ;;
     *) unset "$name" ;;
   esac
 done
 export -n LEGION_TEST_PG_DSN
+# Retain the route and key-file path as shell inputs, never exported to builds or Chromium.
+claude_gateway=${LIVE_STOP_CLAUDE_GATEWAY:-${ANTHROPIC_BASE_URL:-}}
+claude_key_file=${LIVE_STOP_CLAUDE_KEY_FILE:-/var/run/model-gateway-key/key}
+unset ANTHROPIC_BASE_URL LIVE_STOP_CLAUDE_GATEWAY LIVE_STOP_CLAUDE_KEY_FILE
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 started=$SECONDS
 check=setup
@@ -116,6 +121,8 @@ nats_bin=${LEGION_E2E_NATS_BIN:-$work/bin/nats-server}
 [ -x "$chromium" ] || fail "LIVE_STOP_CHROMIUM is not executable: $chromium"
 omp=$(realpath -- "$omp")
 chromium=$(realpath -- "$chromium")
+sha256sum -- "$omp" >"$evidence/omp-executable.sha256"
+printf '%s\n' "$omp" >"$evidence/omp-executable-path.txt"
 database=legion_e2e_live_stop_$$_${work##*.}
 database_url=''
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" 'the run creates and drops a database there' || fail "$database_url"
@@ -160,9 +167,10 @@ archive "$base" "$work/base"
 archive "$old_web" "$work/old-web"
 # The driver can be run before its own changes have been committed. Its dependencies and both
 # SPAs still come from their respective archived trees, so no build writes into the checkout.
-for part in dispatch-live-stop live-stop-model live-stop-stand-in session-settings-omp session-settings-services; do
+for part in dispatch-live-stop live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services; do
   cp -- "$root/scripts/e2e/lib/$part.ts" "$work/head/scripts/e2e/lib/"
 done
+cp -- "$root/scripts/e2e/claude-bridge-stop-probe.ts" "$work/head/scripts/e2e/"
 for tree in head base old-web; do install_tree "$tree"; done
 web head "$head"
 web old-web "$old_web"
@@ -179,6 +187,99 @@ release_dir=$work/released/node_modules/@sjawhar/pi-envoy
     go build -o "$work/envoy-listener" ./cmd/listener &&
     go build -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch
 ) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch or the listener did not build; see build-go.log'
+
+# Claude runs are opt-in, leaving every existing Oh My Pi check and its model unchanged.
+claude_manifest=null
+if [[ ,${LIVE_STOP_ONLY:-}, == *,claude-* ]]; then
+  check=claude-builds
+  [ -n "$claude_gateway" ] || fail 'set LIVE_STOP_CLAUDE_GATEWAY or ANTHROPIC_BASE_URL for real Claude'
+  [ -r "$claude_key_file" ] || fail 'LIVE_STOP_CLAUDE_KEY_FILE must name the mounted model key file'
+  command -v bunx >/dev/null || fail 'bunx is required for the exact Claude Code pin'
+  claude_pin=$(jq -er '.dependencies["@anthropic-ai/claude-code"]' "$work/head/packages/daemon/docker/claude-code/package.json")
+  claude_base=5b588242a2ecb93bbdec78643e035dfe5dfa0dc0
+  claude_model=${LIVE_STOP_CLAUDE_MODEL:-claude-haiku-4-5}
+  claude_tmux=${LIVE_STOP_CLAUDE_TMUX:-}
+  claude_tmux_version=unused
+  if [[ ${LIVE_STOP_ONLY:-} == *tmux* || ${LIVE_STOP_CLAUDE_KIND:-bridge} == tmux ]]; then
+    if [ -z "$claude_tmux" ]; then
+      TMUX_BUILD_PREFIX="$work/tmux" bash "$work/head/scripts/e2e/lib/build-tmux.sh" >"$evidence/logs/tmux-build.log" 2>&1 ||
+        fail 'tmux did not build; see tmux-build.log'
+      claude_tmux=$work/tmux/bin/tmux
+    fi
+    [ -x "$claude_tmux" ] || fail 'LIVE_STOP_CLAUDE_TMUX must name the private tmux 3.5a executable'
+    claude_tmux_version=$("$claude_tmux" -V)
+    [ "$claude_tmux_version" = 'tmux 3.5a' ] || fail 'the Claude proof requires tmux 3.5a'
+  fi
+  bunx_bin=$(command -v bunx)
+  (
+    cd -- "$work/head" &&
+      bun packages/claude-envoy/scripts/build.ts --out "$work/claude-plugin-head" &&
+      cd packages/daemon && go build -o "$work/legion-head" ./cmd/legion
+  ) >"$evidence/logs/claude-head-build.log" 2>&1 || fail 'the head Claude plugin or bridge did not build'
+  if [[ ${LIVE_STOP_ONLY:-} == *claude-base-* ]]; then
+    archive "$claude_base" "$work/claude-base"
+    install_tree claude-base
+    (
+      cd -- "$work/claude-base" &&
+        bun packages/claude-envoy/scripts/build.ts --out "$work/claude-plugin-base" &&
+        cd packages/daemon && go build -o "$work/legion-base" ./cmd/legion
+    ) >"$evidence/logs/claude-base-build.log" 2>&1 || fail 'the pre-change Claude plugin or bridge did not build'
+  fi
+  if [[ ${LIVE_STOP_ONLY:-} == *claude-released-plugin* ]]; then
+    git -C "$root" ls-remote --tags origin 'refs/tags/claude-envoy-v*' >"$work/claude-tags"
+    newest=$(cut -f2 "$work/claude-tags" | sort -V |
+      jq -Rsr 'split("\n") | map(select(test("^refs/tags/claude-envoy-v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | last // empty')
+    [ -n "$newest" ] || fail 'the remote has no stable claude-envoy release'
+    claude_release_commit=$(jq -Rsr --arg tag "$newest" \
+      'split("\n") | map(split("\t")) | map(select(.[1] == ($tag + "^{}") or .[1] == $tag)) | last | .[0]' \
+      "$work/claude-tags")
+    [[ $claude_release_commit =~ ^[0-9a-f]{40}$ ]] || fail 'the released Claude tag names no commit'
+    claude_release_tag=${newest#refs/tags/}
+    claude_release_version=${claude_release_tag#claude-envoy-v}
+    claude_release_asset=sjawhar-claude-envoy-$claude_release_version.tgz
+    claude_release_url="https://github.com/cybermonklabs/legion/releases/download/$claude_release_tag/$claude_release_asset"
+    printf '%s %s\n%s\n' "$newest" "$claude_release_commit" "$claude_release_url" >"$evidence/claude-release.txt"
+    curl --fail --silent --show-error --location --max-time 120 \
+      "$claude_release_url" -o "$work/$claude_release_asset" >"$evidence/logs/claude-released-package.log" 2>&1 ||
+      fail 'the published Claude package did not download; see claude-released-package.log'
+    sha256sum -- "$work/$claude_release_asset" >"$evidence/claude-released-package.sha256" ||
+      fail 'could not checksum the published Claude package'
+    mkdir -p "$work/claude-plugin-released"
+    tar -xzf "$work/$claude_release_asset" --strip-components=1 -C "$work/claude-plugin-released" \
+      >>"$evidence/logs/claude-released-package.log" 2>&1 ||
+      fail 'the published Claude package did not extract; see claude-released-package.log'
+    jq -e --arg version "$claude_release_version" \
+      '.name == "@sjawhar/claude-envoy" and .version == $version' \
+      "$work/claude-plugin-released/package.json" >/dev/null ||
+      fail "the published Claude package manifest does not match @sjawhar/claude-envoy@$claude_release_version"
+  fi
+  if [[ ${LIVE_STOP_ONLY:-} == *claude-tmux-note-control* ]]; then
+    archive "$head" "$work/note-control"
+    install_tree note-control
+    writer=packages/claude-envoy/hooks/mod-writer.ts
+    bun "$work/head/scripts/e2e/lib/live-stop-claude.ts" remove-note "$work/note-control/$writer"
+    mutation_status=0
+    git diff --no-index -- "$work/head/$writer" "$work/note-control/$writer" >"$evidence/note-only-mutation.diff" ||
+      mutation_status=$?
+    [ "$mutation_status" = 1 ] || fail 'the note-only mutation produced no exact diff'
+    (cd -- "$work/note-control" &&
+      bun packages/claude-envoy/scripts/build.ts --out "$work/claude-plugin-no-note") \
+      >"$evidence/logs/claude-note-control-build.log" 2>&1 || fail 'the note-only control did not build'
+  fi
+  printf 'head %s\nbase %s\nClaude %s\nmodel %s\ntmux %s (%s)\n' \
+    "$head" "$claude_base" "$claude_pin" "$claude_model" "$claude_tmux" "$claude_tmux_version" >"$evidence/claude-build-inputs.txt"
+  sha256sum -- "$work/legion-head" "$work/head/packages/claude-envoy/hooks/mod-writer.ts" \
+    >>"$evidence/claude-build-inputs.txt"
+  claude_manifest=$(jq -n --arg work "$work" --arg tmp "$scratch" --arg pin "$claude_pin" \
+    --arg bunx "$bunx_bin" --arg tmux "$claude_tmux" --arg model "$claude_model" \
+    --arg gateway "$claude_gateway" --arg key "$claude_key_file" '{
+      tmpRoot: $tmp, pin: $pin, bunx: $bunx, tmux: $tmux, model: $model,
+      gateway: $gateway, keyFile: $key, headBridge: ($work + "/legion-head"),
+      baseBridge: ($work + "/legion-base"), plugin: ($work + "/claude-plugin-head"),
+      basePlugin: ($work + "/claude-plugin-base"), releasedPlugin: ($work + "/claude-plugin-released"),
+      noteControlPlugin: ($work + "/claude-plugin-no-note")
+    }')
+fi
 
 check=services
 start_process nats "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
@@ -240,9 +341,11 @@ EOF
 
 jq -n --arg work "$work" --arg evidence "$evidence" --arg omp "$omp" --arg chromium "$chromium" \
   --arg dispatch "http://127.0.0.1:$dispatch_port" --arg old "http://127.0.0.1:$old_dispatch_port" \
-  --arg envoy "$envoy_url" --arg nats "$nats_url" --arg released "$release_dir" '{
+  --arg envoy "$envoy_url" --arg nats "$nats_url" --arg released "$release_dir" \
+  --argjson claude "$claude_manifest" '{
     work: $work, evidence: $evidence, omp: $omp, chromium: $chromium, dispatchUrl: $dispatch,
     oldDispatchUrl: $old, envoyUrl: $envoy, natsUrl: $nats, releasedPlugin: $released,
+    claude: $claude,
     plugin: ($work + "/plugin-head"), basePlugin: ($work + "/plugin-base"),
     home: ($work + "/home"), agentDir: ($work + "/agent"), sessionCwd: ($work + "/session"),
     tmp: ($work + "/tmp"), envoyTokenFile: ($work + "/envoy-token"),
