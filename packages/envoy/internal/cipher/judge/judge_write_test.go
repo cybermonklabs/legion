@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
@@ -205,5 +206,31 @@ func TestTheVerdictLineWaitsForTheRowItNames(t *testing.T) {
 	}
 	if line := lineWith(lines, "its own row shows"); line != "" {
 		t.Errorf("a line says %q; want none: no row was written to show anything", line)
+	}
+}
+
+// TestTheRefusalLineSaysWhatTheAgentWasTold: a refusal a final check of the run made that commits
+// as the fenced set's own denial records the policy's reason as the request's detail
+// (requests.PolicyDeniedActor), which is what the request's agent then reads, so the run's verdict
+// line names that reason as its refusal, and not the sentence the run gave DenyJudged. A refusal
+// that commits as the judge's own records that sentence, and the line names it.
+//
+// Control: log the run's own sentence whatever the refusal's transaction recorded, and the first
+// row fails.
+func TestTheRefusalLineSaysWhatTheAgentWasTold(t *testing.T) {
+	row := verdictRow{checks: []check{{Check: checkPolicy, Detail: "the policy denies " + testSecret + " to this session now", Final: true}}}
+	for _, c := range []struct{ name, recorded, want string }{
+		{"the fenced set's own denial", testSecret + ": " + policy.ReasonRequesterNotListed, testSecret + ": " + policy.ReasonRequesterNotListed},
+		{"the judge's own refusal", "", refusalOf(row)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+			machine.denyDetail = c.recorded
+			runner := New(t.Context(), testOptions(t, dispatch, model, machine))
+			lines := capturedLog(t, func() { runner.write(t.Context(), pending(), row) })
+			if line := lineWith(lines, "wrote a verdict"); !strings.Contains(line, "decided=denied") || !strings.Contains(line, `refusal="`+c.want+`"`) {
+				t.Errorf("the verdict line is %q; want it decided denied, naming the refusal %q, the detail the refusal recorded", line, c.want)
+			}
+		})
 	}
 }

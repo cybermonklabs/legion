@@ -15,11 +15,13 @@
 // and stops at the first that fails. Two of them end the run with a refusal rather than a
 // hand-over: the policy now denies a key, or a key is withheld from the session. The machine makes
 // the judge's checks again as it writes that refusal (requests.DeniedByCheck): it commits only
-// where the policy it fences the decision under denies the request too, and never for a withheld
-// key, which the judge settles none of, so such a request goes to its person, who may approve it.
-// Every other failure hands the request over. The judge never grants a private project's request,
-// since its own token names no person and may see no private project: the project check hands
-// such a request to its person, and the grant asks again (requests.Machine.decisionFacts). The
+// where the policy it fences the decision under denies one of the request's keys too, as that
+// policy's own denial with its reason, and never for a withheld key that policy leaves a person to
+// approve, which the judge settles none of, so such a request goes to its person, who may
+// approve it. Every other failure hands the request over. The judge never grants a private
+// project's request, since its own token names no person and may see no private project: the
+// project check hands such a request to its person, and the grant asks again
+// (requests.Machine.decisionFacts). The
 // refusal's own write reads no project rule, so it stands whatever project the request belongs
 // to; it asks Dispatch only what the policy's checks of it need, and the checks that lead to a
 // refusal read Dispatch as every check does. A run whose checks pass reads what the reason
@@ -108,8 +110,9 @@ const notFound = "not found"
 // because the two are one read of the machine per key (Requests.JudgePolicy): the policy's
 // outcome and the key's admin tag come back together. Two of them end the run with a refusal when
 // they fail — the policy denying a key, and a key withheld from the session — which the machine
-// commits only where the policy it fences the decision under denies the request too, and never for
-// a withheld key, whose request goes to its person; the rest hand the request to its person.
+// commits only where the policy it fences the decision under denies one of the request's keys too,
+// and never for a withheld key that policy leaves a person to approve, whose request goes to its
+// person; the rest hand the request to its person.
 // checkProject comes last, before the reads of what the reason points at, so that a private
 // project's request costs no Dispatch read of its issue or its ask: the judge leaves every such
 // request to a person.
@@ -514,8 +517,9 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	//
 	// A key the policy now denies, and a key withheld from the session, end the run with a
 	// refusal whatever else the snapshot shows; the machine commits it only where the policy it
-	// fences the decision under denies the request too, and never for a withheld key
-	// (requests.DeniedByCheck), whose request then goes to its person. So a deny outranks another
+	// fences the decision under denies one of the request's keys too, and never for a withheld
+	// key that policy leaves a person to approve (requests.DeniedByCheck), whose request then goes
+	// to its person. So a deny outranks another
 	// key's failure of the policy check, a withheld key is judged by the withheld check alone —
 	// the policy folds a withheld name into an approval, which would otherwise read as a key
 	// that needs a decision now — and a failure of the policy or admin check that would hand the
@@ -741,8 +745,10 @@ type verdictRow struct {
 	// where the approval committed and granted nothing, or where the judge refused it — for
 	// the log line alone, and is empty for every run that made no decision.
 	decided string
-	// refusal is what a refused request's agent was told (refusalOf), for the log line; empty
-	// for every run that refused nothing.
+	// refusal is what a refused request's agent was told, for the log line: the detail the
+	// refusal's transaction recorded (requests.Decision.Detail), which is the run's own sentence
+	// (refusalOf), or the policy's reason where the refusal committed as the fenced policy's own
+	// denial (requests.PolicyDeniedActor). Empty for every run that refused nothing.
 	refusal string
 }
 
@@ -956,30 +962,34 @@ func rowContext(ctx context.Context, c clock.Clock, end time.Time) (context.Cont
 
 // refuse ends a request the judge holds with its refusal, the reason in its detail, and answers
 // whether it did; denial is what the refusal rests on, the model's verdict or a final check of
-// the run (requests.JudgeDenial). A refusal the machine declines — the request was decided,
+// the run (requests.JudgeDenial). A refusal that commits is logged with the state and the detail
+// its transaction recorded: the run's own sentence, or the policy's reason where the policy the
+// decision is fenced under denied the request itself (requests.PolicyDeniedActor), which is then
+// what the request's agent reads. A refusal the machine declines — the request was decided,
 // expired or handed over in the meantime, its scope changed, the policy the decision is fenced
-// under does not let the judge decide it (a key withheld from the session, which the judge
-// settles none of, among them), or no longer denies it as the run's check did —
+// under leaves it to a person (a key withheld from the session that a person may approve, which
+// the judge settles none of, among them), or denies none of its keys as the run's check did —
 // leaves the verdict to be written alone, and so does one a broker whose policy is behind the
-// committed revision could not write (policy.ErrPolicyStale, a WARN line), or that could not ask
-// Dispatch what its policy check needs (a WARN line); one that failed for another reason is
-// logged as an error and does the same, so the trail keeps the verdict and the request goes to
-// its person.
+// committed revision could not write (policy.ErrPolicyStale, a WARN line), or that could not
+// learn from Dispatch what its policy check needs, whether the session's person is a restricted
+// member among it (a WARN line); one that failed for another reason is logged as an error and
+// does the same, so the trail keeps the verdict and the request goes to its person.
 func (r *Runner) refuse(ctx context.Context, p requests.PendingRequest, row verdictRow, denial requests.JudgeDenial) bool {
 	modelID := r.opts.Model.ID
 	why := refusalOf(row)
-	if _, err := r.opts.Requests.DenyJudged(ctx, p.RecordID, modelID, row.detail(modelID), why, row.scopeDigest, denial); err != nil {
+	dec, err := r.opts.Requests.DenyJudged(ctx, p.RecordID, modelID, row.detail(modelID), why, row.scopeDigest, denial)
+	if err != nil {
 		switch {
 		case errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) || errors.Is(err, requests.ErrJudgeHoldEnded) ||
 			errors.Is(err, requests.ErrScopeChanged) || errors.Is(err, record.ErrNotApprover) || errors.As(err, new(record.JudgeTagRefusal)) ||
 			errors.Is(err, requests.ErrJudgeCheckNoLongerDenies):
-			slog.Info("broker judge: the request was decided, expired, handed over or moved out of the judge's policy before the judge's refusal landed",
+			slog.Info("broker judge: the request was decided, expired or handed over, its scope changed, or the policy it is decided under leaves it to its person or no longer denies it, before the judge's refusal landed",
 				"record", p.RecordID, "request", p.RequestID, "model", modelID, "reason", err)
 		case errors.Is(err, policy.ErrPolicyStale):
 			slog.Warn("broker judge: the judge's refusal was not applied: this broker's policy is behind the committed revision; the request waits for its person",
 				"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", err)
-		case errors.Is(err, requests.ErrProjectAccessUnavailable) || errors.Is(err, context.DeadlineExceeded):
-			slog.Warn("broker judge: the judge's refusal was not applied: Dispatch could not be asked what its policy check needs, or the run's time ran out; the request waits for its person",
+		case errors.Is(err, requests.ErrProjectAccessUnavailable) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, new(*projectaccess.MemberKindUncheckable)):
+			slog.Warn("broker judge: the judge's refusal was not applied: Dispatch could not say what its policy check needs, or the run's time ran out; the request waits for its person",
 				"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", err)
 		default:
 			slog.Error("broker judge: the judge's refusal was refused", "record", p.RecordID,
@@ -987,13 +997,13 @@ func (r *Runner) refuse(ctx context.Context, p requests.PendingRequest, row verd
 		}
 		return false
 	}
-	row.decided = "denied"
-	row.refusal = why
+	row.decided, row.refusal = dec.State, dec.Detail
 	r.logged(p, row)
 	return true
 }
 
 // refusalOf is the sentence a refused request's agent reads in the request's decision detail
+// where the refusal commits as the judge's own, and not as the fenced policy's denial
 // (agent-secrets status, and the use command's own refusal): what the judge found, that this
 // request will not be granted, and to tell whoever gave it the work. It tells the agent to try
 // nothing again: a refusal is the end of the request. It holds the model's own words where the

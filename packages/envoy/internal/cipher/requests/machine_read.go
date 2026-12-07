@@ -1236,7 +1236,7 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 	case projectDeny(d):
 		return projectNotNamed(name)
 	case d.Outcome == policy.Deny:
-		return fmt.Errorf("%w: the current policy no longer allows %s", ErrGrantNotLive, name)
+		return fmt.Errorf("%w: %s", ErrGrantNotLive, noLongerAllows(name))
 	case d.Outcome != policy.Approval:
 		return nil
 	case frozenDecision == policy.Automatic && !set.Withholds(requester, name):

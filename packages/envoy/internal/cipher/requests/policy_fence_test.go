@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -276,7 +277,9 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 // run made under the old requesters list (judge_check_denial), and an approval the judge read
 // before the other replica committed (judge_read_before_the_revision).
 // TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson holds a final check's refusal of
-// a name the head's set withholds from the session to writing nothing.
+// a name the head's set withholds from the session, and gives its owner to approve, to writing
+// nothing; TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet holds one the set denies, at the
+// revision the check read, to committing as the set's denial.
 func behindRows() []behindRow {
 	return []behindRow{
 		{"person_approval", func(t *testing.T) *behindScene {
@@ -698,7 +701,8 @@ func TestAReplicaBehindTheLatestRevisionGrantsNothingUnderTheWiderPolicy(t *test
 // withheld check refuses the request finally (DeniedByCheck), and the other replica then commits a
 // revision that only adds a secret no row asks for. On the replica behind, the refusal takes its
 // one catch-up load and is decided under the head's set, which withholds the name from the
-// session too, and the judge settles no withheld name (currentPolicyAdmits): the refusal writes
+// session too and gives it to its owner, the operator, to approve, and the judge settles no
+// withheld name a person may approve (currentPolicyAdmits): the refusal writes
 // nothing, no denial, no decision event and no audit row, answers no POLICY_STALE, and the request
 // stays pending for its person, who may approve it once the run hands it over.
 //
@@ -738,6 +742,143 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 	}
 	if person, err := m.ApplyDecision(t.Context(), *req.RecordID, true, fixtureOperator); err != nil || person.State != "granted" || person.GrantID == "" {
 		t.Fatalf("the owner's approval of the withheld name = %+v, %v; want it granted", person, err)
+	}
+}
+
+// TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet: a request the model judge holds, whose
+// run's check then denied it for good (DeniedByCheck), is decided at the revision that check read.
+// The fenced set denies the request whatever reason policy.Set.Evaluate gives the Deny, so the
+// refusal commits as that set's own denial, recorded by PolicyDeniedActor with the Deny's reason
+// in the words a session is told: a service's own secret asked for by another service's pod,
+// whose Deny names no reason and is told as a release of a grant of it is; the same secret
+// withheld from that pod, which no person may approve either; and a project-channels secret
+// outside the airlock asked for by a session naming a private project
+// (policy.ReasonProjectChannelsNeedAirlock). A requesters group not read in the last two hours is
+// the one Deny a fresh read could prove wrong: the refusal writes nothing and the request stays
+// pending for its person.
+//
+// Controls: let currentPolicyAdmits take only the requesters list's, a restricted member's and a
+// project's denies as set's own, and the first three rows write nothing; answer every withheld
+// name for the judge with record.ErrNotApprover before Evaluate is read, and the withheld row
+// writes nothing.
+func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
+	t.Parallel()
+	// askingService is a service the broker binds askingSubject's pods to beside fixtureService:
+	// its pod asks for fixtureService's own secret as another service.
+	const askingService, askingSubject = "asking-service", "system:serviceaccount:example:asking-sa"
+	// servicePodAsking is a pod of askingService's whose request for DEEL_API_KEY, the operator's
+	// to approve, the judge holds.
+	servicePodAsking := func(t *testing.T) (*Machine, string, Request) {
+		t.Helper()
+		m, _, _ := newJudgeFixture(t)
+		m.ServicesByAccount[askingSubject] = askingService
+		pod, key := newServiceEnrollment(t, m.Store, askingService, askingSubject, "pod-asking-"+t.Name())
+		return m, pod, pendingJudgeable(t, m, pod, key, "post the release notes", 600, "DEEL_API_KEY")
+	}
+	// servicesOwn retags DEEL_API_KEY as fixtureService's own agent-tier secret, its judge tag
+	// kept: the policy denies it every session but the service's own, naming no reason.
+	servicesOwn := func(t *testing.T, m *Machine) {
+		t.Helper()
+		s := retagged(t, fixtureStore(m), "DEEL_API_KEY", policy.TagOwner, fixtureService)
+		s.Tags[policy.TagTier] = policy.TierAgent
+		retag(t, m, s)
+	}
+	for _, row := range []struct {
+		name, secret string
+		// scene makes the request and changes the policy as the run's check then read it, and
+		// answers the machine, the enrollment that asked and the request.
+		scene func(t *testing.T) (*Machine, string, Request)
+		// want is the detail the fenced set's denial records, and "" for a refusal that leaves
+		// the request to its person.
+		want string
+	}{
+		{"service_owned_secret", "DEEL_API_KEY", func(t *testing.T) (*Machine, string, Request) {
+			m, pod, req := servicePodAsking(t)
+			servicesOwn(t, m)
+			return m, pod, req
+		}, "the current policy no longer allows DEEL_API_KEY"},
+		{"withheld_service_secret", "DEEL_API_KEY", func(t *testing.T) (*Machine, string, Request) {
+			m, pod, req := servicePodAsking(t)
+			if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,'DEEL_API_KEY')`, pod); err != nil {
+				t.Fatalf("withhold the name: %v", err)
+			}
+			servicesOwn(t, m)
+			if _, withheld, _, err := m.JudgePolicy(t.Context(), pod, "DEEL_API_KEY"); err != nil || !withheld {
+				t.Fatalf("the judge's withheld check = %t, %v; want DEEL_API_KEY withheld from the pod", withheld, err)
+			}
+			return m, pod, req
+		}, "the current policy no longer allows DEEL_API_KEY"},
+		{"project_channels_need_airlock", "DEEL_API_KEY", func(t *testing.T) (*Machine, string, Request) {
+			m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+			policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 900, "")
+			m.Judge = func(PendingRequest) {}
+			nameProjects(t, m, enr, privProject)
+			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+			// Its owner limits the key to the channels a private project's owner names, and
+			// nothing serves it behind the proxy.
+			retag(t, m, retagged(t, fixtureStore(m), "DEEL_API_KEY", policy.TagProjectChannels, policy.ProjectChannelsSlack))
+			return m, enr, req
+		}, "DEEL_API_KEY: " + policy.ReasonProjectChannelsNeedAirlock},
+		{"requesters_group_unread", "OWNER_KEY", func(t *testing.T) (*Machine, string, Request) {
+			f := newGroupFixture(t)
+			policytest.JudgeTags(t, f.local, f.m.Policy, "OWNER_KEY", 900, "")
+			f.m.Judge = func(PendingRequest) {}
+			req := pendingJudgeable(t, f.m, f.member, f.memberKey, "post the release notes", 600, "OWNER_KEY")
+			f.staleUnderTheSamePolicy(t)
+			return f.m, f.member, req
+		}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, req := row.scene(t)
+			if decision, _, _, err := m.JudgePolicy(t.Context(), enr, row.secret); err != nil || decision.Outcome != policy.Deny {
+				t.Fatalf("the judge's policy check of %s = %+v, %v; want a denial, which ends the run with its refusal", row.secret, decision, err)
+			}
+			shown := m.scopeForDecision(t.Context(), *req.RecordID)
+			head := headOf(t, m)
+			if got := m.Policy.Get().Head.Revision; got != head.Revision {
+				t.Fatalf("the broker publishes revision %d; want the head's %d, the one its run's check read", got, head.Revision)
+			}
+			before := committedOf(t, m)
+			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the policy denies "+row.secret+" to this session now", shown, DeniedByCheck)
+			if row.want == "" {
+				// The group may list the session's person, which a fresh read would say: the
+				// refusal writes nothing, and the request waits for its person.
+				if !errors.Is(err, record.ErrNotApprover) || !errors.Is(err, ErrRequestersGroupUnread) || dec.State != "" {
+					t.Fatalf("the judge's refusal while the requesters group is unread = %+v, %v; want ErrRequestersGroupUnread beside record.ErrNotApprover, and nothing written", dec, err)
+				}
+				if after := committedOf(t, m); after != before {
+					t.Fatalf("the refusal committed rows: %+v before, %+v after; want no denial, no decision event and no audit row", before, after)
+				}
+				requireUndecided(t, m, req.ID)
+				return
+			}
+			if err != nil || dec.State != "denied" || dec.GrantID != "" || dec.Detail != row.want {
+				t.Fatalf("the judge's refusal under the set its run's check read = %+v, %v; want it denied with no grant and the detail %q", dec, err, row.want)
+			}
+			requireRevision(t, m, req.ID, head.Revision)
+			var state, decidedBy, detail string
+			var grants int
+			if err := m.Store.Pool.QueryRow(t.Context(), `select r.state, coalesce(r.decided_by,''), coalesce(r.decision_detail,''),
+				(select count(*) from grants g where g.request_id=r.id) from requests r where r.id=$1`, req.ID).
+				Scan(&state, &decidedBy, &detail, &grants); err != nil {
+				t.Fatalf("read the request row: %v", err)
+			}
+			if state != "denied" || decidedBy != PolicyDeniedActor || detail != row.want || grants != 0 {
+				t.Fatalf("the request row = state %q decided_by %q detail %q with %d grants; want it denied by %s, %q, and no grant",
+					state, decidedBy, detail, grants, PolicyDeniedActor, row.want)
+			}
+			var event, actor, eventDetail string
+			var login *string
+			if err := m.Store.Pool.QueryRow(t.Context(), `select event, login, actor, coalesce(detail,'')
+				from credential_request_events where record_id=$1`, *req.RecordID).Scan(&event, &login, &actor, &eventDetail); err != nil {
+				t.Fatalf("read the record's event: %v", err)
+			}
+			if event != "denied" || login != nil || actor != PolicyDeniedActor || eventDetail != row.want {
+				t.Fatalf("the record's event = %s by login %v, actor %q, detail %q; want denied, no login, actor %s, detail %q",
+					event, login, actor, eventDetail, PolicyDeniedActor, row.want)
+			}
+		})
 	}
 }
 

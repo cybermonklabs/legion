@@ -499,6 +499,11 @@ type fakeRequests struct {
 	// applyErr is what ApplyJudgeDecision answers, logErr what LogJudged answers and denyErr
 	// what DenyJudged answers.
 	applyErr, logErr, denyErr error
+	// denyDetail is the detail a DenyJudged that commits answers, as the machine's answers the
+	// detail its transaction recorded: the refusal the run gave it when empty, which is what the
+	// machine records for the judge's own refusal, and the policy's reason where a test stands in
+	// for the fenced set's own denial (requests.PolicyDeniedActor).
+	denyDetail string
 	// writeTakes is how long each write takes before it commits, which is how a test gives
 	// the run's own transaction something to need its remaining budget for, and applyTakes
 	// how long ApplyJudgeDecision's reads before its transaction take: like the real reads of
@@ -754,7 +759,7 @@ func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string,
 	if f.denyErr != nil {
 		return requests.Decision{}, f.denyErr
 	}
-	return requests.Decision{RequestID: recordID, State: "denied"}, nil
+	return requests.Decision{RequestID: recordID, State: "denied", Detail: cmp.Or(f.denyDetail, why)}, nil
 }
 
 // refused is what the judge refused: the verdict each denial carried and the reason it gave.

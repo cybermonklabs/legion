@@ -2619,20 +2619,26 @@ Every run ends the request one of three ways:
   Nothing tells the agent to try again. Where that policy itself denies a key — its `requesters`
   tag does not list the session, it belongs to a private project the session does not name, or
   Dispatch calls the session's person a restricted member — the request is denied under
-  `broker:policy`, with that reason. A refusal reads no project rule, so it stands whatever
-  project the request belongs to; it asks Dispatch only the states of the projects its keys are
-  tagged with and, for a refusal a check of the run made, what kind of member the session's
-  person is.
+  `broker:policy`, with that reason. A refusal the run's own policy check made is denied so
+  whatever the reason that policy denies a key for, withheld or not: those three, a service's own
+  secret asked for by any other session, which the agent reads as `the current policy no longer
+  allows <NAME>`, and a project-channels secret outside the airlock asked for by a session that
+  names a private project (`project-channels-need-airlock`). A refusal reads no project rule, so
+  it stands whatever project the request belongs to; it asks Dispatch only the states of the
+  projects its keys are tagged with, and of the projects the session names for a project-channels
+  key, and, for a refusal a check of the run made, what kind of member the session's person is.
 - **Hand-over**, when the judge cannot decide: any other check fails, the model cannot be reached,
   gives no verdict or does not answer within the 20 seconds, or a Dispatch read fails. So does a
-  refusal the broker writes nothing for: one for a key withheld from the session, since the judge
-  settles no withheld key and the key's approver may still approve it ([Approvals](#approvals));
-  one for a key the run's policy check found denied that the policy in force denies in none of the
-  three ways above; one for a request the judge's checks, made again, no longer let it decide; and
-  one whose reads of Dispatch fail. The request goes to its person once, as an ordinary card on the
-  broker page. A run the broker lost, when it stopped serving mid-run, writes nothing, and the
-  request reaches its person when the two minutes end. On a broker that runs no judge, a judge
-  key's request is its person's from the start.
+  refusal the broker writes nothing for: one for a key withheld from the session that the policy
+  in force gives its approver, since the judge settles no such key and that approver may still
+  approve it ([Approvals](#approvals)); one for a key a person approves every release of; one for
+  a key whose `requesters` tag names a group the broker has not read in the last two hours, which
+  a fresh read may show to list the session's person; one for a key the run's policy check found
+  denied that the policy in force no longer denies; one for a request the judge's checks, made
+  again, no longer let it decide; and one whose reads of Dispatch fail. The request goes to its
+  person once, as an ordinary card on the broker page. A run the broker lost, when it stopped
+  serving mid-run, writes nothing, and the request reaches its person when the two minutes end. On
+  a broker that runs no judge, a judge key's request is its person's from the start.
 
 For a request the judge decides, a lifetime longer than a judge key's seconds, or than 15 minutes,
 is refused when the request is written, naming the `--ttl` that would do, and the judge is never
