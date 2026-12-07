@@ -17,8 +17,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"Like the live socket, this route does not accept read-only credentials.",
 		Handler:  s.getAgentStreamHistory,
 		Resource: "history", Kind: kindSingleton,
-		Query:       agentStreamHistoryQuery{},
-		Shape:       routeShape{Status: http.StatusOK, Response: agentStreamHistoryResponse{}},
+		Query: agentStreamHistoryQuery{},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: agentStreamHistoryResponse{},
+			NoETag: "Each read relays a request to the live session, which a 304 would send as well, " +
+				"and Dispatch keeps nothing of the page it relays, so no cache may keep it either " +
+				"(private, no-store, getAgentStreamHistory).",
+		},
 		OAuthScopes: v2PersonScope,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,

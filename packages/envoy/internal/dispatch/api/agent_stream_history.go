@@ -19,7 +19,7 @@ type agentStreamHistoryQuery struct {
 // agentStreamHistoryResponse declares the HTTP response shape. The handler writes the original
 // reply bytes. Individual frames are opaque to the relay, just as on the live socket.
 type agentStreamHistoryResponse struct {
-	Version   int    `json:"v" enum:"1"`
+	Version   int    `json:"v"`
 	Kind      string `json:"kind" enum:"history"`
 	SessionID string `json:"session_id"`
 	Frames    []any  `json:"frames" nullable:"false"`
