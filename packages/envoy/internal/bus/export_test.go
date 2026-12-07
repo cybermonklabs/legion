@@ -227,3 +227,11 @@ func HookCoverage(c *Client) (events, covered uint64) {
 	defer c.mu.Unlock()
 	return c.connEvents, c.hookedEvents
 }
+
+// WithBeforeBackgroundInstall runs hook in a background start (WithConnectInBackground) between the
+// dial and the install of the connection it returned, so a test can have a reconnect attempt hold
+// nats.go's connection lock while the install runs. It is compiled into the package's tests only;
+// no production connect can set it.
+func WithBeforeBackgroundInstall(hook func(*nats.Conn)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.beforeBackgroundInstall = hook })
+}
