@@ -3234,9 +3234,9 @@ describe("label_tree", () => {
   });
 
   const controls = path.join(scenarios, "controls");
-  /** The two files of #4902's plan guidance change at its head (the merge of main 8e961beb11c1
-   * into caac8d029844) that the control manifests change, committed as controls/pr-4902-head/
-   * (controls/patches/README.md): each fixture, the path it has in the head, and its blob there. */
+  /** The two files of the plan guidance change at this pull request's head that the control
+   * manifests change, committed as controls/pr-4902-head/ (controls/patches/README.md): each
+   * fixture, the path it has in the head, and its blob there. */
   const PR_4902_FILES = [
     [
       "architect-common.md",
