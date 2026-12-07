@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -667,6 +670,15 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // scheduled late, and a watch not taken yet follows nothing: so an answer of that kind (closeAnswer)
 // waits for the watch, within ctx, before it is read. A watch on no connection follows none, and
 // call is then waited for as Bounded waits.
+//
+// A panic in call reaches the caller as a panic of its own while the caller still waits, so a
+// caller that recovers a panic in its call still does when call runs on a goroutine of its own:
+// cistore's KV calls (kvCall), whose bucket calls run here, fail their batch on it rather than end
+// the process. The panic reaches the caller with the stack of call's goroutine at the panic, which
+// the caller's own trace does not show: the wait logs that stack at ERROR, then panics again with
+// the value call panicked with, so a caller that recovers it reads the value it always read. Once
+// the wait has ended without call's answer (ctx's end, or the loss), a panic in call is a panic of
+// call's own goroutine, as it is for any goroutine, and ends the process.
 func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
@@ -675,6 +687,10 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 	type answer struct {
 		value T
 		err   error
+		// panicked is what call panicked with, and stack the stack of call's goroutine at the
+		// panic; panicked is nil for an answer call returned.
+		panicked any
+		stack    []byte
 	}
 	answers := make(chan answer, 1)
 	watches := make(chan connWatch, 1)
@@ -682,7 +698,29 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 	// pending is where the watch is taken from, and nil once it has been: a select on it is then
 	// never ready.
 	pending := (<-chan connWatch)(watches)
+	// left is set, under mu, once the wait has ended without call's answer: a panic of call's after
+	// it is call's goroutine's own.
+	var (
+		mu   sync.Mutex
+		left bool
+	)
 	go func() {
+		defer func() {
+			panicked := recover()
+			if panicked == nil {
+				return
+			}
+			stack := debug.Stack()
+			mu.Lock()
+			gone := left
+			if !gone {
+				answers <- answer{panicked: panicked, stack: stack}
+			}
+			mu.Unlock()
+			if gone {
+				panic(panicked)
+			}
+		}()
 		value, err := call()
 		answers <- answer{value: value, err: err}
 	}()
@@ -702,12 +740,34 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			return answer{}, false
 		}
 	}
+	// raise panics again, in the caller, with the value call panicked with, once the stack of
+	// call's own goroutine is logged.
+	raise := func(got answer) {
+		slog.Error("envoy a call bound to its connection's loss panicked",
+			slog.String("panic", fmt.Sprint(got.panicked)),
+			slog.String("stack", string(got.stack)))
+		panic(got.panicked)
+	}
+	// unanswered ends the wait without call's answer, with err: a panic of call's that came
+	// before the end still reaches the caller, and one after it is call's goroutine's own.
+	unanswered := func(err error) (T, bool, error) {
+		mu.Lock()
+		left = true
+		mu.Unlock()
+		if got, ok := ready(); ok && got.panicked != nil {
+			raise(got)
+		}
+		return zero, false, err
+	}
 	// answered is call's own answer, but for nats.go's answer for a close of the followed
 	// connection once that connection was lost (closedUnder), which is the loss, unanswered: the
 	// server may have taken the call. A close answer that came before the watch was taken waits
 	// for it within ctx, so closedUnder reads the connection the call went out on. An inner call's
 	// loss is returned as it is.
 	answered := func(got answer) (T, bool, error) {
+		if got.panicked != nil {
+			raise(got)
+		}
 		var inner *connectionLost
 		if errors.As(got.err, &inner) {
 			return zero, false, got.err
@@ -735,7 +795,7 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			if got, ok := ready(); ok {
 				return answered(got)
 			}
-			return zero, false, ctx.Err()
+			return unanswered(ctx.Err())
 		case taken := <-pending:
 			pending = nil
 			if taken.conn == nil {
@@ -750,9 +810,9 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			}
 			// bounded ends with ctx too, and ctx wins over a loss seen at the same moment.
 			if err := ctx.Err(); err != nil {
-				return zero, false, err
+				return unanswered(err)
 			}
-			return zero, false, jetStreamCallLost(followed.client, nil)
+			return unanswered(jetStreamCallLost(followed.client, nil))
 		}
 	}
 }

@@ -49,6 +49,13 @@ const (
 // answered 503, and the redelivery of one finds its observation there, which its mutation's rules
 // apply as no change, so nothing is written twice.
 //
+// A KV call lost with its connection (bus.ErrRequestLostWithConnection) is tried again once that
+// connection is back, within ctx and the budget (reconnected), and not after a backoff: a call
+// made while nats.go reconnects is refused at once (bus.ErrReconnecting), so a write that only
+// backed off spent its budget retrying into the outage. Its next attempt goes at once when the
+// store's handle is on the connection that came back; a handle on a connection the client
+// replaced waits the backoff as before, for the listener's Rewatch to move it.
+//
 // The record's bounds: a write that would take the record past maxRecordBytes, or its settlement
 // past maxSettlementBytes, is refused with bus.ErrTooLarge, which a redelivery would meet again,
 // and commit statuses give way before a check run or check suite does, so a status never costs a
@@ -81,7 +88,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 			// The backoff ignores ctx; the next kvCall gives up at once on a ctx that ended during
 			// it, which write fails on (errKVUnanswered).
-			_ = s.clock.Sleep(context.Background(), casBackoff(attempt-1))
+			if !s.reconnected(ctx, deadline, retryErr) {
+				_ = s.clock.Sleep(context.Background(), casBackoff(attempt-1))
+			}
 		}
 		kv := s.kv()
 		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.Get(key) })
@@ -159,6 +168,27 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			retryErr = err
 		}
 	}
+}
+
+// reconnected waits for the connection a write's KV call lost (bus.ErrRequestLostWithConnection)
+// to be back (bus.Reconnected), within ctx and deadline, the write's budget, on the store's clock,
+// holding nothing: the write holds no lock of the store's across its attempts. It reports true
+// when the connection is back and the store's handle is on it, so the write's next attempt goes
+// at once. It reports false at once for any other error, so the write backs off as before, and
+// false when the wait ended first or the handle is on a connection the client has replaced, which
+// the next Rewatch moves it off: an attempt on that handle meanwhile answers its close, which
+// lasts (kvErrorLasts), so the write backs off and gives the Rewatch room.
+func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
+	if !errors.Is(lost, bus.ErrRequestLostWithConnection) {
+		return false
+	}
+	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
+	defer cancel()
+	if !bus.Reconnected(waitCtx, lost) {
+		return false
+	}
+	conn := s.kv().Conn()
+	return conn != nil && !conn.IsClosed()
 }
 
 // sealRecord makes st, a record its write changed, ready to write to key: it advances the
@@ -358,7 +388,10 @@ var errKVUnanswered = errors.New("cistore: the KV call did not answer")
 // there and writes nothing; one given up on at ctx's end has no retry, and write says why its
 // landing late is safe too. A call that panics re-panics in its caller, as it would without the
 // goroutine, so the batch fails (writeBatch); one that panics after its caller has moved on is
-// logged through logger.
+// logged through logger. The bus's bucket calls the call makes run inside the bus's own wait for
+// them beside the watch of their connection (bus.KeyValue), which carries their panic to the call
+// while it waits; one that panics once that wait has ended without its answer, at the loss of its
+// connection, panics on its own goroutine and ends the process, as any goroutine's panic does.
 func kvCall[T any](ctx context.Context, logger *logging.Logger, rewatched <-chan struct{}, call func() (T, error)) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {

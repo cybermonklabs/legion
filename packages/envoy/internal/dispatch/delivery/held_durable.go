@@ -603,11 +603,16 @@ var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 // after it, up to takeOverLastRetry. Each try runs on a context that ends takeOverCallTimeout
 // after it starts, or at the hold's loss deadline if that comes first, so no step acts once
 // another process can hold the hold. A try the connection's grant refuses (bus.ErrPublishDenied)
-// ends the step at once, since no later try gets past it. A failed try is logged at WARN as doing
-// what names, and the failure it gives up on at ERROR by failedStep, so a caller writes no step's
-// text a second time and keeps only what it does next. It returns nil once step succeeds, and
-// otherwise the last try's error, or errHoldNotHeld. attributes are the caller's own on that ERROR
-// line.
+// ends the step at once, since no later try gets past it. A try lost with its connection
+// (bus.ErrRequestLostWithConnection) waits for that connection instead (reconnected), holding
+// nothing, and is tried again the moment it is back, with the wait between tries left where it
+// was: a try sent while nats.go reconnects is refused at once, so a wait that only backed off
+// would send the step into the outage again and again. A wait that ends with the connection still
+// not back, its client stopped, finish or the hold's loss deadline passed, goes on to the backoff
+// as any other failure does. A failed try is logged at WARN as doing what names, and the failure
+// it gives up on at ERROR by failedStep, so a caller writes no step's text a second time and keeps
+// only what it does next. It returns nil once step succeeds, and otherwise the last try's error,
+// or errHoldNotHeld. attributes are the caller's own on that ERROR line.
 func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
 	wait := takeOverFirstRetry
 	for {
@@ -627,7 +632,14 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		if errors.Is(err, bus.ErrPublishDenied) {
 			return d.failedStep(doing, err, attributes)
 		}
-		d.tuning.log.Warn("dispatch delivery: take-over step failed; trying it again", "name", d.name, "step", doing, "retry_in", wait, "error", err)
+		if errors.Is(err, bus.ErrRequestLostWithConnection) {
+			d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_at", "reconnect", "error", err)
+			if d.reconnected(finish, err) {
+				continue
+			}
+		} else {
+			d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_in", wait, "error", err)
+		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-finish.Done():
@@ -637,6 +649,21 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		}
 		wait = min(2*wait, takeOverLastRetry)
 	}
+}
+
+// takeOverStepRetried is the WARN line of a take-over step's failed try that retryHeld tries
+// again: once the connection is back (retry_at reconnect) for a try lost with its connection, and
+// after the backoff (retry_in) for every other failure.
+const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it again"
+
+// reconnected waits for the connection a take-over step's try lost (bus.ErrRequestLostWithConnection)
+// to be back (bus.Reconnected), within finish and the hold's loss deadline, so the try after it
+// sends nothing before the reconnect and nothing once another process can hold the hold. It
+// reports whether the connection is back.
+func (d *heldDurable) reconnected(finish context.Context, lost error) bool {
+	wait, cancel := context.WithDeadline(finish, d.hold.Deadline())
+	defer cancel()
+	return bus.Reconnected(wait, lost)
 }
 
 // failedStep logs the take-over step retryHeld gave up on at ERROR, as "dispatch delivery: " and
