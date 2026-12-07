@@ -808,9 +808,10 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 
 // patchIssueV2 answers PATCH /api/v2/issues/{key}: the write PATCH /api/v1/issues/{key} makes
 // (patchIssueAs), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in the
-// same transaction where the body names them; a body setting a status option or dry_run to true
-// makes the status change POST /api/v1/issues/{key}/status-change makes (changeIssueStatusFrom)
-// instead.
+// same transaction where the body names them, one transaction for each write attempt
+// (writeAttempts); a body setting a status option or dry_run to true makes the status change POST
+// /api/v1/issues/{key}/status-change makes (changeIssueStatusFrom) instead, with the same planner
+// and the same recovery point type (statusChangeRecovery, through handle).
 func (s *server) patchIssueV2(handle recoveryHandle[statusChangeRecovery]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {

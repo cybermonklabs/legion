@@ -1609,7 +1609,8 @@ func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim re
 
 // markRequestKeyCommitted is the step every transaction of claim's handler takes before its COMMIT
 // (store.WithBeforeCommit), while running holds. The store runs the step only when its statement
-// record holds a write that survived rollback. The update also requires a transaction ID, so a
+// record holds a write that survived rollback. The update also requires a transaction ID, which the
+// step reads with txid_current_if_assigned() in its own statement, reading no lock table, so a
 // write that changed no rows and was never assigned an ID leaves no mark. The mark commits with
 // the write or not at all: a repeat that finds the mark answers KEY_COMMITTED instead of writing
 // again. If a repeat has already taken over the key, the step refuses the old holder's commit

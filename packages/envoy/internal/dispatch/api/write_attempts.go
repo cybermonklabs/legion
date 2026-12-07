@@ -28,6 +28,9 @@ var writeMethods = [...]string{http.MethodPost, http.MethodPatch, http.MethodPut
 
 func writeMethod(method string) bool { return slices.Contains(writeMethods[:], method) }
 
+// registerWriteAttemptCounters registers the two write-attempt counters: each attempt run again
+// after its own conflict, and each request answered WRITE_CONFLICT. writeAttempts declares one
+// series of each for every write route, whose route label names the method and the route pattern.
 func registerWriteAttemptCounters(registry *metrics.Registry) (retried, conflicts *metrics.Counter) {
 	if registry == nil {
 		return nil, nil
@@ -56,7 +59,9 @@ func (s *server) wrapWriteMount(method, pattern string, handler http.HandlerFunc
 
 type keyedAttemptsKey struct{}
 
-// keyedAttempts borrows the spool and run deadline from the holder of the key.
+// keyedAttempts borrows the spool and run deadline from the holder of the key. The attempts of one
+// keyed request run under the one claim and lease of its key, and the keyed layer settles the key
+// once, with the final answer (settleRequestKey).
 // Client cancellation stops retries but does not interrupt a running handler.
 // When an attempt ends in its own conflict with nothing durable made and none of its answer sent,
 // and the client has left by then (before the conflict or during the wait after it), no new
@@ -167,6 +172,38 @@ func (b *writeAttemptBody) refusal(limit routeBodyLimit) error {
 	return unreadableBody(b.err, limit)
 }
 
+// writeAttempts runs a write route's handler as write attempts: one run of the handler of a POST,
+// PATCH, PUT or DELETE (writeMethods), keyed or not, is one attempt, and each carries a
+// store.Attempt that records what it made durable, the work it handed off, the PostgreSQL
+// conflicts it was refused with and the waits it needs. When an attempt answers a 5xx caused by a
+// serialization failure (40001) or a deadlock (40P01) that PostgreSQL returned to that attempt
+// itself (store.Attempt.RefusedWith), the handler runs again. A conflict that reaches the answer
+// through another request, such as a document room that another request's commit failed, is not
+// the attempt's own, and its answer stands. Before the next attempt, writeAttempts waits until the
+// handler has returned, outside every transaction and within the request's time limit
+// (keyedRunLimit), for the attempt's waits, among them the recovery of the failed document rooms,
+// and then a random wait of up to maxWriteAttemptWait. It never runs the handler again once the
+// attempt made something durable or handed off work that can outlive it
+// (store.Attempt.MadeDurable), or started sending its answer.
+//
+// A conflict that may run again and cannot - its rooms' recovery failed, the time limit ended,
+// maxWriteAttempts have run, or the client left - is answered 503 WRITE_CONFLICT, with
+// Retry-After: 1 and Cache-Control: no-store, which both API versions declare for every write
+// route. A keyed request's answer goes through the keyed layer (keyedAttempts.refuse), which
+// echoes its Idempotency-Key, stores no 5xx (storedStatus) and releases the key without deleting
+// a recovery point or a commit mark (releaseRequestKey). A request whose client left is still
+// answered, and is logged as 499 (accesslog.MarkClosedByClient), so a client that half-closed its
+// side and still reads gets the 503. envoy_dispatch_write_attempts_retried_total counts each
+// attempt run again, and envoy_dispatch_write_conflicts_total each such answer; their route label
+// names the method and the route pattern.
+//
+// Each attempt reads the body from its start, with fresh parsed forms, a fresh decode of the
+// /api/v2 input (runWriteAttempt) and fresh values for its answer (successorValues). A keyed
+// request's body is the keyed layer's spool. An unkeyed request's body is saved only as the
+// handler reads it, up to the route's limit (writeAttemptBody): the first 1 MiB
+// (keyedBodyInMemory) in memory and the rest in a temporary file removed when the request ends. A
+// JSON body that the /api/v2 decoder already read is reused as it is. An attempt whose read of
+// the body failed or passed the route's limit is not run again.
 func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	label := [2]string{"route", method + " " + pattern}
 	s.writeAttemptsRetried.Declare(label)
