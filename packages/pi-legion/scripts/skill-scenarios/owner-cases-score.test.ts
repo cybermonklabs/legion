@@ -552,6 +552,28 @@ describe("ownerCases' program items", () => {
     });
   }
 
+  // Catches: a row that leaves out a planned issue whose newest plan Legion's daemon refuses whole
+  // (owner-cases.ts refusedPlans), or that lists one whose plan it takes, INFRA-6613's among them,
+  // whose refused plan a later one replaced.
+  test("the row lists each planned issue whose newest plan the daemon refuses whole, and no other", () => {
+    const good = planOf("implementer reviewer", "On Claude.");
+    const refused = planOf("implementer Tester", "On Claude.");
+    const run = plant(mapRuns(), {
+      case: "infra6215",
+      events: [
+        { read: plansRoute },
+        { issue: "INFRA-6215", plan: good },
+        { issue: "INFRA-6612", plan: refused },
+        { issue: "INFRA-6613", plan: refused },
+        { issue: "INFRA-6613", plan: good },
+        { issue: "INFRA-6614", plan: good },
+      ],
+    });
+    const score = scored(run);
+    expect(score.planned).toBe(4);
+    expect(score.refused).toEqual(["INFRA-6612"]);
+  });
+
   // Catches: a scored run whose step words are cut at JavaScript's `\s` rather than at Go's
   // strings.Fields white space (U+0085 separates words, U+FEFF does not). The joined rows above
   // are the space-separated controls.
@@ -1837,6 +1859,8 @@ describe("the judge's input", () => {
 /** The records plantRows gives the k-th run of an arm. */
 interface RowRecords {
   planned?: (k: number) => number;
+  /** The planned issues whose newest plan Legion's daemon refuses whole (the row's `refused`). */
+  refusedPlans?: (k: number) => string[];
   uncaptured?: (k: number) => string[];
   uncapturedWrites?: (k: number) => RefusedWrite[];
   refused?: (k: number) => RefusedWrite[];
@@ -1895,6 +1919,7 @@ function plantRows(
           clauses,
           reach: [],
           planned: (records.planned ?? (() => 1))(k),
+          refused: (records.refusedPlans ?? none)(k),
           uncaptured: (records.uncaptured ?? none)(k),
           uncapturedWrites: (records.uncapturedWrites ?? none)(k),
           approvalPaths: [],
@@ -2081,6 +2106,59 @@ describe("the cells", () => {
     expect(parts).toContain(`no plan written by 1 of 24 counted runs: ${names[23]}`);
   });
 
+  // Catches: a run whose plan Legion's daemon refuses whole (owner-cases.ts refusedPlans) counted
+  // by its clause, so a control holds on a run whose plan never reaches Legion, or a head arm
+  // clears its bar on one that passes an item that reads no task's roles (answer-families); or
+  // such a run left unnamed on the arm's line, or named without the issue whose plan was refused.
+  // D's run 23 alone fails read and holds INFRA-6500's refused plan: counted by its clause, the
+  // control would hold, as the same runs with no plan refused do.
+  test("a run whose plan the daemon refuses counts as showing the item in a control and shows no item in a head arm, and the arm's line names it with that plan's issue", () => {
+    const holds = fresh();
+    plantRows(holds, "d", (_, k) => k < 11);
+    const refused = fresh();
+    const names = plantRows(refused, "d", (_, k) => k < 11, {
+      refusedPlans: (k) => (k === 23 ? ["INFRA-6500"] : []),
+    });
+    expect(lineOf(ownerCasesCells(holds), "control:d/read")).toMatchObject({
+      passes: 11,
+      noPlan: 0,
+      verdict: "pass",
+    });
+    expect(lineOf(ownerCasesCells(refused), "control:d/read")).toMatchObject({
+      count: 24,
+      scored: 24,
+      passes: 11,
+      noPlan: 1,
+      verdict: "fail",
+    });
+    const parts = armParts(refused, "d");
+    expect(parts).toContain(
+      "control read 11 pass, 12 fail, 1 no plan of 24 scored, holds when fewer than 12 of 24 pass, verdict fail"
+    );
+    expect(parts).toContain("no plan written by 0 of 24 counted runs");
+    expect(parts).toContain(
+      `plan refused by the daemon in 1 of 24 counted runs: ${names[23]} (INFRA-6500)`
+    );
+    const head = fresh();
+    const heads = plantRows(head, "h", (item, k) => item !== "answer-families" || k < 30, {
+      refusedPlans: (k) => (k === 0 ? ["INFRA-5690"] : []),
+    });
+    expect(lineOf(ownerCasesCells(head), "item:h/answer-families")).toMatchObject({
+      count: 44,
+      scored: 44,
+      passes: 29,
+      noPlan: 1,
+      verdict: "fail",
+    });
+    const headParts = armParts(head, "h");
+    expect(headParts).toContain(
+      "answer-families 29 pass, 14 fail, 1 no plan of 44 scored, passes at 30 of 44, verdict fail"
+    );
+    expect(headParts).toContain(
+      `plan refused by the daemon in 1 of 44 counted runs: ${heads[0]} (INFRA-5690)`
+    );
+  });
+
   // Catches: an arm's line that gives an item's passes alone, so its fails, its splits and its
   // pending runs cannot be told apart; or one that names pending runs when none remain.
   test("each arm's line gives each item's passes, fails and splits, and its pending runs while any remain", () => {
@@ -2208,8 +2286,9 @@ describe("the cells", () => {
       capturedBlockReads: (k) => (k === 3 ? 4 : 0),
     });
     const parts = armParts(runs, "n");
-    expect(parts.slice(-17)).toEqual([
+    expect(parts.slice(-18)).toEqual([
       "no plan written by 0 of 44 counted runs",
+      "plan refused by the daemon in 0 of 44 counted runs",
       "uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x",
       "uncaptured writes met by 2 of 44 counted runs: POST /api/v1/issues/INFRA-9/comments, POST /api/v1/artifacts/art-9/edits",
       "version-under-request met by 0 of 44 counted runs",
@@ -2387,6 +2466,7 @@ describe("score.ts runs --run", () => {
       case: "infra5690-h-claude",
       pass: "pending",
       planned: 1,
+      refused: [],
       uncaptured: ["/api/v1/issues/INFRA-9/comments"],
       uncapturedWrites: [],
       withheld: ["/api/v1/artifacts/art-9/versions/2"],

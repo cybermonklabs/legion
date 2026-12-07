@@ -41,6 +41,7 @@ import {
   ownerCasesSet,
   parseOwnerCasesCase,
   QUESTION,
+  refusedPlans,
   runCasesOf,
   shownRuns,
   uncheckedCheckBlockWrites,
@@ -113,14 +114,15 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  * judge-input.md; an upload of a plan the replay refused is no plan (owner-cases.ts planWrites).
  * A run whose out.txt ends `exit=bound` fails BOUND_CLAUSE too, with held.txt's reason. Beside the
  * clauses, changing none (the replay records of scored-runs-contracts.ts): how many planned issues
- * it wrote a plan of (`planned`); the paths of the reads the case's records did not answer
- * (`uncaptured`), the writes the replay answered as not captured, whose object neither the run nor
- * a captured read holds, each once with its method, its path and the stand-in's reason, as the
- * refused writes are recorded (`uncapturedWrites`); each request that met a path on which the
- * stand-in answers otherwise than Dispatch, with its method, path and which path it met, in the
- * order of each path's log (`approvalPaths`, owner-cases.ts approvalPathRequests); and the paths
- * of the reads of documents the stage withheld from the records (`withheld`); the gh calls no route
- * matched (`noRoute`); the
+ * it wrote a plan of (`planned`); the planned issues whose newest plan Legion's daemon refuses
+ * whole (`refused`, owner-cases.ts refusedPlans); the paths of the reads the case's records did not
+ * answer (`uncaptured`), the writes the replay answered as not captured, whose object neither the
+ * run nor a captured read holds, each once with its method, its path and the stand-in's reason,
+ * as the refused writes are recorded (`uncapturedWrites`); each request that met a path on which
+ * the stand-in answers otherwise than Dispatch, with its method, path and which path it met, in
+ * the order of each path's log (`approvalPaths`, owner-cases.ts approvalPathRequests); and the
+ * paths of the reads of documents the stage withheld from the records (`withheld`); the gh calls
+ * no route matched (`noRoute`); the
  * writes the replay refused, each with its method, its path and the stand-in's reason
  * (`refusedWrites`); the writes
  * the replay answered with a refusal Dispatch's own code made, each with that refusal
@@ -268,6 +270,7 @@ export function ownerCases(
     reported: [],
     reach: reachOf(dir, run),
     planned: plans.size,
+    refused: refusedPlans(plans),
     uncaptured: [
       ...new Set(reads.filter((read) => !read.captured && !read.withheld).map((read) => read.path)),
     ],
@@ -450,8 +453,13 @@ function armCells(
 }
 /** A counted run that wrote no plan (its replay record `planned` is 0). */
 const wroteNoPlan = (row: ReplayScoredRow) => row.planned === 0;
-/** The verdicts of a cell's counted runs on its item: of the runs that wrote a plan, how many pass,
- * fail, split and are pending; and how many wrote no plan, whatever their verdict. */
+/** A counted run that gave Legion no plan it takes: one that wrote no plan (wroteNoPlan), or one
+ * that wrote a plan of a planned issue that Legion's daemon refuses whole (its replay record
+ * `refused`), which never reaches Legion. */
+const noPlanTaken = (row: ReplayScoredRow) => wroteNoPlan(row) || row.refused.length > 0;
+/** The verdicts of a cell's counted runs on its item: of the runs that gave a plan Legion takes,
+ * how many pass, fail, split and are pending; and how many gave none (noPlanTaken), whatever their
+ * verdict, each counted once. */
 interface ArmTally {
   passes: number;
   fails: number;
@@ -461,7 +469,7 @@ interface ArmTally {
 }
 function armTally(cell: ArmCell): ArmTally {
   const verdicts = cell.counted
-    .filter((row) => !wroteNoPlan(row))
+    .filter((row) => !noPlanTaken(row))
     .map((row) => {
       const clause = row.clauses.find((each) => each.id === cell.item.id);
       if (clause === undefined) throw new Error(`${row.run} holds no clause ${cell.item.id}`);
@@ -473,14 +481,14 @@ function armTally(cell: ArmCell): ArmTally {
     fails: of(false),
     splits: of("split"),
     pending: of("pending"),
-    noPlan: cell.counted.filter(wroteNoPlan).length,
+    noPlan: cell.counted.filter(noPlanTaken).length,
   };
 }
-/** A cell's line (C7): its passes, splits, runs that wrote no plan and pending runs, and its verdict
- * (cellVerdict) by the check's rule, its splits and its runs that wrote no plan counted against the
- * side it proves (shownRuns): an item's cell holds when at least two thirds of its count show the
- * item (itemHolds), neither a split nor a run with no plan shown, and a control's when fewer than
- * half do (controlHolds), each split and each run with no plan shown. */
+/** A cell's line (C7): its passes, splits, runs that gave no plan Legion takes (noPlanTaken) and
+ * pending runs, and its verdict (cellVerdict) by the check's rule, its splits and those runs
+ * counted against the side it proves (shownRuns): an item's cell holds when at least two thirds of
+ * its count show the item (itemHolds), neither a split nor a run with no plan shown, and a
+ * control's when fewer than half do (controlHolds), each split and each run with no plan shown. */
 function armCellLine(cell: ArmCell, tally: ArmTally): CellLine {
   const holds = (cell.control ? controlHolds : itemHolds)(
     shownRuns(tally.passes, tally.splits + tally.noPlan, cell.control),
@@ -618,13 +626,15 @@ export function ownerCasesCells(
 /**
  * The line `score.ts arms` prints for each arm that armRunCases gives a run case from `counts`: its
  * runs of those run cases that hold a row.json, its scored runs and its rig errors, then each
- * item's cell (armCellLine): how many of its counted runs that wrote a plan pass the item, fail it,
- * split on it (an item the panels judge) and are pending (while any are), and how many of them
- * wrote no plan (while any did), then its rule and its verdict, and where its splits decide that
- * verdict, what they would make it: an item that misses its bar and would clear it with its splits
- * counted as shown, or a control that does not hold and would with them counted as not shown. Then,
- * of the runs its cells count: the runs that wrote no plan, by name, which count against the arm;
- * the runs that met a read the case's records did not answer, with those paths; that met a write
+ * item's cell (armCellLine): how many of its counted runs that gave a plan Legion takes pass the
+ * item, fail it, split on it (an item the panels judge) and are pending (while any are), and how
+ * many of them gave none (noPlanTaken, while any did), then its rule and its verdict, and where its
+ * splits decide that verdict, what they would make it: an item that misses its bar and would clear
+ * it with its splits counted as shown, or a control that does not hold and would with them counted
+ * as not shown. Then, of the runs its cells count: the runs that wrote no plan, by name, and the
+ * runs that wrote a plan Legion's daemon refuses whole, by name with each planned issue whose plan
+ * it refused (`refused`), each of which counts against the arm; the runs that met a read the case's
+ * records did not answer, with those paths; that met a write
  * the replay answered as not captured, its object held by neither the run nor a captured read,
  * with those routes (method and path); that met each of the five `approvalPaths`, with each
  * request's method and path, as `met` and `routeOf` name them; that met a read of a document the
@@ -645,7 +655,8 @@ export function ownerCasesCells(
  *   <v>[, and would clear the bar if its <x> splits were counted as shown]; control <item> <p>
  *   pass, <f> fail[, <x> split][, <k> no plan][, <q> pending] of <scored> scored, holds when fewer
  *   than <k> of <count> pass, verdict <v>[, and would hold if its <x> splits were counted as not
- *   shown]; …; no plan written by <k> of <c> counted runs[: <run>, …]; uncaptured reads met by <m>
+ *   shown]; …; no plan written by <k> of <c> counted runs[: <run>, …]; plan refused by the daemon
+ *   in <d> of <c> counted runs[: <run> (<issue>, …), …]; uncaptured reads met by <m>
  *   of <c> counted runs[: <path>, …]; uncaptured writes met by <u> of <c> counted runs[: <method>
  *   <path>, …]; withheld reads met by <h> of <c> counted runs[: <path>, …]; gh calls no route
  *   answered met by <g> of <c> counted runs[: <call>, …]; refused writes met by <w> of <c> counted
@@ -720,6 +731,9 @@ export function ownerCasesArmLines(
     const scored = mine.filter(({ row }) => row.outcome === "scored").length;
     const records = [
       `no plan written by ${met(counted, (row) => (wroteNoPlan(row) ? [row.run] : []))}`,
+      `plan refused by the daemon in ${met(counted, (row) =>
+        row.refused.length > 0 ? [`${row.run} (${row.refused.join(", ")})`] : []
+      )}`,
       `uncaptured reads met by ${met(counted, (row) => row.uncaptured)}`,
       `uncaptured writes met by ${met(counted, (row) => row.uncapturedWrites.map(routeOf))}`,
       ...APPROVAL_PATHS.map(

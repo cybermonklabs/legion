@@ -70,7 +70,12 @@ type RebuildDependencies = {
     at: string,
     follow?: FollowReads
   ) => Promise<DispatchCapture>;
-  transcript: (sessionPath: string) => Promise<string>;
+  /** The transcript of the session at `sessionPath`, its lines one at a time, as they arrive
+   *  (sessionStoreRead), so no whole transcript is held. */
+  transcript: (sessionPath: string) => AsyncIterable<string>;
+  /** GitHub's id of the repository the name `<owner>/<repo>` resolves to, which for a renamed
+   *  repository's earlier name is the repository it is now (githubRepositoryId). */
+  repositoryId: (name: string) => Promise<number>;
   /** The public leak check, for a case without `world.scan` (credential-scans.ts
    *  `scanWithLeakGuard`). */
   scan: (file: string) => Promise<ScanResult>;
@@ -104,10 +109,38 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/** The refusal of a case of `repository`, a repository other than REPOSITORY. */
+const otherRepository = (repository: string) =>
+  new Error(`cannot rebuild repository ${repository}; only ${REPOSITORY} is supported`);
+
 function checkRepository(repository: string): void {
-  if (repository !== REPOSITORY) {
-    throw new Error(`cannot rebuild repository ${repository}; only ${REPOSITORY} is supported`);
-  }
+  if (repository !== REPOSITORY) throw otherRepository(repository);
+}
+
+/** A repository's name as GitHub writes one, `<owner>/<repo>`, of no other characters. */
+const GITHUB_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
+
+/** Refuses a case whose issue Dispatch reads, as of the case's time, in a repository other than
+ * REPOSITORY (`resolved`, the read's `resolved_repo`), but for an earlier name of it: a name that
+ * GitHub resolves to the repository REPOSITORY is, by its id (`repositoryId`), as it resolves
+ * `sjawhar/legion`, REPOSITORY's name before its rename. GitHub's answer alone takes a name, never
+ * a list of names; a read of GitHub that fails refuses the case, naming the name it read. */
+async function checkResolvedRepository(
+  resolved: string | null,
+  repositoryId: RebuildDependencies["repositoryId"]
+): Promise<void> {
+  if (resolved === REPOSITORY) return;
+  if (resolved === null || !GITHUB_NAME.test(resolved)) throw otherRepository(resolved ?? "(none)");
+  const idOf = async (name: string) => {
+    try {
+      return await repositoryId(name);
+    } catch (error) {
+      throw new Error(
+        `cannot rebuild repository ${resolved}: GitHub's read of the repository ${name} failed: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  };
+  if ((await idOf(resolved)) !== (await idOf(REPOSITORY))) throw otherRepository(resolved);
 }
 
 const TextContent = z.union([
@@ -131,13 +164,20 @@ const EntryPatches = z.object({
   ),
 });
 
-function readTask(transcript: string, selected: string, cut: string): string {
+/** The case's task, the text of the transcript's entry `selected` at the case's time `cut`, read
+ * from `transcript` one line at a time: every line parsed and held to TranscriptEntry, each entry
+ * after the cut then passed over, and the patches of a custom task message's entry applied. */
+async function readTask(
+  transcript: AsyncIterable<string>,
+  selected: string,
+  cut: string
+): Promise<string> {
   const cutInstant = parseInstant(cut);
   if (cutInstant === undefined) throw new Error("the case's time is not an RFC 3339 instant");
   let content: unknown;
   let found = false;
   let custom = false;
-  for (const line of transcript.split("\n")) {
+  for await (const line of transcript) {
     if (!line.trim()) continue;
     const entry = TranscriptEntry.parse(JSON.parse(line));
     if (entry.timestamp === undefined) continue;
@@ -277,7 +317,7 @@ export async function rebuild(
     const { resolved_repo } = z
       .object({ resolved_repo: z.string().nullable() })
       .parse(JSON.parse(issueBody));
-    checkRepository(resolved_repo ?? "(none)");
+    await checkResolvedRepository(resolved_repo, deps.repositoryId);
     if (input.world.moment === "planning" && !dispatch.some((read) => read.path === WHOAMI)) {
       dispatch = [...dispatch, cutWhoami(input.at)];
     }
@@ -321,7 +361,7 @@ export async function rebuild(
       withheld.set(read.path, reason);
       await record({ event: "withheld", path: read.path, reason });
     }
-    const task = readTask(await deps.transcript(input.session.path), input.session.entry, input.at);
+    const task = await readTask(deps.transcript(input.session.path), input.session.entry, input.at);
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
       version: 1,
@@ -408,7 +448,11 @@ SELECT content || COALESCE((
 ), '')
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
-async function sessionStoreRead(sessionPath: string, env: Environment): Promise<string> {
+/** The transcript at `sessionPath` in the read-only session store, its lines one at a time as
+ * psql writes them, so no whole transcript is held: each line once its newline arrives, then the
+ * last, once psql has exited 0. A failed exit refuses the read; a reader that stops before the end
+ * stops psql. */
+async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGenerator<string> {
   const proc = Bun.spawn(
     [
       "psql",
@@ -436,10 +480,43 @@ async function sessionStoreRead(sessionPath: string, env: Environment): Promise<
       stderr: "ignore",
     }
   );
-  const [status, transcript] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-  if (status !== 0)
-    throw new Error(`the read-only session store query failed (psql exit ${status})`);
-  return transcript;
+  let exited = false;
+  try {
+    const decoder = new TextDecoder();
+    let rest = "";
+    for await (const chunk of proc.stdout) {
+      const text = decoder.decode(chunk, { stream: true });
+      let start = 0;
+      for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
+        yield rest + text.slice(start, end);
+        rest = "";
+        start = end + 1;
+      }
+      rest += text.slice(start);
+    }
+    rest += decoder.decode();
+    const status = await proc.exited;
+    exited = true;
+    if (status !== 0)
+      throw new Error(`the read-only session store query failed (psql exit ${status})`);
+    if (rest !== "") yield rest;
+  } finally {
+    if (!exited) {
+      proc.kill();
+      await proc.exited;
+    }
+  }
+}
+
+/** GitHub's id of the repository `name` (`<owner>/<repo>`) resolves to: a public GET of
+ * `https://api.github.com/repos/<name>` with no token, which answers a renamed repository's earlier
+ * name with the repository it is now (fetch follows GitHub's redirect to it). A status other than
+ * 2xx refuses the read, naming it and the status. */
+async function githubRepositoryId(name: string): Promise<number> {
+  const url = `https://api.github.com/repos/${name}`;
+  const response = await fetch(url, { headers: { accept: "application/vnd.github+json" } });
+  if (!response.ok) throw new Error(`GET ${url} answered ${response.status}`);
+  return z.object({ id: z.number().int().positive() }).parse(await response.json()).id;
 }
 
 async function checked(
@@ -830,6 +907,7 @@ async function main(): Promise<void> {
       caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),
     dispatch: captureDispatch,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
+    repositoryId: githubRepositoryId,
     scan: (file) => {
       // The unpinned guard can answer clean when no shared check is installed.
       required(process.env, "LEGION_LEAK_CHECKER_MANIFEST_SHA256");

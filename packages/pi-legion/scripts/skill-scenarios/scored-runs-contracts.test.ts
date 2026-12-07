@@ -765,9 +765,10 @@ test("each log line of a run parses, and one with an unknown field does not", ()
 // pointers or a refusal of Dispatch's parser on a refused or unanswered write, an empty list of
 // pointers, or a parser's refusal with no status or a status of no refusal) taken; or a write with
 // no answer taken as an answered one; or an owner-cases row with no refusedWrites,
-// dispatchRefusals, parser, planned, ownerTextReads or uncapturedWrites record, an uncaptured
-// write on it that names no method or no reason or is recorded as one `<METHOD> <path>` string in
-// place of a refused write's shape, or a parser that is no commit.
+// dispatchRefusals, parser, planned, refused, ownerTextReads or uncapturedWrites record, a refused
+// plan named by no issue key, an uncaptured write on it that names no method or no reason or is
+// recorded as one `<METHOD> <path>` string in place of a refused write's shape, or a parser that
+// is no commit.
 test("the replay's read and write rows parse with and without the answered case's fields", () => {
   const read = {
     at: AT,
@@ -987,6 +988,10 @@ test("the replay's read and write rows parse with and without the answered case'
     parsing({
       "an owner-cases row with its refused writes": [RunRow, { ...row, refusedWrites: [refused] }],
       "an owner-cases row with none": [RunRow, { ...row, refusedWrites: [] }],
+      "an owner-cases row with a plan the daemon refused": [
+        RunRow,
+        { ...row, refusedWrites: [], refused: ["DEMO-21"] },
+      ],
       "an owner-cases row with its uncaptured writes": [
         RunRow,
         { ...row, refusedWrites: [], uncapturedWrites: [notCaptured] },
@@ -1023,6 +1028,14 @@ test("the replay's read and write rows parse with and without the answered case'
       "an owner-cases row with no planned record": [
         RunRow,
         { ...without(row, "planned"), refusedWrites: [] },
+      ],
+      "an owner-cases row with no refused record": [
+        RunRow,
+        { ...without(row, "refused"), refusedWrites: [] },
+      ],
+      "a refused plan named by no issue key": [
+        RunRow,
+        { ...row, refusedWrites: [], refused: ["demo-21"] },
       ],
       "an owner-cases row with no ownerTextReads record": [
         RunRow,
@@ -1076,10 +1089,12 @@ test("the replay's read and write rows parse with and without the answered case'
         RunRow,
         { ...SCORED_ROW, uncapturedWrites: [] },
       ],
+      "an owner-walk row with a refused record": [RunRow, { ...SCORED_ROW, refused: [] }],
     })
   ).toEqual([
     "an owner-cases row with its refused writes",
     "an owner-cases row with none",
+    "an owner-cases row with a plan the daemon refused",
     "an owner-cases row with its uncaptured writes",
     "an owner-cases row with its withheld reads",
     "an owner-cases row with its writes Dispatch's own code refused",

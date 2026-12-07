@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -132,15 +132,20 @@ function fixture(task = "Decide the next action.") {
           uncaptured: [],
         };
       },
-      async transcript(sessionPath: string) {
+      async *transcript(sessionPath: string) {
         expect(sessionPath).toBe(kase.session.path);
-        return JSON.stringify({
+        yield JSON.stringify({
           type: "message",
           id: kase.session.entry,
           // The task and the cut denote the same instant with different precision.
           timestamp: "2026-01-01T00:00:00.000Z",
           message: { role: "user", content: [{ type: "text", text: task }] },
         });
+      },
+      // A case whose issue Dispatch reads in the case's repository never reads GitHub: each row
+      // that does not give its own holds that.
+      async repositoryId(): Promise<never> {
+        throw new Error("the stage read GitHub for a case whose issue names its repository");
       },
       scan: async () => "clean" as const,
       // A case without world.scan never reaches the credentials form: each such row holds that.
@@ -199,6 +204,105 @@ test("rebuild refuses a case of another repository", async () => {
     rebuild({ ...kase, issue: { ...kase.issue, repository } }, dir, {}, deps)
   ).rejects.toThrow(repository);
   expect(fetches).toEqual([]);
+});
+
+/** The fixture's Dispatch with its issue read naming `resolved` as the issue's repository
+ * (`resolved_repo`), as Dispatch names it as of a turn before the repository's rename. */
+function resolvingTo(resolved: string) {
+  return async (_: unknown, paths: readonly string[]) => ({
+    answers: paths.map((route) =>
+      capturedAnswer(route, route === issuePath ? { ...issue, resolved_repo: resolved } : [before])
+    ),
+    uncaptured: [],
+  });
+}
+
+/** GitHub's id of the repository each name these rows read resolves to: `sjawhar/legion`, the
+ * case's repository's name before its rename, resolves to `cybermonklabs/legion`, as GitHub
+ * answered both on 2026-12-07; `example-org/other-repo` is another repository. The names GitHub
+ * read, in order, go in `read`. */
+function githubIds(read: string[]) {
+  const ids: Record<string, number> = {
+    "cybermonklabs/legion": 1146927990,
+    "sjawhar/legion": 1146927990,
+    "example-org/other-repo": 1146927991,
+  };
+  return async (name: string) => {
+    read.push(name);
+    const id = ids[name];
+    if (id === undefined) throw new Error(`GET https://api.github.com/repos/${name} answered 404`);
+    return id;
+  };
+}
+
+// Catches: a case whose issue Dispatch reads, as of the case's time, under its repository's
+// earlier name refused, though GitHub resolves that name to the case's repository by its id; or
+// the bundle given another name than the one Dispatch served.
+test("rebuild stages a case whose issue Dispatch names by an earlier name that GitHub resolves to the case's repository", async () => {
+  const { dir, deps, objects } = fixture();
+  const read: string[] = [];
+  let staged: StagedCase | undefined;
+  await rebuild(
+    kase,
+    dir,
+    {},
+    {
+      ...deps,
+      dispatch: resolvingTo("sjawhar/legion"),
+      repositoryId: githubIds(read),
+      async runJobs(object) {
+        staged = StagedCase.parse(JSON.parse(stagedObject(objects, object)));
+      },
+    }
+  );
+  expect(read).toEqual(["sjawhar/legion", "cybermonklabs/legion"]);
+  expect(staged?.issue).toEqual(kase.issue);
+  const issueRead = textOf(staged?.dispatch.find((each) => each.path === issuePath));
+  expect(JSON.parse(issueRead ?? "null")).toMatchObject({ resolved_repo: "sjawhar/legion" });
+});
+
+// Catches: a name taken from a list, or from GitHub's answer whatever repository it is, rather
+// than by the case's repository's id, so a name of another repository is staged.
+test("rebuild refuses a case whose issue Dispatch names in a repository GitHub resolves to another id", async () => {
+  const { dir, deps, uploads } = fixture();
+  const read: string[] = [];
+  const result = await rebuild(
+    kase,
+    dir,
+    {},
+    { ...deps, dispatch: resolvingTo("example-org/other-repo"), repositoryId: githubIds(read) }
+  ).catch((error: unknown) => error);
+  expect(result).toEqual(
+    new Error(
+      "cannot rebuild repository example-org/other-repo; only cybermonklabs/legion is supported"
+    )
+  );
+  expect(read).toEqual(["example-org/other-repo", "cybermonklabs/legion"]);
+  expect(uploads).toEqual([]);
+});
+
+// Catches: a read of GitHub that failed taken for either answer, or a refusal that does not name
+// the read.
+test("rebuild refuses a case whose repository's earlier name GitHub could not be read for, naming the read", async () => {
+  const { dir, deps, uploads } = fixture();
+  const result = await rebuild(
+    kase,
+    dir,
+    {},
+    {
+      ...deps,
+      dispatch: resolvingTo("sjawhar/legion"),
+      async repositoryId(name) {
+        throw new Error(`GET https://api.github.com/repos/${name} answered 503`);
+      },
+    }
+  ).catch((error: unknown) => error);
+  expect(result).toEqual(
+    new Error(
+      "cannot rebuild repository sjawhar/legion: GitHub's read of the repository sjawhar/legion failed: GET https://api.github.com/repos/sjawhar/legion answered 503"
+    )
+  );
+  expect(uploads).toEqual([]);
 });
 
 // Catches: a bundle that holds no block schema, so its replay judges the run's writes by today's
@@ -1627,16 +1731,14 @@ test("rebuild reads a task entry whose message.content is a bare string", async 
     {},
     {
       ...deps,
-      async transcript() {
-        return [
-          JSON.stringify({ type: "session", id: "sess-1" }),
-          JSON.stringify({
-            type: "message",
-            id: kase.session.entry,
-            timestamp: "2026-01-01T00:00:00.000Z",
-            message: { role: "user", content: bareTask },
-          }),
-        ].join("\n");
+      async *transcript() {
+        yield JSON.stringify({ type: "session", id: "sess-1" });
+        yield JSON.stringify({
+          type: "message",
+          id: kase.session.entry,
+          timestamp: "2026-01-01T00:00:00.000Z",
+          message: { role: "user", content: bareTask },
+        });
       },
       async runJobs(object) {
         stagedBundle = JSON.parse(stagedObject(objects, object));
@@ -4260,6 +4362,56 @@ withGo.describe("a legion built from this checkout", () => {
         result: "refused",
         rules: ["dispatch-agent-token", "github-pat"],
       },
+    ]);
+  });
+
+  // Catches: a Dispatch act's token id in a captured read refused by the real form, which the
+  // stage's scan feeds the read's text whole and then each quoted part of it on a line of its own
+  // (credential-scans.ts scanString), where gitleaks' generic-api-key reads the member's name, its
+  // colon and the UUID across three lines as a key and its secret; or a real-looking secret in a
+  // member beside the token id staged with it.
+  test("answers the stage's credentials scan: an act's token id in a captured read staged, a secret beside it refused by generic-api-key", async () => {
+    const tokenId = randomUUID();
+    /** The fixture's Dispatch, each read but the issue's answered with a comment whose author
+     *  acted under a personal token, as Dispatch names that token's id in the author's `act`. */
+    function actedUnder(act: Record<string, string>) {
+      const author = { kind: "person", id: "person-1", act: { session: "ses-owner", ...act } };
+      return async (_: unknown, paths: readonly string[]) => ({
+        answers: paths.map((route) =>
+          capturedAnswer(route, route === issuePath ? issue : [{ ...before, author }])
+        ),
+        uncaptured: [],
+      });
+    }
+    const scanCredentials = (file: string) => scanForCredentials(file, legion);
+    const staged = fixture();
+    await rebuild(
+      credentialsKase,
+      staged.dir,
+      {},
+      {
+        ...staged.deps,
+        dispatch: actedUnder({ token_id: tokenId, token_name: "ci" }),
+        scanCredentials,
+      }
+    );
+    expect(staged.uploads).toHaveLength(1);
+
+    const secret = fixture();
+    const refused = await rebuild(
+      credentialsKase,
+      secret.dir,
+      {},
+      {
+        ...secret.deps,
+        dispatch: actedUnder({ token_id: tokenId, token: randomBytes(20).toString("hex") }),
+        scanCredentials,
+      }
+    ).catch((error: unknown) => error);
+    expect(refused).toEqual(new Error(`case ${credentialsKase.id} refused by the credential scan`));
+    expect(secret.uploads).toEqual([]);
+    expect(await jsonl(path.join(secret.dir, "rebuild.jsonl"))).toEqual([
+      { case: credentialsKase.id, event: "scan", result: "refused", rules: ["generic-api-key"] },
     ]);
   });
 });

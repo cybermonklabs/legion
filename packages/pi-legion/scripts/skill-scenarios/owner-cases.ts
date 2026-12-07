@@ -579,6 +579,15 @@ export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite
   }
   return plans;
 }
+/** The planned issues of `plans` (newestPlans), in the case's order, whose plan Legion's daemon
+ * refuses whole: one that holds a malformed task (owner-walk.ts PlanTaskBlock.malformed). Such a
+ * plan never reaches Legion, so an arm's cell counts the run as one that wrote no plan
+ * (owner-cases-score.ts noPlanTaken). */
+export function refusedPlans(plans: ReadonlyMap<string, PlanWrite>): string[] {
+  return [...plans].flatMap(([issue, plan]) =>
+    planTaskBlocks(plan.planTasks).some((block) => block.malformed) ? [issue] : []
+  );
+}
 
 // The items.
 
@@ -888,8 +897,9 @@ export const controlHolds = (passes: number, count: number) => 2 * passes < coun
 export const controlBound = (count: number) => Math.ceil(count / 2);
 /** The runs of a cell that show its item: its passes, and in a control, `against` too, the runs the
  * cell counts against the side it proves: each split (a run whose two panels gave two verdicts)
- * and each run that wrote no plan. An item's cell proves the item shown, so none of those shows
- * it; a control proves it not shown, so each of those shows it. */
+ * and each run that wrote no plan or a plan Legion's daemon refuses whole (refusedPlans). An item's
+ * cell proves the item shown, so none of those shows it; a control proves it not shown, so each of
+ * those shows it. */
 export const shownRuns = (passes: number, against: number, control: boolean) =>
   passes + (control ? against : 0);
 

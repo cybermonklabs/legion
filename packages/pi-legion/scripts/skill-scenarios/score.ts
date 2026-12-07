@@ -67,9 +67,11 @@
 //   score.ts arms <runs dir> [<counts json>]
 //     The line of each arm of owner-cases (owner-cases-score.ts ownerCasesArmLines), over the run
 //     cases the counts name, as `cells` takes them: each item's passes, fails, splits (an item the
-//     two panels judge), runs that wrote no plan and pending runs, with the check's rule and its
-//     verdict, and where the splits decide that verdict, what they would make it; then the counted
-//     runs that wrote no plan, by name; the counted runs that met a read the case's records did not
+//     two panels judge), runs that gave no plan Legion takes (none written, or one Legion's daemon
+//     refuses whole) and pending runs, with the check's rule and its verdict, and where the splits
+//     decide that verdict, what they would make it; then the counted runs that wrote no plan, by
+//     name; the counted runs whose plan the daemon refused, by name with each planned issue whose
+//     plan it refused; the counted runs that met a read the case's records did not
 //     answer, a write the replay answered as not captured (its object held by neither the run nor
 //     a captured read), a read of a document the stage withheld, a gh call no route answered or a
 //     write the replay refused, with those paths, calls and routes; the counted runs whose writes

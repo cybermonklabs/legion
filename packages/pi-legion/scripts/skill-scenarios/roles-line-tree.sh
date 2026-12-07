@@ -10,6 +10,7 @@
 # whose statement spans more than its line. Otherwise it writes
 # $SKILL_SCENARIOS_WORK/roles-lines/NAME/owner-cases-R.txt, a manifest of one `drop` line, with
 # roles-line.txt beside it, the line with its newline, and makes the tree as every control's tree
+# is made, `rig.sh label-tree NAME COMMIT <manifest> <that directory>`, which prints the tree's
 # record. It then fails unless the tree differs from COMMIT in that line alone (its diff.numstat
 # `0 1 <file>`), and prints the line it took out.
 #
