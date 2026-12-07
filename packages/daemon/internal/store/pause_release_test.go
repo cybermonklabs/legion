@@ -271,6 +271,54 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 	}
 }
 
+// A paused cancel asks the rule of whether the open phase's worker gets a backstop
+// (ReleaseCancelPause.GetsBackstop) at the run that role's start serves (stopReleasedForPause,
+// IssueRun.StartOf). For a tree root's architect that is the tree's run, which a next change of the
+// root leaves behind the root's own generation. The workflow's rule names no architect as a worker
+// of an open step (workflow.OpenWorkers), so each row gives the store a rule that names its role's
+// own claim as that worker (ReleaseCancelPause.OpenWorkers), and a backstop rule that answers
+// whether the claim serves the run it is asked at: the store reads the rules it is given, and
+// restates none. The control is the implementer, whose start serves the root's own generation.
+func TestAPausedCancelArmsTheBackstopOfAWorkerServingTheRunItsStartServes(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			openRunningTree(t, st)
+			root := nextChangeOfTheRoot(t, st)
+			token := claim.Token("legion-legion-legion-208-" + string(role))
+			if err := st.PutClaim(ctx, supervise.Claim{
+				Token: token, Project: "legion", Tree: rootIssue,
+				Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: root.GenerationOf("start", role),
+				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+				t.Fatalf("seed the released %s: %v", role, err)
+			}
+			markRelease(t, st, 18, 20, 22, 0, role)
+			pause, _ := pauseLegion(t, st, pausedAt)
+			at := pausedAt.Add(time.Minute)
+
+			cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow,
+				ReleaseCancelPause{At: at, Backstop: time.Hour,
+					OpenWorkers: func(context.Context, pgx.Tx, string) ([]claim.Token, error) { return []claim.Token{token}, nil },
+					GetsBackstop: func(_ context.Context, _ pgx.Tx, _ phase.Phase, run uint64, c supervise.Claim) (bool, error) {
+						return c.ServingGeneration == run, nil
+					}})
+			if err != nil {
+				t.Fatalf("cancel the release while paused: %v", err)
+			}
+			if cancelled.Pause != pause.ID || !slices.Equal(cancelled.Stopped, []claim.Role{role}) {
+				t.Fatalf("the cancel = %+v; want pause %d and the %s stopped", cancelled, pause.ID, role)
+			}
+			if n := pauseCount(t, st, `select count(*) from pod_wake_backstops where issue = $1 and role = $2
+				and not fired and due_at = $3`, rootIssue, string(role), at.Add(time.Hour)); n != 1 {
+				t.Errorf("the %s's backstops due an hour after the cancel = %d, want 1: its claim serves the run its start serves", role, n)
+			}
+		})
+	}
+}
+
 // A cancel made while the project is paused arms the backstop of the claim that works an open step
 // (ReleaseCancelPause.OpenWorkers), which a released claim is by its token: two claims of one issue
 // can hold one role, the agent of a key on the implementer's step beside the implementer's own
@@ -481,9 +529,9 @@ func TestACancelOfAReleaseOfAnotherProjectsIssueReadsThisProjectsPause(t *testin
 		}
 	}
 	pause, _ := pauseLegion(t, st, pausedAt)
-	resume := func(role claim.Role, generation uint64, _ DroppedWake) (IdleReleaseRow, error) {
+	resume := func(role claim.Role, run IssueRun, _ DroppedWake) (IdleReleaseRow, error) {
 		return IdleReleaseRow{Kind: "supervise", Payload: []byte(fmt.Sprintf(
-			`{"op":"start","tree":%q,"role":%q,"generation":%d}`, otherIssue, role, generation))}, nil
+			`{"op":"start","tree":%q,"role":%q,"generation":%d}`, otherIssue, role, run.Generation))}, nil
 	}
 
 	cancelled, err := st.CancelIssueRelease(ctx, "legion", otherIssue, resume, record.OutOfWorkflow,

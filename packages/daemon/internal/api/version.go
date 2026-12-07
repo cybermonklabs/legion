@@ -3589,12 +3589,12 @@ const DaemonAPIFirstFloor = 293
 // `withoutUnadmittedHoldReason`).
 // A second value set gets wider with it: `admission.held`'s `reason` takes
 // `children_before_retro` (a parent whose plan has no acceptance step, held before its retro,
-// with `heldBy` naming each issue beneath it still in the workflow) and `task_stopped` (a task
-// that was stopped, held where it keeps no slot, with no `heldBy`), in that order between
-// `accepted_ancestor` and `at_work` (`record.HeldReasons`); both read `unclassified` before. The
-// plugin reads the word as a `z.enum`, so a caller whose contract is below 219 is served each row
-// of either word as `unclassified` with no `heldBy`, the row it read for that issue before
-// (valueStrips, `withoutUnadmittedHeldWords`; answers.go's heldReasons records the two at 219).
+// with `heldBy` naming each issue beneath it still in the workflow and not in `verifying`) and
+// `task_stopped` (a task that was stopped, held where it keeps no slot, with no `heldBy`), in that
+// order between `accepted_ancestor` and `at_work` (`record.HeldReasons`); both read `unclassified`
+// before. The plugin reads the word as a `z.enum`, so a caller whose contract is below 219 is
+// served each row of either word as `unclassified` with no `heldBy`, the row it read for that issue
+// before (valueStrips, `withoutUnadmittedHeldWords`; answers.go's heldReasons records the two at 219).
 // `settings.projects.<KEY>.default_steps`, the steps a task that names none runs, came with it: a
 // key below `projects`, which no reader types, so no record holds it and nothing is served down
 // (answers.go's typedSettings). The three notice kinds this entry adds (`task-stopped`,

@@ -2,7 +2,6 @@ package pgmigrate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -380,9 +381,11 @@ func awaitRetryPause(t *testing.T, fake *clocktest.Fake, done <-chan error, what
 // IndexBuildTimeout the one a concurrent build runs under: the zero Locking's are production's five
 // seconds and five minutes, and a Locking's Timeout does not shorten the build's. Exec's migration
 // writes the lock_timeout it runs under into a table, and ExecNonTransactional's build runs under an
-// event trigger that refuses it where its session's lock_timeout is not the row's build bound; the
-// session's own lock_timeout, 7s, is its again once ExecNonTransactional returns. The Lockings of
-// 300 ms run on a fake clock that the row never moves, so their lock watch never dials the row's
+// event trigger that refuses it where its session's lock_timeout is not the row's build bound, its
+// maintenance_work_mem is not IndexBuildMaintenanceWorkMem or it allows a parallel maintenance
+// worker; the session's own lock_timeout, 7s, maintenance_work_mem, 7MB, and
+// max_parallel_maintenance_workers, 3, are its again once ExecNonTransactional returns. The Lockings
+// of 300 ms run on a fake clock that the row never moves, so their lock watch never dials the row's
 // database: a concurrent build waits for each backend there that holds an older snapshot, and a
 // watch's would be one. Each row and each control has a database of its own, so no other row's
 // session holds a snapshot where a build runs. Postgres lets only a superuser create an event
@@ -434,9 +437,17 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 					if current_setting('lock_timeout') <> '`+row.wantBuild+`' then
 						raise exception 'build ran under lock_timeout %', current_setting('lock_timeout');
 					end if;
+					if current_setting('maintenance_work_mem') <> '`+IndexBuildMaintenanceWorkMem+`' then
+						raise exception 'build ran under maintenance_work_mem %', current_setting('maintenance_work_mem');
+					end if;
+					if current_setting('max_parallel_maintenance_workers') <> '0' then
+						raise exception 'build ran with % parallel maintenance workers', current_setting('max_parallel_maintenance_workers');
+					end if;
 				end $fn$;
 				create event trigger check_build_lock_timeout on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_lock_timeout();
-				set lock_timeout = '7s'`); err != nil {
+				set lock_timeout = '7s';
+				set maintenance_work_mem = '7MB';
+				set max_parallel_maintenance_workers = 3`); err != nil {
 				t.Fatal(err)
 			}
 			if err := row.locking.ExecNonTransactional(ctx, conn, indexMigration(), nil); err != nil {
@@ -446,11 +457,38 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 			if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
 				t.Errorf("things_kind = %+v, want %+v", got, want)
 			}
-			var restored string
-			if err := conn.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&restored); err != nil || restored != "7s" {
-				t.Errorf("after ExecNonTransactional the session's lock_timeout is %q, %v; want 7s, as the session set it", restored, err)
+			var restored, restoredMemory, restoredWorkers string
+			if err := conn.QueryRow(ctx, "select current_setting('lock_timeout'), current_setting('maintenance_work_mem'), current_setting('max_parallel_maintenance_workers')").Scan(&restored, &restoredMemory, &restoredWorkers); err != nil || restored != "7s" || restoredMemory != "7MB" || restoredWorkers != "3" {
+				t.Errorf("after ExecNonTransactional the session's lock_timeout is %q, maintenance_work_mem %q and max_parallel_maintenance_workers %q, %v; want 7s, 7MB and 3, as the session set them", restored, restoredMemory, restoredWorkers, err)
 			}
 		})
+	}
+}
+
+// A concurrent build takes the session's own maintenance_work_mem where it is larger than
+// IndexBuildMaintenanceWorkMem, so an operator's larger setting stands: under a session of 2GB the
+// build's event trigger reads 2GB, and the session reads 2GB again after it.
+func TestAConcurrentBuildKeepsALargerMaintenanceMemory(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, `create table things (kind text);
+		create function check_build_memory() returns event_trigger language plpgsql as $fn$
+		begin
+			if current_setting('maintenance_work_mem') <> '2GB' then
+				raise exception 'build ran under maintenance_work_mem %', current_setting('maintenance_work_mem');
+			end if;
+		end $fn$;
+		create event trigger check_build_memory on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_memory();
+		set maintenance_work_mem = '2GB'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Locking{}).ExecNonTransactional(ctx, conn, indexMigration(), nil); err != nil {
+		t.Fatalf("ExecNonTransactional: %v", err)
+	}
+	var restored string
+	if err := conn.QueryRow(ctx, "select current_setting('maintenance_work_mem')").Scan(&restored); err != nil || restored != "2GB" {
+		t.Errorf("after ExecNonTransactional the session's maintenance_work_mem is %q, %v; want 2GB", restored, err)
 	}
 }
 
@@ -957,12 +995,8 @@ func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
 			if !ok || len(statements) != 1 {
 				t.Fatalf("the census's parser read %d statements (ok %v), want one", len(statements), ok)
 			}
-			var tree any
-			if err := json.Unmarshal(statements[0].body, &tree); err != nil {
-				t.Fatalf("read the parse tree: %v", err)
-			}
 			var census []string
-			stringConstants(tree, &census)
+			stringConstants(statements[0].tree, &census)
 			if !reflect.DeepEqual(census, []string{row.want}) {
 				t.Fatalf("the census's parser read the string constants %q, want %q", census, row.want)
 			}
@@ -1638,21 +1672,16 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 	}
 }
 
-// stringConstants appends to found every string constant of a parse tree, read from libpg_query's
-// JSON: an A_Const writes one as {"sval": {"sval": "…"}}.
-func stringConstants(node any, found *[]string) {
-	switch node := node.(type) {
-	case map[string]any:
-		for key, value := range node {
-			if s, ok := value.(string); ok && key == "sval" {
-				*found = append(*found, s)
-				continue
-			}
-			stringConstants(value, found)
-		}
-	case []any:
-		for _, value := range node {
-			stringConstants(value, found)
-		}
+// stringConstants appends to found every string constant of a parse tree: the sval of each String
+// message the walk meets.
+func stringConstants(node *pg_query.Node, found *[]string) {
+	_, m, ok := nodeOf(node)
+	if !ok {
+		return
 	}
+	walk(m, func(msg protoreflect.Message) {
+		if s, ok := msg.Interface().(*pg_query.String); ok {
+			*found = append(*found, s.GetSval())
+		}
+	})
 }

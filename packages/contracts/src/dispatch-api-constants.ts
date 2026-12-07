@@ -2,8 +2,8 @@
  * Constants and plain functions of Dispatch's HTTP and WebSocket contract that a reader may need
  * without the schemas: header names, idempotency codes, limits, the event types, the search
  * operators and the small rules over them. Most constants of the contract that the dashboard
- * reads are here; the five it reads of `dispatch-api-limits.ts` stay there, a module that builds
- * no schema either, and the dashboard reads them through that module's own subpath. Not every
+ * reads are here; others, including access log markers, live in `dispatch-api-limits.ts`, which
+ * builds no schema either and has its own subpath for the dashboard. Not every
  * constant of the contract is here: others that the dashboard does not read stay in the area
  * modules, most of those in `dispatch-api-limits.ts` (among them the codes and header names of a
  * read at a past time and the bounds of a spec check's observed text) and
@@ -330,6 +330,9 @@ export const INBOX_DISMISS_ROW_PREFIXES = { reply: "reply:", agent: "agent:" } a
  * targeted-frame schema — derives from this constant.
  */
 export const DELIVERY_CAPABILITIES = ["aside", "btw", "steer"] as const;
+
+/** A session that runs `!` input as shell commands in Send and Aside. Not a delivery mode. */
+export const SHELL_INPUT_CAPABILITY = "shell-input";
 
 /**
  * The four states one delivery attempt, of a message or of a mention, is in.

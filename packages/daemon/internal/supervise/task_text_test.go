@@ -42,16 +42,18 @@ func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
 	return h
 }
 
-// stepStart is the implementer's step start of run 7, queued from outbox row 41 with the text of
-// version 1 of its task.
+// stepStart is the implementer's step start of task a of run 7, queued from outbox row 41 with the
+// text of version 1 of its task.
 func stepStart() RequestDeliver {
-	return RequestDeliver{Claim: testToken, Task: textOneTask, ID: "outbox:41", Row: 41, Phase: phase.Implementing, Generation: 7, Entry: 1}
+	return RequestDeliver{Claim: testToken, Task: textOneTask, ID: "outbox:41", Row: 41, Phase: phase.Implementing, Generation: 7, Entry: 1,
+		PlanTask: "a"}
 }
 
 // A later version of the plan can change only the text of a running task, and the claim of its
 // step holds the start task it was queued with. The task is sent as Deps.TaskText answers it at
 // the send, under the same id, and written to the store before the prompt goes, so a restart
-// reads the task this send carried.
+// reads the task this send carried. TaskText is asked with the plan task the start named, which
+// the store keeps with the delivery, so it reads the text of that task by its id.
 func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
 	answer := &taskTextAnswer{task: textTwoTask}
 	h := taskTextHarness(t, answer)
@@ -59,14 +61,14 @@ func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
 
 	h.must(stepStart())
 
-	if len(answer.asked) != 1 || answer.asked[0].Task != textOneTask {
-		t.Fatalf("TaskText was asked about %+v, want once, about the task as the start queued it", answer.asked)
+	if len(answer.asked) != 1 || answer.asked[0].Task != textOneTask || answer.asked[0].PlanTask != "a" {
+		t.Fatalf("TaskText was asked about %+v, want once, about the task as the start queued it, of plan task a", answer.asked)
 	}
 	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != textTwoTask {
 		t.Fatalf("prompt = %+v, want outbox:41 carrying the text TaskText answered, %q", sent, textTwoTask)
 	}
-	if stored, ok := h.store.delivery(testToken); !ok || stored.ID != "outbox:41" || stored.Task != textTwoTask {
-		t.Fatalf("stored delivery = %+v (held %t), want outbox:41 holding the text it was sent with", stored, ok)
+	if stored, ok := h.store.delivery(testToken); !ok || stored.ID != "outbox:41" || stored.Task != textTwoTask || stored.PlanTask != "a" {
+		t.Fatalf("stored delivery = %+v (held %t), want outbox:41 of plan task a holding the text it was sent with", stored, ok)
 	}
 }
 

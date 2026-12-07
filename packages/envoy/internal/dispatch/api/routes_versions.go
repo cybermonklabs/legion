@@ -51,7 +51,9 @@ const (
 	// /api/v1, whether or not it names this row as its Successor. Such a row can share its path
 	// with that route: GET /api/v2/issues/{key}/steps lists the runs GET /api/v1/issues/{key}/steps
 	// answers, which names GET /api/v2/issues/{key}/step-tasks, and serving the row at /api/v1 too
-	// would collide with it. A row with no older /api/v1 answer takes the zero value instead.
+	// would collide with it. A row with no older /api/v1 answer takes the zero value instead, but
+	// for one whose own requirement names its /api/v2 path as the only path that answers it:
+	// GET /api/v2/source-maps/{file} is such a row.
 	onlyV2
 )
 
@@ -472,8 +474,11 @@ type routeRow struct {
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
+	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
+	NoRequestKey bool
 	// Replay is how a repeat of a keyed write that commits a recovery point is answered
-	// (keyedReplay): the writes that also deliver to sessions. Nil for every other route.
+	// (keyedReplay), including uploads and writes that deliver to sessions. Nil for a route
+	// that commits no recovery point.
 	Replay keyedReplay
 	// Reread is how a repeat of a keyed write whose kept answer is one comment or one issue
 	// message is answered (keyedReread): the post read again as it stands now, so an edit or a

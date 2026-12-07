@@ -2,7 +2,7 @@
 # (step-code-rbac.sh), read from its input's RoleBindings: a cluster's list of bindings, or the
 # renders (each object, list or array of them, as code-rbac.jq reads a render). For each namespace
 # that holds a RoleBinding, the rights by which a principal writes a binding or a role there,
-# naming no resource, as rights_json writes rights: bind and escalate on roles, bind on
+# naming no resource, as RIGHTS_DB holds rights: bind and escalate on roles, bind on
 # clusterroles, and patch and update on roles and on rolebindings. A RoleBinding is authorized in
 # its namespace, a RoleBinding to a ClusterRole included, so one who may bind a role or a
 # ClusterRole there, or write a binding there, grants a subject of its choosing what that role

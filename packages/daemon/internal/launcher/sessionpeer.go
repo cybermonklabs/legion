@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -113,8 +114,8 @@ type sessionPeer struct {
 	// claude is whether the generation is a Claude Code one.
 	claude bool
 	// proc is the /proc the table is read from (peerProc). shim is the launcher's own executable,
-	// which a role's shim runs, and agent the agent's executable with its links resolved, as a
-	// process's exe link reads it.
+	// which a role's shim runs, and agent is the executable that the configured agent entry
+	// runs after its exec.
 	proc, shim, agent string
 
 	// mu holds the pin: found is whether a check found the agent, and pid and start are its pid
@@ -149,12 +150,9 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 	return p, nil
 }
 
-// resolveAgentExecutable is the agent executable of command's generation, whose environment is env,
-// with its links resolved (filepath.EvalSymlinks), as a process's exe link reads it. A Claude Code
-// start, whose environment names claudelaunch.SessionVariable (as newClaudeKeeper reads it), has no
-// agent executable and returns "", nil. Any other start must name an absolute path
-// (shimwire.LauncherStart.AgentExecutable) that resolves; otherwise it returns the error that
-// refuses a start with a session writer token (newSessionPeer).
+// resolveAgentExecutable returns the executable the start's Oh My Pi process runs after exec.
+// A Claude Code start, identified by claudelaunch.SessionVariable, returns "", nil.
+// An Oh My Pi start must name an absolute path in shimwire.LauncherStart.AgentExecutable.
 func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (string, error) {
 	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		return "", nil
@@ -165,7 +163,7 @@ func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (strin
 	case !filepath.IsAbs(command.AgentExecutable):
 		return "", fmt.Errorf("the agent's executable %q is not an absolute path", command.AgentExecutable)
 	}
-	agent, err := filepath.EvalSymlinks(command.AgentExecutable)
+	agent, err := lookpath.ResolveSessionAgent(command.AgentExecutable)
 	if err != nil {
 		return "", fmt.Errorf("resolve the agent's executable: %v", err)
 	}

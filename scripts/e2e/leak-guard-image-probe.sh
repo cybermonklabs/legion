@@ -89,7 +89,6 @@ must() {
   fi
 }
 
-# says <text> <fragment> -> yes|no. The fragment is quoted, so it is matched literally.
 says() {
   case "$1" in
     *"$2"*) echo yes ;;
@@ -282,8 +281,6 @@ for shape in --revision --tag --tracked; do
 done
 echo "listed and not driven here:${undriven:- none}"
 
-# branch_of <case> is the ref the case pushes under: the refusable host for the branch-name case,
-# a name that holds nothing for every other.
 branch_of() {
   case "$1" in
     branch) printf 'probe-%s' "$refusable_host" ;;
@@ -395,7 +392,6 @@ jj_case_commit() {
   must jj -R "$1" new
 }
 
-# A jj repository with origin added at the URL given and nothing else.
 jj_init() { # jj_init <workspace> <url>
   must jj git init "$1"
   must jj -R "$1" git remote add origin "$2"
@@ -527,7 +523,6 @@ run_case() { # run_case <shape> <case> <variant>
       must jj -R "$workspace" bookmark set "$branch" -r @-
       ;;
     jj-deleted)
-      # A ref change with no commit: the remote holds the bookmark and the push deletes it.
       seed_remote_bookmark "$bare" "$branch" "$seed"
       jj_init "$workspace" "$url"
       must jj -R "$workspace" git fetch --remote origin

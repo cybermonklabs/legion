@@ -85,14 +85,13 @@ func withSuccessorValues(r *http.Request, headers http.Header) http.Header {
 
 // takeSuccessorValues takes out of stored, a keyed write's stored answer headers as its row holds
 // them (withSuccessorValues), the values its handler recorded, and returns them by path value name
-// without the prefix; nil where it recorded none. stored is left holding the headers that answer
-// carried alone: the names are deleted from it in place, since the row's scan made it for this
-// read alone.
+// without the prefix. It deletes those entries in place and leaves other entries untouched,
+// including the upload log metadata that shares this prefix for older readers.
 func takeSuccessorValues(stored http.Header) map[string][]string {
 	var values map[string][]string
 	for key, recorded := range stored {
 		name, kept := strings.CutPrefix(key, storedSuccessorValue)
-		if !kept {
+		if !kept || key == storedFilePickerUpload {
 			continue
 		}
 		if values == nil {
