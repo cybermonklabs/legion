@@ -29,6 +29,24 @@ const exceptions = [
   "\\verb|$|",
 ];
 
+// The fourth and last exception: a verb whose backslash or White_Space delimiter ends the source,
+// or whose closing backslash only an even run of backslashes follows, is written with `{}` after
+// it, which draws the same text with one more empty group: an empty `mrow` in the MathML and an
+// empty `mord` in the HTML.
+const emptyGroups = ["<mrow></mrow>", '<span class="mord"></span>'];
+
+/** Whether `after` is `before` with one more empty group, and `canonical` one more `{}`. */
+function oneMoreEmptyGroup(source: string, canonical: string, before: string, after: string) {
+  if (canonical.split("{}").length !== source.split("{}").length + 1) return false;
+  let [kept, written] = [before, after];
+  for (const group of emptyGroups) {
+    const [keptParts, writtenParts] = [kept.split(group), written.split(group)];
+    if (writtenParts.length !== keptParts.length + 1) return false;
+    [kept, written] = [keptParts.join(""), writtenParts.join("")];
+  }
+  return kept === written;
+}
+
 // Compare every shared row and property source inside and outside a cell. Each named exception
 // must still draw otherwise, and every other source that draws must keep its drawing.
 test("KaTeX draws each canonical inline source as it draws the source, where the source draws", async () => {
@@ -54,14 +72,17 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     );
     const drawings = new Map<string, string | null>();
     let compared = 0;
+    let spelled = 0;
     for (const [source, cell] of cases) {
       if (!drawings.has(source)) drawings.set(source, draw(source));
-      const before = drawings.get(source);
+      const before = drawings.get(source) ?? null;
       const canonical = canonicalInlineSource(source, cell);
       if (before === null || canonical === source) continue;
       compared++;
       const after = draw(canonical);
-      if (after !== before)
+      if (after === before) continue;
+      if (after !== null && oneMoreEmptyGroup(source, canonical, before, after)) spelled++;
+      else
         failures.add(
           `${JSON.stringify(source)}${cell ? " in a cell" : ""} as ${JSON.stringify(canonical)}: ${after === null ? "a KaTeX error" : "drawn otherwise"}`
         );
@@ -77,8 +98,9 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
         .sort()
     );
     expect(compared).toBeGreaterThan(0);
+    expect(spelled).toBeGreaterThan(0);
     console.info(
-      `KaTeX canonical exceptions (${exceptions.length}): ${exceptions.map((source) => JSON.stringify(source)).join(", ")}`
+      `KaTeX canonical exceptions (${exceptions.length + 1}): ${exceptions.map((source) => JSON.stringify(source)).join(", ")}, and the {} after a verb (${spelled} rows)`
     );
   });
 });

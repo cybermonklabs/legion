@@ -290,6 +290,32 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\text{a{b}$c$}`, false, `\text{a{b}$c$}`},
 		{`\text{a$b}`, false, `\text{a$b}`},
 		{`\text{a $b$`, false, `\text{a \(b\)`},
+		// A verb's closing backslash escapes nothing after it, so a comment or a `\verb` follows.
+		{`\verb\x\%c` + "\nb", false, `\verb\x\b`},
+		{`\verb*\x\%c` + "\nb", false, `\verb*\x\b`},
+		{`\verb\x\\verb|%|c` + "\nb", false, `\verb\x\\verb|%|c b`},
+		{`\verb*\x\\verb*|%|c` + "\nb", false, `\verb*\x\\verb*|%|c b`},
+		// A verb whose backslash or White_Space delimiter ends the source takes `{}` after it, as
+		// does one whose closing backslash only an even run of backslashes follows.
+		{`\verb\a\`, false, `\verb\a\{}`},
+		{`\verb*\a\`, false, `\verb*\a\{}`},
+		{`\verb\a\ `, false, `\verb\a\{}`},
+		{`\verb*\a\ `, false, `\verb*\a\{}`},
+		{`\verb a `, false, `\verb a {}`},
+		{`\verb* a `, false, `\verb* a {}`},
+		{"\\verb\ta\t", false, "\\verb\ta\t{}"},
+		{`\verb\\`, false, `\verb\\{}`},
+		{`\verb\a\\\`, false, `\verb\a\{}\\`},
+		{`\verb\a\\`, false, `\verb\a\{}`},
+		{`\verb\a\\ `, false, `\verb\a\\space`},
+		// A line ending folds no byte of a verb, its whitespace delimiters included.
+		{`\verb a ` + "\nb", false, `\verb a  b`},
+		{`\verb  ` + "\nb", false, `\verb   b`},
+		// A backslash written before a dollar closes a `\verb` whose delimiter is a backslash, and a
+		// `\verb` that no `(` or `)` closes yet reads to the end.
+		{`\verb\text{$}$`, false, `\verb\text{\(}\)`},
+		{`\verb*\text{$}$`, false, `\verb*\text{\(}\)`},
+		{`\verb(\text{$x$}$y$`, false, `\verb(\text{\$x\$}\$y\$`},
 	}
 }
 

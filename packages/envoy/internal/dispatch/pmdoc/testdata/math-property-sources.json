@@ -3680,6 +3680,106 @@
     "cell_canonical": "\\text{a \\(b\\)"
   },
   {
+    "source": "\\verb\\x\\%c\nb",
+    "canonical": "\\verb\\x\\b",
+    "cell_canonical": "\\verb\\x\\b"
+  },
+  {
+    "source": "\\verb*\\x\\%c\nb",
+    "canonical": "\\verb*\\x\\b",
+    "cell_canonical": "\\verb*\\x\\b"
+  },
+  {
+    "source": "\\verb\\x\\\\verb|%|c\nb",
+    "canonical": "\\verb\\x\\\\verb|%|c b",
+    "cell_canonical": "\\verb\\x\\\\verb|%|c b"
+  },
+  {
+    "source": "\\verb*\\x\\\\verb*|%|c\nb",
+    "canonical": "\\verb*\\x\\\\verb*|%|c b",
+    "cell_canonical": "\\verb*\\x\\\\verb*|%|c b"
+  },
+  {
+    "source": "\\verb\\a\\",
+    "canonical": "\\verb\\a\\{}",
+    "cell_canonical": "\\verb\\a\\{}"
+  },
+  {
+    "source": "\\verb*\\a\\",
+    "canonical": "\\verb*\\a\\{}",
+    "cell_canonical": "\\verb*\\a\\{}"
+  },
+  {
+    "source": "\\verb\\a\\ ",
+    "canonical": "\\verb\\a\\{}",
+    "cell_canonical": "\\verb\\a\\{}"
+  },
+  {
+    "source": "\\verb*\\a\\ ",
+    "canonical": "\\verb*\\a\\{}",
+    "cell_canonical": "\\verb*\\a\\{}"
+  },
+  {
+    "source": "\\verb a ",
+    "canonical": "\\verb a {}",
+    "cell_canonical": "\\verb a {}"
+  },
+  {
+    "source": "\\verb* a ",
+    "canonical": "\\verb* a {}",
+    "cell_canonical": "\\verb* a {}"
+  },
+  {
+    "source": "\\verb\ta\t",
+    "canonical": "\\verb\ta\t{}",
+    "cell_canonical": "\\verb\ta\t{}"
+  },
+  {
+    "source": "\\verb\\\\",
+    "canonical": "\\verb\\\\{}",
+    "cell_canonical": "\\verb\\\\{}"
+  },
+  {
+    "source": "\\verb\\a\\\\\\",
+    "canonical": "\\verb\\a\\{}\\\\",
+    "cell_canonical": "\\verb\\a\\{}\\\\"
+  },
+  {
+    "source": "\\verb\\a\\\\",
+    "canonical": "\\verb\\a\\{}",
+    "cell_canonical": "\\verb\\a\\{}"
+  },
+  {
+    "source": "\\verb\\a\\\\ ",
+    "canonical": "\\verb\\a\\\\space",
+    "cell_canonical": "\\verb\\a\\\\space"
+  },
+  {
+    "source": "\\verb a \nb",
+    "canonical": "\\verb a  b",
+    "cell_canonical": "\\verb a  b"
+  },
+  {
+    "source": "\\verb  \nb",
+    "canonical": "\\verb   b",
+    "cell_canonical": "\\verb   b"
+  },
+  {
+    "source": "\\verb\\text{$}$",
+    "canonical": "\\verb\\text{\\(}\\)",
+    "cell_canonical": "\\verb\\text{\\(}\\)"
+  },
+  {
+    "source": "\\verb*\\text{$}$",
+    "canonical": "\\verb*\\text{\\(}\\)",
+    "cell_canonical": "\\verb*\\text{\\(}\\)"
+  },
+  {
+    "source": "\\verb(\\text{$x$}$y$",
+    "canonical": "\\verb(\\text{\\$x\\$}\\$y\\$",
+    "cell_canonical": "\\verb(\\text{\\$x\\$}\\$y\\$"
+  },
+  {
     "source": "\\}\\text{\\verb|{|\\}\\textbf{}\\{\\\\%c\nb\\verb|{|{a%c\nb\\}}\\\\",
     "canonical": "\\}\\text{\\verb|{|\\}\\textbf{}\\{\\\\b\\verb|{|{ab\\}}\\\\",
     "cell_canonical": "\\}\\text{\\verb|{|\\}\\textbf{}\\{\\\\b\\verb|{|{ab\\}}\\\\"
