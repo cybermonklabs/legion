@@ -523,7 +523,7 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 //     lock, taken before the read phase reads what the write phase writes, and so before any
 //     row of the store is taken. A write that stands under several owners takes all of their
 //     locks first, in one call that takes each once in ascending lock key (store.LockOwners,
-//     which events.LockOwnerRows and events.Broker.LockOwners call). The owner's row is taken
+//     which store.LockOwnerRows and events.Broker.LockOwners call). The owner's row is taken
 //     later, in the write phase, where an event the writer appends takes it; while an earlier
 //     build, which serialises on the row, is in the fleet, the row is taken right after the
 //     advisory lock (store.LockOwners);
@@ -562,7 +562,7 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // prevented_by - the pointer route's append and retarget, the risk route and the pre-mortem
 // conversion - stands under its issue and under the document of each check it points at, which
 // another issue may own. It takes all of their owner locks before it reads a node, in one
-// events.LockOwnerRows call (api's lockReasoningOwners), so two such writes naming each other's
+// store.LockOwnerRows call (api's lockReasoningOwners), so two such writes naming each other's
 // issues take the locks they share in one order, and only then reads the check and whether its
 // document is retired (graphstore's pointerCheck); its writeReasoningNodes or
 // writeReasoningPointer then takes again an issue lock it holds, which returns at once. A
