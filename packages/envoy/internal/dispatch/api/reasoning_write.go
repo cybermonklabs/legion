@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -76,16 +75,14 @@ func lockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 // lock first, so an assertion that races either runs wholly before it, and is retracted with the
 // rest, or wholly after it, and reads the document retired or the check gone, and is refused (spec
 // requirement r-constraint-risk). Two writes that name each other's issues take the locks they
-// share in one order, so neither holds a lock the other waits for. It answers the issues whose
-// owner locks it took, the write's own and those of the checks' documents, in key order, whose
-// specs the write pays the create's index debt of under those locks (payOwedSpecIndexes).
+// share in one order, so neither holds a lock the other waits for.
 //
 // The document a check stands in is read off its address with no lock, before the locks: a
 // document block's id is its document's ref_key, '#' and its block id, a ref_key names one
 // document, and no write moves a document to another issue (project_scope.go). An address that
 // names no block of a document names no owner, and the read under the locks answers it as one
 // that does not exist.
-func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []string) ([]string, error) {
+func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []string) error {
 	owners := store.OwnerRows{}
 	owners.Add(issue, "")
 	documents := make(map[string]struct{}, len(checks))
@@ -104,63 +101,17 @@ func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []
 			select id::text, coalesce(issue_key, '') from artifacts where ref_key = any($1)
 		`, slices.Collect(maps.Keys(documents)))
 		if err != nil {
-			return nil, fmt.Errorf("read the documents of the checks the write names: %w", err)
+			return fmt.Errorf("read the documents of the checks the write names: %w", err)
 		}
 		var id, issueKey string
 		if _, err := pgx.ForEachRow(rows, []any{&id, &issueKey}, func() error {
 			owners.Add(issueKey, id)
 			return nil
 		}); err != nil {
-			return nil, fmt.Errorf("read the documents of the checks the write names: %w", err)
+			return fmt.Errorf("read the documents of the checks the write names: %w", err)
 		}
 	}
-	if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
-		return nil, err
-	}
-	issues := make([]string, 0, len(owners))
-	for owner := range owners {
-		if owner.Kind == store.OwnerIssue {
-			issues = append(issues, owner.Key)
-		}
-	}
-	slices.Sort(issues)
-	return issues, nil
-}
-
-// PayOwedSpecIndexes pays, in tx, the index the spec of each of issues still owes from its
-// issue's create (docs.API.PayCreatedSpecIndex, through documents), before the write reads a block
-// of one: a block's node is read off its document's block index (FindNodeUnderIssue, refs.Node),
-// and so are a requirement's and a check's types, which the store's pointer rules read
-// (graphstore's pointerRules), so a write right after a create would otherwise refuse a block the
-// settlement is about to index. The payment is the settlement's own, made in tx: the same rows,
-// causes and stamps and the settlement's event, which the write then finds written, so it answers
-// right after the create what it answers after the settlement, and the settlement finds nothing
-// owed. A spec that owes nothing costs one read. Where it pays, the payment takes the issue's owner
-// lock, the lock the write takes first anyway (lockIssueOwner) or holds already
-// (lockReasoningOwners, which answers the issues), and no other advisory lock. A write that is
-// refused after it rolls the payment back with the rest of it, and the debt then waits for the
-// next write or the settlement. It answers what the caller runs once tx commits: the publication of
-// each settlement's event. Every write route that names a node under an issue pays through here
-// (payOwedSpecIndexes), and so does `envoy-dispatch premortem-convert` (ConvertPremortemPaying).
-func PayOwedSpecIndexes(ctx context.Context, tx pgx.Tx, documents docs.API, issues ...string) (func(), error) {
-	published := make([]func(), 0, len(issues))
-	for _, issue := range issues {
-		after, err := documents.PayCreatedSpecIndex(ctx, tx, issue)
-		if err != nil {
-			return nil, err
-		}
-		published = append(published, after)
-	}
-	return func() {
-		for _, after := range published {
-			after()
-		}
-	}, nil
-}
-
-// payOwedSpecIndexes is PayOwedSpecIndexes through the server's document service.
-func (s *server) payOwedSpecIndexes(ctx context.Context, tx pgx.Tx, issues ...string) (func(), error) {
-	return PayOwedSpecIndexes(ctx, tx, s.deps.Docs, issues...)
+	return store.LockOwnerRows(ctx, tx, owners)
 }
 
 // writeReasoningNodes is the one write path of the lenses, the findings, the risks and the

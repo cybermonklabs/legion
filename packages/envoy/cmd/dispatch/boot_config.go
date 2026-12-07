@@ -330,11 +330,6 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
-	// CreateIndexDeferral is DISPATCH_CREATE_INDEX_DEFERRAL=on (createIndexDeferral): an issue
-	// create leaves its new spec's block index, references and block graph owed to the
-	// block-index reconciliation after its commit (docs.Deps.CreateIndexDeferral). Unset or off,
-	// the create writes them in its own transaction.
-	CreateIndexDeferral bool
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig

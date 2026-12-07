@@ -72,10 +72,6 @@ type Ledger struct {
 	// (backfillBlockIDs).
 	ownTx  bool
 	events []model.Event
-	// paidCreateDebts is the debt mark of each created spec whose first index this transaction
-	// paid before indexing a later version (payCreatedSpecDebt), whose lag the commit observes
-	// (observePaidCreateDebts).
-	paidCreateDebts []time.Time
 	// live holds, per document, the writes this transaction made to it; order is the order it
 	// first wrote them in.
 	live     map[string]*liveWrite
@@ -125,10 +121,9 @@ type Ledger struct {
 	batch       *store.WriteBatch
 	afterWrites []WriteStep
 	// artifacts is the address of each artifacts row this transaction creates and has not
-	// written yet (RegisterPendingArtifact), for block pointer checks and reference resolution,
-	// and issues the key of each issues row it creates and has not written yet
-	// (RegisterPendingIssue): the two rows a create that indexes its new issue's spec in its own
-	// transaction, its index deferral off, cites before either exists (refs.Pending).
+	// written yet, by artifact id (RegisterPendingArtifact), and issues the key of each issues
+	// row it creates and has not written yet (RegisterPendingIssue): the two rows a write
+	// indexing its own new issue's spec cites before either exists (refs.Pending).
 	artifacts map[string]refs.DocumentAddress
 	issues    map[string]struct{}
 	// rooms holds, per document whose stored history this transaction has queued a write to, the
@@ -582,36 +577,6 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown))
 }
 
-// CreateIndexDeferral reports whether the create that joined this ledger defers its new spec's
-// block index, references and block graph to the settlement after its commit
-// (Deps.CreateIndexDeferral, DISPATCH_CREATE_INDEX_DEFERRAL): on, it owes them
-// (OweCreatedSpecIndex) and writes only the spec's typed nodes (CreatedSpecNodes.IndexTypedNodes);
-// off, it writes them all in its own transaction, as a version write writes its own
-// (IndexCreatedSpec), and owes nothing.
-func (l *Ledger) CreateIndexDeferral() bool {
-	return l.service.createIndexDeferral
-}
-
-// OweCreatedSpecIndex records the spec's remaining index debt before the asks' opening and the
-// version insert, so neither trigger enqueues the same work in the separate reference queues.
-// Typed nodes and their projections are the create's one exception. Only a create whose index
-// deferral is on owes it (CreateIndexDeferral). Postgres sends the wake only if the create
-// commits.
-func (l *Ledger) OweCreatedSpecIndex(artifactID string) error {
-	return l.Queue(func(b *store.WriteBatch) error {
-		b.Queue("owe the created spec's block index", `
-			with marked as (
-				insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule, create_owed_at)
-				values ($1, statement_timestamp(), $2, statement_timestamp()) returning 1
-			)
-			select pg_notify($3, '') from marked
-		`, artifactID, l.service.markingRule, BlockIndexOwedChannel).QueryRow(func(row pgx.Row) error {
-			return row.Scan(nil)
-		})
-		return nil
-	})
-}
-
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
 // queued to it leave it. A transaction that queues a write to it holds its document lock from
 // before it read the history to the end, so nothing else changes it meanwhile, and these are
@@ -704,9 +669,8 @@ func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.Documen
 
 // RegisterPendingIssue records key as an issues row this transaction creates and has not written
 // yet: its insert is queued with the transaction's other writes, while the text the same
-// transaction indexes - the spec a create whose index deferral is off seeds and indexes for that
-// issue (IndexCreatedSpec) - can name the issue being created, and no read of this transaction
-// answers for the row (PendingIssue).
+// transaction indexes - the spec it seeds for that issue - can name the issue being created, and
+// no read of this transaction answers for the row (PendingIssue).
 func (l *Ledger) RegisterPendingIssue(key string) {
 	if l.issues == nil {
 		l.issues = make(map[string]struct{}, 1)
@@ -1172,7 +1136,6 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.publish()
 	l.publishEvents()
-	l.observePaidCreateDebts()
 	l.storeVersionTrees(ctx)
 	for _, copy := range l.copies {
 		l.service.scheduleSettle(copy)
@@ -1186,18 +1149,6 @@ func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
 		l.service.events.Publish(event)
 	}
-}
-
-// observePaidCreateDebts records, once the transaction has committed, the lag of each created
-// spec's index debt it paid (paidCreateDebts), as the block-index reconciliation records the lag
-// of each it pays.
-func (l *Ledger) observePaidCreateDebts() {
-	if l.service != nil {
-		for index := range l.paidCreateDebts {
-			l.service.observeCreatedSpecIndexLag(&l.paidCreateDebts[index])
-		}
-	}
-	l.paidCreateDebts = nil
 }
 
 // storeVersionTrees stores the display tree of the markdown every version this transaction wrote,

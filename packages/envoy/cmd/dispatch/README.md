@@ -89,14 +89,6 @@ Each item below names a variable, then its purpose.
   Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
   Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
 
-- `DISPATCH_CREATE_INDEX_DEFERRAL`
-
-  `on` or `off`, unset `off`: whether an issue create defers its new spec's block index, references and block graph to the block-index reconciliation after its commit (A new issue's spec index, under Two builds at once, below).
-  Off, the create writes them in its own transaction, as the previous build's create does, and records no debt; on, it writes only the spec's typed nodes there, records the rest as a debt in `document_block_versions` (`create_owed_at`), and wakes the reconciliation with `dispatch_block_index_owed` at its commit.
-  It gates the deferral alone: an edit of a spec whose create still owes its index, a write route that names a block of such a spec, and the reconciliation's wake pay a debt wherever one stands, whatever this process's setting, so a process with it off pays the debt one with it on left.
-  The setting stays off until the node store's write protocol names this create as a write that leaves its block index to the reconciliation.
-  Read once at boot, and logged once: `dispatch: the create's index deferral setting=DISPATCH_CREATE_INDEX_DEFERRAL value=on` or `value=off`; any other value refuses startup, naming the variable.
-
 - `DISPATCH_TEST_HOOKS`
 
   Set to `1` to mount test-only routes: `POST /api/v1/live/_test/disconnect` closes every open live socket with 1012 (restart), and `POST /api/v1/live/_test/rotate` closes every one with 4001 (`max age`);
@@ -2025,15 +2017,14 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  Twelve timer loops record each pass in `duty_passes` (migration `0115`), in a row per lease and period.
-  They are the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the reference forms drain (lease `refs-forms-store`, every 30 s or every 2 s while a batch of one of its queues is full, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`).
+  Thirteen timer loops record each pass in `duty_passes` (migration `0115`), in a row per lease and period.
+  They are the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms-store`, every 30 s or every 2 s while a batch of one of its queues is full, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`).
   A process whose tick falls between another's passes finds the period already served and logs the same skip.
   This is the ordinary case: each ticker draws its phase at boot, and a rolling update starts the second process minutes after the first.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
 
-- Five woken loops take leases: the reference excerpts, the edit notices, the block index reconciliation, the Legion facts (lease `legion-facts`) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above).
-  The block index reconciliation takes its lease with a 100 ms period.
-  The other four take their leases with no period.
+- Four woken loops take leases: the reference excerpts, the edit notices, the Legion facts (lease `legion-facts`) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above).
+  They take their leases with no period.
   A process whose attempt does not run tries again until a pass of its own runs, since the other process's pass may have read before the change that woke this one.
   The suggestion outcome sweep takes no lease at all:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself (Background loops, below).
@@ -2334,43 +2325,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A member is removed only once no page or command still serving reads it.
 
 - **A new issue's spec index.**
-  `DISPATCH_CREATE_INDEX_DEFERRAL` (Required configuration, above), read once at boot, decides where a create writes its spec's block index, spec references and block graph.
-  Off, the default, this build's create writes them in its own transaction, as the previous build's does and as every version write writes its own (`docs.Ledger.IndexCreatedSpec`): `issue.created` names the spec's new edges and stamps them with its own id, the create records no debt, and it sends no `dispatch_block_index_owed`.
-  On, the create defers them, with one exception, and the rest of this item describes it.
-  Either way the create writes its spec's typed nodes and their tuples and projections in its own transaction.
-  Decisions and readings use the prepared seed's tree under the project's owner lock.
-  So do requirements, checks and plan tasks: their nodes, each one's `part_of`, and each `serves` with its `block_refs` row, written with the block index's own code, for a spec of any size, so a write against one of them finds it right after the create.
-  With the deferral off, the version's own index writes them within the 2,000-block bound, and past it the create's typed-node pass writes them beside the index it leaves to the reconciliation, so each row is written once.
+  A create whose spec renders and holds 2,000 blocks or fewer writes the spec's whole block index, references and block graph in its own transaction, as the previous build's create does and as every version write writes its own (`docs.Ledger.IndexCreatedSpec`): `issue.created` names the spec's new edges and stamps them with its own id, and the create leaves no index debt.
+  A create past the bound leaves the spec's blocks to the block-index reconciliation, as every version write past it does, and writes the nodes of the spec's requirements, checks and plan tasks, each one's `part_of` and each `serves` with its `block_refs` row, in its own transaction beside the decisions' and readings' nodes the version's own index writes, so a write against one of them finds it right after the create and each row is written once.
   New asks open through settlement's own ask opening, including their own references, parts, follows, shaped ties and the write of their blocks' server attributes, with `ask.opened` as their cause; document settlement finds them open and opens none again.
-  With the deferral on, the ordinary spec index stays owed, and `issue.created` names none of its edges.
-  It records the debt in `document_block_versions` (`create_owed_at`) and sends `dispatch_block_index_owed` on commit; if the process stops before settling it, another process can read and settle that row, whatever that process's setting.
-  The previous build can index the null version, but its rule-1 fence keeps the rule-2 mark, so this build still finishes the debt and appends `artifact.references_indexed`.
-  References this build writes in settlement, including rows the previous build indexed first while create debt remained, take the `artifact.references_indexed` id as their `source_seq`.
-  The shared `graph_edges` view reads document-block link stamps from their current `block_refs` rows, so both builds' paged mention readers see that settlement; immutable graph tuples keep `issue.created` as their cause.
-  A spec that the previous build indexed in its own create has no create-debt mark and gets no settlement event.
-  Its new mentions use the version's event whether indexing runs inline or after commit.
 
-- **A payment of a new spec's index debt.**
-  An edit that commits a second version of a spec whose first version holds 2,000 blocks or fewer, before the first version's debt is paid, first pays that debt in its own transaction, as the settlement pays it, under the issue's owner lock it already holds, and then indexes its own version against the first's rows: a block it keeps is unchanged, and a block it drops is marked gone.
-  The bound is the first version's: an edit indexes its own version in its own transaction whatever that version's size, so over a first version within the bound a second version past it is indexed against the first's rows too.
-  A spec whose first version holds more than 2,000 blocks keeps the deferred rule: only the later version is indexed, and a requirement, check or plan task node that version drops is stated gone.
-  A whole-text upload past the bound leaves its own version's blocks to the reconciliation, and so lags: over a first version within the bound the payment indexes that version and a requirement, check or plan task node the upload drops stays live until the reconciliation indexes the upload's version, and over a first version past the bound such a node one upload stated gone and a later upload restores stays gone until then.
-  A write route that names a block of a new spec (a node's state or settle, a lens, a finding, a pointer, a risk's `prevented_by`, a pre-mortem conversion, the route and `envoy-dispatch premortem-convert` alike) pays the same debt first, in its own transaction under the owner locks it takes, so it answers right after the create what it answers after the settlement; a write refused after the payment rolls it back, and the debt waits for the next write or the settlement.
-  The edit's payment, the write routes' payments and the reconciliation's wake do not read `DISPATCH_CREATE_INDEX_DEFERRAL`: each acts wherever a create debt stands, which a process with the deferral on may have left for one with it off, during a rollout of mixed settings or after the setting is turned off.
-  A spec whose create had the deferral off owes no create debt, so each payment costs its one read (`createDebtQuery`) and writes nothing.
-
-- **A new spec's index lag and its create's typed-node timing.**
-  `/metrics` reports `envoy_dispatch_created_spec_index_lag_seconds` from the create's debt mark to the index commit.
-  Compute its p99 over a window with `histogram_quantile(0.99, sum by (le) (increase(envoy_dispatch_created_spec_index_lag_seconds_bucket[5m])))`.
+- **A new spec's typed-node timing.**
   The Info record `dispatch: created spec typed-node pass` identifies the `issue`, `artifact`, `version` and `status`, for a spec that holds a decision, reading or ask, or a requirement, check or plan task.
-  `planning_ms` is the typed pass's client read/plan time, and `block_nodes_planning_ms`, for a spec that holds a requirement, check or plan task, that of their pass.
-  `typed_write_ms` sums up to three Postgres clock intervals in the same pipelined batch: the asks' opening (only for a spec that holds an ask), before the seed's append; the typed projections (for a spec that holds a decision, reading or ask), after the version's insert; and the typed caused appends, ask ties and native ask events after `issue.created` and the issue/spec node facts.
-  `block_nodes_write_ms`, for a spec that holds a requirement, check or plan task, sums their two intervals: their nodes and `serves` projections, after the typed projections, and their facts caused by `issue.created`, before the typed caused appends.
+  `planning_ms` is the typed pass's client read/plan time, and `block_nodes_planning_ms`, for a create past the bound whose spec holds a requirement, check or plan task, that of their pass.
+  `typed_write_ms` sums up to two Postgres clock intervals in the same pipelined batch: the asks' opening (only for a spec that holds an ask), before the seed's append; and the typed caused appends, ask ties and native ask events after `issue.created` and the issue/spec node facts.
+  `block_nodes_write_ms`, for a create past the bound whose spec holds a requirement, check or plan task, sums their two intervals: their nodes and `serves` projections, after the version's own index, and their facts caused by `issue.created`, before the typed caused appends.
   `duration_ms` sums only both planning times and both write sums, excluding the earlier issue/artifact batch, the seed's append, the version's insert, `issue.created`, its node facts and COMMIT.
   The diagnostic `queued_write_envelope_ms` runs from the first segment's start to the last one's end, gaps included; neither duration is pure server execution time.
   `timing_complete` states whether every marker returned in order.
   Failed or aborted creates and incomplete markers report no duration; they are not zero-cost observations.
-  With the deferral off, the version's own index writes the decisions' and readings' projections and, within the bound, the requirements', checks' and plan tasks' nodes, so the record times the asks' opening, those nodes past the bound, and the typed caused appends alone.
+  The version's own index writes the decisions' and readings' nodes and projections and, within the bound, the requirements', checks' and plan tasks' nodes, so the record times the asks' opening, those nodes past the bound, and the typed caused appends alone.
 
 - **Stored documents.**
   Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
@@ -2562,9 +2530,8 @@ The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) states the cla
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
 With nothing written and nothing due they hold no timer and send no statement.
 The loops that run passes (`duty.RunWoken`) each set their own minimum gap between starts.
-Five replaced a ticker: the embedding queue, the reference excerpts, the edit notices, the suggestion outcomes and the block index reconciliation.
-The first four keep their old ticker period as the gap, so under load each runs no more often than it did.
-The block index uses a 100 ms gap.
+Four replaced a ticker: the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes.
+Each keeps its old ticker period as the gap, so under load each runs no more often than it did.
 The Legion facts consumer, which replaced no ticker, states its own below and in its package.
 
 - The embedding queue (`embedqueue.Run`) scans when a write enqueues a row:
@@ -2582,11 +2549,6 @@ The Legion facts consumer, which replaced no ticker, states its own below and in
   a success deletes the row, and a newer version starts again from one.
   A document holding an element this build cannot read (`DOC_NEWER_CONTENT`), which a newer build wrote while two builds serve one database, is deferred the same way, its mentions left owed for a build that reads it.
   A deferred document stays out of the batches until it falls due, so documents that keep failing neither hold the loop at 2 s nor keep the ones sorting after them waiting, and the earliest due time is the loop's only timer.
-
-- The block index reconciliation (`docs.Service.RunBlockIndexReconciliation`, lease `block-index`) wakes on `dispatch_block_index_owed` when an issue create with `DISPATCH_CREATE_INDEX_DEFERRAL=on` leaves its spec index owed, and listens for it whatever this process's setting.
-  It uses a 100 ms lease period and starts passes at least 100 ms apart.
-  Without an earlier wake, it runs again 100 ms after indexing documents from a full page or resetting the document cursor with work still owed.
-  Other full batches schedule the next pass in 2 s, and all other passes schedule it in 30 s.
 
 - The edit notice sweep (`docs.Service.RunEditNotices`, lease `edit-notices`) is woken by a row trigger on `document_edit_notices` (`0157`) that notifies `dispatch_edit_notices` each time a writer gives a notice a due time:
   a person's settled version opening or moving its quiet window, from either build.
@@ -2665,10 +2627,10 @@ The Legion facts consumer, which replaced no ticker, states its own below and in
   The copy is kept only where a GitHub App is configured and holds no timer, and the probe reads it alone, so `github` sends the database no statement;
   a read that fails is logged at WARN and keeps the copy it had until the next wake, which is a write by any process or the hub's next successful LISTEN.
 
-The reference excerpts, edit notices and Legion facts take their leases with no period.
-The block index reconciliation records each pass against a 100 ms lease period.
-A process that finds the lease held or its period already served retries until a pass of its own runs.
-The retry waits 2 s for excerpts, 5 s for edit notices, 10 s for Legion facts or 100 ms for the block index, plus up to a tenth again (`duty.WokenLoop.Retry`).
+The leased woken loops take their lease with no period.
+A process that finds it held tries again
+— every 2 s for the excerpts, every 5 s for the edit notices, every 10 s for the Legion facts, plus up to a tenth again (`duty.WokenLoop.Retry`)
+— until a pass of its own runs, because the other process's pass may have read before the change that woke this one.
 
 **Boot passes** run once at start:
 
@@ -2786,7 +2748,7 @@ The retry waits 2 s for excerpts, 5 s for edit notices, 10 s for Legion facts or
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
 The display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which stores a tree for every stored text that has none at this build's display-parser version.
 The outbox's publish scan is woken, never periodic (`outbox.Run`), and settlement resumption runs every minute.
-The reference forms drain (lease `refs-forms-store`, `docs.Service.RunRefsFormsReconciliation`) runs every 30 s, or every 2 s while one of its batches is full.
+The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms-store`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s, or every 2 s while one of their batches is full.
 The repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) runs every 10 minutes after its boot pass.
 The leased loops record their passes and periods in `duty_passes`.
 The per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
@@ -5917,10 +5879,7 @@ An id the catalogue holds is refused, exit 1, and nothing is written; every serv
 ### Converting a pre-mortem
 
 `envoy-dispatch premortem-convert --issue <KEY> --artifact <slug> --prevented-by <file> [--dry-run]` converts the pre-mortem document `<slug>` of issue `<KEY>` into nodes, against `DATABASE_URL`, in one transaction, as the server's own credential (`api.PremortemConverter`); the usage text, the map file's format among it, is in the command (`premortem_convert.go`).
-It runs `api.ConvertPremortemPaying` (`internal/dispatch/api/premortem_convert.go`), the one conversion, which `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` runs too, and prints its report as JSON.
-Under the conversion's own owner locks, before it reads a check, it pays the index the spec of each issue those locks name still owes from its create (`api.PayOwedSpecIndexes`), as the settlement pays it, so a check of a spec created a moment before is read as it is after the settlement; for that the command builds a document service over the store's block schema and the server's origins (`DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`), as `backfill-block-ids` does, but with no form gate of The Spec.
-It reads those settings once its flags and its map file are read, so `-h` and a usage error answer whatever they say.
-Before it opens the database it refuses with exit 2 a blank server URL, as `rebuild-refs` does, since with no canonical origin the payment would drop every dashboard-URL mention of the spec from its references and nothing would index that version again, and an origin setting the server would refuse.
+It runs `api.ConvertPremortem` (`internal/dispatch/api/premortem_convert.go`), the one conversion, which `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` runs too, and prints its report as JSON.
 The conversion first takes, in one `store.LockOwnerRows` call, the issue's owner lock, the issue owning the document, and the owner lock of the document of every check its lines name (`lockReasoningOwners`), the lock a retirement and the index pass that marks a block `gone` take first, so neither can commit between its read of a check and its commit.
 It reads the document's newest version, appends a `moved_to` tuple from the document's address, kind `artifact` at its `ref_key`, to the lens it is about to write, and retires the document through `docs.RetireDocument`, the one retire path, with the reason `converted into the pre-mortem lens <lens address>`: the document leaves its issue's document list, takes no new text (`409 DOCUMENT_RETIRED`), and one `document.retired` event records it, which the route publishes once its transaction commits and which reaches every server's stream from the commit when the command writes it.
 Nobody runs a retired document's checks, so the retirement retracts, in its transaction and under that event, each `prevented_by` tuple the store asserts at a block of the document (`retiredPreventions`), and the store refuses any `prevented_by` to one after it.
@@ -6225,9 +6184,7 @@ A local harness embeds without a model service:
 Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
 An issue's write enqueues its text through its table's trigger (0073, as 0140 replaced it) in the same transaction.
 Every other kind is embedded in windows of its blocks, written through `embeddings_enqueue_window`, which also deletes the owner's windows the new set does not name.
-No write writes them: a document's version write and a comment's, a message's or an ask's own write normally record the blocks and mark their owner owed its windows in the same transaction.
-An issue create with `DISPATCH_CREATE_INDEX_DEFERRAL=on` leaves the first spec version's blocks to the block index reconciliation, as does any document write that defers its block index; with it off, the create records them in its own transaction and marks their owner owed its windows, as a version write does.
-The block-index tick's window arm writes the windows in a transaction of its own.
+No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows, and so their meaning-search hits, appear one reconciliation tick after the write rather than within it (INFRA-988).
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The block-index tick (Background loops, above) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
@@ -7087,7 +7044,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
 - A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved; a read of the present takes a check the owed index does not hold yet from the latest stored version.
-  A write leaves the block index to the reconciliation for an issue's first spec version created with `DISPATCH_CREATE_INDEX_DEFERRAL=on`, a version of more than 2,000 blocks or a version whose tree does not render as its markdown.
+  A write leaves the block index to the reconciliation for a version of more than 2,000 blocks, an issue's first spec version among them, or a version whose tree does not render as its markdown.
   The reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
 
@@ -8358,10 +8315,10 @@ Each item below names a path with its method and identity, then its purpose.
   - A `since` read stops at the event log's safe horizon, and first waits up to 1 s for the horizon to pass every event committed before the read, so it answers every mention committed before it, the caller's own included;
     when an open transaction holds the horizon back past that wait, it answers the mentions at or below the horizon and a later read the rest.
     A caller with no cursor starts from `since=0`, which lists every mention committed before the read that carries a `source_seq`, and after that reads again from the highest `source_seq` an answer showed it.
-    Settling an issue's unpaid spec-index create debt stamps its mentions with `artifact.references_indexed`, including mentions an older build indexed first.
-    Thus a cursor past `issue.created` can still reach those mentions after settlement.
-    Other deferred versions and re-indexes append no settlement event.
-    They preserve existing provenance and fill missing stamps on newly indexed mentions from the original version event, or leave them empty without one.
+    The reconciliation's first index of a version - one whose write left its block index to it (a version of more than 2,000 blocks, or one whose tree does not render as its markdown, an issue's first spec version among them) and one an older build wrote - appends one `artifact.references_indexed` about the document, on the version's own stream (its issue's, or the document's own for a project document), and stamps the mentions it indexes with that event's id; their graph cause stays the version's own event.
+    Thus a cursor past the version's own event still reaches those mentions after the reconciliation indexes them.
+    A rebuild or re-index of a version already indexed appends no event.
+    It preserves existing provenance and fills missing stamps on newly indexed mentions from the original version event, or leaves them empty without one.
     This also applies to `/api/v2/references?after=`.
     A conversation document has no version event stream, so its settlement adds no event or feed position.
     A mention written with no event (a rebuild, a backfill, an older build) carries no `source_seq` until a later write of its source stamps it with that write's event, and until then only a read without `since` lists it.

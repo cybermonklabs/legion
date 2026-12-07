@@ -17,19 +17,16 @@ It uses the proposed blocks for a pointer into the writing document and the bloc
 It reads the block index and checks the missed documents for index debt in one statement, so settlement cannot clear the debt between those reads.
 When the index version is null or below the latest version, it resolves any remaining misses from that version's blocks.
 
-With `DISPATCH_CREATE_INDEX_DEFERRAL=on`, after the create commits, `indexOwedDocument` reads the spec's blocks before opening its transaction and resolves its references under the document owner's lock. A self-reference can see the issue and spec rows because the create has committed.
-It writes the block index, the links and their excerpts, and the blocks' graph facts together.
-
-With the deferral off, the default, the create resolves the spec's references in its own transaction, under the project's owner lock, as every version write resolves its own (`docs.Ledger.IndexCreatedSpec`), before its write phase inserts the issue's and the spec's rows.
+An issue create resolves the spec's references in its own transaction, under the project's owner lock, as every version write resolves its own (`docs.Ledger.IndexCreatedSpec`), before its write phase inserts the issue's and the spec's rows.
 `createIssueFrom` registers the spec's address (`RegisterPendingArtifact`, above) and the issue's key (`RegisterPendingIssue`) on the ledger, and a reference read of the transaction answers for those queued rows from it as for stored ones (`refs.Pending`, merged by `resolveIssueTargets` and `scanArtifactTargets`), so a self-reference resolves to the issue and the spec the create is writing.
+A spec of more than 2,000 blocks leaves its references to the block-index reconciliation, as every version write past that bound does, and `indexOwedDocument` resolves them after the create commits, under the document owner's lock.
 
-On settlement of unpaid create debt, the spec's rows in `refs` and `block_refs` take the `artifact.references_indexed` event's id as their `source_seq`.
+When the reconciliation first indexes a version whose write left its block index to it, or one an older build wrote, the version's rows in `refs` and `block_refs` take the id of the `artifact.references_indexed` event it appends as their `source_seq`.
 New block-link tuples take the same id as their `legacy_source_seq`.
-Mentions an older build indexed while create debt remained are restamped too.
-The graph facts keep `issue.created` as their cause.
+The graph facts keep the version's own event as their cause.
 
-Other deferred versions and re-indexes append no settlement event.
-They preserve existing provenance and fill missing stamps on newly indexed mentions from the original version event, or leave them empty without one.
+A rebuild or re-index of a version already indexed appends no settlement event.
+It preserves existing provenance and fills missing stamps on newly indexed mentions from the original version event, or leaves them empty without one.
 
 A comment's scope is one recursive statement at any reply depth (`commentScope`, `scope.go`): from the comment it walks the chain of `reply_to` up, each hop under the reader's visibility predicate and a cycle check over the path it walked, to the first comment that names a document itself (`commentOwnScope`: the document its anchor names, read through `store.CastableUUID`, else the one that owns it, else the scope of the ask it replies to) or to the thread's root, whose issue's spec it then is, in `scopeStep`'s order. A document the reader may not see ends the walk as none, never at a visible ancestor, and a comment the reader may not see ends it as a comment no row holds does. The same statement answers the source's owner (the comment's `issue_key`, else its `artifact_id`), that owner's revision in `question_owner_revisions`, and whether any comment or ask the walk read has another owner than the source's (`ScopeMeta.CrossedOwner`), which leaves the question map with no `ETag` (`dispatch-api`). `ScopeOf` (`scopeOf`) returns `ScopeMeta`; its statements for an ask and an issue message answer the same owner and revision in the statement that reads their scope (`ownerRevisionSQL`), and the index-time resolver (`Reader.scope`) reads `Document` alone from `scopeOf`.
 

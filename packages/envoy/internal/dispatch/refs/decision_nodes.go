@@ -328,19 +328,14 @@ func HoldsTypedBlocks(blocks []model.ArtifactBlock) bool {
 const TupleServes = "serves"
 
 // createdBlockTypes are the block types, beside the typed-node pass's, whose nodes an issue create
-// writes in its own transaction (PlanCreatedBlocks): a requirement, a check and a plan task. Each
-// is a node of the supertag block (TypedFacts.supertag), as the block index writes it.
+// past the inline bound writes in its own transaction (PlanCreatedBlocks): a requirement, a check
+// and a plan task. Each is a node of the supertag block (TypedFacts.supertag), as the block index
+// writes it.
 var createdBlockTypes = []string{"requirement", "check", "plan_task"}
 
 // CreatedBlockType reports whether a block of type typ is one whose node an issue create writes
 // (createdBlockTypes).
 func CreatedBlockType(typ string) bool { return slices.Contains(createdBlockTypes, typ) }
-
-// HoldsCreatedBlocks reports whether blocks hold a block whose node an issue create writes: a
-// requirement, a check or a plan task (CreatedBlockType).
-func HoldsCreatedBlocks(blocks []model.ArtifactBlock) bool {
-	return slices.ContainsFunc(blocks, func(block model.ArtifactBlock) bool { return CreatedBlockType(block.Type) })
-}
 
 // DecisionWords is a decision's own words, the text its text sum covers: decision, a decision
 // block node, rendered alone with the readings it closes with left out
@@ -678,8 +673,9 @@ func (b BlockIndexing) heldAfter(index BlockIndex, links []indexedLink, placed m
 	return BlockIndex{blocks: blocks, respellable: index.respellable, links: links, stand: index.stand, placed: placed}
 }
 
-// PlanCreatedBlocks plans, for the first version of a spec an issue create writes (docs'
-// CreatedSpecNodes), the node of each requirement, check and plan task the version holds
+// PlanCreatedBlocks plans, for the first version of a spec an issue create writes past the inline
+// bound, whose blocks it leaves to the reconciliation (docs' CreatedSpecNodes), the node of each
+// requirement, check and plan task the version holds
 // (createdBlockTypes), its part_of and each serves it holds with that tie's block_refs row, in the
 // read phase of the create, which holds the project's owner lock: index is what the document's
 // block index holds, the Held of the transaction's typed-node pass (PlanDecisionNodes) or one

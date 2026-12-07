@@ -11,15 +11,13 @@ import (
 // WokenLoop is one change-driven background loop: the work a timer loop would redo every period
 // whether or not anything changed, run instead when something says it changed. RunWoken runs it.
 type WokenLoop struct {
-	// Lease, when set, names the lease each pass runs under, so two processes woken by one
-	// change do not both do its work at once. Empty runs every pass without one.
+	// Lease, when set, names the lease each pass runs under (Exclusive, with no period), so two
+	// processes woken by one change do not both do its work at once. Empty runs every pass
+	// without one.
 	Lease string
 	// Leases is the pool a leased pass takes its lease connection from (Exclusive); unused when
 	// Lease is empty.
 	Leases Leases
-	// LeasePeriod, when positive, lets at most one process run in an aligned period.
-	// A later wake in an already served period retries so the earlier pass cannot swallow it.
-	LeasePeriod time.Duration
 	// Logger is where each leased pass's Exclusive writes its lines - a skip, a pass that ran or
 	// was cut short, a failure to take or give back the lease - and nil is the default logger as
 	// it is when the line is written (logTo). Unused when Lease is empty.
@@ -73,11 +71,13 @@ type WokenLoop struct {
 // Between those it holds no timer and makes no statement, so a loop with nothing to do costs
 // nothing - the point of the shape, against RunJittered's pass every period whatever changed.
 //
-// A leased loop runs each pass under Exclusive. By default it passes no period or due time:
-// the lease supplies mutual exclusion alone. LeasePeriod also deduplicates starts within that
-// period. An attempt Exclusive reports did not run is retried every loop.Retry until one runs:
-// the holder may have read before the change, and a failure must neither spin nor drop the
-// wake. A pass shutdown cut short also reports it did not run, and the loop returns then.
+// A leased loop runs each pass under Exclusive with no period and no due time (the zero time),
+// which is mutual exclusion and nothing else: no period is read or recorded, so no tick can be
+// judged into a period another pass served. The lease name passes through Exclusive like every
+// other loop's. An attempt Exclusive reports did not run - the lease held elsewhere, or a failure
+// to take it - is retried every loop.Retry until one runs: the other process's pass may have read
+// before the change, and a failure must neither spin nor drop the wake. A pass shutdown cut short
+// also reports it did not run, and the loop returns then rather than retrying.
 func RunWoken(ctx context.Context, loop WokenLoop) {
 	loop.run(ctx, Exclusive)
 }
@@ -188,7 +188,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			return
 		}
 		started := c.Now()
-		next, ran := l.attempt(ctx, exclusive, started)
+		next, ran := l.attempt(ctx, exclusive)
 		if ran {
 			owed, due = false, next
 			notBefore = started.Add(l.MinGap)
@@ -204,14 +204,11 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 
 // attempt runs one pass, under the lease when the loop has one, and reports whether it ran and
 // the due time it returned.
-func (l WokenLoop) attempt(ctx context.Context, exclusive ExclusiveFunc, started time.Time) (next time.Time, ran bool) {
+func (l WokenLoop) attempt(ctx context.Context, exclusive ExclusiveFunc) (next time.Time, ran bool) {
 	if l.Lease == "" {
 		return l.Pass(ctx), true
 	}
-	if l.LeasePeriod <= 0 {
-		started = time.Time{}
-	}
-	ran = exclusive(ctx, l.Logger, l.Leases, l.Lease, started, l.LeasePeriod, func(ctx context.Context) {
+	ran = exclusive(ctx, l.Logger, l.Leases, l.Lease, time.Time{}, 0, func(ctx context.Context) {
 		next = l.Pass(ctx)
 	})
 	return next, ran

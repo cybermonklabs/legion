@@ -91,7 +91,7 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"premortem-convert", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return premortemConvert(ctx, args, env, stdout, stderr)
+		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -814,8 +814,7 @@ func loadServerURL(env settingValues) string {
 // the server would refuse is refused here too (parseAddressLists, proofOriginEntries,
 // checkServedOrigins), so rebuild-refs stops before it opens the database. backfill-block-ids
 // and backfill-anchor-blocks read their document service's origins here too
-// (gatedDocumentService), and so does premortem-convert, whose document service pays a new spec's
-// owed index (convertPremortem).
+// (gatedDocumentService).
 func rebuildRefsOrigins(env settingValues, serverURL string) (text.Origins, error) {
 	boot := bootConfig{DevSignIn: env.get("DISPATCH_DEV_SIGNIN") == "1"}
 	var err error

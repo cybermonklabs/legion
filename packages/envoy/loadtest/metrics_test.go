@@ -22,10 +22,6 @@ dispatch_doc_writer_queued 0
 dispatch_label_escapes{path="a\"b\\c\nd"} 1
 envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"} 2
 envoy_dispatch_advisory_lock_wait_seconds_bucket{lock="issue-rank",le="+Inf"} 4
-envoy_dispatch_created_spec_index_lag_seconds_bucket{le="0.05"} 2
-envoy_dispatch_created_spec_index_lag_seconds_bucket{le="+Inf"} 3
-envoy_dispatch_created_spec_index_lag_seconds_sum 0.375
-envoy_dispatch_created_spec_index_lag_seconds_count 3
 envoy_dispatch_http_requests_total 9
 go_goroutines 42
 process_cpu_seconds_total 1.25
@@ -46,10 +42,6 @@ func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
 		`dispatch_label_escapes{path="a\"b\\c\nd"}`:                                     1,
 		`envoy_dispatch_advisory_lock_wait_seconds_bucket{le="+Inf",lock="issue-rank"}`: 4,
 		`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`:    2,
-		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="0.05"}`:               2,
-		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="+Inf"}`:               3,
-		`envoy_dispatch_created_spec_index_lag_seconds_sum`:                             0.375,
-		`envoy_dispatch_created_spec_index_lag_seconds_count`:                           3,
 	}
 	if len(m) != len(want) {
 		t.Fatalf("parsed %d series %v, want %d", len(m), m, len(want))
@@ -80,31 +72,21 @@ func TestScrapeMetricsFailsWithoutTheEndpoint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/ok/"):
-			fmt.Fprint(w, metricsText)
+			_, _ = fmt.Fprint(w, metricsText)
 		case strings.HasPrefix(r.URL.Path, "/locks/"):
-			fmt.Fprint(w, "envoy_dispatch_advisory_lock_hold_seconds_count{lock=\"issue-rank\"} 2\n")
+			_, _ = fmt.Fprint(w, "envoy_dispatch_advisory_lock_hold_seconds_count{lock=\"issue-rank\"} 2\n")
 		case strings.HasPrefix(r.URL.Path, "/other/"):
-			fmt.Fprint(w, "go_goroutines 3\nenvoy_dispatch_http_requests_total 9\n")
+			_, _ = fmt.Fprint(w, "go_goroutines 3\nenvoy_dispatch_http_requests_total 9\n")
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 	m, err := scrapeMetrics(srv.URL + "/ok")
-	if err != nil || m[`dispatch_doc_writer_queued`] != 0 || m[`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`] != 2 || len(m) != 13 {
+	if err != nil || m[`dispatch_doc_writer_queued`] != 0 || m[`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`] != 2 || len(m) != 9 {
 		t.Fatalf("scrapeMetrics = %v, %v", m, err)
 	}
-	// The created spec's index lag histogram is kept whole, and no other envoy_dispatch_* series.
-	for key, want := range map[string]float64{
-		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="0.05"}`: 2,
-		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="+Inf"}`: 3,
-		`envoy_dispatch_created_spec_index_lag_seconds_sum`:               0.375,
-		`envoy_dispatch_created_spec_index_lag_seconds_count`:             3,
-	} {
-		if got, ok := m[key]; !ok || got != want {
-			t.Errorf("scrapeMetrics kept %s = %v (present %t), want %v", key, got, ok, want)
-		}
-	}
+	// No envoy_dispatch_* series but the advisory-lock timers is kept.
 	if _, kept := m[`envoy_dispatch_http_requests_total`]; kept {
 		t.Errorf("scrapeMetrics kept envoy_dispatch_http_requests_total, which no reader of the scrape reads")
 	}

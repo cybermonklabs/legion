@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 import "github.com/sjawhar/envoy/internal/clock"
@@ -80,7 +79,6 @@ type Deps struct {
 	Store       *store.Store
 	Persistence VersionedStore
 	Events      *events.Broker
-	Metrics     *metrics.Registry
 	Identity    identity.Identity
 	// Origins is the web origins whose dashboard URLs the service reads as references
 	// (text.ServerOrigins): the canonical one (DISPATCH_SERVER_URL) first, then each other address
@@ -106,15 +104,6 @@ type Deps struct {
 	// test sets another, so that a write past the bound needs a document of a few blocks rather
 	// than two thousand.
 	DeferBlockIndexBlocks int
-	// CreateIndexDeferral is DISPATCH_CREATE_INDEX_DEFERRAL=on, read once at boot: an issue create
-	// writes its new spec's typed nodes in its own transaction and leaves the rest of the spec's
-	// block index, references and block graph owed to the settlement after its commit
-	// (Ledger.OweCreatedSpecIndex, CreatedSpecNodes). False, off and the default, the create
-	// writes them all in its own transaction (Ledger.IndexCreatedSpec) and owes nothing. It gates
-	// nothing else: an edit's payment of a created spec's debt (payCreatedSpecDebt), a write
-	// route's (PayCreatedSpecIndex) and the reconciliation's wake each act wherever a debt row
-	// stands, which a process of either setting may have left.
-	CreateIndexDeferral bool
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
@@ -263,10 +252,7 @@ type Service struct {
 	// blockIndexBound is Deps.DeferBlockIndexBlocks, deferBlockIndexBlocks when that is zero or
 	// less: the number of blocks above which IndexDocumentReferences leaves a version's blocks to
 	// the block-index reconciliation.
-	blockIndexBound     int
-	createdSpecIndexLag *metrics.Histogram
-	// createIndexDeferral is Deps.CreateIndexDeferral (Ledger.CreateIndexDeferral).
-	createIndexDeferral bool
+	blockIndexBound int
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
@@ -421,12 +407,6 @@ type Service struct {
 	// Nil outside tests; tests return an error from it to kill that transaction and find that
 	// none of the three survived it.
 	afterBlockIndexWrite func(artifactID string) error
-	// createDebtPayment runs in the transaction of each payment of a created spec's first index
-	// (payFirstIndex: an edit's, payCreatedSpecDebt, and a write route's, PayCreatedSpecIndex)
-	// before the payment reads the debt, and the function it answers runs once the payment has
-	// returned, with whether it indexed the spec. Nil outside tests; a test reads the payment's
-	// tables there in that transaction (ObserveCreateDebtPaymentsForTest).
-	createDebtPayment func(ctx context.Context, tx pgx.Tx) func(indexed bool)
 	// afterExcerptRead runs in reconcileReferenceExcerpts once it has read one document outside a
 	// transaction and cut its excerpts, and before it opens the transaction that takes the
 	// document owner's lock to record them. Nil outside tests; tests use it to commit a newer
@@ -1140,14 +1120,6 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
-	var createdSpecIndexLag *metrics.Histogram
-	if deps.Metrics != nil {
-		createdSpecIndexLag = deps.Metrics.NewHistogram(
-			"envoy_dispatch_created_spec_index_lag_seconds",
-			"Seconds from marking a created spec's block index owed to committing its reconciliation.",
-			[]float64{.01, .025, .05, .1, .2, .35, .5, .75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 5, 10, 20, 30, 60},
-		)
-	}
 	// The Go memory limit is the process's, set before New runs (GOMEMLIMIT, or the runtime's
 	// default of none), so the budget is read once here.
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
@@ -1161,32 +1133,30 @@ func New(deps Deps) *Service {
 		persist = pg
 	}
 	service := &Service{
-		store:               deps.Store,
-		persistence:         persist,
-		processID:           processID,
-		events:              deps.Events,
-		identity:            deps.Identity,
-		origins:             deps.Origins,
-		settle:              settle,
-		markWait:            markWait,
-		now:                 time.Now,
-		markTimer:           markTimerOn(deps.Clock),
-		timers:              make(map[uint64]clock.Timer),
-		unrecordedMarkTTL:   unrecordedMarkTTL,
-		editNoticeQuiet:     editNoticeQuiet,
-		clock:               serviceClock,
-		excerptClock:        deps.Clock,
-		shutdownDrain:       deps.ShutdownDrainDeadline,
-		buildCommit:         deps.BuildCommit,
-		markingRule:         refs.BlockIndexMarkingRule,
-		blockIndexBound:     blockIndexBound,
-		createdSpecIndexLag: createdSpecIndexLag,
-		createIndexDeferral: deps.CreateIndexDeferral,
-		reads:               newDocumentReads(readBudget),
-		roomCap:             roomCap,
-		connectionCap:       connectionCap,
-		maxPendingItems:     maxUpdateItems,
-		logger:              deps.Logger,
+		store:             deps.Store,
+		persistence:       persist,
+		processID:         processID,
+		events:            deps.Events,
+		identity:          deps.Identity,
+		origins:           deps.Origins,
+		settle:            settle,
+		markWait:          markWait,
+		now:               time.Now,
+		markTimer:         markTimerOn(deps.Clock),
+		timers:            make(map[uint64]clock.Timer),
+		unrecordedMarkTTL: unrecordedMarkTTL,
+		editNoticeQuiet:   editNoticeQuiet,
+		clock:             serviceClock,
+		excerptClock:      deps.Clock,
+		shutdownDrain:     deps.ShutdownDrainDeadline,
+		buildCommit:       deps.BuildCommit,
+		markingRule:       refs.BlockIndexMarkingRule,
+		blockIndexBound:   blockIndexBound,
+		reads:             newDocumentReads(readBudget),
+		roomCap:           roomCap,
+		connectionCap:     connectionCap,
+		maxPendingItems:   maxUpdateItems,
+		logger:            deps.Logger,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)

@@ -45,18 +45,19 @@ var storeWriteCallSites = map[string]string{
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
-	// event, an issue's spec, whose create appends what its pass over the spec's requirements,
-	// checks and plan tasks stated under issue.created before its typed facts (QueueCausedStart),
-	// the payment of a created spec's owed index, which the block-index tick, an edit inside the
-	// lag and a write route that names a block of the spec all make (payOwedIndex), and the seed's
-	// documents. A settlement's version states it right after its event (appendCausedEvents, above).
+	// event, an issue's spec, whose create past the inline bound appends what its pass over the
+	// spec's requirements, checks and plan tasks stated under issue.created (QueueCausedStart),
+	// the block-index tick (indexOwedDocument), and the seed's documents. A settlement's version
+	// states it right after its event (appendCausedEvents, above). api's rig drives a create within
+	// the bound, whose QueueCausedStart queues no caused write; past the bound its write is one
+	// QueueCaused after the rows the create holds, so refs' TestCausedTakesTheStoreLockOrder proves it.
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"docs/reference_excerpts.go#QueueCausedStart":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"docs/reference_excerpts.go#QueueCausedStart":   "refs#TestCausedTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
-	"docs/block_index.go#payOwedIndex":              "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	"docs/block_index.go#indexOwedDocument":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
 	// comment's node before the comments row that names it (queueCommentRow, through
 	// graphstore.QueueNodes), then its tuples and its cause under the event appended after both,

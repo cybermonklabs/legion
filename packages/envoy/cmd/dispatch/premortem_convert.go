@@ -15,11 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // premortemConvertUsage is what `envoy-dispatch premortem-convert` prints for -h, a usage error
@@ -38,12 +34,6 @@ document's newest version, each with its heading, its early warning and its prev
 prevented_by tuple to each check the map names for a risk. It prints the report as JSON: the
 document, the lens, and each risk with its checks and its reason. A document converted already
 is reported as such, naming its lens, and nothing is written.
-
-Before it converts, it indexes each spec of an issue the map's checks stand under whose create
-left it unindexed, as the server would, and reads a dashboard link in that spec as a reference
-only at one of the server's origins. So it needs the server's origins: DISPATCH_SERVER_URL (or
-dispatch.serverUrl in envoy.json), and DISPATCH_SERVED_ORIGINS and DISPATCH_FORMER_ORIGINS as the
-server takes them.
 
   --issue         the issue the document belongs to
   --artifact      the document's slug
@@ -76,27 +66,19 @@ the check, with --dry-run as without it, and the document stays unretired.
 Exit 0 when it converted, ran dry, or found the document converted already, printing the report; 1
 when it refused (the map file, or a document that is none, no pre-mortem, or retired by anything
 but a conversion), naming why and writing nothing; 2 when it could not run (a flag it does not
-take, no DATABASE_URL, no server URL, an origin setting the server would refuse, a database it
-could not reach, a write that failed).
+take, no DATABASE_URL, a database it could not reach, a write that failed).
 `
 
 // premortemConvert is `envoy-dispatch premortem-convert`, the command that runs the pre-mortem
-// conversion (api.ConvertPremortemPaying, spec requirement r-premortem-nodes), which the
+// conversion (api.ConvertPremortem, spec requirement r-premortem-nodes), which the
 // route POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert runs too. It reads its map
 // from the file --prevented-by names (parsePreventedBy), runs the conversion in one transaction of
 // its own against DATABASE_URL as api.PremortemConverter, the server's own credential, and prints
 // the report the route answers. It migrates nothing: the schema it writes into is the
-// deployment's own. As the route does, it first pays the index each spec of an issue the map's
-// checks stand under still owes from its create, through a document service of its own over the
-// server's origins (rebuildRefsOrigins), so a check of a spec created a moment before is read as
-// it is after the settlement. It reads those origins from env once its flags and its map file are
-// read, so -h and a usage error answer whatever they say, and as rebuild-refs does it refuses a
-// blank server URL before it opens the database: with no canonical origin the payment would drop
-// every dashboard-URL mention of the spec from its references, and it clears the debt, so nothing
-// would index that version again. The document.retired event the retirement appends, and the
-// settlement event a payment appends, reach every server's stream from its commit, as any
-// committed event does (api's event relay), so the command publishes nothing itself.
-func premortemConvert(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
+// deployment's own. The document.retired event the retirement appends reaches every server's
+// stream from its commit, as any committed event does (api's event relay), so the command
+// publishes nothing itself.
+func premortemConvert(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("premortem-convert", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() { fmt.Fprint(errOut, premortemConvertUsage) }
@@ -133,19 +115,8 @@ func premortemConvert(ctx context.Context, args []string, env settingValues, out
 		fmt.Fprintf(errOut, "premortem-convert: %s:%v\n", *mapFile, err)
 		return 1
 	}
-	databaseURL := env.get("DATABASE_URL")
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(errOut, "premortem-convert: DATABASE_URL is required")
-		return 2
-	}
-	serverURL := loadServerURL(env)
-	if strings.TrimSpace(serverURL) == "" {
-		fmt.Fprintln(errOut, "premortem-convert: dispatch.server_url is required to recognise dashboard URLs; refusing to drop URL-form mentions")
-		return 2
-	}
-	origins, err := rebuildRefsOrigins(env, serverURL)
-	if err != nil {
-		fmt.Fprintf(errOut, "premortem-convert: %v\n", err)
 		return 2
 	}
 	database, err := store.Open(ctx, databaseURL)
@@ -154,7 +125,7 @@ func premortemConvert(ctx context.Context, args []string, env settingValues, out
 		return 2
 	}
 	defer database.Pool.Close()
-	report, err := convertPremortem(ctx, database, origins, *issue, *artifact, entries, *dryRun)
+	report, err := convertPremortem(ctx, database, *issue, *artifact, entries, *dryRun)
 	var refusedMap *api.PremortemMapError
 	var refusedDocument *api.PremortemDocumentError
 	switch {
@@ -180,23 +151,13 @@ func premortemConvert(ctx context.Context, args []string, env settingValues, out
 	return 0
 }
 
-// convertPremortem runs api.ConvertPremortemPaying on database in one transaction of its own, as
-// the server's own credential, and commits it: what the command runs once its map file is read.
-// Its document service is built as a backfill command's is (a store, a broker and the server's
-// origins, over the block schema the store holds), but without The Spec's form gate
-// (gatedDocumentService sets it through api.NewSpecForm), which only a carry of an approval asks
-// (docs.Service.SetFormGate). The payment of a new spec's index reads that spec through it, as the
-// server's own service would.
-func convertPremortem(ctx context.Context, database *store.Store, origins text.Origins, issue, artifact string, entries []api.PremortemEntry, dryRun bool) (api.PremortemReport, error) {
-	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
-		return api.PremortemReport{}, fmt.Errorf("install the block schema from the store: %w", err)
-	}
-	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins})
-	defer func() { _ = documents.Shutdown(context.Background()) }()
+// convertPremortem runs api.ConvertPremortem on database in one transaction of its own, as the
+// server's own credential, and commits it: what the command runs once its map file is read.
+func convertPremortem(ctx context.Context, database *store.Store, issue, artifact string, entries []api.PremortemEntry, dryRun bool) (api.PremortemReport, error) {
 	var report api.PremortemReport
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		report, _, _, err = api.ConvertPremortemPaying(ctx, tx, documents, api.PremortemConverter, api.PremortemConverter, issue, artifact, entries, dryRun)
+		report, _, err = api.ConvertPremortem(ctx, tx, api.PremortemConverter, api.PremortemConverter, issue, artifact, entries, dryRun)
 		return err
 	})
 	return report, err

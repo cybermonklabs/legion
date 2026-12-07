@@ -114,9 +114,6 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.CreateIndexDeferral, err = createIndexDeferral(env); err != nil {
-		return bootConfig{}, err
-	}
 	return boot, nil
 }
 
@@ -232,21 +229,6 @@ func searchFillOff(env settingValues) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
-	}
-}
-
-// createIndexDeferral reads DISPATCH_CREATE_INDEX_DEFERRAL: on defers an issue create's index of
-// its new spec to the block-index reconciliation after its commit, and off, or unset, writes that
-// index in the create's own transaction (docs.Deps.CreateIndexDeferral). Any other value refuses
-// the boot, naming the variable.
-func createIndexDeferral(env settingValues) (bool, error) {
-	switch value := env.get("DISPATCH_CREATE_INDEX_DEFERRAL"); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("DISPATCH_CREATE_INDEX_DEFERRAL=%q (expected on or off)", value)
 	}
 }
 
