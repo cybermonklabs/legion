@@ -463,8 +463,9 @@ exports_files(
 )
 
 # Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
-# target), the image targets' context files (.dockerignore, which shapes the root context), and
-# actionlint's configuration (//.github/scripts:actionlint).
+# target), the image targets' context files (.dockerignore, which shapes the root context),
+# actionlint's configuration (//.github/scripts:actionlint), and the configuration file the
+# planner's tests plan every source job of (//tools/bazelci/cmd/bazel-shards:bazel-shards_test).
 # keep
 exports_files(
     [
@@ -484,6 +485,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
+        "//tools/bazelci/cmd/bazel-shards:__pkg__",
     ],
 )
 

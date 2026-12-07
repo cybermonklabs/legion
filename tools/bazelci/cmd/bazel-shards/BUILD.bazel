@@ -37,18 +37,22 @@ go_binary(
 )
 
 # The report-skips tests compile and run fixture Go tests with the go of the Go SDK Bazel fetched,
-# and run the real database-skips.sh over their output.
+# and run the real database-skips.sh over their output. The plan's tests plan every source job of
+# the repository's configuration file, which they read from the tree's root.
 go_test(
     name = "bazel-shards_test",
     srcs = [
         "dispatch_test.go",
+        "modes_test.go",
         "plan_test.go",
         "policy_test.go",
         "report_test.go",
+        "request_test.go",
         "run_test.go",
         "tagged_test.go",
     ],
     data = [
+        "//:.github/ci/configurations.json",  # keep
         "//packages/envoy/scripts:database-skips.sh",
         "//tools/bazelci:shard_run_fixtures",
     ],
