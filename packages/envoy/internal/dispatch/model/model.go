@@ -4303,8 +4303,6 @@ type Message struct {
 	// RepliesToBlock is the node id messages.replies_to_block stores, null for a message that
 	// names no block; ReplyBlock is read from it, and only for a message that names one.
 	RepliesToBlock *string `json:"-"`
-	// SendRequestKey is private to the author and is never serialized as part of the message.
-	SendRequestKey *string `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
