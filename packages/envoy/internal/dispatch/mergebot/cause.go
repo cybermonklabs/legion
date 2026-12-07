@@ -1,0 +1,280 @@
+package mergebot
+
+import (
+	"encoding/json"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+)
+
+// The failed-target file: what the cause reader reads (FindCause), one for each failed leg of a
+// CI run. The step "Write each failed target and the files it reads" of
+// .github/actions/bazel-test/action.yml writes it, through `bazel-replay failed-inputs`
+// (tools/bazelci/cmd/bazel-replay), once the leg's Bazel command has failed. It uploads it alone,
+// as the artifact FailedTargetsArtifactPrefix + "<job>-<unit>-<leg>" (the action's job, unit and
+// leg inputs) whose zip holds the one file FailedTargetsName, so the reader's caller downloads it
+// with delivery.ReadArtifactFile, which reads the one file of a zip. A leg that passed writes
+// none.
+const (
+	FailedTargetsArtifactPrefix = "bazel-failed-"
+	FailedTargetsName           = "failed-targets.json"
+	// FailedTargetsVersion is the version of the file's format this reader reads. A change to
+	// what a field means takes a new version, and a file of another version names no cause.
+	FailedTargetsVersion = 1
+)
+
+// FailedTargetsFile is the failed-target file's JSON object. Its fields:
+//
+//   - version: FailedTargetsVersion.
+//   - complete: true when every target the leg asked for ran to a result, so each target that
+//     failed is in targets and every other target passed. Bazel's command then ended SUCCESS or
+//     TESTS_FAILED, and no target ended with no result of its own (a test summary of NO_STATUS,
+//     INCOMPLETE or TOOL_HALTED_BEFORE_TESTING, a target aborted for any reason but SKIPPED). A
+//     build failure stops the command, so targets after it have no result: false. A missing
+//     field reads false.
+//   - reason: why complete is false, in words for a person; empty when it is true.
+//   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
+//     change can change every target's actions: a path whose base name is one of global_names, or
+//     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
+//     rules, macros and module extensions, and the files the module extensions read). It is
+//     globalFile of tools/bazelci/cmd/bazel-replay/graph.go, written out by the writer, so the rule
+//     has one source.
+//   - packages: every Bazel package of the leg's checkout, as the directory, relative to the
+//     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
+//     command's --deleted_packages names is no package (its files are plain files of the package
+//     above it), so it is left out.
+//   - targets: each failed target, sorted by label, with label (as Bazel's build events name it),
+//     status (the test summary's overall status: FAILED, TIMEOUT, REMOTE_FAILURE or
+//     FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and failed to build) and
+//     inputs: the repository files the target reads, sorted, relative to the workspace. They are
+//     the walk of tools/bazelci/cmd/bazel-replay/graph.go (Graph.Files) over
+//     `bazel query 'deps(<the failed targets>)' --output=streamed_jsonproto` at the leg's
+//     checkout: each source file of the main repository in the target's transitive closure, and
+//     the BUILD file of each rule of the main repository in it.
+//
+// A file of 27,000 inputs, as the whole tree of cybermonklabs/legion was in December 2026, is
+// about 2 MB of a target's inputs; the caller's limit on the download bounds how many such targets
+// a file can hold, and a file past it names no cause.
+type FailedTargetsFile struct {
+	Version        int            `json:"version"`
+	Complete       bool           `json:"complete"`
+	Reason         string         `json:"reason,omitempty"`
+	GlobalNames    []string       `json:"global_names"`
+	GlobalSuffixes []string       `json:"global_suffixes"`
+	Packages       []string       `json:"packages"`
+	Targets        []FailedTarget `json:"targets"`
+}
+
+// FailedTarget is one failed target of a FailedTargetsFile.
+type FailedTarget struct {
+	Label  string   `json:"label"`
+	Status string   `json:"status"`
+	Inputs []string `json:"inputs"`
+}
+
+// MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
+// pull request's files (GET /repos/{owner}/{repo}/pulls/{number}/files). Files holds each path the
+// change leaves a file at: an added, modified or copied file's filename, and a renamed file's new
+// one. Removed holds each path the change takes a file away from: a removed file's filename, and a
+// renamed file's previous_filename. Truncated says GitHub cut the list short (it lists at most
+// 3000 files), so the change may touch any file.
+type MemberChange struct {
+	Number    int
+	Files     []string
+	Removed   []string
+	Truncated bool
+}
+
+// CauseVerdict is what a red group does by its cause (R5).
+type CauseVerdict string
+
+const (
+	// CauseLands: no member's change reaches any failed target of a complete run, so the failures
+	// are not the group's. The group lands, and the failures go on main's record.
+	CauseLands CauseVerdict = "lands"
+	// CauseLeaves: each member that a failed target names alone leaves the group, with no split,
+	// and the rest is built and tested again.
+	CauseLeaves CauseVerdict = "leaves"
+	// CauseSplits: the cause names no single member, or is unknown. The group splits in halves.
+	CauseSplits CauseVerdict = "splits"
+)
+
+// CauseTarget is one failed target of a run and the numbers of the group's members whose change
+// reaches it, ascending: none, one or several.
+type CauseTarget struct {
+	Label   string
+	Status  string
+	Members []int
+}
+
+// Cause is what the failed-target files of one failed run say of a group. Unknown says why they
+// name no cause, and is empty when they do. Complete is true when every file is complete and
+// every failed target names its inputs, so a failed target that no member reaches shows a failure
+// that is not the group's. Targets holds each failed target of each file, in the files' order.
+type Cause struct {
+	Unknown  string
+	Complete bool
+	Targets  []CauseTarget
+}
+
+// FindCause reads the failed-target file of each failed leg of a run of the group's commit, and
+// finds which members' changes reach each failed target. artifacts holds one entry for each failed
+// job of the run: its leg's file's bytes, or nil for a failed job that wrote none (a job that runs
+// no Bazel leg, or a leg that failed before Bazel wrote its build events). The cause is unknown,
+// and the group splits, when artifacts is empty (with no build graph no test has inputs to read),
+// when an entry is nil or no file this reader reads, and when the files name no failed target,
+// since the run then failed outside them.
+//
+// A member's change reaches a failed target when GitHub cut its file list short; when a path it
+// touches is a global file (the file's global_names and global_suffixes); when a path it touches
+// is one of the target's inputs; and when a path it removes lies under a package (the nearest
+// directory above it that the file's packages name) whose BUILD or BUILD.bazel file the target
+// reads, since a glob of that package could have read the removed file, and only that package's
+// globs could.
+func FindCause(artifacts [][]byte, members []MemberChange) Cause {
+	if len(artifacts) == 0 {
+		return Cause{Unknown: "the run has no failed-target file, so no build graph names the inputs of its failed targets"}
+	}
+	c := Cause{Complete: true}
+	for i, data := range artifacts {
+		if data == nil {
+			return Cause{Unknown: fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1)}
+		}
+		var f FailedTargetsFile
+		if err := json.Unmarshal(data, &f); err != nil {
+			return Cause{Unknown: fmt.Sprintf("failed-target file %d: %v", i+1, err)}
+		}
+		if f.Version != FailedTargetsVersion {
+			return Cause{Unknown: fmt.Sprintf("failed-target file %d is of version %d, and this reader reads version %d", i+1, f.Version, FailedTargetsVersion)}
+		}
+		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {
+			return Cause{Unknown: fmt.Sprintf("failed-target file %d names no packages or no global files, so a removed or global file could reach a target unseen", i+1)}
+		}
+		c.Complete = c.Complete && f.Complete
+		rule := newReachRule(f)
+		for _, t := range f.Targets {
+			if len(t.Inputs) == 0 {
+				// Every rule reads its own BUILD file, so a target with no inputs is one whose
+				// inputs the writer could not read: it cannot show that no member reaches it.
+				c.Complete = false
+			}
+			inputs := make(map[string]bool, len(t.Inputs))
+			for _, p := range t.Inputs {
+				inputs[p] = true
+			}
+			ct := CauseTarget{Label: t.Label, Status: t.Status}
+			for _, m := range members {
+				if rule.reaches(m, inputs) {
+					ct.Members = append(ct.Members, m.Number)
+				}
+			}
+			slices.Sort(ct.Members)
+			ct.Members = slices.Compact(ct.Members)
+			c.Targets = append(c.Targets, ct)
+		}
+	}
+	if len(c.Targets) == 0 {
+		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them"}
+	}
+	return c
+}
+
+// Verdict is what the group does by the cause, and the members that leave it, ascending. An
+// unknown cause splits. Each member that a failed target names alone leaves, and the rest is
+// tested again with no split: a target that several members reach may be the work of one that
+// leaves. With none named alone, a target that several members reach splits the group. With every
+// failed target reached by no member, the group lands, but only when the cause is complete: a run
+// that stopped before every target ran cannot show that the group's change breaks nothing, so it
+// splits.
+func (c Cause) Verdict() (CauseVerdict, []int) {
+	if c.Unknown != "" {
+		return CauseSplits, nil
+	}
+	var leave []int
+	several := false
+	for _, t := range c.Targets {
+		switch len(t.Members) {
+		case 0:
+		case 1:
+			leave = append(leave, t.Members[0])
+		default:
+			several = true
+		}
+	}
+	if len(leave) > 0 {
+		slices.Sort(leave)
+		return CauseLeaves, slices.Compact(leave)
+	}
+	if several || !c.Complete {
+		return CauseSplits, nil
+	}
+	return CauseLands, nil
+}
+
+// reachRule is a failed-target file's rule for which changed paths reach a target beyond its
+// inputs: its global files and its packages.
+type reachRule struct {
+	globalNames    map[string]bool
+	globalSuffixes []string
+	packages       map[string]bool
+}
+
+func newReachRule(f FailedTargetsFile) reachRule {
+	r := reachRule{globalNames: map[string]bool{}, globalSuffixes: f.GlobalSuffixes, packages: map[string]bool{}}
+	for _, n := range f.GlobalNames {
+		r.globalNames[n] = true
+	}
+	for _, p := range f.Packages {
+		r.packages[p] = true
+	}
+	return r
+}
+
+func (r reachRule) global(p string) bool {
+	base := path.Base(p)
+	if r.globalNames[base] {
+		return true
+	}
+	for _, s := range r.globalSuffixes {
+		if s != "" && strings.HasSuffix(base, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// pkg is the package that holds p: the nearest directory above it that is a package.
+func (r reachRule) pkg(p string) (string, bool) {
+	for dir := path.Dir(p); ; dir = path.Dir(dir) {
+		key := dir
+		if dir == "." {
+			key = ""
+		}
+		if r.packages[key] {
+			return key, true
+		}
+		if dir == "." || dir == "/" {
+			return "", false
+		}
+	}
+}
+
+func (r reachRule) reaches(m MemberChange, inputs map[string]bool) bool {
+	if m.Truncated {
+		return true
+	}
+	for _, list := range [][]string{m.Files, m.Removed} {
+		for _, p := range list {
+			if r.global(p) || inputs[p] {
+				return true
+			}
+		}
+	}
+	for _, p := range m.Removed {
+		if pkg, ok := r.pkg(p); ok && (inputs[path.Join(pkg, "BUILD.bazel")] || inputs[path.Join(pkg, "BUILD")]) {
+			return true
+		}
+	}
+	return false
+}
