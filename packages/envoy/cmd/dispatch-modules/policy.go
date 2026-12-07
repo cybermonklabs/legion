@@ -27,13 +27,38 @@ type policy struct {
 	// libNotes holds each path that a note of dispatch-lib's depends_on that is no module note
 	// claims, such as internal/clock.
 	libNotes map[string]bool
-	closures map[string][]string
+	// wireFamilies are the prefixes, each a claim's path and a slash, of the directory claims by
+	// which a module claims its own wire family, packages/envoy/dispatchwire/<module>.
+	wireFamilies []string
+	// eventsFiles holds the path of each claim, of any kind, by which a module claims its own events
+	// file, packages/envoy/dispatchwire/events/<module>.go.
+	eventsFiles map[string]bool
+	closures    map[string][]string
+	// fileModules holds fileModule's answer for each file that Refusals has been asked of, since a
+	// caller asks Refusals once for each import of a file. Neither it nor closures is guarded by a
+	// lock, so a policy is not safe for concurrent use.
+	fileModules map[string]fileModuleAnswer
+}
+
+// fileModuleAnswer is what fileModule gives for a file: the module, or the error.
+type fileModuleAnswer struct {
+	module string
+	err    error
 }
 
 func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) {
 	claims := set.ModuleClaims()
 	p := &policy{set: set, fsys: fsys, modulePath: modulePath, claims: claims, dirClaims: directoryClaims(claims),
-		importable: map[string]bool{}, libNotes: map[string]bool{}, closures: map[string][]string{}}
+		importable: map[string]bool{}, libNotes: map[string]bool{}, eventsFiles: map[string]bool{},
+		closures: map[string][]string{}, fileModules: map[string]fileModuleAnswer{}}
+	for _, c := range claims {
+		if c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module {
+			p.wireFamilies = append(p.wireFamilies, c.Path+"/")
+		}
+		if c.Path == tables.WireRoot+"/events/"+c.Module+".go" {
+			p.eventsFiles[c.Path] = true
+		}
+	}
 	pkgs, err := set.TreePackages()
 	if err != nil {
 		return nil, err
@@ -85,9 +110,14 @@ func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) 
 // A file that no module's claim decides is under no rule. It fails where two notes' claims decide
 // the file alike.
 func (p *policy) Refusals(file, imp string) ([]string, error) {
-	owner, err := p.fileModule(file)
-	if err != nil || owner == "" {
-		return nil, err
+	answer, ok := p.fileModules[file]
+	if !ok {
+		answer.module, answer.err = p.fileModule(file)
+		p.fileModules[file] = answer
+	}
+	owner := answer.module
+	if answer.err != nil || owner == "" {
+		return nil, answer.err
 	}
 	dir := path.Dir(file)
 	target, own := p.packageDir(imp)
@@ -315,9 +345,8 @@ func (p *policy) usecase(dir string) string {
 
 // inWireRule says whether file is in a module's own wire family or is its own events file.
 func (p *policy) inWireRule(file string) bool {
-	return slices.ContainsFunc(p.claims, func(c tables.ModuleClaim) bool {
-		family := c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module && strings.HasPrefix(file, c.Path+"/")
-		return family || c.Path == tables.WireRoot+"/events/"+c.Module+".go" && c.Path == file
+	return p.eventsFiles[file] || slices.ContainsFunc(p.wireFamilies, func(prefix string) bool {
+		return strings.HasPrefix(file, prefix)
 	})
 }
 

@@ -678,11 +678,10 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		if len(p.problems) > 0 {
 			t.Errorf("prove at the move's head names the problems %q; want none", p.problems)
 		}
-		for run := 1; run <= 2; run++ {
-			if problems := mustLoad(t, p, run); len(problems) > 0 {
-				t.Errorf("the load check of run %d at the move's head names %q; want none", run, problems)
-			}
-		}
+		// The load check of each run starts here and runs go list in its tree while the inventory,
+		// which changes nothing that a load check reads, holds the rows; their problems are read at
+		// the end.
+		loads := startLoads(t, p)
 		// The inventory, which reads the notes at the move's head, holds every row: identity's named
 		// rows among them, whose preferred paths no longer fill their role.
 		in := newProofInventory(t, p)
@@ -692,6 +691,12 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		// No nest of the notes fills identity's role once apicode left api's directory, so its rows
 		// import a scratch claim of platform inside api's scratch claim, with the rows' results.
 		requireScratchNest(t, p)
+		loaded := loads()
+		for run := 1; run <= 2; run++ {
+			if problems := loaded[run-1]; len(problems) > 0 {
+				t.Errorf("the load check of run %d at the move's head names %q; want none", run, problems)
+			}
+		}
 	})
 }
 
