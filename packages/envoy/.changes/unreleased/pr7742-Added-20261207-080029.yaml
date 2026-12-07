@@ -7,14 +7,17 @@ body: |-
   its URL needs no new setting; with neither, no such token is taken. Dispatch checks GitHub's
   issuer and keys, that audience and the token's expiry, and holds the result to a
   `pull_request`, `merge_group` or `schedule` run of `.github/workflows/ci.yaml` of the project's
-  default repository, its commit the `head_sha` of the job's check run (for a pull request, the
-  pull request's head), and its check to the job `checkrunjob.JobOf` reads from the check run's
-  name, so a job of a called workflow, a leg of a matrix job among them, writes too. Its refusals
-  are `ACTIONS_TOKEN_AUDIENCE`, `ACTIONS_TOKEN_EXPIRED`, `ACTIONS_TOKEN_INVALID`,
+  default repository, a pull request's run only where the token's `base_ref` is the repository's
+  default branch, its commit the `head_sha` of the job's check run (for a pull request, the pull
+  request's head), and its check to the job `checkrunjob.JobOf` reads from the check run's name,
+  so a job of a called workflow, a leg of a matrix job among them, writes too. Its refusals are
+  `ACTIONS_TOKEN_AUDIENCE`, `ACTIONS_TOKEN_EXPIRED`, `ACTIONS_TOKEN_INVALID`,
   `ACTIONS_ISSUER_UNAVAILABLE`, `RUN_EVENT_REFUSED`, `WORKFLOW_NOT_CI`,
-  `COMMIT_NOT_THE_CHECK_RUNS` and `CHECK_RUN_NO_JOB`, beside the route's own. The secrets
-  broker's results token writes as before, and such a token is refused every other route with
-  `RESULTS_ONLY_TOKEN`, as a results token is.
+  `PULL_REQUEST_BASE_NOT_DEFAULT` (which names the base and the default branch, with
+  `DEFAULT_BRANCH_NOT_SHOWN` and `DEFAULT_BRANCH_UNREADABLE` where GitHub refuses or does not
+  answer the read of the default branch), `COMMIT_NOT_THE_CHECK_RUNS` and `CHECK_RUN_NO_JOB`,
+  beside the route's own. The secrets broker's results token writes as before, and such a token
+  is refused every other route with `RESULTS_ONLY_TOKEN`, as a results token is.
 
   `ci-report` takes `--commit <sha>`, the commit the results are for and whose spec files it plans
   from, read through git, in place of the checkout's `HEAD`, `--report` once for each go test
@@ -28,8 +31,10 @@ body: |-
   tailnet only for a job some check names; it no longer runs `agent-secrets result-grant`, and its
   `job` input is gone: the job is the one its check run's name maps to. Its settings are one input,
   `config`, a JSON object from the secret `DISPATCH_RESULTS` whose every string it masks, and its
-  `report` takes paths or glob patterns, one a line. Every Go test job of
-  `.github/workflows/ci.yaml` now runs it after the upload of its go test events.
+  `report` takes paths or glob patterns, one a line. It writes nothing, and asks GitHub for no
+  token, for a pull request into another branch than the repository's default branch. Every Go
+  test job of `.github/workflows/ci.yaml` now runs it after the upload of its go test events, as
+  the step just before its ci-ok report.
 time: 2026-12-07T08:00:29Z
 custom:
-    Issue: INFRA-6586
+    Issue: pr7742

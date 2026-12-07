@@ -659,8 +659,8 @@ type server struct {
 	// (getSourceMap); register makes it.
 	sourceMapReads *semaphore.Weighted
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
-	// results route (spec_results.go) reads of GitHub for the life of the process
-	// (specresults.Reads).
+	// results route (spec_results.go) reads of GitHub for the life of the process, and a
+	// repository's default branch for a few minutes (specresults.Reads).
 	specReads specresults.Reads
 	// going is the action catalogue GET /api/v1/going/catalogue serves, and goingV2 the one GET
 	// /api/v2/going-actions serves: the dispatch tools that write, each held to the rows of its

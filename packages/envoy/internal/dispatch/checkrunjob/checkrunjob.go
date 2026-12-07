@@ -1,10 +1,16 @@
-// Package checkrunjob is the one reading of a GitHub check run's name as the job of a check of the
-// spec files (R5 of the spec): JobOf maps the name of the check run of a job, with the jobs of the
-// workflow file that job ran (ReadJobs), to the job a check's test part names, or to no job. It is
-// also the one reader of a workflow file's jobs: package specresults judges the check run of a
-// results token by what ReadJobs reads (specresults.Reads.JobOfCheckRun). It reads nothing of
-// GitHub, of Postgres or of the API, so spec-check and the reporter, which pick the checks of a
-// check run's job by it, take no more into their builds for it than the YAML library.
+// Package checkrunjob reads the name of a GitHub check run as the job of a check of the spec files
+// (R5 of the spec). JobOf maps the name of the check run of a job, with the jobs of the workflow
+// file that job ran (ReadJobs), to the job a check's test part names, or to no job: it is R5's
+// reading of the check run of a GitHub Actions token's job, which the results route judges that
+// token's result by, and the reading by which spec-check and the reporter pick the checks of a
+// check run's job. It is not the only reading of such a name: the result of a broker results
+// token is judged by specresults.Reads.JobOfCheckRun, a second reading with rules of its own.
+// JobOf refuses a name by which a check of one job would take the results of another: the name of
+// two jobs with no matrix, and a leg of a matrix job whose name a job with no matrix has too. The
+// package is also the one reader of a workflow file's jobs: package specresults judges the check
+// run of a results token by what ReadJobs reads (specresults.Reads.JobOfCheckRun). It reads
+// nothing of GitHub, of Postgres or of the API, so spec-check and the reporter, which pick the
+// checks of a check run's job by it, take no more into their builds for it than the YAML library.
 package checkrunjob
 
 import (
@@ -23,8 +29,9 @@ const CalledJobSeparator = " / "
 // of each of its jobs, the job's `name:` where it sets one and else its id, among the names of the
 // jobs with a matrix or among those of the jobs with none. A job whose name holds an expression
 // (`${{`) is in neither, since the names of its check runs are known only once a run evaluates it.
-// Problem, when set, is why the file says nothing of its jobs: it does not read as a workflow
-// file, or, where its reader sets it, it is over a bound of that reader's.
+// A list holds a name once for each job of that name, so JobOf and specresults see two jobs of one
+// name. Problem, when set, is why the file says nothing of its jobs: it does not read as a
+// workflow file, or, where its reader sets it, it is over a bound of that reader's.
 type Jobs struct {
 	Problem string   `json:"problem,omitempty"`
 	Matrix  []string `json:"matrix,omitempty"`
@@ -140,15 +147,20 @@ func LegOf(name, job string) (leg string, ok bool) {
 // called, the one the job ran, so <name> is the name of the job's check run in it, and all before
 // it is the calling job, every job of the chain of calls, outermost first. Then, in this order:
 //
-//   - where a job of the file with no matrix is named exactly <name>, the job is the whole name;
+//   - where a job of the file with no matrix is named exactly <name>, the job is the whole name,
+//     and where a second job of the file with no matrix is named <name> too, the name is no job's;
 //   - where <name> is `<P> (<leg>)` (LegOf) and the file declares a matrix job named <P>, or named
 //     `<P> (`, a text that holds an expression, and `)` (Jobs.ExpressionLegs), the job is the
-//     whole name with ` (<leg>)` removed;
+//     whole name with ` (<leg>)` removed, and where a job of the file with no matrix is named <P>
+//     too, the name is no job's;
 //   - else the name is no job's.
 //
-// A name that reads as a leg of two matrix jobs of two names <P> does not say which job ran, and
-// is no job's. The cut at the last " / " reads the name right only where neither the name of the
-// job's check run in its file nor a matrix value its leg's name carries holds " / ".
+// Two jobs with no matrix of one name make check runs of one name, and a leg of a matrix job <P>
+// beside a job with no matrix named <P> maps to the name of that job's own check run: either
+// would give a check of one job the results of the other, so neither name says which job ran. A
+// name that reads as a leg of two matrix jobs of two names <P> does not say which job ran either,
+// and is no job's. The cut at the last " / " reads the name right only where neither the name of
+// the job's check run in its file nor a matrix value its leg's name carries holds " / ".
 func JobOf(checkRun string, jobs Jobs) (string, error) {
 	if jobs.Problem != "" {
 		return "", fmt.Errorf("the workflow file does not say which jobs it holds: %s", jobs.Problem)
@@ -157,7 +169,16 @@ func JobOf(checkRun string, jobs Jobs) (string, error) {
 	if at := strings.LastIndex(checkRun, CalledJobSeparator); at >= 0 {
 		name = checkRun[at+len(CalledJobSeparator):]
 	}
-	if slices.Contains(jobs.Plain, name) {
+	plain := 0
+	for _, plainJob := range jobs.Plain {
+		if plainJob == name {
+			plain++
+		}
+	}
+	if plain > 1 {
+		return "", fmt.Errorf("%q is the name of %d jobs with no matrix of the workflow file, so it does not say which job ran", name, plain)
+	}
+	if plain == 1 {
 		return checkRun, nil
 	}
 	group := ""
@@ -174,6 +195,9 @@ func JobOf(checkRun string, jobs Jobs) (string, error) {
 	}
 	if group == "" {
 		return "", fmt.Errorf("no job with no matrix in the workflow file is named %q, and no matrix job of it makes a leg of that name", name)
+	}
+	if slices.Contains(jobs.Plain, group) {
+		return "", fmt.Errorf("%q reads as a leg of %q, a matrix job of the workflow file, and a job with no matrix of it is named %q too, so the leg would map to that job's name and it does not say which job ran", name, group, group)
 	}
 	return checkRun[:len(checkRun)-len(name)] + group, nil
 }
