@@ -35,14 +35,22 @@ func fixtureGrantEvidence() GrantEvidence {
 	return GrantEvidence{Version: 1, GrantID: fixtureGrant, RequestID: fixtureRequest, Policy: fixturePolicy(), ScopeDigest: fixtureHex,
 		IssueKey: "ACME-1", Model: "acme-model-1&2", PromptDigest: fixtureDigest, Names: []NameEvidence{
 			{Name: "ACME_GITHUB_READ", DecidedBy: DecidedByJudge, Delivery: DeliveryAirlock, Fingerprint: fixtureHex,
-				TargetKind: "github-repository", TargetResource: "acme/app"},
+				TargetKind: "github-repository", TargetResources: TargetResources{"acme/app"}},
 			{Name: "DATADOG_DISPATCH_RUM_READ", DecidedBy: DecidedByAutomatic, Delivery: DeliveryReleased},
 		}}
 }
 
+// fixtureTwoRepositoryGrant is the fixture grant whose judged name's GitHub target names two
+// repositories of one account, one entry of target_resources for each.
+func fixtureTwoRepositoryGrant() GrantEvidence {
+	grant := fixtureGrantEvidence()
+	grant.Names[0].TargetResources = TargetResources{"acme/app", "acme/lib"}
+	return grant
+}
+
 func fixtureCallEvidence() CallEvidence {
 	return CallEvidence{Version: 1, Incarnation: fixtureIncarnation, Seq: 7, GrantID: fixtureGrant, Name: "ACME_GITHUB_READ",
-		Fingerprint: fixtureHex, Policy: fixturePolicy(), GrantRevision: "41", TargetKind: "github-repository", TargetResource: "acme/app",
+		Fingerprint: fixtureHex, Policy: fixturePolicy(), GrantRevision: "41", TargetKind: "github-repository", TargetResources: TargetResources{"acme/app"},
 		ResolvedResource: "acme/app", Method: MethodGet, Host: "api.github.com",
 		Allow:         &AllowRow{Method: "GET", Host: "API.GitHub.com", PathPrefix: "/repos/acme/app/"},
 		ConfinedRoute: "api.github.com/repos/{}/{}", Outcome: OutcomeRefused, Code: "TARGET_MISMATCH", Status: 403, UpstreamStatus: 200}
@@ -61,6 +69,7 @@ func evidenceRecords() []struct {
 		json any
 	}{
 		{"grant record", reflect.TypeFor[GrantEvidence](), fixtureGrantEvidence()},
+		{"grant record of two repositories", reflect.TypeFor[GrantEvidence](), fixtureTwoRepositoryGrant()},
 		{"call record", reflect.TypeFor[CallEvidence](), fixtureCallEvidence()},
 		{"process line", reflect.TypeFor[ProcessEvidence](), ProcessEvidence{Version: 1, Incarnation: fixtureIncarnation, Seq: 0}},
 		{"released value", reflect.TypeFor[ReleasedValue](), ReleasedValue{Name: "DATADOG_DISPATCH_RUM_READ", ValueVersion: "memory-2"}},
@@ -243,6 +252,9 @@ func TestEveryEvidenceFieldHasAForm(t *testing.T) {
 				return
 			}
 			outside := formSamples[form].out[0]
+			if field.Type.Kind() == reflect.Slice {
+				outside = "[" + outside + "]"
+			}
 			changed, ok := setAtPath(doc, path, json.RawMessage(outside))
 			if !ok {
 				return
@@ -400,17 +412,35 @@ func TestTheProjectorRefusesAnUnsafeRecord(t *testing.T) {
 		}{
 			{"an unknown member", "detail.judge_evidence", "unknown member", grantedRow(t, with(doc, "reason_text", "x")), nil},
 			{"an issue key outside its form", "detail.judge_evidence.issue_key", "form", grantedRow(t, set(doc, "issue_key", "acme-1")), []string{"acme-1"}},
-			{"a target resource that holds a token's shape, which the archive marks", "detail.judge_evidence.names[0].target_resource", "form",
-				grantedRow(t, set(doc, "names.target_resource", token+"/app")), []string{token}},
+			{"a target resource that holds a token's shape, which the archive marks", "detail.judge_evidence.names[0].target_resources[0]", "form",
+				grantedRow(t, set(doc, "names.target_resources", []string{token + "/app"})), []string{token}},
 			{"a name that holds an AWS key's shape", "detail.judge_evidence.names[0].name", "form", grantedRow(t, set(doc, "names.name", awsShaped)), []string{awsShaped}},
 			{"a member in another case", "detail.judge_evidence.issue_key", "member in another case", grantedRow(t, renamed(doc, "issue_key", "Issue_Key")), nil},
 			{"a missing member", "detail.judge_evidence.scope_digest", "missing member", grantedRow(t, without(doc, "scope_digest")), nil},
 			{"a member named twice", "detail.judge_evidence.version", "duplicate member",
 				bytes.Replace(grantedRow(t, doc), []byte(`"judge_evidence":{`), []byte(`"judge_evidence":{"version":1,`), 1), nil},
-			{"a credential's shape the archive did not mark", "detail.judge_evidence.names[0].target_resource", "redacted",
+			{"a credential's shape the archive did not mark", "detail.judge_evidence.names[0].target_resources[0]", "redacted",
 				bytes.Replace(grantedRow(t, doc), []byte(`"acme/app"`), []byte(`"`+token+`"`), 1), []string{token}},
 			{"a target field of a name with no target kind", "detail.judge_evidence.names[1]", "target field with no target kind",
-				grantedRow(t, set(doc, "names", []any{doc["names"].([]any)[0], map[string]any{"name": "B", "decided_by": "person", "delivery": "released", "fingerprint": "", "target_resource": "acme/app"}})), nil},
+				grantedRow(t, set(doc, "names", []any{doc["names"].([]any)[0], map[string]any{"name": "B", "decided_by": "person", "delivery": "released", "fingerprint": "", "target_resources": []string{"acme/app"}}})), nil},
+			{"an empty list of target resources", "detail.judge_evidence.names[0].target_resources", "form",
+				grantedRow(t, set(doc, "names.target_resources", []string{})), nil},
+			{"an empty list of target resources of a name with no target kind", "detail.judge_evidence.names[1].target_resources", "form",
+				grantedRow(t, set(doc, "names", []any{doc["names"].([]any)[0], map[string]any{"name": "B", "decided_by": "person", "delivery": "released", "fingerprint": "", "target_resources": []string{}}})), nil},
+			{"target resources out of order", "detail.judge_evidence.names[0].target_resources", "form",
+				grantedRow(t, set(doc, "names.target_resources", []string{"acme/lib", "acme/app"})), nil},
+			{"a target resource named twice", "detail.judge_evidence.names[0].target_resources", "form",
+				grantedRow(t, set(doc, "names.target_resources", []string{"acme/app", "acme/app"})), nil},
+			{"more target resources than a target's locations hold", "detail.judge_evidence.names[0].target_resources", "form",
+				grantedRow(t, set(doc, "names.target_resources", manyRepositories(record.MaxTargetLocations+1))), nil},
+			{"a target resource of another kind", "detail.judge_evidence.names[0]", "target resource outside its kind",
+				grantedRow(t, set(doc, "names.target_resources", []string{"acme-project"})), nil},
+			{"a target resource that is no string", "detail.judge_evidence.names[0].target_resources[0]", "form",
+				grantedRow(t, set(doc, "names.target_resources", []any{nil})), nil},
+			{"target resources that are no list", "detail.judge_evidence.names[0].target_resources", "type",
+				grantedRow(t, set(doc, "names.target_resources", "acme/app")), nil},
+			{"a target kind with no target resource", "detail.judge_evidence.names[0]", "target kind with no target resource",
+				grantedRow(t, set(doc, "names", []any{map[string]any{"name": "B", "decided_by": "judge", "delivery": "airlock", "fingerprint": "", "target_kind": "github-repository"}})), nil},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				root, evidence, err := InspectProjectionEvidence(ProjectionVersion1, bytes.NewReader(row.row))
@@ -453,6 +483,10 @@ func TestTheProjectorRefusesAnUnsafeRecord(t *testing.T) {
 			{"a confined route of another kind", "jsonPayload.judge_evidence", "confined route outside its kind",
 				callLineEntries(t, set(doc, "confined_route", "api.tailscale.com/api/v2/device/{}")), nil},
 			{"a seq of 0", "jsonPayload.judge_evidence.seq", "form", callLineEntries(t, set(doc, "seq", 0)), nil},
+			{"target resources out of order", "jsonPayload.judge_evidence.target_resources", "form",
+				callLineEntries(t, set(doc, "target_resources", []string{"acme/lib", "acme/app"})), nil},
+			{"a target resource of another kind", "jsonPayload.judge_evidence", "target resource outside its kind",
+				callLineEntries(t, set(doc, "target_resources", []string{"acme/app", "node-1"})), nil},
 			// An uppercase name's form takes an AWS key id's shape: only the shared redactor refuses it.
 			{"a name that holds an AWS key's shape", "jsonPayload.judge_evidence.name", "redacted", callLineEntries(t, set(doc, "name", awsShaped)), []string{awsShaped}},
 		} {
@@ -593,7 +627,9 @@ func entriesOf(t *testing.T, payloads ...map[string]any) []byte {
 
 // TestEachReaderKeepsTheEvidenceAndNothingElse reads each record of the schema as a producer
 // writes it, through the reader of its surface, and gets back the record whole: what the
-// producers' tests write is what the projector reads.
+// producers' tests write is what the projector reads. A grant whose GitHub target names two
+// repositories, written through TargetResourcesOf from the target's resources in any case and
+// order, reads back as their canonical list, which Holds each of and nothing else.
 func TestEachReaderKeepsTheEvidenceAndNothingElse(t *testing.T) {
 	t.Parallel()
 	_, granted, err := InspectProjectionEvidence(ProjectionVersion1, bytes.NewReader(grantedRow(t, fixtureGrantEvidence())))
@@ -601,6 +637,24 @@ func TestEachReaderKeepsTheEvidenceAndNothingElse(t *testing.T) {
 	if err != nil || granted.Err() != nil || granted.Kind != KindRequestGranted || granted.RequestID != fixtureRequest || granted.GrantID != fixtureGrant ||
 		granted.Granted == nil || granted.Granted.PolicyRevision != "42" || !reflect.DeepEqual(granted.Granted.Evidence, &want) {
 		t.Fatalf("the grant record read back as %+v (%v, %v)", granted.Granted, err, granted.Err())
+	}
+	two := fixtureGrantEvidence()
+	two.Names[0].TargetResources = TargetResourcesOf([]string{"acme/Lib", "acme/app", "acme/lib"})
+	_, twoRead, err := InspectProjectionEvidence(ProjectionVersion1, bytes.NewReader(grantedRow(t, two)))
+	if err != nil || twoRead.Err() != nil || twoRead.Granted == nil || !reflect.DeepEqual(twoRead.Granted.Evidence, &two) {
+		t.Fatalf("the grant record of two repositories read back as %+v (%v, %v)", twoRead.Granted, err, twoRead.Err())
+	}
+	resources := twoRead.Granted.Evidence.Names[0].TargetResources
+	if !slices.Equal(resources, TargetResources{"acme/app", "acme/lib"}) {
+		t.Errorf("target_resources = %q; want acme/app and acme/lib once each", resources)
+	}
+	for resource, held := range map[string]bool{"acme/app": true, "acme/lib": true, "acme/other": false, "acme/App": false, "acme": false, "": false} {
+		if resources.Holds(resource) != held {
+			t.Errorf("Holds(%q) = %t; want %t", resource, !held, held)
+		}
+	}
+	if TargetResourcesOf(nil) != nil {
+		t.Error("a target of no resource writes target_resources, which a name with no target kind does not hold")
 	}
 	process := ProcessEvidence{Version: 1, Incarnation: fixtureIncarnation, Seq: 0}
 	entries, err := readEntries(entriesOf(t,
@@ -627,6 +681,16 @@ func TestEachReaderKeepsTheEvidenceAndNothingElse(t *testing.T) {
 			t.Errorf("entry %d reads as index %d", i, e.Index)
 		}
 	}
+}
+
+// manyRepositories is n repositories of one account as target_resources entries, sorted and each
+// once.
+func manyRepositories(n int) []string {
+	repositories := make([]string, n)
+	for i := range repositories {
+		repositories[i] = fmt.Sprintf("acme/r%04d", i)
+	}
+	return repositories
 }
 
 // TestAConfinedRouteIsProxyrulesOwn: the kinds a record's target_kind takes are record's, which

@@ -62,7 +62,7 @@ type evidenceNode struct {
 	members    []evidenceMember
 	open       bool
 	longestKey int
-	// elem is an array's element, an object.
+	// elem is an array's element, an object or a scalar.
 	elem *evidenceNode
 }
 
@@ -83,9 +83,9 @@ var (
 
 // compileEvidence is the schema of struct type t: each exported field a member named by its json
 // tag, optional where the tag says omitempty or omitzero; a field with a form tag a scalar of that
-// form (evidenceForms); a struct, a pointer to one or a list of them an object or an array of
-// objects. Any other field is a fault of the schema, and it panics, so a test that reads the
-// schema finds it.
+// form (evidenceForms), or for a list an array of such scalars; a struct, a pointer to one or a
+// list of them an object or an array of objects. Any other field is a fault of the schema, and it
+// panics, so a test that reads the schema finds it.
 func compileEvidence(t reflect.Type) *evidenceNode {
 	node := &evidenceNode{kind: nodeObject, typ: t, open: reflect.PointerTo(t).Implements(openObjectType)}
 	for i := range t.NumField() {
@@ -113,7 +113,12 @@ func compileField(t reflect.Type, field reflect.StructField) *evidenceNode {
 		if !known {
 			panic(fmt.Sprintf("audit: evidence field %s.%s names the form %q, which is none", t.Name(), field.Name, name))
 		}
-		return &evidenceNode{kind: nodeScalar, typ: field.Type, form: form, pointer: field.Type.Kind() == reflect.Pointer}
+		scalar := &evidenceNode{kind: nodeScalar, typ: field.Type, form: form, pointer: field.Type.Kind() == reflect.Pointer}
+		if field.Type.Kind() == reflect.Slice {
+			scalar.typ = field.Type.Elem()
+			return &evidenceNode{kind: nodeArray, typ: field.Type, elem: scalar}
+		}
+		return scalar
 	}
 	switch typ := field.Type; {
 	case typ.Kind() == reflect.Struct:
@@ -406,11 +411,11 @@ func (d *evidenceDecoder) end() {
 				return
 			}
 		}
-		if check, ok := f.value.Addr().Interface().(evidenceChecker); ok {
-			if code := check.checkEvidence(); code != "" {
-				d.fail("", code)
-				return
-			}
+	}
+	if check, ok := f.value.Addr().Interface().(evidenceChecker); ok {
+		if code := check.checkEvidence(); code != "" {
+			d.fail("", code)
+			return
 		}
 	}
 	d.frames = d.frames[:len(d.frames)-1]

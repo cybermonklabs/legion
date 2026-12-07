@@ -122,10 +122,10 @@ type NameEvidence struct {
 	Delivery  Delivery  `json:"delivery" form:"delivery" source:"broker"`
 	// Fingerprint is the name's policy.Secret.ProfileDigest, "" for a name served with none.
 	Fingerprint string `json:"fingerprint" form:"hex64-or-empty" source:"broker"`
-	// TargetKind and TargetResource are the name's target (R12) in its kind's lower-case form
-	// (ValidTargetResource), both absent for a name with no target kind.
-	TargetKind     string `json:"target_kind,omitempty" form:"target-kind" source:"broker"`
-	TargetResource string `json:"target_resource,omitempty" form:"target-resource" source:"broker"`
+	// TargetKind and TargetResources are the name's target (R12): its kind and each resource of it
+	// (TargetResources), both absent for a name with no target kind.
+	TargetKind      string          `json:"target_kind,omitempty" form:"target-kind" source:"broker"`
+	TargetResources TargetResources `json:"target_resources,omitempty" form:"target-resource" source:"broker"`
 }
 
 // CallMethod is a call's method in its closed list: OTHER for every method outside it.
@@ -182,10 +182,10 @@ type CallEvidence struct {
 	// of its grant record's policy.
 	Policy        PolicyIdentity `json:"policy"`
 	GrantRevision string         `json:"grant_revision" form:"decimal" source:"broker"`
-	// TargetKind and TargetResource are the grant's target, as in its grant record; both absent
+	// TargetKind and TargetResources are the grant's target, as in its grant record; both absent
 	// for a name with no target kind.
-	TargetKind     string `json:"target_kind,omitempty" form:"target-kind" source:"broker"`
-	TargetResource string `json:"target_resource,omitempty" form:"target-resource" source:"broker"`
+	TargetKind      string          `json:"target_kind,omitempty" form:"target-kind" source:"broker"`
+	TargetResources TargetResources `json:"target_resources,omitempty" form:"target-resource" source:"broker"`
 	// ResolvedResource is the resource the kind reads from the path, absent when it names none or
 	// two, and for a name with no target kind.
 	ResolvedResource string     `json:"resolved_resource,omitempty" form:"target-resource" source:"broker"`
@@ -230,6 +230,36 @@ type HorizonLine struct {
 	Cursor          Cursor           `json:"cursor" form:"cursor"`
 	Sealed          bool             `json:"sealed" form:"bool"`
 	CompleteThrough time.Time        `json:"complete_through" form:"utc-time"`
+}
+
+// TargetResources is a record's target_resources: each resource of the grant's target in its
+// kind's canonical lower-case form (ValidTargetResource), sorted and each once, and never empty
+// where it is present. A GitHub target gives one owner/name entry for each repository it names,
+// and each other kind its one resource. TargetResourcesOf writes it and Holds reads it, so every
+// producer writes the member alike and every reader compares a resource with it alike.
+type TargetResources []string
+
+// TargetResourcesOf is the target_resources of a target whose resources are resources, as
+// proxyrules.Target holds them (a GitHub repository as owner/name in any case, an Azure group as
+// its subscription, "/" and its name, a Google project's or a Tailscale device's id): each in
+// lower case, sorted and kept once, and nil for none.
+func TargetResourcesOf(resources []string) TargetResources {
+	if len(resources) == 0 {
+		return nil
+	}
+	canonical := make(TargetResources, len(resources))
+	for i, resource := range resources {
+		canonical[i] = strings.ToLower(resource)
+	}
+	slices.Sort(canonical)
+	return slices.Compact(canonical)
+}
+
+// Holds reports whether resource is one of r's: a call is on its grant's target exactly when its
+// resolved_resource is one of the grant's target_resources (R13).
+func (r TargetResources) Holds(resource string) bool {
+	_, found := slices.BinarySearch(r, resource)
+	return found
 }
 
 // ValidTargetResource reports whether resource is a resource of kind in the canonical lower-case
@@ -304,11 +334,26 @@ func (e GrantEvidence) checkEvidence() string {
 }
 
 func (n NameEvidence) checkEvidence() string {
-	return targetFields(n.TargetKind, n.TargetResource, "", "")
+	return targetFields(n.TargetKind, n.TargetResources, "", "")
 }
 
 func (c CallEvidence) checkEvidence() string {
-	return targetFields(c.TargetKind, c.TargetResource, c.ResolvedResource, c.ConfinedRoute)
+	return targetFields(c.TargetKind, c.TargetResources, c.ResolvedResource, c.ConfinedRoute)
+}
+
+// A list of target_resources is never empty, holds at most the entries one target's locations
+// hold (record.MaxTargetLocations), and its entries are sorted and each once, so the list is the
+// canonical one TargetResourcesOf writes; its kind holds each entry (targetFields).
+func (r TargetResources) checkEvidence() string {
+	if len(r) == 0 || len(r) > record.MaxTargetLocations {
+		return "form"
+	}
+	for i := 1; i < len(r); i++ {
+		if r[i-1] >= r[i] {
+			return "form"
+		}
+	}
+	return ""
 }
 
 func (h *HorizonLine) checkEvidence() string {
@@ -317,15 +362,17 @@ func (h *HorizonLine) checkEvidence() string {
 }
 
 // targetFields is the rule of a record's target fields: a name with no target kind has none of
-// them; one with a kind has its resource, and a resolved resource and a confined route of that
-// kind where the call has them.
-func targetFields(kind, resource, resolved, route string) string {
+// them; one with a kind has its resources, each of that kind, and a resolved resource and a
+// confined route of that kind where the call has them.
+func targetFields(kind string, resources TargetResources, resolved, route string) string {
 	switch {
-	case kind == "" && (resource != "" || resolved != "" || route != ""):
+	case kind == "" && (len(resources) > 0 || resolved != "" || route != ""):
 		return "target field with no target kind"
 	case kind == "":
 		return ""
-	case !ValidTargetResource(kind, resource):
+	case len(resources) == 0:
+		return "target kind with no target resource"
+	case slices.ContainsFunc(resources, func(resource string) bool { return !ValidTargetResource(kind, resource) }):
 		return "target resource outside its kind"
 	case resolved != "" && !ValidTargetResource(kind, resolved):
 		return "resolved resource outside its kind"
@@ -399,8 +446,9 @@ var evidenceForms = map[string]evidenceForm{
 	// confined-route is a route of some kind's confinedRoutes; the record's target kind then holds
 	// it to that kind's (targetFields).
 	"confined-route": closedForm(everyConfinedRoute()...),
-	// target-resource is a resource in a lower-case form of some kind; the record's target kind
-	// then holds it to that kind's (targetFields).
+	// target-resource is a resource in a lower-case form of some kind, a call's resolved_resource
+	// or one entry of a record's target_resources; the record's target kind then holds it to that
+	// kind's (targetFields).
 	"target-resource": textForm(maxTargetResource, func(s string) bool {
 		for _, kind := range record.TargetKinds {
 			if ValidTargetResource(kind, s) {

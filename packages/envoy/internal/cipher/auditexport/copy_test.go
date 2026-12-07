@@ -36,7 +36,7 @@ func copyGrantEvidence() audit.GrantEvidence {
 			ConfigurationDigest: copyDigest, DescriptorVersion: 1},
 		ScopeDigest: copyHex, IssueKey: "ACME-1", Model: "acme-model-1", PromptDigest: copyDigest, Names: []audit.NameEvidence{
 			{Name: "ACME_GITHUB_READ", DecidedBy: audit.DecidedByJudge, Delivery: audit.DeliveryAirlock, Fingerprint: copyHex,
-				TargetKind: "github-repository", TargetResource: "acme/app"},
+				TargetKind: "github-repository", TargetResources: audit.TargetResources{"acme/app"}},
 			{Name: "DATADOG_DISPATCH_RUM_READ", DecidedBy: audit.DecidedByAutomatic, Delivery: audit.DeliveryReleased},
 		}}
 }
