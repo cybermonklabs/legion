@@ -87,6 +87,7 @@ func TestAFullStreamIsAnsweredAsFullNotAsABusThatDidNotAnswer(t *testing.T) {
 // maybe-stored 503, since the first send may have stored the message, and is recorded as that 503
 // is, bus_unavailable, never stream_refused beside a 503.
 func TestAStreamRefusalIsAnsweredAndRecordedAsARefusal(t *testing.T) {
+	t.Parallel()
 	t.Run("an unanswered send, then the stream's refusal of the resend", func(t *testing.T) {
 		failure := fmt.Errorf("%w: %w", bus.ErrUnacknowledged,
 			&nats.APIError{Code: http.StatusBadRequest, ErrorCode: 10109, Description: "invalid operation on sealed stream"})

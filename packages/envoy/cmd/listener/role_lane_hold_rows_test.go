@@ -25,6 +25,7 @@ import (
 // with the forwarder stopped. Before the keep is released the kept lane is empty and only the
 // first was forwarded; after it, each of the four is kept under held_at_shutdown.
 func TestForwardsQueuedBehindAHoldersWorkerAtShutdownAreKeptAfterTheDrain(t *testing.T) {
+	// Not parallel: roleForwarder.keepHeldNow gives the queued messages a shared 1.75 s keep deadline.
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role     = "queued-at-shutdown"
@@ -143,6 +144,7 @@ func moveRole(t *testing.T, harness listenerDeliveryHarness, role, to string) {
 // holder again would forward it to the second holder under another subject and another id, and
 // the stream would hold two copies of the one message.
 func TestARoleMessageWhoseStoredForwardLostItsAcknowledgementIsStoredOnceWhenTheRoleMoves(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role   = "moved-during-a-hold"
@@ -184,6 +186,7 @@ func TestARoleMessageWhoseStoredForwardLostItsAcknowledgementIsStoredOnceWhenThe
 // kept lane: the stream drops it as a duplicate, the kept lane stays empty, and the role, which
 // moved to another session meanwhile, is handed no second copy by a handover of a kept one.
 func TestAMessageWhoseForwardMayBeStoredEndsWithThatForwardAtTheStop(t *testing.T) {
+	// Not parallel: roleForwarder.keepHeldNow gives the final forward a 1.75 s deadline.
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role   = "stopped-during-a-hold"

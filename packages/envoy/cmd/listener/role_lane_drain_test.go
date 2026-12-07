@@ -38,6 +38,7 @@ func laneOnHarness(t *testing.T, harness listenerDeliveryHarness, handler natsgo
 // not off a clock (TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained holds that order on its
 // own).
 func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
+	// Not parallel: lane.drain gives the subscription 3 s to drain, then the held messages share a 1.75 s keep deadline.
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role     = "drain-every-slot-held"
@@ -122,6 +123,7 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 // rule's end of messages nothing names: the delivery outcome counter counts stop_untaken by the
 // same number, and no exception is published, since none could name a message.
 func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
@@ -163,6 +165,7 @@ func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 // handler the window to keep the messages its subscription still holds, which go over the same
 // main connection: a listener holding its bound has up to 4,096 held messages against them.
 func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
+	// Not parallel: the test checks a 200 ms quiet window before keepHeldNow, whose keeps have a 1.75 s deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "parked-until-drained"
 	if err := harness.sessions.Put("ses_parked", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {

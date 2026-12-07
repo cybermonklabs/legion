@@ -363,6 +363,7 @@ func storedOnSubjects(t *testing.T, client *bus.Client, filter, part string) uin
 // on the holder's agent subject is then final, and the test waits for the relay to hand the holder
 // that many messages, so no count is read before delivery ends.
 func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
+	t.Parallel()
 	mode := os.Getenv(forcedPointModeEnv)
 	switch mode {
 	case "", "drop", "stall", "late":

@@ -41,6 +41,7 @@ func (c *fenceClock) advance(by time.Duration) { c.at.Add(int64(by)) }
 // queued forward on its old resolution stores it for the first holder, which no longer holds the
 // role.
 func TestAQueuedForwardPastTheFenceGoesToTheRolesHolderNow(t *testing.T) {
+	t.Parallel()
 	const second = "ses_fence_second"
 	r := newPinRig(t, "fence-stale", "ses_fence_first")
 	real := startRoleForward(r.harness.client, clock.Real())

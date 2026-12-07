@@ -3383,6 +3383,7 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorIsHeldAndForwardedAgain(
 // reason held_at_shutdown, instead of tried again (roleForwarder.stopHolding), and its slot is
 // freed: the stream then holds the one copy that outlives the process.
 func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
+	// Not parallel: roleForwarder.keepHeldNow gives the final forward and keep a shared 1.75 s deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "held-at-shutdown"
 	if err := harness.sessions.Put("ses_held_at_shutdown", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -3440,6 +3441,7 @@ func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
 // is not near the bound, whatever the scheduler does in between. A forward that would start at or
 // past the bound is not made at all (TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward).
 func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsKept(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "held-to-bound"
 	if err := harness.sessions.Put("ses_held_to_bound", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -3496,6 +3498,7 @@ func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsKept(t *testing.T) {
 // slot, and the holder gets all four. A listener that stops while the handler waits keeps the
 // messages instead (TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld).
 func TestListenerDeliveryHandler_TheLaneHandlerWaitsForASlotWhileEveryOneIsHeld(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role  = "held-to-capacity"

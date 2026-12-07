@@ -19,6 +19,7 @@ import (
 // and the lane has room. Each line is written once for the spell, whatever the turnover of slots
 // in it.
 func TestAFullRoleLaneLogsOneErrorWhenItFillsAndOneWhenItHasRoom(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role  = "full-lane"

@@ -30,6 +30,7 @@ import (
 // acknowledgement) are the forward's alone and are in its own table
 // (TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule).
 func TestTheRoleLanesRefusalRulesAgree(t *testing.T) {
+	t.Parallel()
 	answered := func(status, code int, description string, names ...error) error {
 		var err error = &natsgo.APIError{Code: status, ErrorCode: natsgo.ErrorCode(code), Description: description}
 		for _, name := range names {

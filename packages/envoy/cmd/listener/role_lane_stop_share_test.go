@@ -19,6 +19,7 @@ import (
 // the WARN naming why no forward was made. The forward that pins it is still in flight at the
 // stop, and ends only when what is left of the stop's deadline is under roleStopForwardMin.
 func TestAPinnedMessageTheStopLeavesNoTimeToForwardIsKeptAtOnce(t *testing.T) {
+	// Not parallel: time.Sleep consumes keepHeldNow's 1.75 s deadline down to roleStopForwardMin before releasing the forward.
 	harness := newListenerDeliveryHarness(t)
 	const role = "pinned-at-the-stop-late"
 	claimFor(t, harness, role, "ses_pinned_late")

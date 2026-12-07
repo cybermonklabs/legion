@@ -38,6 +38,7 @@ func emptyFill(t *testing.T, client *bus.Client) {
 // 64 KiB byte limit. Once the fill is purged, the holder's agent subject holds the one copy, the
 // listener logs one forwarded line and no failed one, and no exception is published.
 func TestRoleLaneHoldsAForwardAFullStreamRefusesUntilItHasRoom(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithStreamMaxBytes(fullStreamMaxBytes)))
 	const (
 		role   = "full-stream"
@@ -93,6 +94,7 @@ func TestRoleLaneHoldsAForwardAFullStreamRefusesUntilItHasRoom(t *testing.T) {
 // stores. The controls: the same publish with keep: false is still the 404, and once the stream has
 // room the same publish is kept and answered 202.
 func TestAPublishWhoseKeepFailsOnNATSIsAnsweredUnavailable(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t, bus.WithStreamMaxBytes(fullStreamMaxBytes))
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	d := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
@@ -140,6 +142,7 @@ func TestAPublishWhoseKeepFailsOnNATSIsAnsweredUnavailable(t *testing.T) {
 // counted off the held lines and the failed lines alike, so a lane that ends them is seen too - a
 // minute at most; a run that saw none cannot show the case and fails as such.
 func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
 	if err != nil {
@@ -228,6 +231,7 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 // hold's: a held message logs one ERROR, not one per attempt, whether its forwards or its keeps
 // failed.
 func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithStreamMaxBytes(fullStreamMaxBytes)))
 	const role = "kept-on-a-full-stream"
 	bustest.FillStream(t, harness.client)
@@ -350,6 +354,7 @@ func TestARoleMessageHeldAtShutdownThatCannotBeKeptIsLoggedAtError(t *testing.T)
 // with its exception and no hold, and the publish route answers its 404 that keeps nothing, not
 // the 503 that has its sender send again.
 func TestAKeepASealedStreamRefusesEndsTheMessage(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "kept-on-a-sealed-stream"
 	info, err := harness.client.JS().StreamInfo(bus.Stream)
@@ -388,6 +393,7 @@ func TestAKeepASealedStreamRefusesEndsTheMessage(t *testing.T) {
 // stream stands. The count of forwards is what holds that: a route that retried the refusal makes
 // more than one inside its window, whatever the box's load.
 func TestAForwardASealedStreamRefusesIsAnsweredAtOnce(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role   = "forward-on-a-sealed-stream"
@@ -423,6 +429,7 @@ func TestAForwardASealedStreamRefusesIsAnsweredAtOnce(t *testing.T) {
 // (deliverRoleMessage): a message to a role nobody claims is kept under held_at_shutdown, not under
 // the unclaimed a resolution would name.
 func TestARoleMessageTakenAfterTheStopIsKeptWithoutAResolution(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "taken-after-the-stop"
 	cfg := wireTestRoleForwarder(t, harness.config)
@@ -444,6 +451,7 @@ func TestARoleMessageTakenAfterTheStopIsKeptWithoutAResolution(t *testing.T) {
 // refused by its keep under a rule (errRoleNotKeepable): it was never held, so it is given up as
 // delivery_failed with its exception, not reported as a held message no keep could store.
 func TestARoleMessageTakenAfterTheStopThatNoKeepTakesIsDeliveryFailed(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "legion-demo-Unkeepable-architect"
 	cfg := wireTestRoleForwarder(t, harness.config)

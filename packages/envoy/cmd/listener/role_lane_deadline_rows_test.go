@@ -58,6 +58,7 @@ var stalledForward = fmt.Errorf("bus: flush publish: %w", natsgo.ErrTimeout)
 // forward once more took its own 2 s and the keep its own 2 s after it, one after another, against
 // a wait of 2 s, so the message could be cut off by the exit with no line of its own.
 func TestAPinnedMessageAtTheStopEndsInsideTheDrainsWait(t *testing.T) {
+	// Not parallel: the forward once more and keep must both start within keepHeldNow's shared 1.75 s deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "pinned-at-the-stop-stalled"
 	claimFor(t, harness, role, "ses_pinned_stalled")
@@ -155,6 +156,7 @@ func (c *clockOnLine) Write(p []byte) (int, error) {
 // forward that left nothing on the wire, and for one pinned to its holder after a forward that may
 // be stored. Before, the hold judged only the wait it set, and the late wake forwarded the message.
 func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		first error
@@ -206,6 +208,7 @@ func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 // blocks in its publish while the second message queues behind it and the clock moves. Before,
 // the worker forwarded it, past the stream's duplicate window.
 func TestAForwardQueuedPastItsBoundIsKeptNotMade(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "queued-past-its-bound"
 	claimFor(t, harness, role, "ses_queued_past_bound")

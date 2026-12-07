@@ -106,6 +106,7 @@ func forwardNotSentFirst(client *bus.Client, forwards *atomic.Int32, before func
 // the first and one for the second. A lane that pinned the message to the first holder on that
 // error forwards it there, where the first holder, which no longer holds the role, gets it.
 func TestAForwardThatLeftNothingOnTheWireIsResolvedAgainWhenTheRoleMoves(t *testing.T) {
+	t.Parallel()
 	const second = "ses_pin_second_alive"
 	r := newPinRig(t, "pin-not-sent-moved", "ses_pin_first_alive")
 	var forwards atomic.Int32
@@ -121,6 +122,7 @@ func TestAForwardThatLeftNothingOnTheWireIsResolvedAgainWhenTheRoleMoves(t *test
 // The same forward, its window spent before the publish, while the first holder's session record
 // is deleted and a second session claims the role: the next attempt reaches the second holder.
 func TestAForwardThatLeftNothingOnTheWireReachesTheNewHolderWhenTheFirstIsGone(t *testing.T) {
+	t.Parallel()
 	const second = "ses_pin_second_after_gone"
 	r := newPinRig(t, "pin-not-sent-gone", "ses_pin_first_gone")
 	var forwards atomic.Int32
@@ -143,6 +145,7 @@ func TestAForwardThatLeftNothingOnTheWireReachesTheNewHolderWhenTheFirstIsGone(t
 // after the publish, as a flush that ran out of it answers: neither line carries the mark, so the
 // mark is read off the error's kind, not its text.
 func TestTheHoldOfAForwardWhoseWindowEndedBeforeItsPublishSaysSo(t *testing.T) {
+	t.Parallel()
 	held := func(t *testing.T, r pinRig, item contracts.Envelope) map[string]any {
 		t.Helper()
 		lines := linesIn(r.harness.logs.String(), roleHeldLine, map[string]any{"event_id": item.EventID})
@@ -191,6 +194,7 @@ func TestTheHoldOfAForwardWhoseWindowEndedBeforeItsPublishSaysSo(t *testing.T) {
 // forwards to the first holder again, where the stream drops it as the duplicate it is, and the
 // message is never read.
 func TestAPinnedMessageWhoseHolderIsGoneReachesTheNewHolder(t *testing.T) {
+	t.Parallel()
 	const second = "ses_pin_second_after_stored"
 	r := newPinRig(t, "pin-stored-gone", "ses_pin_first_stored")
 	var forwards atomic.Int32
@@ -219,6 +223,7 @@ func TestAPinnedMessageWhoseHolderIsGoneReachesTheNewHolder(t *testing.T) {
 // copy is the message's only one. A lane that kept the pin forwards it to the first holder's
 // subject again and keeps nothing, so no later holder ever gets it.
 func TestAPinnedMessageWhoseHolderIsGoneWithNoSuccessorIsKept(t *testing.T) {
+	t.Parallel()
 	r := newPinRig(t, "pin-stored-gone-alone", "ses_pin_first_alone")
 	var forwards atomic.Int32
 	item := r.deliver(t, "pin-stored-gone-alone", forwardLosingTheFirstAcknowledgement(r.harness.client, &forwards, func() {
@@ -249,6 +254,7 @@ func TestAPinnedMessageWhoseHolderIsGoneWithNoSuccessorIsKept(t *testing.T) {
 // holder, as its only copy. A lane that kept the pin forwards it to the first holder at the stop
 // and keeps nothing.
 func TestAPinnedMessageWhoseHolderIsGoneIsKeptAtTheStop(t *testing.T) {
+	// Not parallel: keepHeldNow gives the final forward, withdrawal and keep a shared 1.75 s deadline.
 	r := newPinRig(t, "pin-stored-gone-stop", "ses_pin_first_stop")
 	var forwards atomic.Int32
 	var forwarder *roleForwarder

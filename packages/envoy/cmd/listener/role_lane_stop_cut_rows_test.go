@@ -61,6 +61,7 @@ func endsOf(logs, eventID string) int {
 // whole window. Before, finish read the stream for a fresh 2 s after the forward's own wait, and
 // the message's end came after the drain's wait had ended and the process had gone on to exit.
 func TestAForwardWhoseOutcomeComesLateInTheDrainsWaitEndsBeforeIt(t *testing.T) {
+	// Not parallel: the forward ends only 100 ms before roleStopWait ends, and the test checks that the message ends before it.
 	harness := newListenerDeliveryHarness(t)
 	const role = "outcome-late-in-the-drain"
 	claimFor(t, harness, role, "ses_outcome_late")
@@ -120,6 +121,7 @@ func TestAForwardWhoseOutcomeComesLateInTheDrainsWaitEndsBeforeIt(t *testing.T) 
 // context the read was given), which the row reads as the read returns: a read deaf to the stop
 // ends with its own window's cause, or none, however soon that window ends.
 func TestAStopDuringTheDeployedStreamReadEndsTheReadAtTheStop(t *testing.T) {
+	// Not parallel: the test compares the message's end with roleStopWait's 2 s wall-clock deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "stop-during-the-stream-read"
 	claimFor(t, harness, role, "ses_stop_during_read")
@@ -220,6 +222,7 @@ func (c *claimReadThatStopsAnswering) RoleClaim(ctx context.Context, role string
 // retry's read and its keep ran under context.Background(), 2 s each, and the message ended after
 // the drain's wait.
 func TestAHeldRetryInItsClaimReadAtTheStopEndsBeforeTheDrainsWait(t *testing.T) {
+	// Not parallel: the test compares the message's end with roleStopWait's 2 s wall-clock deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "retry-in-its-claim-read"
 	claimFor(t, harness, role, "ses_retry_claim_read")
@@ -284,6 +287,7 @@ func TestAHeldRetryInItsClaimReadAtTheStopEndsBeforeTheDrainsWait(t *testing.T) 
 // and this first delivery off the handler read and kept under context.Background(), 2 s each, so
 // the message ended 2 s after the drain's wait.
 func TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait(t *testing.T) {
+	// Not parallel: the test compares the message's end with roleStopWait's 2 s wall-clock deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "resolved-again-on-its-worker"
 	claimFor(t, harness, role, "ses_resolved_again")
@@ -339,6 +343,7 @@ func TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait(t *tes
 // where the refusal's text appears. Control: the same cancelled caller with a failure that holds
 // the message is the INFO line.
 func TestAKeepARuleRefusesAtTheStopIsLoggedAsAFailure(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name      string
 		failure   error
@@ -393,6 +398,7 @@ func noErrorLines(t *testing.T, logs string) {
 // that ran on past the stop would end after the end's deadline (keepBy): before, the message parked
 // then, its forward once more had no time and its keep failed, an ERROR that it was not kept.
 func TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded(t *testing.T) {
+	// Not parallel: the test compares the message's end with roleStopWait's 2 s wall-clock deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role, holder = "acknowledgement-late-at-the-stop", "ses_acknowledgement_late"
 	claimFor(t, harness, role, holder)
@@ -460,6 +466,7 @@ func TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded(t *testing.T) 
 // roleForwardTimeout of its own whatever the stop's deadline, and the message ended after the
 // drain's wait.
 func TestALateCopyWhoseWithdrawalNeverAnswersAtTheStopEndsBeforeTheDrainsWait(t *testing.T) {
+	// Not parallel: the test compares the message's end with roleStopWait's 2 s wall-clock deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role, holder, second = "late-withdrawal-at-the-stop", "ses_late_withdrawal", "ses_late_withdrawal_second"
 	claimFor(t, harness, role, holder)
@@ -526,6 +533,7 @@ func TestALateCopyWhoseWithdrawalNeverAnswersAtTheStopEndsBeforeTheDrainsWait(t 
 // never answers. Before, the publish ran out its window past the end's deadline, and both messages
 // parked after it with no time for their ends: an ERROR that each was not kept.
 func TestAForwardWhosePublishIsHeldAtTheStopEndsWithTheMessageBehindIt(t *testing.T) {
+	// Not parallel: the test compares the messages' ends with roleStopWait's 2 s wall-clock deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role, holder = "publish-held-at-the-stop", "ses_publish_held"
 	claimFor(t, harness, role, holder)
@@ -588,6 +596,7 @@ func TestAForwardWhosePublishIsHeldAtTheStopEndsWithTheMessageBehindIt(t *testin
 // an acknowledgement nor a no-responders answer ends the wait first. The control is the same forward
 // with no cancel, which waits out its window.
 func TestARoleForwardOverTheBusEndsAtItsContextsCancel(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	silent := testnats.Connect(t, harness.client.Conn.ConnectedUrl())
 	t.Cleanup(silent.Close)

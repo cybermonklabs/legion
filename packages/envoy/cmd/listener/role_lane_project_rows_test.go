@@ -18,6 +18,7 @@ const roleLaneProjectDropLine = "listener role lane refused a role named under a
 // legion-infra-reviewer's kept lane, whose handover gives INFRA's reviewer PRIV's message.
 // Control: a message on the role's own lane at the stop is kept.
 func TestARoleLaneOfAnotherProjectIsDroppedNotKeptAtTheStop(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	cfg := wireTestRoleForwarder(t, harness.config)
 	cfg.roleForwards.stopHolding()

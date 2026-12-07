@@ -47,6 +47,7 @@ func forwardEndingInProcessFirst(client *bus.Client, forwards *atomic.Int32, aft
 // first holder's. A lane that read the resend's bus.ErrNotSent alone resolves the holder again,
 // and the second holder gets a second copy.
 func TestAForwardThatMetAnEarlierAttemptInProcessStaysWithItsHolder(t *testing.T) {
+	t.Parallel()
 	const second = "ses_in_process_second"
 	r := newPinRig(t, "pin-in-process-moved", "ses_in_process_first")
 	var forwards atomic.Int32
