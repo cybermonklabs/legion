@@ -32,11 +32,11 @@ func TestSessionReadersDropTheReadBarrier(t *testing.T) {
 	// ses_after is written to the bucket directly, not through the registry, so only the watcher's
 	// delivery brings it to the copy, and that delivery follows the barrier's in the stream.
 	putDirect(t, reg.watcher.KV(), "ses_after", SessionEntry{Port: 1, MachineID: "m1", UpdatedAt: time.Now().UnixMilli()})
-	testwait.Eventually(t, "the watcher's delivery of ses_after", func() bool {
+	testwait.Until(t, "the watcher's delivery of ses_after", func() (bool, bool) {
 		reg.mu.RLock()
 		defer reg.mu.RUnlock()
 		_, delivered := reg.cache.Get("ses_after")
-		return delivered
+		return delivered, delivered
 	})
 
 	listed, err := reg.List()
@@ -73,9 +73,9 @@ func TestKnownSessionsDropTheReadBarrier(t *testing.T) {
 	// Written to the bucket directly, so only the watcher's delivery, which follows the barrier's,
 	// brings it to the copy.
 	putDirect(t, known.watcher.KV(), "ses_known", KnownSession{SessionID: "ses_known", Topics: []string{"notifications.agent.ses_known"}, LastSeen: time.Now().UnixMilli()})
-	testwait.Eventually(t, "the watcher's delivery of ses_known", func() bool {
+	testwait.Until(t, "the watcher's delivery of ses_known", func() (bool, bool) {
 		_, delivered := known.Get("ses_known")
-		return delivered
+		return delivered, delivered
 	})
 	if _, found := known.Get(bus.BarrierKey); found {
 		t.Errorf("the known-session store answers a record for the barrier")

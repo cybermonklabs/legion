@@ -59,7 +59,7 @@ func TestAChunkCollectionPassRunsOnAnIdleKnownSessionBucketAfterARead(t *testing
 	if err := known.watcher.Rewatch(ctx, conn); err != nil {
 		t.Fatalf("read the bucket again: %v", err)
 	}
-	testwait.UntilPolling(t, testwait.Poll, "the store's read of the bucket to complete", func() (bool, bool) {
+	testwait.Until(t, "the store's read of the bucket to complete", func() (bool, bool) {
 		following := known.watch().Following()
 		return following, following
 	})

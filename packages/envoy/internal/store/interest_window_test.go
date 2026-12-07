@@ -34,7 +34,10 @@ func TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCom
 			t.Fatalf("open %s registry: %v", whose, err)
 		}
 		t.Cleanup(reg.StopWatch)
-		testwait.Eventually(t, whose+" interest registry's first read to complete", reg.watcher.Following)
+		testwait.Until(t, whose+" interest registry's first read to complete", func() (bool, bool) {
+			following := reg.watcher.Following()
+			return following, following
+		})
 		return reg
 	}
 	reg := open("this listener's")
@@ -87,12 +90,16 @@ func TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCom
 
 	// The read either follows its bucket at its scan's end, or stores its barrier after the
 	// manifest and waits for its consumer to deliver the chunks, the manifest and the barrier.
-	testwait.Eventually(t, "the read to follow its bucket or store its barrier", func() bool {
-		return reg.watcher.Following() || lastSeq() > upserted
+	testwait.Until(t, "the read to follow its bucket or store its barrier", func() (bool, bool) {
+		done := reg.watcher.Following() || lastSeq() > upserted
+		return done, done
 	})
 	if !reg.watcher.Following() {
 		window.LetThrough()
-		testwait.Eventually(t, "the read to complete past its barrier", reg.watcher.Following)
+		testwait.Until(t, "the read to complete past its barrier", func() (bool, bool) {
+			following := reg.watcher.Following()
+			return following, following
+		})
 	}
 	listed, err := reg.List()
 	if err != nil {

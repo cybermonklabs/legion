@@ -24,17 +24,19 @@ func TestTheTaskRelayDropsTheReadBarrier(t *testing.T) {
 	relay := rig.tasks
 	publishReadBarrierMarker(t, js, legiontasks.Bucket)
 	before := putTask(t, kv, first, 1)
-	testwait.Eventually(t, "the relay to follow the bucket holding the task stored after the first barrier", func() bool {
+	testwait.Until(t, "the relay to follow the bucket holding the task stored after the first barrier", func() (bool, bool) {
 		record, _, held := heldTask(relay, first)
 		watcher := relayWatcher(relay)
-		return watcher != nil && watcher.Following() && held && record.revision == before
+		ok := watcher != nil && watcher.Following() && held && record.revision == before
+		return ok, ok
 	})
 
 	publishReadBarrierMarker(t, js, legiontasks.Bucket)
 	after := putTask(t, kv, second, 1)
-	testwait.Eventually(t, "the relay to hold the task stored after the second barrier", func() bool {
+	testwait.Until(t, "the relay to hold the task stored after the second barrier", func() (bool, bool) {
 		record, _, held := heldTask(relay, second)
-		return held && record.revision == after
+		ok := held && record.revision == after
+		return ok, ok
 	})
 	if record, _, held := heldTask(relay, bus.BarrierKey); held {
 		t.Fatalf("the relay holds a record of the read barrier's key %s: op %q at revision %d", bus.BarrierKey, record.op, record.revision)

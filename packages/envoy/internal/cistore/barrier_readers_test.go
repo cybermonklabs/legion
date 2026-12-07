@@ -35,11 +35,11 @@ func TestTheCIStoreDropsTheReadBarrier(t *testing.T) {
 	if _, err := kv.Put(key, raw); err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
-	testwait.Eventually(t, "the watcher's delivery of "+key, func() bool {
+	testwait.Until(t, "the watcher's delivery of "+key, func() (bool, bool) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		_, delivered := s.cache.Get(key)
-		return delivered
+		return delivered, delivered
 	})
 	s.mu.RLock()
 	_, row := s.cache.Get(bus.BarrierKey)
@@ -92,11 +92,11 @@ func TestTheVerifyWatchDropsTheReadBarrier(t *testing.T) {
 		t.Fatalf("write the verify request of %s: %v", after.SHA, err)
 	}
 	afterKey := verifyKey(after.Owner, after.Repo, after.Number, after.SHA)
-	testwait.Eventually(t, "the watch's delivery of the request written after the barrier", func() bool {
+	testwait.Until(t, "the watch's delivery of the request written after the barrier", func() (bool, bool) {
 		requests.mu.Lock()
 		defer requests.mu.Unlock()
 		_, delivered := requests.requests.Get(afterKey)
-		return delivered
+		return delivered, delivered
 	})
 	requests.mu.Lock()
 	_, row := requests.requests.Get(bus.BarrierKey)

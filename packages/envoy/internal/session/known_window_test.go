@@ -34,7 +34,10 @@ func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheRead
 			t.Fatalf("open %s known-session store: %v", whose, err)
 		}
 		t.Cleanup(known.StopWatch)
-		testwait.Eventually(t, whose+" known-session store's first read to complete", known.Opened)
+		testwait.Until(t, whose+" known-session store's first read to complete", func() (bool, bool) {
+			opened := known.Opened()
+			return opened, opened
+		})
 		return known
 	}
 	known := open("this listener's")
@@ -87,12 +90,16 @@ func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheRead
 	// The read either follows its bucket at its scan's end, or stores its barrier after the
 	// manifest and waits for its consumer to deliver the chunks, the manifest and the barrier.
 	watcher := known.watch()
-	testwait.Eventually(t, "the read to follow its bucket or store its barrier", func() bool {
-		return watcher.Following() || lastSeq() > recorded
+	testwait.Until(t, "the read to follow its bucket or store its barrier", func() (bool, bool) {
+		done := watcher.Following() || lastSeq() > recorded
+		return done, done
 	})
 	if !watcher.Following() {
 		window.LetThrough()
-		testwait.Eventually(t, "the read to complete past its barrier", watcher.Following)
+		testwait.Until(t, "the read to complete past its barrier", func() (bool, bool) {
+			following := watcher.Following()
+			return following, following
+		})
 	}
 	if !known.Opened() {
 		t.Fatal("the store does not answer once its read completed")

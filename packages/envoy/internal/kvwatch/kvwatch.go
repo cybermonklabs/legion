@@ -95,8 +95,9 @@ type Cache interface {
 	// record found through Apply, so the completed read holds every key the bucket held at the
 	// read's barrier, and CompleteRead removes only a row whose key the leader answered it holds
 	// no record of (verifyUnmarked). A watcher whose holder writes no key of its bucket asks once
-	// its scan has ended, with stored listed from the leader then, and reads every key of stored
-	// as well as each one this names (verifyStored). A cache that keeps no copy names none.
+	// its scan has ended with stored nil, about the entries the cache holds alone: it reads every
+	// key the stream's leader lists then, whatever this answers for it, as well as each one this
+	// names (verifyStored). A cache that keeps no copy names none.
 	Unmarked(stored []string) []string
 }
 
@@ -696,14 +697,14 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 }
 
 // watchKeys creates, on kv, the watcher of a read of the keys the watcher watches (WithKeys), in
-// ctx, the context its subscription lives in. A watcher of part of the bucket whose reads write
-// barriers watches the barrier's key too (bus.KeyValue.WatchKeysAndBarrier): its read waits until
-// its own consumer delivers that barrier, which a consumer filtered to its keys alone never does,
-// so every read would wait out its bound and fail. Neither a watcher of every key, whose consumer
-// delivers the barrier already, nor one whose holder writes no key of the bucket (WithoutWrites),
-// which writes none, needs it.
+// ctx, the context its subscription lives in. A watcher whose reads write barriers watches the
+// barrier's key too (bus.KeyValue.WatchKeysAndBarrier, which watches a pattern that already
+// matches that key, every key among them, alone): its read waits until its own consumer delivers
+// that barrier, which a consumer filtered to its keys alone never does, so every read would wait
+// out its bound and fail. A watcher whose holder writes no key of the bucket (WithoutWrites)
+// writes none, and watches its keys alone.
 func (w *Watcher) watchKeys(ctx context.Context, kv bus.KeyValue) (jetstream.KeyWatcher, error) {
-	if w.withoutWrites || w.keys == jetstream.AllKeys {
+	if w.withoutWrites {
 		return kv.WatchKeys(ctx, w.keys)
 	}
 	return kv.WatchKeysAndBarrier(ctx, w.keys)

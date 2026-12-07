@@ -107,7 +107,10 @@ func TestTheCacheOfARecreatedBucketHoldsOnlyItsRecordsOnceItsReadCompletes(t *te
 	}
 
 	grant.Grant(t, append(granted, messageGet)...)
-	testwait.Eventually(t, "the recreated bucket's read to complete", func() bool { return store.watcher.Following() })
+	testwait.Until(t, "the recreated bucket's read to complete", func() (bool, bool) {
+		ok := store.watcher.Following()
+		return ok, ok
+	})
 	if rows := copyKeys(store); len(rows) != 1 || rows[0] != fresh.key() {
 		t.Fatalf("the copy after the recreate holds %d rows %v, want only the new bucket's %s", len(rows), rows, fresh.key())
 	}

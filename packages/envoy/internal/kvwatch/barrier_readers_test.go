@@ -3,7 +3,6 @@ package kvwatch_test
 import (
 	"log/slog"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -27,7 +26,7 @@ func TestAWatcherHandsNoCacheTheReadBarrier(t *testing.T) {
 	writeBarrier(t, kv)
 
 	logger, records := jsonLogger(t)
-	into := &recordingCache{seen: newSeen()}
+	into := newRecording()
 	w := kvwatch.New("interest registry", kv, into, kvwatch.WithLogger(logger), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -40,8 +39,8 @@ func TestAWatcherHandsNoCacheTheReadBarrier(t *testing.T) {
 	writeBarrier(t, kv)
 	putKeys(t, kv, "after")
 	eventually(t, "the copy to take the key written after the barrier", func() bool { return into.has("after") })
-	if applied := into.appliedKeys(); slices.Contains(applied, bus.BarrierKey) {
-		t.Errorf("the cache was handed %v, the barrier among them", applied)
+	if applied := into.appliedOf(bus.BarrierKey); len(applied) != 0 {
+		t.Errorf("the cache was handed %+v of the barrier's key", applied)
 	}
 	if fence := into.fenceOf(w, bus.BarrierKey); fence != 0 || into.has(bus.BarrierKey) {
 		t.Fatalf("the copy holds the barrier: row %v, fence %d", into.has(bus.BarrierKey), fence)
@@ -102,24 +101,4 @@ func untilGiveUp(t *testing.T) time.Duration {
 		return time.Until(end)
 	}
 	return 24 * time.Hour
-}
-
-// recordingCache is a seen that records the key of every record it is handed.
-type recordingCache struct {
-	*seen
-	mu      sync.Mutex
-	applied []string
-}
-
-func (c *recordingCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
-	c.mu.Lock()
-	c.applied = append(c.applied, entry.Key)
-	c.mu.Unlock()
-	c.seen.Apply(entry, read)
-}
-
-func (c *recordingCache) appliedKeys() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.applied)
 }

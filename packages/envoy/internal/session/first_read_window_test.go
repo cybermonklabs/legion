@@ -99,8 +99,14 @@ func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheRea
 		t.Fatalf("open the other listener's session registry: %v", err)
 	}
 	t.Cleanup(other.StopWatch)
-	testwait.Eventually(t, "this listener's first read to complete", r.watcher.Following)
-	testwait.Eventually(t, "the other listener's first read to complete", other.watcher.Following)
+	testwait.Until(t, "this listener's first read to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
+	testwait.Until(t, "the other listener's first read to complete", func() (bool, bool) {
+		following := other.watcher.Following()
+		return following, following
+	})
 	r.watcher.End(t.Context())
 	kv := r.watcher.KV()
 	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
@@ -131,12 +137,16 @@ func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheRea
 
 	// The read either follows its bucket at its scan's end, or stores its barrier after the
 	// session's record and waits for its consumer to deliver both.
-	testwait.Eventually(t, "the read to follow its bucket or store its barrier", func() bool {
-		return r.watcher.Following() || lastSeq() > registered
+	testwait.Until(t, "the read to follow its bucket or store its barrier", func() (bool, bool) {
+		done := r.watcher.Following() || lastSeq() > registered
+		return done, done
 	})
 	if !r.watcher.Following() {
 		window.LetThrough()
-		testwait.Eventually(t, "the read to complete past its barrier", r.watcher.Following)
+		testwait.Until(t, "the read to complete past its barrier", func() (bool, bool) {
+			following := r.watcher.Following()
+			return following, following
+		})
 	}
 	if err := r.Servable(); err != nil {
 		t.Fatalf("the copy cannot be served once its first read completed: %v", err)

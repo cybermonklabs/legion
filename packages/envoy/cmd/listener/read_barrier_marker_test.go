@@ -46,12 +46,33 @@ func publishReadBarrierMarker(t *testing.T, js jetstream.JetStream, bucket strin
 	return ack.Sequence
 }
 
+// readFailure is what the WARN of a kvwatch read that could not read its bucket past a barrier
+// says (kvwatchtest.RequireNoSettleFailure matches the same text in a recorded log), named here by
+// its text so that this file builds against a release whose kvwatchtest has no such helper.
+const readFailure = "could not read its bucket past a barrier"
+
+// requireNoReadFailure fails t once written, the JSON lines of the log named name, holds a WARN
+// saying a read could not read its bucket past a barrier: that read removes nothing, completes
+// nothing and is read again, so no wait for its completion ends on it.
+func requireNoReadFailure(t *testing.T, name, written string) {
+	t.Helper()
+	for line := range strings.SplitSeq(written, "\n") {
+		if strings.Contains(line, `"level":"WARN"`) && strings.Contains(line, readFailure) {
+			t.Fatalf("%s log holds a read that did not complete: %s", name, line)
+		}
+	}
+}
+
 // scheduledCIRecords is a CI summary loop's observer (cistore.WithSummaryObserver): the revision of
 // the last decision the loop made on each key, every key the store's copy held a row of when a pass
-// looked at it.
+// looked at it, and, for the one pass a test waits on (nextPass), the keys that pass looked at.
 type scheduledCIRecords struct {
 	mu        sync.Mutex
 	revisions map[string]uint64
+	// pass is the keys the pass under way has looked at so far.
+	pass map[string]struct{}
+	// ended receives the keys of the next pass to end, once; nil while no test waits on one.
+	ended chan map[string]struct{}
 }
 
 func (s *scheduledCIRecords) SummaryScheduled(key string, revision uint64, _ string) {
@@ -61,9 +82,33 @@ func (s *scheduledCIRecords) SummaryScheduled(key string, revision uint64, _ str
 		s.revisions = map[string]uint64{}
 	}
 	s.revisions[key] = revision
+	if s.pass == nil {
+		s.pass = map[string]struct{}{}
+	}
+	s.pass[key] = struct{}{}
 }
 
-func (s *scheduledCIRecords) SummaryPassEnded() {}
+// SummaryPassEnded hands the keys the pass looked at to the test waiting on it (nextPass), on a
+// channel that holds them, so the loop never blocks on it.
+func (s *scheduledCIRecords) SummaryPassEnded() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended != nil {
+		s.ended <- s.pass
+		s.ended = nil
+	}
+	s.pass = nil
+}
+
+// nextPass is a channel that receives the keys the next pass to end looked at. It is asked for
+// while no loop runs on the store, so that pass is a loop's started after it.
+func (s *scheduledCIRecords) nextPass() <-chan map[string]struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = make(chan map[string]struct{}, 1)
+	s.pass = nil
+	return s.ended
+}
 
 func (s *scheduledCIRecords) revision(key string) (uint64, bool) {
 	s.mu.Lock()
@@ -92,11 +137,23 @@ func (p *publishedEnvelopes) Publish(envelope contracts.Envelope) error {
 // (session.SessionRegistry), the known-session copy (session.KnownSessions), the CI copy
 // (cistore.Store) with its summary loop, and the task relay. Each marker is followed by a record
 // written to its bucket past every store, so a cache holding that record has applied the marker
-// before it. No cache then holds a row of the marker's key: no interest, session or known session
-// under it, no role or holder named by it, no CI record the summary loop looked at under it, and no
-// record of it in the task relay, which would relay it to the session holding a role of its name.
-// None of them logged an ERROR. Every wait ends on its fact, bounded by the test binary's deadline
-// alone (testwait).
+// before it.
+//
+// Each of the five copies of the stores then reads its bucket whole again (Rewatch), over the
+// marker its bucket holds, and completes: a read that listed the marker's key among the keys the
+// bucket's stream holds would read that key from the stream's leader, which refuses it
+// (bus.ErrReservedKey), and fail, logging at WARN that it could not read its bucket past a
+// barrier, which fails the row there. The record stored after each marker is first purged from
+// its bucket by its subject, which no watch delivers, so each copy keeps that row until a whole
+// read completes and sweeps it: the sweep is how the row knows each read completed, the CI
+// copy's through a summary loop started on the store afresh, whose first pass looks at every
+// record the copy holds.
+//
+// No cache then holds a row of the marker's key: no interest, session or known session under it,
+// no role or holder named by it, no CI record the summary loop looked at under it, and no record
+// of it in the task relay, which would relay it to the session holding a role of its name. None
+// of them logged an ERROR. Every wait ends on its fact, bounded by the test binary's deadline alone
+// (testwait).
 func TestEveryCacheOfTheListenerTakesNoRowFromAReadBarrierMarker(t *testing.T) {
 	t.Parallel()
 	rig := newTaskRig(t)
@@ -132,12 +189,21 @@ func TestEveryCacheOfTheListenerTakesNoRowFromAReadBarrierMarker(t *testing.T) {
 		t.Fatalf("open the CI store: %v", err)
 	}
 	t.Cleanup(ci.StopWatch)
-	summaryCtx, stopSummary := context.WithCancel(context.Background())
-	summaryDone := cistore.StartSummaryLoop(summaryCtx, ci, &publishedEnvelopes{}, time.Second, 50*time.Millisecond, metrics.New().NewGauge("barrier_marker_ci_held", "test"), logger)
-	t.Cleanup(func() {
-		stopSummary()
-		<-summaryDone
-	})
+	published := &publishedEnvelopes{}
+	backlog := metrics.New().NewGauge("barrier_marker_ci_held", "test")
+	// startSummary starts a CI summary loop on the store, as the listener starts its own, and
+	// returns what stops it: its context's cancel, then the wait for the loop to return. A store
+	// feeds one loop at a time, so the next is started only once the one before has returned.
+	startSummary := func() (stop func()) {
+		summaryCtx, cancel := context.WithCancel(context.Background())
+		done := cistore.StartSummaryLoop(summaryCtx, ci, published, time.Second, 50*time.Millisecond, backlog, logger)
+		return func() {
+			cancel()
+			<-done
+		}
+	}
+	stopSummary := startSummary()
+	t.Cleanup(func() { stopSummary() })
 	// The two buckets of the listener's that no cache reads, opened as the listener opens them, so
 	// that each holds a marker too.
 	if _, err := legionagents.Open(ctx, conn, legionagents.WithReplicas(1)); err != nil {
@@ -159,11 +225,12 @@ func TestEveryCacheOfTheListenerTakesNoRowFromAReadBarrierMarker(t *testing.T) {
 		}
 	}
 	relay := rig.tasks
-	testwait.Eventually(t, "the task relay to follow the task bucket", func() bool {
+	testwait.Until(t, "the task relay to follow the task bucket", func() (bool, bool) {
 		relay.mu.Lock()
 		watcher := relay.watcher
 		relay.mu.Unlock()
-		return watcher != nil && watcher.Following()
+		following := watcher != nil && watcher.Following()
+		return following, following
 	})
 
 	for _, bucket := range append(bus.ListenerBuckets(), legiontasks.Bucket) {
@@ -237,20 +304,80 @@ func TestEveryCacheOfTheListenerTakesNoRowFromAReadBarrierMarker(t *testing.T) {
 		record, ok := relay.records[key]
 		return record, ok
 	}
-	testwait.Eventually(t, "the interest copy to hold the interest stored after its marker", func() bool { return slices.Contains(interestIDs(), after) })
-	testwait.Eventually(t, "the role claim copy to hold the claim stored after its marker", func() bool { return slices.Contains(held()[after], role) })
-	testwait.Eventually(t, "the session copy to hold the session stored after its marker", func() bool { return slices.Contains(sessionIDs(), after) })
-	testwait.Eventually(t, "the known-session copy to hold the record stored after its marker", func() bool {
+	testwait.Until(t, "the interest copy to hold the interest stored after its marker", func() ([]string, bool) {
+		ids := interestIDs()
+		return ids, slices.Contains(ids, after)
+	})
+	testwait.Until(t, "the role claim copy to hold the claim stored after its marker", func() (map[string][]string, bool) {
+		roles := held()
+		return roles, slices.Contains(roles[after], role)
+	})
+	testwait.Until(t, "the session copy to hold the session stored after its marker", func() ([]string, bool) {
+		ids := sessionIDs()
+		return ids, slices.Contains(ids, after)
+	})
+	testwait.Until(t, "the known-session copy to hold the record stored after its marker", func() (bool, bool) {
 		_, ok := known.Get(after)
-		return ok
+		return ok, ok
 	})
-	testwait.Eventually(t, "the CI summary loop to look at the record stored after its marker", func() bool {
+	testwait.Until(t, "the CI summary loop to look at the record stored after its marker", func() (uint64, bool) {
 		revision, ok := scheduled.revision(ciKey)
-		return ok && revision >= ciRevision
+		return revision, ok && revision >= ciRevision
 	})
-	testwait.Eventually(t, "the task relay to hold the task stored after its marker", func() bool {
+	testwait.Until(t, "the task relay to hold the task stored after its marker", func() (uint64, bool) {
 		record, ok := relayed(claim)
-		return ok && record.revision == taskRevision
+		return record.revision, ok && record.revision == taskRevision
+	})
+
+	for bucket, key := range map[string]string{
+		bus.InterestBucket: after, bus.RoleClaimBucket: role, bus.SessionBucket: after,
+		bus.KnownSessionBucket: after, bus.CIStateBucket: ciKey,
+	} {
+		stream, err := js.Stream(ctx, "KV_"+bucket)
+		if err != nil {
+			t.Fatalf("read %s's stream: %v", bucket, err)
+		}
+		if err := stream.Purge(ctx, jetstream.WithPurgeSubject("$KV."+bucket+"."+key)); err != nil {
+			t.Fatalf("purge %s's record of %s: %v", bucket, key, err)
+		}
+	}
+	for name, rewatch := range map[string]func(context.Context, *natsgo.Conn) error{
+		"interest and role claim": registry.Rewatch, "session": sessions.Rewatch,
+		"known-session": known.Rewatch, "CI": ci.Rewatch,
+	} {
+		if err := rewatch(ctx, conn); err != nil {
+			t.Fatalf("read the %s buckets again: %v", name, err)
+		}
+	}
+	// ciRows is the keys the CI copy holds a row of: the summary loop is stopped and another
+	// started in its place, whose first pass looks at every record the copy holds
+	// (cistore.StartSummaryLoop), and the keys that pass looked at are returned once it has ended.
+	ciRows := func() map[string]struct{} {
+		t.Helper()
+		stopSummary()
+		ended := scheduled.nextPass()
+		stopSummary = startSummary()
+		return testwait.Receive(t, "the first pass of a CI summary loop started on the store", ended)
+	}
+	testwait.Until(t, "each copy's read after its marker to complete, sweeping the record purged before it", func() ([]string, bool) {
+		requireNoReadFailure(t, "the caches'", logs.String())
+		var holding []string
+		if slices.Contains(interestIDs(), after) {
+			holding = append(holding, "the interest copy")
+		}
+		if slices.Contains(held()[after], role) {
+			holding = append(holding, "the role claim copy")
+		}
+		if slices.Contains(sessionIDs(), after) {
+			holding = append(holding, "the session copy")
+		}
+		if _, ok := known.Get(after); ok {
+			holding = append(holding, "the known-session copy")
+		}
+		if _, ok := ciRows()[ciKey]; ok {
+			holding = append(holding, "the CI copy")
+		}
+		return holding, len(holding) == 0
 	})
 
 	if ids := interestIDs(); slices.Contains(ids, readBarrierMarkerKey) {

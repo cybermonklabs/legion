@@ -825,10 +825,13 @@ func TestStoredKeysTakesThePageOfTheLeaderAlone(t *testing.T) {
 // store holds from its first ask to its last whatever changed between them: a key replaced, which
 // moves no subject, a key added before the page boundary, which repeats a subject, and a key
 // removed before the boundary or the last key taken itself, which a page asked at the count of
-// subjects taken so far would skip a subject past. It lists no key the store never held. Each store
-// here pages two subjects at a time, as a server pages 100,000, and is changed before the ask a row
-// names. The rows that read the answers' leader, sequence or size are scripted answers, as the
-// server's JSON.
+// subjects taken so far would skip a subject past. It lists no key the store never held, and never
+// the read barrier's key (BarrierKey): each row runs over the store it names and again over that
+// store holding the barrier's key too, which sorts before the five keys it begins with and so moves
+// each page boundary by one subject, and the scripted one-page answer lists it beside two keys. Each
+// store here pages two subjects at a time, as a server pages 100,000, and is changed before the
+// ask a row names. The rows that read the answers' leader, sequence or size are scripted answers,
+// as the server's JSON.
 func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *testing.T) {
 	t.Parallel()
 	const prefix = "$KV.b."
@@ -879,27 +882,33 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 			must:   []string{"a", "b"},
 		},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			store := newPagedStore(t, prefix, 2, "a", "b", "c", "d", "e")
-			store.before = row.before
-			keys, err := storedKeys(prefix, 3, store.read)
-			if err != nil {
-				t.Fatalf("storedKeys = %v, %v; want every key the store holds throughout", keys, err)
+		for _, beside := range []bool{false, true} {
+			name, held := row.name, []string{"a", "b", "c", "d", "e"}
+			if beside {
+				name, held = row.name+", the read barrier's key stored too", append(held, BarrierKey)
 			}
-			for _, key := range row.must {
-				if !slices.Contains(keys, key) {
-					t.Fatalf("storedKeys = %v after %d asks, want %s, which the store holds at every ask", keys, store.asks, key)
+			t.Run(name, func(t *testing.T) {
+				store := newPagedStore(t, prefix, 2, held...)
+				store.before = row.before
+				keys, err := storedKeys(prefix, 3, store.read)
+				if err != nil {
+					t.Fatalf("storedKeys = %v, %v; want every key the store holds throughout", keys, err)
 				}
-			}
-			for _, key := range keys {
-				if !store.ever[key] {
-					t.Fatalf("storedKeys = %v, listing %s, which the store never held as a key", keys, key)
+				for _, key := range row.must {
+					if !slices.Contains(keys, key) {
+						t.Fatalf("storedKeys = %v after %d asks, want %s, which the store holds at every ask", keys, store.asks, key)
+					}
 				}
-			}
-			if len(keys) != len(slices.Compact(slices.Sorted(slices.Values(keys)))) {
-				t.Fatalf("storedKeys = %v, listing a key twice", keys)
-			}
-		})
+				for _, key := range keys {
+					if !store.ever[key] || key == BarrierKey {
+						t.Fatalf("storedKeys = %v, listing %s, which the store never held as a key", keys, key)
+					}
+				}
+				if len(keys) != len(slices.Compact(slices.Sorted(slices.Values(keys)))) {
+					t.Fatalf("storedKeys = %v, listing a key twice", keys)
+				}
+			})
+		}
 	}
 
 	// The rows below are one scripted answer each.
@@ -922,169 +931,8 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 			// A server that runs no cluster names itself the leader and no peer
 			// (jetstream_cluster.go:14013-14017).
 			name:  "one page",
-			pages: map[int]answer{0: {total: 2, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}}},
+			pages: map[int]answer{0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b", BarrierKey}}},
 			want:  []string{"a", "b"},
-		},
-		{
-			name:  "a page short of the end that lists one subject",
-			pages: map[int]answer{0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a"}}},
-			fails: ErrIncompleteKeyList,
-		},
-		{
-			name:  "a page from a copy behind the sequence asked for",
-			pages: map[int]answer{0: {total: 1, first: 1, last: 2, msgs: 2, subjects: []string{"a"}}},
-			fails: ErrKeyListBehind,
-		},
-		{
-			// A member answers while the stream has no leader (jetstream_api.go:2100-2104) and
-			// names none (jetstream_cluster.go:14075, 14081-14083), with every peer, itself too.
-			name:  "a page from a member while the stream has no leader",
-			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leaderless: true, others: []string{"n1", "n2", "n3"}}},
-			fails: ErrKeyListBehind,
-		},
-		{
-			// The preferred member of a scale-up answers while n1 leads
-			// (jetstream_api.go:2112-2133): it names n1 the leader, among the peers other than
-			// itself.
-			name:  "a page from a member while another server leads",
-			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leader: "n1", others: []string{"n1", "n3"}}},
-			fails: ErrKeyListBehind,
-		},
-		{
-			// The leader of a clustered stream names itself, and every other peer but itself.
-			name:  "a page from the leader of a clustered stream",
-			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leader: "n2", others: []string{"n1", "n3"}}},
-			want:  []string{"a"},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			keys, err := storedKeys(prefix, 3, pages(t, row.pages))
-			if row.fails != nil {
-				if !errors.Is(err, row.fails) {
-					t.Fatalf("storedKeys = %v, %v; want %v", keys, err, row.fails)
-				}
-				return
-			}
-			slices.Sort(keys)
-			if err != nil || !slices.Equal(keys, row.want) {
-				t.Fatalf("storedKeys = %v, %v; want %v", keys, err, row.want)
-			}
-		})
-	}
-	outside := map[int]answer{0: {total: 1, first: 1, last: 1, msgs: 1}}
-	outsidePage := func(offset int) (subjectsPage, error) {
-		page, err := pages(t, outside)(offset)
-		page.State.Subjects = map[string]uint64{"$KV.other.a": 1}
-		return page, err
-	}
-	if _, err := storedKeys(prefix, 0, outsidePage); err == nil || !strings.Contains(err.Error(), "outside "+prefix) {
-		t.Fatalf("storedKeys of a subject outside the filter = %v, want it refused", err)
-	}
-}
-
-// The read barrier's key (BarrierKey) is left out of a list of more subjects than one STREAM.INFO
-// answer holds, whatever changes between its pages. A list of more subjects than one STREAM.INFO
-// answer holds comes in pages, each read from the store as it is when asked, so the store can
-// change between them. The list holds every key the store holds from its first ask to its last
-// whatever changed between them: a key replaced, which moves no subject, a key added before the
-// page boundary, which repeats a subject, and a key removed before the boundary or the last key
-// taken itself, which a page asked at the count of subjects taken so far would skip a subject
-// past. It lists no key the store never held. Each store here pages two subjects at a time, as a
-// server pages 100,000, and is changed before the ask a row names. The rows that read the answers'
-// leader, sequence or size are scripted answers, as the server's JSON.
-func TestStoredKeysLeavesOutTheReadBarrierKeyWhateverChangesBetweenItsPages(t *testing.T) {
-	t.Parallel()
-	const prefix = "$KV.b."
-	for _, row := range []struct {
-		name string
-		// before changes the store before the ask of its index, counted from 0.
-		before map[int]func(s *pagedStore)
-		// must is the keys the store holds at every ask: the list holds them all, and nothing
-		// the store never held.
-		must []string
-	}{
-		{name: "a store that does not change", must: []string{"a", "b", "c", "d", "e"}},
-		{
-			name:   "a key replaced between pages",
-			before: map[int]func(s *pagedStore){1: func(s *pagedStore) { s.replace("a") }, 2: func(s *pagedStore) { s.replace("d") }},
-			must:   []string{"a", "b", "c", "d", "e"},
-		},
-		{
-			name:   "keys added before the page boundary",
-			before: map[int]func(s *pagedStore){1: func(s *pagedStore) { s.put("0a"); s.put("0b") }},
-			must:   []string{"a", "b", "c", "d", "e"},
-		},
-		{
-			name:   "a key before the page boundary removed",
-			before: map[int]func(s *pagedStore){1: func(s *pagedStore) { s.remove("a") }},
-			must:   []string{"b", "c", "d", "e"},
-		},
-		{
-			name:   "the last key taken removed",
-			before: map[int]func(s *pagedStore){1: func(s *pagedStore) { s.remove("b") }},
-			must:   []string{"a", "c", "d", "e"},
-		},
-		{
-			// A key before the boundary expires and a later one is stored in the same interval,
-			// so the subject at the next count is one past the key it shifted.
-			name:   "a key removed before the boundary and one added after it",
-			before: map[int]func(s *pagedStore){1: func(s *pagedStore) { s.remove("a"); s.put("f") }},
-			must:   []string{"b", "c", "d", "e"},
-		},
-		{
-			name:   "every key at or before the boundary removed",
-			before: map[int]func(s *pagedStore){1: func(s *pagedStore) { s.remove("a"); s.remove("b") }},
-			must:   []string{"c", "d", "e"},
-		},
-		{
-			name:   "the store ends before the page asked",
-			before: map[int]func(s *pagedStore){1: func(s *pagedStore) { s.remove("c"); s.remove("d"); s.remove("e") }},
-			must:   []string{"a", "b"},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			store := newPagedStore(t, prefix, 2, "a", "b", "c", "d", "e", BarrierKey)
-			store.before = row.before
-			keys, err := storedKeys(prefix, 3, store.read)
-			if err != nil {
-				t.Fatalf("storedKeys = %v, %v; want every key the store holds throughout", keys, err)
-			}
-			for _, key := range row.must {
-				if !slices.Contains(keys, key) {
-					t.Fatalf("storedKeys = %v after %d asks, want %s, which the store holds at every ask", keys, store.asks, key)
-				}
-			}
-			for _, key := range keys {
-				if !store.ever[key] || key == BarrierKey {
-					t.Fatalf("storedKeys = %v, listing %s, which the store never held as a key", keys, key)
-				}
-			}
-			if len(keys) != len(slices.Compact(slices.Sorted(slices.Values(keys)))) {
-				t.Fatalf("storedKeys = %v, listing a key twice", keys)
-			}
-		})
-	}
-
-	// The rows below are one scripted answer each.
-	pages := func(t *testing.T, byOffset map[int]answer) func(int) (subjectsPage, error) {
-		return func(offset int) (subjectsPage, error) {
-			scripted, ok := byOffset[offset]
-			if !ok {
-				return subjectsPage{}, fmt.Errorf("no page scripted at offset %d", offset)
-			}
-			return scripted.page(t, prefix), nil
-		}
-	}
-	for _, row := range []struct {
-		name  string
-		pages map[int]answer
-		want  []string
-		fails error
-	}{
-		{
-			name:  "one page",
-			pages: map[int]answer{0: {total: 2, first: 1, last: 3, msgs: 3, subjects: []string{"a", BarrierKey}}},
-			want:  []string{"a"},
 		},
 		{
 			name:  "a page short of the end that lists one subject",

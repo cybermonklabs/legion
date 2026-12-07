@@ -59,12 +59,12 @@ func TestAFilteredWatchsReadCompletesPastItsBarrier(t *testing.T) {
 	window.Release()
 
 	eventually(t, "the read to store its barrier after the window's writes", func() bool {
-		requireNoSettleFailure(t, records)
+		kvwatchtest.RequireNoSettleFailure(t, records, "the read")
 		return streamLastSeq(t, kv) > written
 	})
 	window.LetThrough()
 	eventually(t, "the read to complete past its barrier", func() bool {
-		requireNoSettleFailure(t, records)
+		kvwatchtest.RequireNoSettleFailure(t, records, "the read")
 		return w.Following()
 	})
 	for _, key := range []string{"watched.one", "watched.two"} {

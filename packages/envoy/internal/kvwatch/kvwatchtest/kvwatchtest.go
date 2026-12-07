@@ -2,7 +2,8 @@
 // itself. Waits stands in for time.AfterFunc (kvwatch.WithAfterFunc) to keep the watcher's long
 // waits, its scheduled read above all, for the test to fire itself; WindowWatch holds a read in its
 // window, after its watch made its consumer and before the read begins, for the test to write
-// there. internal/store's role claim repair tests and cmd/listener's grant guard tests both drive a
+// there, and RequireNoSettleFailure fails the test whose read logged that it could not complete.
+// internal/store's role claim repair tests and cmd/listener's grant guard tests both drive a
 // real role claim watcher through Waits, and which waits a test keeps follows which waits the
 // watcher arms, so the rule lives here once rather than in a copy per package that a change to
 // those waits must find twice. It is an ordinary package rather than a _test.go file because Go

@@ -2,9 +2,14 @@ package kvwatchtest
 
 import (
 	"context"
+	"log/slog"
+	"strings"
 	"sync"
+	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // WindowWatch is a bucket's jetstream handle (bus.KeyValue.WatchHandle) that holds a KV watcher's
@@ -15,10 +20,12 @@ import (
 // Every watch made through it is made on the server first, so its ordered consumer exists there
 // with what was pending then, and is then held until Release, before it returns to the watcher.
 // Once released, a watch hands over its updates up to its scan's end (the nil entry) and holds
-// every later one until LetThrough. It holds the two watches a bus.KeyValue makes on its handle,
-// Watch (bus.KeyValue.WatchKeys, which every kvwatch watcher reads through) and WatchFiltered
-// (bus.KeyValue.WatchFilteredKeys, kvwatch.ScanFilteredKeys's); every other call, WatchAll among
-// them, goes to the handle it wraps as it is.
+// every later one until LetThrough. It holds the two watches a bus.KeyValue makes on its handle:
+// Watch, which serves bus.KeyValue.WatchKeys, read by a kvwatch watcher of every key and by one
+// whose holder writes no key of its bucket (kvwatch.WithoutWrites); and WatchFiltered, which serves
+// bus.KeyValue.WatchFilteredKeys, kvwatch.ScanFilteredKeys and bus.KeyValue.WatchKeysAndBarrier,
+// read by a kvwatch watcher of some of the bucket's keys (kvwatch.WithKeys). Every other call,
+// WatchAll among them, goes to the handle it wraps as it is.
 type WindowWatch struct {
 	jetstream.KeyValue
 	made, released, through            chan struct{}
@@ -112,3 +119,32 @@ type forwardedKeyWatcher struct {
 
 // Updates is the channel hold forwards the watcher's updates on.
 func (w *forwardedKeyWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
+
+// settleFailure is what the WARN a watcher logs for a read that could not read its bucket past
+// its barrier says after the watcher's name (kvwatch's settleFailed), and what the WARN of a failed
+// re-read of such a read names as its cause.
+const settleFailure = "could not read its bucket past a barrier"
+
+// RequireNoSettleFailure fails t once records, the log of a watcher the test made
+// (kvwatch.WithLogger), holds a WARN that says a read could not read its bucket past a barrier:
+// that read removes nothing, completes nothing and is read again, so no wait for its completion
+// ends on it. A watcher whose holder writes no key of its bucket (kvwatch.WithoutWrites) logs the
+// same line for a read whose key list or leader reads failed. what names the read, as the
+// failure says it ("the relay's read"). A wait for a read held in its window to complete calls it
+// at each reading, so the row fails naming that line rather than at the test binary's deadline.
+func RequireNoSettleFailure(t testing.TB, records *logtest.Recorder, what string) {
+	t.Helper()
+	for _, record := range records.Records() {
+		if record.Level != slog.LevelWarn || !strings.Contains(record.Message, settleFailure) {
+			continue
+		}
+		var cause string
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "error" {
+				cause = attr.Value.String()
+			}
+			return true
+		})
+		t.Fatalf("%s did not complete: its watcher logged %q (%s), so it removes nothing and is read again", what, record.Message, cause)
+	}
+}

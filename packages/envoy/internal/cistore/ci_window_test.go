@@ -55,12 +55,16 @@ func TestACIRecordAnotherWriterStoredAsTheReadStartsIsHeldOnceTheReadCompletes(t
 
 	// The read either follows its bucket at its scan's end, or stores its barrier after the
 	// record and waits for its consumer to deliver both.
-	testwait.Eventually(t, "the read to follow its bucket or store its barrier", func() bool {
-		return s.watcher.Following() || lastSeq() > recorded
+	testwait.Until(t, "the read to follow its bucket or store its barrier", func() (bool, bool) {
+		ok := s.watcher.Following() || lastSeq() > recorded
+		return ok, ok
 	})
 	if !s.watcher.Following() {
 		window.LetThrough()
-		testwait.Eventually(t, "the read to complete past its barrier", s.watcher.Following)
+		testwait.Until(t, "the read to complete past its barrier", func() (bool, bool) {
+			ok := s.watcher.Following()
+			return ok, ok
+		})
 	}
 	st, ok := s.cachedState(key)
 	if !ok {

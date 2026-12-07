@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -84,26 +83,6 @@ func (p *publishes) published() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.subjects)
-}
-
-// requireNoSettleFailure fails the test once records, the log of a watcher the test made, holds
-// the WARN of a read that could not complete (settleFailed): that read removes nothing, completes
-// nothing and is read again, so no wait for its completion ends on it.
-func requireNoSettleFailure(t *testing.T, records *logtest.Recorder) {
-	t.Helper()
-	for _, record := range records.Records() {
-		if record.Level != slog.LevelWarn || !strings.Contains(record.Message, "could not read its bucket past a barrier") {
-			continue
-		}
-		var cause string
-		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key == "error" {
-				cause = attr.Value.String()
-			}
-			return true
-		})
-		t.Fatalf("the read did not complete: its watcher logged %q (%s), so it removes nothing and is read again", record.Message, cause)
-	}
 }
 
 // A watcher whose holder writes no key of its bucket (kvwatch.WithoutWrites) completes its read
@@ -188,7 +167,7 @@ func TestAWatcherThatMayNotWriteSettlesWithNoBarrier(t *testing.T) {
 	window.Release()
 
 	eventually(t, "the read to complete", func() bool {
-		requireNoSettleFailure(t, records)
+		kvwatchtest.RequireNoSettleFailure(t, records, "the read")
 		return len(into.completions()) == 1
 	})
 	if applied := into.appliedOf(rewritten); len(applied) == 0 || applied[0].Op != kvwatch.OpDelete || applied[0].Revision != marker.Sequence {

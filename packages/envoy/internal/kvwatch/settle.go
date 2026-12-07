@@ -249,11 +249,13 @@ func (w *Watcher) verifyStored(generation uint64, read Read) error {
 // (bus.KeyValue.StoredKeys), asks the cache which keys the read has no evidence of
 // (Cache.Unmarked), and reads those from the stream's leader, and every listed key too when every
 // is set, at most unmarkedReads at once, then applies each record the leader answers through
-// Cache.Apply. With every set a key's newest message is read and applied whatever it is
-// (bus.KeyValue.NewestHeldFromLeader); without it a key whose newest message is a marker reads as
-// one holding no record (bus.KeyValue.HeldFromLeader) and is left for CompleteRead. The first
-// failure ends the rest and is returned, and nothing is applied then. A read that may no longer
-// complete, or a generation replaced or stopped meanwhile, reads and applies nothing.
+// Cache.Apply. With every set the cache is asked about its own rows alone (stored nil), since
+// every listed key is read whatever the cache answers for it, and a key's newest message is read
+// and applied whatever it is (bus.KeyValue.NewestHeldFromLeader); without it the cache is asked
+// about its rows and the listed keys, and a key whose newest message is a marker reads as one
+// holding no record (bus.KeyValue.HeldFromLeader) and is left for CompleteRead. The first failure
+// ends the rest and is returned, and nothing is applied then. A read that may no longer complete,
+// or a generation replaced or stopped meanwhile, reads and applies nothing.
 func (w *Watcher) verifyFromLeader(generation uint64, read Read, through uint64, every bool) error {
 	w.mu.RLock()
 	completes := w.completes(generation)
@@ -271,11 +273,12 @@ func (w *Watcher) verifyFromLeader(generation uint64, read Read, through uint64,
 	completes = w.completes(generation)
 	w.mu.RUnlock()
 	var keys []string
-	if completes {
+	switch {
+	case !completes:
+	case every:
+		keys = listedAndUnmarked(stored, w.cache.Unmarked(nil))
+	default:
 		keys = w.cache.Unmarked(stored)
-		if every {
-			keys = listedAndUnmarked(stored, keys)
-		}
 	}
 	w.applyMu.Unlock()
 	if len(keys) == 0 {
@@ -321,8 +324,12 @@ func (w *Watcher) verifyFromLeader(generation uint64, read Read, through uint64,
 }
 
 // listedAndUnmarked is listed, the keys the stream lists, followed by every key of unmarked, the
-// keys the read has no evidence of, that listed does not name: each key once.
+// keys the read has no evidence of, that listed does not name: each key once. With no key
+// unmarked it is listed itself.
 func listedAndUnmarked(listed, unmarked []string) []string {
+	if len(unmarked) == 0 {
+		return listed
+	}
 	named := make(map[string]struct{}, len(listed))
 	for _, key := range listed {
 		named[key] = struct{}{}

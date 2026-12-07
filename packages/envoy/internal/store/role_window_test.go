@@ -32,7 +32,10 @@ func TestARoleClaimAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadComplete
 			t.Fatalf("open %s registry: %v", whose, err)
 		}
 		t.Cleanup(reg.StopWatch)
-		testwait.Eventually(t, whose+" role claim view to answer", func() bool { return reg.RoleViewErr() == nil })
+		testwait.Until(t, whose+" role claim view to answer", func() (error, bool) {
+			err := reg.RoleViewErr()
+			return err, err == nil
+		})
 		return reg
 	}
 	reg := open("this listener's")
@@ -68,12 +71,16 @@ func TestARoleClaimAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadComplete
 	// The read either follows its bucket at its scan's end, or stores its barrier after the
 	// claim and waits for its consumer to deliver both.
 	watcher := reg.roleWatcher
-	testwait.Eventually(t, "the read to follow its bucket or store its barrier", func() bool {
-		return watcher.Following() || lastSeq() > claimed
+	testwait.Until(t, "the read to follow its bucket or store its barrier", func() (bool, bool) {
+		done := watcher.Following() || lastSeq() > claimed
+		return done, done
 	})
 	if !watcher.Following() {
 		window.LetThrough()
-		testwait.Eventually(t, "the read to complete past its barrier", watcher.Following)
+		testwait.Until(t, "the read to complete past its barrier", func() (bool, bool) {
+			following := watcher.Following()
+			return following, following
+		})
 	}
 	roles, err := reg.RolesHeldBy(sessionID)
 	if err != nil {

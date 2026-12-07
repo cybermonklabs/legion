@@ -1,6 +1,6 @@
 package kvwatch_test
 
-//ci:reads packages/envoy/**/*.go !packages/envoy/infra/** !packages/envoy/**/testdata/** TestEverySweepingReadKeepsTheWindowWrite calls sweepingReads on the module root (moduleRoot), whose walk passes over testdata, vendor, dot and underscore directories and infra, a directory holding a go.mod of its own, and parses every .go file it finds, test files included
+//ci:reads packages/envoy/**/*.go !packages/envoy/infra/** !packages/envoy/**/testdata/** TestEverySweepingReadKeepsTheWindowWrite calls sweepingReads on the module root (moduleRoot), whose walk passes over testdata, vendor, dot and underscore directories and infra, a directory holding a go.mod of its own, and parses every non-test .go file it finds and the _test.go files of each package directory windowWriteTests names
 
 import (
 	"fmt"
@@ -111,7 +111,7 @@ var windowWriteTests = map[string][]string{
 // member needs its own window-write test and its row in windowWriteTests; a member that goes takes
 // its row with it.
 func TestEverySweepingReadKeepsTheWindowWrite(t *testing.T) {
-	inventory, err := sweepingReads(moduleRoot(t))
+	inventory, err := sweepingReads(moduleRoot(t), tableDirs(windowWriteTests))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,10 +126,6 @@ func TestEverySweepingReadKeepsTheWindowWrite(t *testing.T) {
 // that is not there and names a test no test file declares fails exactly those three times, and a
 // case of a declared test is found among its file's string literals.
 func TestTheSweepingReadInventoryNamesWhatItsTableLacks(t *testing.T) {
-	inventory, err := sweepingReads(filepath.Join("testdata", "sweeping"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	table := map[string][]string{
 		"cache store.cache": {"store.TestACacheKeepsTheWindowWrite"},
 		"copy sweep store.cache.CompleteRead: c.copy": {
@@ -138,6 +134,10 @@ func TestTheSweepingReadInventoryNamesWhatItsTableLacks(t *testing.T) {
 		},
 		"read start Start":      {"store.TestACacheKeepsTheWindowWrite"},
 		"read end finishSettle": {"store.TestACacheKeepsTheWindowWrite"},
+	}
+	inventory, err := sweepingReads(filepath.Join("testdata", "sweeping"), tableDirs(table))
+	if err != nil {
+		t.Fatal(err)
 	}
 	got := sweepingFailures(inventory.members, table, inventory.tests)
 	want := []string{
@@ -152,10 +152,26 @@ func TestTheSweepingReadInventoryNamesWhatItsTableLacks(t *testing.T) {
 }
 
 // sweepingInventory is what sweepingReads finds under a root: its sweeping reads, sorted, and, by
-// package directory from the root, what that directory's _test.go files declare.
+// package directory from the root, what that directory's _test.go files declare, for each
+// directory sweepingReads was asked to read the tests of.
 type sweepingInventory struct {
 	members []string
 	tests   map[string]declaredTests
+}
+
+// tableDirs is the package directories table's tests are in: the part of each entry before its
+// first ".Test" (sweepingFailures). An entry that names no test names no directory, and
+// sweepingFailures reports it.
+func tableDirs(table map[string][]string) map[string]bool {
+	dirs := map[string]bool{}
+	for _, entries := range table {
+		for _, entry := range entries {
+			if at := strings.Index(entry, ".Test"); at >= 0 {
+				dirs[entry[:at]] = true
+			}
+		}
+	}
+	return dirs
 }
 
 // declaredTests is what one package directory's _test.go files hold: the names of the top-level
@@ -166,8 +182,8 @@ type declaredTests struct {
 	literals map[string]bool
 }
 
-// sweepingReads parses every Go file under root, without type checking, and names the sweeping
-// reads its non-test files hold, each as one key:
+// sweepingReads parses every non-test Go file under root, without type checking, and names the
+// sweeping reads they hold, each as one key:
 //
 //   - "cache P.T": a method CompleteRead of T, in package P, taking one kvwatch.Read (Read inside
 //     kvwatch), which a read's completion calls (kvwatch.Cache);
@@ -176,10 +192,13 @@ type declaredTests struct {
 //   - "read start F": a function of kvwatch that calls watch, which starts a read;
 //   - "read end F": a function of kvwatch that calls completeRead, which ends one.
 //
+// It parses the _test.go files of testDirs alone, the package directories from root whose tests
+// a table names (tableDirs), and notes what they declare; it parses no other test file.
+//
 // The walk passes over testdata, vendor and every directory whose name starts with a dot or an
 // underscore, as go build does, and every directory below root that holds a go.mod, a module of its
 // own (infra).
-func sweepingReads(root string) (sweepingInventory, error) {
+func sweepingReads(root string, testDirs map[string]bool) (sweepingInventory, error) {
 	inventory := sweepingInventory{tests: map[string]declaredTests{}}
 	members := map[string]bool{}
 	files := token.NewFileSet()
@@ -203,11 +222,22 @@ func sweepingReads(root string) (sweepingInventory, error) {
 		if !strings.HasSuffix(name, ".go") {
 			return nil
 		}
+		isTest := strings.HasSuffix(name, "_test.go")
+		var dir string
+		if isTest {
+			rel, err := filepath.Rel(root, filepath.Dir(path))
+			if err != nil {
+				return err
+			}
+			if dir = filepath.ToSlash(rel); !testDirs[dir] {
+				return nil
+			}
+		}
 		file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
 		if err != nil {
 			return err
 		}
-		if !strings.HasSuffix(name, "_test.go") {
+		if !isTest {
 			found, err := sweepingMembers(files, file)
 			if err != nil {
 				return fmt.Errorf("%s: %w", path, err)
@@ -217,11 +247,7 @@ func sweepingReads(root string) (sweepingInventory, error) {
 			}
 			return nil
 		}
-		dir, err := filepath.Rel(root, filepath.Dir(path))
-		if err != nil {
-			return err
-		}
-		if err := inventory.note(filepath.ToSlash(dir), file); err != nil {
+		if err := inventory.note(dir, file); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		return nil
