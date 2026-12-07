@@ -197,11 +197,13 @@ test("one party named twice delivers once, eleven are refused, and a person alon
     await expect(page.getByText("mentions allow at most 10 targets")).toBeVisible();
     // The refusal hands the draft back and keeps it, with Retry beside it; the next send is
     // simply the next draft, as a reader writing on would make it. The draft kept draws its
-    // pills: its first role's is the link named for it in the composer's References region.
+    // pills: its first role's is the pill in the composer's References region that draws that
+    // role's words, a link until the registry answers that nobody holds the role and words with
+    // no link after.
     const composer = page.getByRole("form", { name: "Comment composer" });
     const firstRolePill = composer
       .getByRole("region", { name: "References" })
-      .getByRole("link", { name: /\bcap-role-1\b/ });
+      .getByText("cap-role-1", { exact: true });
     await expect(firstRolePill).toHaveCount(1);
 
     // A person is a party nothing is delivered to, so a body naming one and a mode typed in
