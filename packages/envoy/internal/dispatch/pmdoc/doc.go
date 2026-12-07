@@ -15,6 +15,9 @@
 //     one-word edit produces a one-word delta instead of a full-document replace.
 //   - FindQuote, FindMark, MarkRange, Unmark, and Splice locate and edit ranges
 //     within a tree by quoted text or existing marks.
+//   - RenderExchange and ParseExchange write and read the lossless exchange form a caller asks
+//     for explicitly (ExchangeFormat): each block in an envelope of its own carrying its id, its
+//     attributes and its base revision, which canonical Markdown does not carry.
 //
 // The three record marks a suggestion, comment or ask anchors to
 // (proofSuggestion, proofComment, dispatchAsk) do not exclude their own type,
