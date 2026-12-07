@@ -248,16 +248,16 @@ So the remote cache serves a check's result only for the files it read, and in a
 | `//.github/scripts:check_release_credentials`, `:release_push_fold_orphans` | the release workflows' credentials and the changelog fragments' packages |
 | `//.github/scripts:gofmt_check` | Check the Go daemon's formatting |
 | `//.github/scripts:check_legion_release_paths`, `:go_release_notices` | the legion release's version paths, and the Go release archives' notices and cross builds |
-| `//.github/scripts:dispatch_envoy_boundary` | Dispatch reaches Envoy through public packages |
 | `//.github/scripts:quality_class_check` | Check every tracked path has a quality class |
 | `//.github/scripts:check_private_names_public` | the public private-name scan, the lint job's second job before |
 | `//packages/claude-envoy:check_private_names_public` | the public private-name scan of the Claude Code plugin's built dist/ and legion/, the claude-envoy job's private-names job before, which scanned them in the packed tarball |
 | `//packages/dispatch:census_names`, `:check_editor_imports` | the names census and the editor import rule of the Dispatch web package |
 | `//packages/dispatch:census_guidance_scripts` | the census groups `guidance` and `scripts` of the Dispatch web package (`bun run census:structure --group guidance --group scripts`), the dispatch-ui job's "Check the web package's guides and scripts" before |
 | `//.github/scripts:ci_citations_test`, `:ci_citations_check`, `:bun_lock_check`, `:biome_tree_check`, `:image_build_inputs_check`, `//scripts/e2e/lib:bun_test_nats_image`, `:bun_test_worker_tar` | the steps that ran `bazel test` already |
+| `//.github/scripts:dispatch_envoy_boundary` (`lint-base`) | Dispatch reaches Envoy through public packages |
 | `//.github/scripts:check_daemon_api_contract`, `:shellcheck_check` (`lint-base`) | the daemon API contract, and ShellCheck over the shell files the change adds or edits |
 
-`lint-base` holds the checks that read the base commit, the two above and `//packages/dispatch:check_clones` (the dispatch-ui job's clone ratchet), and passes `--test_env=CI_BASE_SHA`, so only their keys follow the base (#the-commit-a-change-is-measured-against); the job's fetch step fetches the base before Bazel runs (#the-shard-browser-and-lint-jobs-run-the-plans-entries), and each check fetches it from origin itself, one commit deep and without blobs, where the checkout lacks it.
+`lint-base` holds the checks that read the base commit, the three above and `//packages/dispatch:check_clones` (the dispatch-ui job's clone ratchet), and passes `--test_env=CI_BASE_SHA`, so only their keys follow the base (#the-commit-a-change-is-measured-against); the job's fetch step fetches the base before Bazel runs (#the-shard-browser-and-lint-jobs-run-the-plans-entries), and each check fetches it from origin itself, one commit deep and without blobs, where the checkout lacks it, but for the boundary target's mode script, which reads it on a pull request as the checked-out commit's first parent and fetches that commit two deep (#dispatch-reaches-envoy-through-public-packages).
 The step that found main's commit under a merge group left with it: CI_BASE_SHA is that base now.
 `//bazel:test_inventory` and `//.github/scripts:ci_bazel_jobs_test` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
 ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the Go SDK Bazel fetched, so no step installs either (#where-a-jobs-tools-come-from-and-the-steps-that-became-targets).
@@ -593,7 +593,8 @@ of the same ref and entry, but never a running one.
 ## The commit a change is measured against
 
 Every base-reading check reads one CI_BASE_SHA: the migration check, the pmdoc differential,
-the move registry, the daemon API contract, ShellCheck, the clone gate and browser recipe admission.
+the move registry, the daemon API contract, ShellCheck, the clone gate, browser recipe admission
+and the Dispatch boundary target's choice of check.
 The changes job runs `.github/scripts/edited-migrations-base.sh`, resolves its answer to a whole
 commit, and gives it to `bazel-shards plan --base`; each job exports that commit from the plan.
 The script is the only base policy:
@@ -612,6 +613,10 @@ merge group and for a dispatch of main, `head` for every other run. Its Head and
 Only that configuration also declares REGISTRY_HEAD_SHA, the plan's immutable Head. MergedRange
 reads that commit, and Head mode must report that same head: two histories with the same final
 tree can have different committed-move results, so the tree and base alone cannot key the check.
+The Dispatch boundary target alone inherits GITHUB_EVENT_NAME, the event name and no event file:
+its mode script chooses `check --exact` only on a pull request, and there reads the base as the
+checked-out commit's first parent, which is CI_BASE_SHA by the policy above
+(#dispatch-reaches-envoy-through-public-packages).
 The migration target builds and runs the existing edited-migrations command against that base,
 with both stores' migrations declared as data. The clone target runs the existing check:clones
 command in the checkout with the pinned Bun/install and its inherited four-minute bound.
@@ -1064,68 +1069,89 @@ commit; deleting the variable turns them on again.
 
 ## Dispatch reaches Envoy through public packages
 
-The lint configuration's `//.github/scripts:dispatch_envoy_boundary` target runs golangci-lint
-from packages/envoy over `./internal/dispatch/...` and `./cmd/dispatch/...`, Dispatch's server (the
-second pattern does not reach cmd/dispatch-seed), with the configuration
-`packages/envoy/.golangci-boundaries.yml`. Its depguard rule refuses an import of a package under
-packages/envoy/internal that is neither Dispatch's own nor on the file's allow list, and its
-forbidigo rule a use of the bus client's raw NATS handles: the methods `JS` and `Connection` and
-the field `Conn` of bus.Client, which return the connection or the JetStream context, and its
-methods `AddReconnectHook` and `ConfirmMarkedBy`, which hand the connection to the callback they
-take. Neither reads a test file. The step has no `continue-on-error`, so a new such import or use
-fails the lint job, and with it ci-ok, on the pull request and in the merge group: Dispatch
-reaches Envoy only through its public packages. A file that has such an import or handle is
-excluded there by its path and by a `text:` that names only the packages it imports or the
-handles it uses, one rule per linter, with a comment naming the issue that removes them: a new
-denied import or a new raw handle in that file still fails the step. The pull request that
-removes one of them takes it out of that text, and deletes the exclusion with the last one. The
-root .golangci.yml stays the quality report's, which blocks nothing
-(.github/ci-notes/ci.md#the-quality-report-in-the-lint-job), so the boundary changes none of the
-report's counts.
+The `lint-base` configuration's `//.github/scripts:dispatch_envoy_boundary` target runs from `packages/envoy` with the configuration `packages/envoy/.golangci-boundaries.yml`.
+Its fixed `dispatch-reaches-envoy-through-public-packages` depguard rule refuses an import of a package under `packages/envoy/internal` in Dispatch's server (`internal/dispatch` and `cmd/dispatch`, not `cmd/dispatch-seed`) that is neither Dispatch's own nor on the file's allow list.
+Its `forbidigo` rule refuses a use of the bus client's raw NATS handles there: the methods `JS` and `Connection` and the field `Conn` of `bus.Client`, which return the connection or the JetStream context, and its methods `AddReconnectHook` and `ConfirmMarkedBy`, which hand the connection to the callback they take.
+Generated `dispatch-module-order-*` depguard rules refuse imports that violate the module order declared by the notes under `.dispatch/architecture/`.
+The configuration checks generated Go files too (`linters.exclusions.generated: disable`), because modules hold generated files such as `dispatchwire/events`.
+No rule reads a test file.
+A new denied import or raw handle fails the target, and with it the lint job and `ci-ok`, on the pull request and in the merge group.
+For the fixed Envoy-boundary rules, a file that still has a denied import or handle is excluded by its path and by a `text:` that names only the packages it imports or the handles it uses, one rule per linter, with a comment naming the issue that removes them: a new denied import or a new raw handle in that file still fails the target, and the pull request that removes one takes it out of that text and deletes the exclusion with the last one.
+For the module-order rules, exclusions are generated from `cmd/dispatch-modules/baseline.txt`.
+The root `.golangci.yml` stays the quality report's, which blocks nothing (`.github/ci-notes/ci.md#the-quality-report-in-the-lint-job`), so the boundary target changes none of the report's counts.
 
-Each rule names its own files in the configuration, not through the step's package patterns
-alone: a later change can widen those patterns to more of Dispatch's packages and add rules of
-its own, and a rule must keep to its files whatever the step loads. depguard's rule has a
-`files` list: the files under internal/dispatch and cmd/dispatch, less `$test`. forbidigo has no
-list of files, so two exclusion rules, each matching that rule's own message, set its files: one
-drops its findings outside internal/dispatch/ and cmd/dispatch/ (`path-except`), the other those
-in a `_test.go` file (`path`). Another forbidigo rule, with a message of its own, keeps its own
-files. The configuration sets `run.tests` to false, which keeps the step from loading and
-type-checking the test files while no rule reads them; a rule set that reads test files turns it
-on, and these two rules leave the test files out by their own file lists either way. While the
-step reads only Dispatch's server, the `path-except` rule matches no finding, and while
-`run.tests` is false neither does the `path` rule, so golangci-lint warns that each is unused;
-those warnings name no stale exclusion.
+Each rule names its own files in the configuration, not through the step's package patterns alone, so a rule keeps to its files whatever the step loads.
+`dispatch-reaches-envoy-through-public-packages` has a `files` list: the files under `internal/dispatch` and `cmd/dispatch`, less `$test`.
+Each generated module-order rule names its module's claimed paths, less any more specific claim of another module, and less `$test`.
+`forbidigo` has no list of files, so two exclusion rules, each matching that rule's own message, set its files: one drops its findings outside `internal/dispatch/` and `cmd/dispatch/` (`path-except`), and the other drops those in a `_test.go` file (`path`).
+Another `forbidigo` rule, with a message of its own, keeps its own files.
+The configuration sets `run.tests` to false, which keeps the step from loading and type-checking the test files while no rule reads them; a rule set that reads test files turns it on, and these rules leave the test files out by their own file lists either way.
+While `run.tests` is false, the `path` scope rule matches no finding (and `path-except` matches none where no package outside Dispatch's server uses a forbidden handle), so golangci-lint's warning that such a scope rule is unused names no stale exclusion.
 
 It is a target of the existing lint job, not a job of its own, so it adds no checkout or runner.
-The plan requests it on pull requests and merge groups, and Bazel's cache decides whether it
-runs. An audit-mode run runs it again, as it does the other lint targets.
+The plan requests it on pull requests and merge groups, and Bazel's cache decides whether it runs.
+An audit-mode run runs it again, as it does the other lint targets.
+It is in `lint-base`, whose `--test_env=CI_BASE_SHA` makes its key follow the base (#the-commit-a-change-is-measured-against), and it inherits `GITHUB_EVENT_NAME` from the Bazel command's environment (`env_inherit`), so the event is in its key and in no other target's: the mode script below reads both, the event and, on a pull request, the base.
 
-The target reads golangci-lint's version from
-`tools/quality/internal/tools/golangci.go#GolangciVersion`, the quality report's pin, and refuses a
-missing version with an `::error` on that file.
-It finds the pinned module's tree in the module cache with `go list -m`, which fetches nothing,
-and runs `go mod download` only when the cache holds no tree, as
-`packages/envoy/scripts/forced-order.sh` finds nats-server's. It then builds
-`./cmd/golangci-lint` there with the Go SDK the target holds, `GOWORK=off` and
-`GOFLAGS=-mod=readonly`, so the module's own go.mod and go.sum pin every dependency and nothing
-writes to the cache. `go install <package>@<version>` would also look up the module's latest
-version for a deprecation notice, and no module cache answers that under `GOPROXY=off`. The
-binary goes in the test's temporary directory: a build from a module tree reports its version as
-`(devel)`, so it does not go in the quality report's cache, whose binary prints the release.
-The target then runs the same boundary command that lint ran before.
-The target is listed among the runtime fetchers in `bazel/fetch/targets.json` and holds its
-outage-drill marker.
+The target reads golangci-lint's version from `tools/quality/internal/tools/golangci.go#GolangciVersion`, the quality report's pin, so the repository keeps one pin, and refuses a missing version with an `::error` on that file.
+It finds the pinned module's tree in the module cache with `go list -m`, which fetches nothing, and runs `go mod download` only when the cache holds no tree, as `packages/envoy/scripts/forced-order.sh` finds nats-server's.
+It then builds `./cmd/golangci-lint` there with the Go SDK the target holds, `GOWORK=off` and `GOFLAGS=-mod=readonly`, so the module's own go.mod and go.sum pin every dependency and nothing writes to the cache.
+`go install <package>@<version>` would also look up the module's latest version for a deprecation notice, and no module cache answers that under `GOPROXY=off`.
+A build from a module tree reports its version as `(devel)`, and `prove` (below) refuses a golangci-lint whose `version --short` is not the pinned release, so the build stamps the release with `-X main.version`, beside `-X main.date`, without which golangci-lint reports the module's version.
+The binary goes in the test's temporary directory, not the quality report's cache.
+The target is listed among the runtime fetchers in `bazel/fetch/targets.json` and holds its outage-drill marker.
 
-Its data hold the `tree` and `go_tree` aggregates of packages/envoy/internal/dispatch and
-packages/envoy/cmd/dispatch, which `bazel/tree-aggregates.sh` writes and checks.
-The first pair holds every file under those directories, tests and fixtures included; the second
-holds every Go package there and the sources of the repository packages it imports.
-It also holds `//:go_work`, the boundary configuration and the file that pins golangci-lint.
-The step-transitive-reads case of `.github/scripts/ci-bazel-jobs.test.sh` holds those inputs to
-the target, including internal/pgmigrate and the internal/testpg/testdb helper that only the
-tests import. A change to a test therefore invalidates this target too, though `run.tests: false`
-keeps golangci-lint from loading it.
+Next, the target runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then three commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"` with the binary it built, and that `golangci-lint` with `-c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
+It records each of those commands' statuses and fails at its end when any failed, so one run shows every failure; where `patterns` fails or prints nothing, the target prints an `::error` and does not run the lint.
+A failure of the version read, the build or the mode script fails the target before those commands run.
+`prove` runs golangci-lint over two scratch trees before the lint itself, so the target takes Bazel's long timeout.
+
+Each Dispatch Go package belongs to one module note, `.dispatch/architecture/dispatch-<module>.md`: the most specific claim of the note's `paths`, or of a note under it, holds the package, and the note's `depends_on` names the modules that its packages may import, directly or through their own `depends_on`.
+`go run ./cmd/dispatch-modules write` writes the module-order rules and an exclusion for each line of `cmd/dispatch-modules/baseline.txt` between the markers of `.golangci-boundaries.yml`, writes `internal/dispatch/tables/lint-packages.txt` whole, and rewrites the baseline with its lines sorted.
+`check` writes nothing.
+It fails on the notes' order problems, on a Go file that does not parse, on a Go file under `internal/dispatch`, a `cmd/dispatch*` or `dispatchwire` that no module holds, where the committed list and `write`'s cover different packages that the lint must load, where the committed sections decide a file otherwise than `write`'s rules and exclusions, and on a refused import that no line of the baseline holds.
+It warns, and its status stays, on what a move leaves and the next `write` drops: a pattern of the list that covers no package that the lint must load, and a line of the baseline that no import needs.
+`check --exact` also fails where a byte of a generated section, of the list or of the sorted baseline differs from `write`'s.
+`prove` plants the proof's rows, each a fixture package of one import (an import for each ordered pair of modules, each nest of claims and each fixed rule among them), in two scratch trees copied from the notes and the tracked files of `packages/envoy`, makes each tree's rules with `write`'s code, checks with `go list` that each planted file loads, runs the given `golangci-lint` over the fixture packages, and fails where a reported refusal differs from the one its row expects.
+It refuses a `golangci-lint` of another release than `GolangciVersion`, and takes both the stock version string and a custom-gcl build's, so the proof runs the linter that the lint runs.
+The lint runs over the patterns of the list that cover a package: for a pattern whose directory a move left absent, `go list` gives an error package, which golangci-lint would report as a load error.
+
+The mode script chooses the check by the event and by the diff from the first parent of the commit the run checked out, which on a pull request is GitHub's merge commit, whose first parent is the base, the commit CI_BASE_SHA names (#the-commit-a-change-is-measured-against):
+
+| Event | The change | The check |
+| --- | --- | --- |
+| `pull_request` | a move: it adds a file `tools/moves/registry/<id>/manifest.json`, and the head holds `tools/moves/registry/registry_test.go` | `check` |
+| `pull_request` | no move, and it changes `packages/envoy/.golangci-boundaries.yml` or `packages/envoy/internal/dispatch/tables/lint-packages.txt` | `check --exact` |
+| `pull_request` | no move, and it changes neither | `check` |
+| `merge_group` and every other event | any | `check` |
+
+A move's map renames the generated entries and runs no `write`, so a move's head is held to the decisions, and a head that changes an output is held to the bytes.
+A manifest's name alone makes no move: `tools/moves/registry/registry_test.go#TestRegistryMoves`, which the text-checks job runs, holds each registry directory that a head adds to its map applied to the merge base, and without that test an ordinary pull request could add a manifest to skip `check --exact`.
+On a pull request the script fetches the first parent with `.github/scripts/fetch-depth-if-shallow.sh --depth=2`, as `.github/scripts/edited-migrations-base.sh` does, and fails with an `::error` when it cannot read that commit, rather than fall back to `check`; the target runs it in the checkout, outside the sandbox, and is tagged `requires-network`.
+A run of the target outside CI passes the event itself (`GITHUB_EVENT_NAME=push bazel test //.github/scripts:dispatch_envoy_boundary` runs `check`): the script refuses to run without one.
+`.github/scripts/dispatch-modules-mode.test.sh`, the target `//.github/scripts:dispatch_modules_mode_test` that the arm64 configuration's `test/test` set holds (`//.github/scripts:all`), holds each row in fixture repositories cloned one commit deep, as `actions/checkout` leaves a run's tree.
+
+To change a module note or the baseline, edit it, run `go run ./cmd/dispatch-modules write` from `packages/envoy`, and commit each file it changed, rather than edit the generated sections of `.golangci-boundaries.yml` or the list by hand.
+A pull request that adds a Dispatch package or any `*test` package anywhere in `packages/envoy`, or renames one outside a move's map, runs `write` too, since `check` names the package, with `write` as the remedy, until it does: the test-support rule denies each package of test support in `packages/envoy`, whether a module holds it or not.
+Where a change keeps an import that a rule refuses, it adds a line for the import to `cmd/dispatch-modules/baseline.txt` and runs `write`: the line is `<importing package> <imported package> <rule> <issue key>`, with the importing package as its path under `packages/envoy`, the imported package as its path under `packages/envoy` where it is a package of this Go module and as its import path where it is not (such as `github.com/jackc/pgx/v5`, which `lib`'s order rule refuses), and the key of the issue that removes the import.
+The change that removes the import deletes its line and runs `write` again.
+
+A move's pull request holds one move map and the tree that its carry makes from it (`tools/moves/README.md`), and runs no `write`.
+A `file_rename` of a package's directory needs no preparation where its map lists the module notes and the three outputs in `non_go_targets` and the package's path under `packages/envoy` in `symbols` (`tools/moves/README.md`, "The map"): each entry of the outputs is one exact entry, which the rename substitutes with the package.
+Where a claim of a directory above the package holds it and the destination is outside that directory, a preparation pull request, which is no move, first adds to the module's note a claim of the package's own path at the base and runs `write`, so the list holds the package's own pattern for the rename to substitute.
+A `go_decl_extract` into a new package needs a preparation that makes the package, one file with its package clause under a path that its module claims, adds a baseline line for each import that the carry adds and a rule refuses, and runs `write`.
+A move puts each package under a path that its own module claims, or that no module claims, and keeps the set of rules that apply to it; `check` names each rule that differs.
+The one exception is a rename inside the claim of another module that already held the package's directory at the base, which carries the package's own claim.
+Where a map left bytes other than `write`'s, the next pull request that changes an output runs `write` and commits each file it changed, the baseline among them, and a pull request that changes neither output runs `check` and passes.
+
+Its data hold each input of its commands that can change a refusal or a check's result.
+`//packages/envoy:go_tree`, which `bazel/tree-aggregates.sh` writes, is a go_srcs over every Go package of the `packages/envoy` module (the module of its own under `packages/envoy/infra` aside), so it holds the sources of each package that `check` walks, reading each non-test Go file's name, build constraint and imports, and of each package that golangci-lint loads to type-check the patterns of the list and everything they import; `cmd/dispatch-modules`, which the target builds with `go run`, and `internal/dispatch/tables`, the module reader it builds from, are among them.
+The `tree` aggregates (`//packages/envoy/internal/dispatch:tree`, `//packages/envoy/cmd/dispatch:tree`) hold every file under Dispatch's server, the files where a denied import or a raw NATS handle would be written and `internal/dispatch/tables/lint-packages.txt` among them, tests and test data too.
+`bazel/tree-aggregates.sh` holds each aggregate to the packages under its directory, so a package added there fails the tree-aggregates-complete case of `.github/scripts/ci-bazel-jobs.test.sh` until the script writes it in, and then reaches the target: a package added anywhere in the module changes what `check` decides, since the test-support rule denies each package of test support there.
+The target also holds the module notes (`//:dispatch_architecture`), which `check` and `prove` read and `prove` copies whole, `cmd/dispatch-modules/baseline.txt`, the configuration, the pin file, the mode script and `fetch-depth-if-shallow.sh`, which it runs, and the workspace and module files the host go reads (`//:go_work`), `packages/envoy/go.mod`, whose ignore lines `check` reads, among them.
+It holds no move map: a map changes no refusal, the mode script reads one only to choose `check` over `check --exact` for a change to an output, which the target holds, and a move's Go files are in the target.
+A change to any of those gives the target a new key, a change to a test file under the two directories too, though `run.tests: false` keeps golangci-lint from loading it; the Go test targets, which hold the test files, check that a package with a changed test file still loads.
+The step-transitive-reads case of `.github/scripts/ci-bazel-jobs.test.sh` holds to the target every file git tracks under the two directories and under `.dispatch/architecture`, a source of a package the server imports (`internal/pgmigrate`), one of a package that among the target's packages only the test helpers under `internal/dispatch` import (`internal/testpg/testdb`), one of a package of test support that no module holds (`clitest`), the list, the baseline, a source of `cmd/dispatch-modules`, `packages/envoy/go.mod`, the configuration, the pin file, the mode script, `fetch-depth-if-shallow.sh` and `go.work`.
 
 ## Why every Biome step prints every warning and error
 

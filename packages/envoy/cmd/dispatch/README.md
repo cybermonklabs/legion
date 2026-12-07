@@ -95,6 +95,7 @@ Each item below names a variable, then its purpose.
   `POST /api/v1/artifacts/_test/quiesce` closes every live document and waits for settlements;
   `POST /api/v1/artifacts/{id}/_test/outside-schema` writes the crafted malformed document e2e uses;
   `POST /api/v1/artifacts/{id}/_test/newer-content` appends an element no build knows, so the document holds newer content;
+  `POST /api/v1/artifacts/{id}/_test/emptied-task` appends, with no editor, a task item whose first paragraph is empty and that holds a list, as a document already stored holds one;
   and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
   The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
@@ -3139,19 +3140,6 @@ What the operator does:
 
 - A file renamed, or edited on purpose in a way that changes no schema (a comment, say), whose schema the database already holds, takes the line the refusal names, alone on a line of its own and outside every literal; in a `-- pgmigrate:non-transactional` file it goes after the marker, which stays the first line, and the loader refuses a file whose marker stands on any other line, naming it, since such a file would run in a transaction.
   A replaces line accepts the database as it is.
-  An edit that changes the schema can take a replaces line only if every later release supports both schema histories.
-  In one history the database ran the earlier text, and in the other it ran the edit.
-  The edited file's header says how a release supports both, and its tests cover both histories.
-  Without that support, a database that ran the earlier text can lack the edit's tables or columns, so reset it as above.
-  `20261204090404_message_send_request_key` is such an edit.
-  Its new text creates `message_send_request_keys`, which holds a direct Send's request key.
-  Its first text added the column `messages.send_request_key` instead.
-  A database that ran the first text gets that table, and each key its column holds, from `20261206082611_message_send_request_keys_carry`, and keeps the column, which nothing reads.
-  `20261203165018_question_map_revisions` is such an edit too.
-  Its new text moves a message's revisions through the body of `messages_search_items_queue()`.
-  Its first text created two triggers on `messages` instead.
-  A database that ran the first text keeps those two triggers, and they move the same revisions.
-  The first text also created the triggers of nine other tables, in its one transaction; the new text creates none, and nine migrations after it, `20261203165019` to `20261203165027`, create those triggers, one table each, and on a database that ran the first text replace each with the same definition.
   The first replaces line names the identity the version first shipped with, and a later line goes after the ones there, in their order; the next boot accepts the row as it is.
   The line names a `<version>_<name>.up.sql` of the file's own version and 64 lower-case hex digits, and the loader refuses the whole set, naming the file and line, for a line that begins `-- replaces:` and is written any other way, and for one that Postgres reads as part of a string literal, a dollar-quoted body or a continued string, where it would declare nothing.
   A line ending in a carriage return, as a file with CRLF line endings has, is read without it.
@@ -3160,6 +3148,25 @@ What the operator does:
   On a dispatch of another branch that names none, the base is the branch's merge base with main (`.github/scripts/edited-migrations-base.sh` picks the base for each run).
   It fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
   A revert of an edit is refused there too, since a database the edited release created applied the edit's text: the revert keeps the replaces lines.
+
+- An edit that changes the schema can take a replaces line only if every later release supports both schema histories.
+  In one history the database ran the earlier text, and in the other it ran the edit.
+  The edited file's header says how a release supports both, and its tests cover both histories.
+  Without that support, a database that ran the earlier text can lack the edit's tables or columns, so reset it as above.
+  `20261201141645_project_rank_order` is such an edit.
+  Its new text creates `project_rank_orders`, which holds a project's delivery-rank setting: each project that a create route of this release makes gets its row there, holding the column's default, null, which reads `priority_first`.
+  A project created before this release, or by an older process while it rolls, has no row, and reads `priority_first` too.
+  Its first text added the column `projects.rank_order` instead.
+  A database that ran the first text gets that table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, and keeps the column, which no build of this release reads or writes, as the carry migration's header says.
+  `20261204090404_message_send_request_key` is such an edit too.
+  Its new text creates `message_send_request_keys`, which holds a direct Send's request key.
+  Its first text added the column `messages.send_request_key` instead.
+  A database that ran the first text gets that table, and each key its column holds, from `20261206082611_message_send_request_keys_carry`, and keeps the column, which nothing reads.
+  `20261203165018_question_map_revisions` is such an edit too.
+  Its new text moves a message's revisions through the body of `messages_search_items_queue()`.
+  Its first text created two triggers on `messages` instead.
+  A database that ran the first text keeps those two triggers, and they move the same revisions.
+  The first text also created the triggers of nine other tables, in its one transaction; the new text creates none, and nine migrations after it, `20261203165019` to `20261203165027`, create those triggers, one table each, and on a database that ran the first text replace each with the same definition.
 
 **The limit.**
 A release cannot accept a text it has never seen, so it refuses a database whose migration a later release applied from an edited text: a database that a later release created from empty when that release had edited a migration, and a production database that skipped the release which first shipped a migration, rolled back by hand to that release.
@@ -6905,6 +6912,9 @@ A source that is not SQL (the live document room, the route roster, the Envoy li
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
 At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
+Where that newest version stores no markdown, no bytes and no hash, its row names no type, so it is no text, an empty one least of all.
+The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
+A version that stores the empty markdown reads as the empty document it is.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
 A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the shared pool refuses every write at a cut, and the record names the cut as its `as_of` filter.
 
@@ -7496,6 +7506,10 @@ Each item below names a path with its method and identity, then its purpose.
 
   Append an element no build knows, so the document holds newer content (the cross-build browser test); not mounted otherwise.
 
+- `/api/v1/artifacts/{id}/_test/emptied-task` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Append, with no editor, a task item whose first paragraph is empty and that holds a list, `B` under it, as a document already stored holds one (the emptied-task browser test); not mounted otherwise.
+
 - `/api/v1/artifacts/{id}/_test/room-counters` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
   What this process did with the document since the process started, and what its room holds now:
@@ -7708,7 +7722,7 @@ Each item below names a path with its method and identity, then its purpose.
   A call that can name none — a credential that acts for no person and names no `default_assignee` — is `400 INVALID_PROJECT` naming the field, and a login nobody has signed in with, whether the call names it or it is the person the credential acts for (a broker-issued token's owner comes from the broker, not from `people`), is `400 ASSIGNEE_NOT_ALLOWED`.
   The answer is the project plus the `default_assignee` it took; the `project.created` event carries the project alone.
   It also rejects a key that is not a project key, an empty name, a name holding a control character or a bidi embedding, override or isolate (U+202A-U+202E, U+2066-U+2069), and a name with no visible character (a letter, number, punctuation or symbol other than the blank fillers U+115F, U+1160, U+3164, U+FFA0 and U+2800, or a code point Go's Unicode tables leave unassigned, such as an emoji newer than them, other than a noncharacter (U+FDD0-U+FDEF and each code point ending in FFFE or FFFF) or a reserved default-ignorable (U+2065, U+FFF0-U+FFF8, U+E0000-U+E0FFF);
-  combining marks, format characters, private-use characters and whitespace don't count) with `400 INVALID_PROJECT`, a name over 80 characters (`contracts.ProjectNameMax`, UTF-16 units after the trim) with `400 CAP_EXCEEDED`, and a duplicate key with `409 PROJECT_EXISTS`.
+  combining marks, format characters, private-use characters and whitespace don't count) with `400 INVALID_PROJECT`, a name over 80 characters (`contracts.ProjectNameMax`, UTF-16 units after the trim) with `400 CAP_EXCEEDED`, and a duplicate key with `409 PROJECT_EXISTS`, which it also answers, leaving no project, where `project_rank_orders` already holds a row for a key that no project held.
 
 - `/api/v1/projects/{key}/proven-sessions` (PUT, DELETE; cookie, trusted header, or bearer; DELETE needs the `person` scope)
 

@@ -12,8 +12,10 @@
 # - `go_tree`, for each directory GO_TREES names: a go_srcs (bazel/go/srcs.bzl) over every
 #   go_library under that directory, a main package's by its go_binary (Gazelle makes a main
 #   package's go_library private to its own package, and the binary embeds it), as `bazel query`
-#   lists them, sorted. Its files are the sources of those packages and of every package of this
-#   repository they import, which a step that type-checks the directory's packages reads.
+#   lists them, sorted, but those of a Go module of its own below the directory (a directory with
+#   a go.mod, which go's ./... from the directory does not reach). Its files are the sources of
+#   those packages and of every package of this repository they import, which a step that
+#   type-checks or walks the directory's packages reads.
 # A package added under such a directory is missing from its lists until this script runs again,
 # and .github/scripts/ci-bazel-jobs.test.sh's tree-aggregates-complete case fails until it does.
 #
@@ -66,12 +68,12 @@ TREES=(
   tools
 )
 
-# The directories whose Go packages some step type-checks whole, each a Bazel package: lint's
-# boundary step, which runs golangci-lint over ./cmd/dispatch/... and ./internal/dispatch/... of
-# packages/envoy (//.github/scripts:dispatch_envoy_boundary).
+# The directories whose Go packages some step type-checks or walks whole, each a Bazel package:
+# lint's boundary step, whose dispatch-modules check walks every package of the packages/envoy
+# module and whose golangci-lint loads the packages of internal/dispatch/tables/lint-packages.txt
+# and every package they import (//.github/scripts:dispatch_envoy_boundary).
 GO_TREES=(
-  packages/envoy/cmd/dispatch
-  packages/envoy/internal/dispatch
+  packages/envoy
 )
 
 # The directories an image build copies whole whose packages hold files the root .dockerignore
@@ -169,10 +171,24 @@ def block(labels, header=HEADER, name="tree"):
             '    visibility = ["//visibility:public"],\n)\n')
 
 
+def nested(directory, package):
+    """Whether package, under directory, is in a Go module of its own below directory: a directory
+    between them, or the package's own, holds a go.mod."""
+    base = directory
+    for part in package[len(directory):].strip("/").split("/"):
+        base = f"{base}/{part}" if base else part
+        if Path(base, "go.mod").is_file():
+            return True
+    return False
+
+
 def go_labels(directory):
-    """Every go_library under directory, a main package's go_binary in place of its library."""
+    """Every go_library under directory outside a Go module of its own below it, a main package's
+    go_binary in place of its library."""
     labels = []
     for package in under(directory, sorted(go_targets)):
+        if package != directory and nested(directory, package):
+            continue
         kinds = go_targets[package]
         for name in sorted(kinds.get("go_binary") or kinds.get("go_library", [])):
             if package == directory:
