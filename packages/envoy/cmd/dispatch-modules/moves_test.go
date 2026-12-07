@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -672,9 +673,20 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		_, exact := checkBoth(t, root)
 		requirePasses(t, exact)
 		renameMap(t, root, apicode, "internal/dispatch/platform/apicode")
-		check, _ := checkBoth(t, root)
-		requirePasses(t, check)
+		// checkBoth and prove only read the tree at the move's head: check reads it, and prove copies
+		// it into a scratch tree of its own (copyTree). So checkBoth runs beside prove, and the test
+		// holds check's result from its own goroutine: checkBoth calls t.Helper alone, and FailNow
+		// must be called from the goroutine that runs the test (Go 1.27.3's testing (*common).FailNow).
+		var check checkResult
+		var checking sync.WaitGroup
+		checking.Go(func() { check, _ = checkBoth(t, root) })
+		// A test that ends on a t.Fatal of mustProve still waits here for check, which reads the
+		// tree, before the tree is removed: the cleanup of the t.TempDir that proofRepo made was
+		// registered before this one, so it runs after it.
+		t.Cleanup(checking.Wait)
 		p := mustProve(t, root)
+		checking.Wait()
+		requirePasses(t, check)
 		if len(p.problems) > 0 {
 			t.Errorf("prove at the move's head names the problems %q; want none", p.problems)
 		}
