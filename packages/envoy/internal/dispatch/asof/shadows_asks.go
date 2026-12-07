@@ -254,8 +254,7 @@ func asksShadow(cut string) string {
 // shadow lays aside with the node's state (answer and resolution), the restore of a decided
 // wording writes the question and the options with no event (AsksWordingUnknownStatement), and a
 // migration filled in approvals with no event. A reader that takes columns of the present row in
-// place of the shadow's where this holds says why each column it takes is the newest payload's
-// (api's searchAsOfRowThen).
+// place of the shadow's where this holds says why each column it takes is the newest payload's.
 //
 // It reads the ask's state events through events_ask_state alone, one probe of the ask's id, and
 // tests their times with bool_and (CommentUnchangedAfter says why). `e.created_at > '-infinity'`

@@ -418,8 +418,13 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 // answering SQLSTATE 22P02 for the whole search.
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
-	windowItemUUID  = store.CanonicalUUID(`split_part(split_part(e.id, '#', 1), '/', 2)`)
+	windowItemUUID  = windowItemUUIDOf("e")
 )
+
+// windowItemUUIDOf renders the guarded post id for a window-row alias.
+func windowItemUUIDOf(alias string) string {
+	return store.CanonicalUUID("split_part(split_part(" + alias + ".id, '#', 1), '/', 2)")
+}
 
 // searchPageAndTailSQL is the "page the fused ranking, then stitch back the snippet" tail shared
 // by searchQuery and searchQueryMeaning - the other half of the LEGION-549 round-5 dedup above:
@@ -2678,7 +2683,12 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // candidate limit (searchMeaningCommentArm), where one author's nearer windows can fill that
 // limit. No arm at a cut does that: in both statements each walk's test applies the project and
 // the three filters to each window before the arm's limit counts it (searchAsOfWindows), and the
-// walk's project predicate leaves out only windows that test refuses. So the scoped statement
+// walk's project predicate leaves out only windows that test refuses, but for one shape of ask:
+// an ask whose issue is of another project and does not exist at the cut, and whose block is in a
+// document of the project searched. Its windows carry its issue's project (the ask_part rule of
+// migration 20261109120000), so the scoped walk leaves them out, while searchAsOfMeaningQuery
+// keeps the ask by its document, as main's two statements also do (searchAsOfAskWindowProject).
+// No route writes that shape; cmd/dispatch-seed does. For every other window the scoped statement
 // keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered search too.
 //
 // A search of several projects (searchSeveralProjects) is not answered at a cut: only /api/v1's
@@ -2830,8 +2840,13 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		}
 		result.Kind, result.ID, result.Rank, result.BlockID = *kind, *id, *rank, matchBlockID
 		if *ownerKind == "issue" {
-			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Title: *ownerTitle, Status: *ownerStatus}
-			result.Issue = &model.SearchIssue{Key: *ownerKey, Title: *ownerTitle, Status: *ownerStatus}
+			// A hit at a cut can name an issue that the issues shadow does not hold then: a row
+			// with no whole-issue event whose updated_at is after the cut (asof.IssueUnchangedAfter),
+			// as cmd/dispatch-seed writes. The ask, comment and document arms keep such a hit with
+			// a null title and status, as main's statement does; it answers them empty, where a
+			// dereference of the null took the handler down.
+			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
+			result.Issue = &model.SearchIssue{Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
 		} else {
 			result.Owner = model.SearchOwner{
 				Kind:       *ownerKind,

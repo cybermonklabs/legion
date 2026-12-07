@@ -265,7 +265,7 @@ func commentsShadow(cut string) string {
 // present row: two writes change a comment's anchor with no event
 // (CommentAnchorsOrphanedNotGivenStatement, CommentAnchorBlocksNotGivenStatement). So a reader
 // that takes columns of the present row in place of the shadow's where this holds says why each
-// column it takes is the newest payload's (api's searchAsOfRowThen).
+// column it takes is the newest payload's.
 //
 // It reads the comment's state events through events_comment_state alone, one probe of the
 // comment's id, where the shadow reads that index three times, and once more for the body that an
@@ -277,6 +277,23 @@ func CommentUnchangedAfter(comment, cut string) string {
 	return `coalesce((select bool_and(e.created_at <= ` + cut + `) and bool_or(e.type in ` + commentCreatedList + `)
 		from public.events e
 		where e.payload->>'id' = ` + comment + `.id::text and e.type in ` + commentStateList + `), false)`
+}
+
+// CommentCreatedAtCut is the SQL test that an event that creates the comment whose row the alias
+// comment names (commentCreatedTypes) began at or before the cut cut (a timestamptz literal): the
+// shadow's own test of a comment at the cut (commentsShadow's created), true or false, false for a
+// comment with no such event. It reads the comment's creating events by the comment's id in their
+// payload, through events_comment_state, and tests the time outside that read (ownEvents says
+// why), as the shadow does. A reader that takes a comment's present row at the cut makes this test
+// beside it, where the shadow makes it for each comment it holds (api's searchAsOfMeaningBody).
+func CommentCreatedAtCut(comment, cut string) string {
+	return `coalesce((
+                   select true from (
+                     select e.created_at from public.events e
+                      where e.payload->>'id' = ` + comment + `.id::text and e.type in ` + commentCreatedList + `
+                     offset 0
+                   ) created where created.created_at <= ` + cut + ` limit 1
+                 ), false)`
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or

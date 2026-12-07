@@ -1351,11 +1351,17 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // stop the store's writers while it scans: `create index concurrently` in a migration of its own
 // that runs outside the runner's transaction (`-- pgmigrate:non-transactional`,
 // pgmigrate/nontransactional.go). graph_nodes_project is the read of one project's nodes by kind
-// (20261116015042 gave graph_nodes its project_key).
+// (20261116015042 gave graph_nodes its project_key). graph_nodes_hidden is the read of the nodes of
+// a kind that refs.VisibleKind can refuse, which the set of hidden nodes of a search at a past time
+// reads (20261207023303, api's searchAsOfVisibleItem).
 var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_project", table: "graph_nodes",
 		keys: "project_key, kind", predicate: "project_key is not null",
+	},
+	{
+		name: "graph_nodes_hidden", table: "graph_nodes",
+		keys: "kind, id", predicate: "visibility <> 'project'",
 	},
 }
 

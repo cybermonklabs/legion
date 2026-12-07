@@ -200,8 +200,23 @@ func VisibleKindRow(kind, alias, param string) string {
 	return VisibilityMarker + kind + ` */` + visibleHeldRow(alias, param)
 }
 
-// visibleHeldRow is the body both of those render: the row itself says whether the acting
-// person may see the node, with no read of the table to find it.
+// MayBeRefusedRow is the test that a `graph_nodes` row a read holds is of a node VisibleKindRow
+// can refuse at all: one whose visibility is not project. VisibleKindRow refuses only a node
+// reserved for its author (visibleHeldRow), so every node it refuses passes this test, and a read
+// that lists the nodes of a kind VisibleKindRow refuses may add it and answer the same. Its text is
+// the predicate of the partial index graph_nodes_hidden (migration 20261207023303), so that such a
+// read reads that index rather than every node of the kind; it opens with the registry's marker,
+// as every test of `visibility` a read makes does. A kind the registry does not hold answers true:
+// VisibleKindRow refuses every node of it, so every node of it may be refused.
+func MayBeRefusedRow(kind, alias string) string {
+	if _, held := nodeRegistry[kind]; !held {
+		return "true"
+	}
+	return VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `'`
+}
+
+// visibleHeldRow is the body VisibleRow and VisibleKindRow both render: the row itself says
+// whether the acting person may see the node, with no read of the table to find it.
 func visibleHeldRow(alias, param string) string {
 	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor +
 		`' or ` + graphstore.AuthorIsSQL(alias+`.made_by`, param) + `)`
