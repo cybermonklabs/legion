@@ -65,7 +65,7 @@ import {
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
 import { useComposerRegistry } from "../margin/margin-context";
-import { useAgentText } from "../refs/AgentName";
+import { useAgentText, useCachedAgentText } from "../refs/AgentName";
 import {
   type AgentRow,
   addressNames,
@@ -960,7 +960,7 @@ export function MentionComposer({
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
-  const { cached: labels } = useAgentText(null);
+  const labels = useCachedAgentText();
   const compact = inline || edit !== undefined;
   /** Drawn as the issue page's box at the foot of its outline (`OutlineLook`). */
   const outlined = outline !== undefined;

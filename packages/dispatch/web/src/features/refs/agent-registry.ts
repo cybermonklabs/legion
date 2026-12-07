@@ -272,21 +272,50 @@ export function useAgentRows(
 }
 
 /**
- * The titles the page's source holds - the full list while it is read, else what the states reads
- * last listed for each session named by id - and `name`, which puts a session a text resolves
- * into the page's set (held there as `DraftNaming` says): collected while rendering and
- * registered after the commit, so a session a page names only in text keeps its current title. It
- * reads nothing itself; outside `CachedNaming`, while it holds a name it is a states reader of the
+ * The titles the page's source holds: the full list while a full-list reader is open and it has
+ * answered, else what the states reads last listed for each session named by id. It reads nothing
+ * and holds no name, so a title it gives stays current only while another reader holds that
+ * session in the page's set.
+ */
+export function useRegistryTitles(): Pick<AgentRegistry, "title" | "titles"> {
+  const client = useQueryClient();
+  const { ledger, page } = registryOf(client);
+  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
+  const listed = useQuery({ ...agentsQuery(), enabled: false }).data;
+  const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
+  return useMemo(
+    () =>
+      full && listed !== undefined
+        ? {
+            title: (sessionId: string) => registeredTitle(listed, sessionId),
+            titles: registryLookup(listed).titles,
+          }
+        : {
+            title: (sessionId: string) =>
+              registeredTitle(states.session(sessionId)?.rows, sessionId),
+            titles: states.titles(),
+          },
+    [full, listed, states]
+  );
+}
+
+/**
+ * The page's titles (`useRegistryTitles`) and `name`, which puts a session a text resolves into
+ * the page's set (held there as `DraftNaming` says): collected while rendering and registered
+ * after the commit, so a session a page names only in text keeps its current title. It reads
+ * nothing itself; outside `CachedNaming`, while it holds a name it is a states reader of the
  * poller's (`TextNames`), so the shell's poller reads the chunk holding that name and refreshes it
  * at the page's one cadence even where nothing else on the page draws a state, and reads no chunk
  * while a full-list reader is open. `CachedNaming` keeps explicit cache-only consumers passive.
+ * `name` is a new function at each naming generation: a change of `sources` or of `DraftNaming`,
+ * and a route change.
  */
 export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   readonly name: (sessionId: string) => void;
   readonly registry: Pick<AgentRegistry, "title" | "titles">;
 } {
   const client = useQueryClient();
-  const { ledger, page } = registryOf(client);
+  const { page } = registryOf(client);
   const draft = useContext(DraftNaming);
   const names = useMemo(() => new TextNames(page), [draft, page, ...sources]);
   const name = useSyncExternalStore(names.subscribe, names.snapshot, names.snapshot);
@@ -302,23 +331,7 @@ export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
       names.release();
     };
   }, [names, page]);
-  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
-  const listed = useQuery({ ...agentsQuery(), enabled: false }).data;
-  const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
-  const registry = useMemo(
-    () =>
-      full && listed !== undefined
-        ? {
-            title: (sessionId: string) => registeredTitle(listed, sessionId),
-            titles: registryLookup(listed).titles,
-          }
-        : {
-            title: (sessionId: string) =>
-              registeredTitle(states.session(sessionId)?.rows, sessionId),
-            titles: states.titles(),
-          },
-    [full, listed, states]
-  );
+  const registry = useRegistryTitles();
   return useMemo(() => ({ name, registry }), [name, registry]);
 }
 

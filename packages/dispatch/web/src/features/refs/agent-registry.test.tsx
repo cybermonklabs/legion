@@ -20,7 +20,9 @@ import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
-import { useAgentText } from "./AgentName";
+import { type LineNames, referenceStandIns, useIssueNames } from "../issue-page/one-line";
+import { Publisher, publishedNames } from "../issue-page/projection-fixture";
+import { useAgentText, useCachedAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
   AgentRegistryPoller,
@@ -32,6 +34,7 @@ import {
   useAgentRows,
 } from "./agent-registry";
 import { mentionOptions } from "./party-options";
+import { ReferenceNamesProvider } from "./reference-names";
 import { roleHolders } from "./role-holders";
 
 // The preload imports TanStack before happy-dom, so TanStack defaults to server mode and schedules
@@ -343,6 +346,82 @@ test("the route changes: the first read at the new route names no session a moun
   }
 });
 
+/** A comment of the issue `CORE-1` the session `s-1` wrote. */
+const CITED = "dispatch://CORE-1/comment/c-1";
+
+/** `CITED` as the page's batched read publishes it, by its author (`ReferenceNameReading.cited`). */
+const CITED_BY_S1 = publishedNames(new Map([[CITED, ""]]), {
+  cited: new Map([[CITED, { author: { id: "s-1", kind: "session" } }]]),
+});
+
+/** `children` under the page's names store, with `CITED_BY_S1` published. */
+function CitedPage({ children }: { readonly children: ReactNode }): ReactNode {
+  return (
+    <ReferenceNamesProvider>
+      <Publisher published={CITED_BY_S1} />
+      {children}
+    </ReferenceNamesProvider>
+  );
+}
+
+test("the route changes inside the issue page: a line kept on the page's names names its cited author again, so the next poll reads that session and its rename reaches the line", async () => {
+  let listed = [session("s-1", { title: "Reviewer" })];
+  const view = page(() => listed);
+  // A line drawn once for the page's names and kept while they stand, as the Contents pane keeps
+  // its rows (`IssueContents.tsx`), so only a new `LineNames` calls `author` again.
+  function KeptLine({ lineNames }: { readonly lineNames: LineNames }): ReactNode {
+    const line = useMemo(() => {
+      const references = referenceStandIns(lineNames);
+      return references.named(references.standIn(`See ${CITED}.`));
+    }, [lineNames]);
+    return <p data-testid="line">{line}</p>;
+  }
+  function IssueLines(): ReactNode {
+    return <KeptLine lineNames={useIssueNames("CORE-1")} />;
+  }
+  try {
+    await view.show(
+      <CitedPage>
+        <IssueLines />
+      </CitedPage>
+    );
+    expect(text("line")).toBe("See CORE-1 · comment by Reviewer.");
+    await act(async () => {
+      await navigateTo?.("/issues/CORE-1/asks/a-1");
+    });
+    await tick(0);
+    const before = view.reads.length;
+    listed = [session("s-1", { title: "Release bot" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    expect(text("line")).toBe("See CORE-1 · comment by Release bot.");
+  } finally {
+    view.end();
+  }
+});
+
+test("the page's names read where no line is drawn, as a closed reference list reads them, name no cited author for the states read, before or after a route change", async () => {
+  const view = page(() => [session("s-1")]);
+  function ClosedList(): ReactNode {
+    useIssueNames("CORE-1");
+    return null;
+  }
+  try {
+    await view.show(
+      <CitedPage>
+        <ClosedList />
+      </CitedPage>
+    );
+    await act(async () => {
+      await navigateTo?.("/issues/CORE-1/asks/a-1");
+    });
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
 test("101 ids are read in two chunks, the first of 100 and the second of one, and a 102nd id changes only the last chunk's request", async () => {
   const ids = Array.from({ length: 102 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
   const listed = ids.map((id) => session(id));
@@ -616,8 +695,7 @@ test("a filtered picker of 250 candidates leaves only the drawn states reader po
   const view = page(() => listed);
   function FilteredPicker(): ReactNode {
     const live = useAgentRows();
-    const agentText = useAgentText(null);
-    const options = mentionOptions(live.agents, agentText.cached);
+    const options = mentionOptions(live.agents, useCachedAgentText());
     return <p data-testid="pick">{options.find((option) => option.sessionId === "s-1")?.title}</p>;
   }
   try {

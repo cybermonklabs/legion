@@ -104,7 +104,7 @@ class RegistryPage extends Subscribed {
   }
 
   readonly pollState = (): PollState => {
-    if (this.#awaiting === 0) this.#cut();
+    this.#cut();
     return this.#poll;
   };
 
@@ -170,7 +170,7 @@ class RegistryPage extends Subscribed {
   }
 
   chunksOf(values: readonly string[]): readonly (readonly string[])[] {
-    if (this.#awaiting === 0) this.#cut();
+    this.#cut();
     const indices = new Set<number>();
     for (const value of values) {
       const index = this.#chunkOf.get(value);
@@ -218,8 +218,10 @@ class RegistryPage extends Subscribed {
     });
   }
 
+  /** Cuts the set into chunks, once it changed and no restarted text reader is still to name what
+   *  it draws at the new route (`awaitHold`). */
   #cut(): void {
-    if (!this.#stale) return;
+    if (!this.#stale || this.#awaiting > 0) return;
     this.#stale = false;
     const chunks: (readonly string[])[] = [];
     for (let at = 0; at < this.#values.length; at += KNOWN_SESSIONS_MAX) {

@@ -10,7 +10,7 @@ import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api
 import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
-import { useAgentText } from "./AgentName";
+import { useCachedAgentText } from "./AgentName";
 import { useAgentRows } from "./agent-registry";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
@@ -447,7 +447,7 @@ export function useRefPicker({
     // the picker reads parties.
     if (readsParties) void refreshAgents({ cancelRefetch: false });
   }, [readsParties, refreshAgents]);
-  const agentText = useAgentText(null).cached;
+  const agentText = useCachedAgentText();
   const readsCollaborators = readsParties && issueKey !== undefined;
   const collaborators = useQuery({
     ...issueCollaboratorsQuery(issueKey),

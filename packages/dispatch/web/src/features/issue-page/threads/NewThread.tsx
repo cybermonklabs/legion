@@ -7,7 +7,7 @@ import { SearchBox } from "../../../components/SearchBox";
 import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { plainDelivery } from "../../conversation/delivery";
-import { useAgentText } from "../../refs/AgentName";
+import { useCachedAgentText } from "../../refs/AgentName";
 import { useAgentRows } from "../../refs/agent-registry";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../../refs/party-options";
 import { DetailAndSeen } from "../../refs/RefPickerList";
@@ -46,7 +46,7 @@ export function NewThread({
   readonly issueKey: string;
   readonly onSent: (message: Message) => void;
 }): ReactNode {
-  const text = useAgentText(null).cached;
+  const text = useCachedAgentText();
   const live = useAgentRows();
   const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
   const [chosen, setChosen] = useState<string>();
