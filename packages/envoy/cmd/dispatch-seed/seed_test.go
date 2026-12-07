@@ -171,6 +171,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
+	t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
+		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
+	})
 	// These checks change rows of the second database, and each puts back what it changes.
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
 		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
