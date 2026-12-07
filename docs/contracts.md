@@ -30,6 +30,24 @@ No other file writes that number a second time, in either language.
 A shape both languages hold is generated, or both read one shared table of cases.
 Held by review until `bun run contracts:check` scans for hand copies.
 
+## Case tables
+
+A rule both languages run is held by one table of cases, `<owner package dir>/testdata/cases/<rule>.json`: `{"rule", "source", "cases": [{"name", "input", "want"}]}`, where `source` is the rule's `<path>#<symbol>`.
+An entry's `cases` names each table with the test files that read it: a Go `_test.go` file that calls `contracttest.Cases`, or a TypeScript `.test.ts` file that calls `cases`, with the table's path as a literal (`scripts/contracts/cases.ts#caseProblems`).
+`bun run contracts:check` fails, naming the table, on a named table that is missing, is not JSON or is not of that shape.
+A table is not of that shape when its `rule` or `source` is empty, its `rule` is not its file's name, it holds no case, two of its cases share a name, or a case has no `input` or no `want`, even where JSON null is the value it would hold.
+It fails, naming the table and the reader, on a reader that does not call the harness with that literal path; a call in a comment is no call.
+An entry whose `compatibility` is `cases` names one table at least, and each of its tables has a Go reader and a TypeScript reader: it fails otherwise, naming the entry, and the table where one is at fault.
+The tables of an entry of another `compatibility` keep every other rule, with readers in either language.
+
+Cases are only added.
+`bun run contracts:check` reads the base, `origin/main`, and each case of a table the base registers must still be held, equal in `name`, `input` and `want`, by a table the tree registers for the same rule, wherever that table now lies (`scripts/contracts/base.ts`).
+It reads a base register file for its `id` and its case tables' paths alone, so a key this tree's reader no longer knows is no fault of the base, and it refuses only a base register file that is not YAML (`packages/contracts/scripts/contracts-register.ts#parseBaseRegisterFile`).
+A case changed or deleted fails, naming its rule and its name; a rule that no table of the base registers appears for the first time.
+An `origin/main` that `git rev-parse --verify` cannot read fails the check, naming the ref, and is never read as an empty base.
+CI's `contracts / check` job points `origin/main` at the commit the run's tree lands onto before the check runs, since its checkout holds none.
+The rows of `scripts/contracts/cases.test.ts` hold each of these, running the command.
+
 ## One direction
 
 A shape goes from Go, to the document Go emits (OpenAPI or JSON Schema), to the TypeScript generated from that document.
@@ -61,6 +79,10 @@ A generator step also names its `list`, the command that prints every output its
 An output names, where they apply, its `tracked` mark (the commit rule, below), the `exception` child that ends the gen-go.ts step that writes it, and its `sources` with the `multiple_sources` child that ends an output of more than one source.
 A writer or reader in another repository names that repository, and is neither looked for nor held to this repository's release prefixes.
 A register file holds no other key: a misspelled one fails its load.
+An entry may also name `checks`, the schemas of its document its TypeScript readers check, as `{answers, requests}`; `report_off`, each report part (`closed-objects`, `closed-sets` or `unbounded-integers`) it turns off, with the reason it is off; `cases`, its case tables (above); and `copies`, `kept_names` and `kept_matches`, the rows of the copy scan.
+A row of those three names a declaration by its `path`, its `symbol` and, where its file declares that symbol more than once, `at`, the trimmed text of its first line: a `copies` row names the `schema` it copies and the `child` that deletes it, a `kept_names` row the `reason` it holds another concept, and a `kept_matches` row the `schema` it matches and the `reason` it holds another contract.
+A kept match that freezes a former released reader carries `frozen_reader: {release, provenance}`, the provenance `{commit: <40 hex digits>}` or `{sha256: <64 hex digits>}` of the bytes it holds.
+The register's reader refuses a row it cannot type, naming the file and the row: among them a `copies` row without `path`, `symbol` or `child`, a `frozen_reader` without a well-formed `provenance`, and a `report_off` part of no such name or with an empty reason (`packages/contracts/scripts/contracts-register.ts`).
 `bun run contracts:check` prints every entry and fails on each of these:
 
 - a register that holds no entry at all, and a register file that is not YAML, is not named `<id>.yaml` or holds a key the register does not know;
@@ -78,7 +100,14 @@ A register file holds no other key: a misspelled one fails its load.
 - an output of more than one source whose entry names no `multiple_sources` child, a Go file the source paths of an emitter's entry do not cover, a generator without its pin, and a step that writes Go from TypeScript outside the gen-go.ts exception.
 
 Each of this repository's own script generators is asked for its outputs whatever the register holds, so deleting the entries of one names its outputs rather than leaving them checked by nothing; `bun run contracts` refuses an empty register too, and writes nothing.
-The rows of `scripts/contracts/register-check.test.ts`, `scripts/contracts/step-problems.test.ts`, `scripts/contracts/steps.test.ts`, `scripts/contracts/write.test.ts`, `scripts/contracts/drift.test.ts` and `scripts/contracts/pins.test.ts` hold each of these, running the command or the function it runs.
+The rows of `scripts/contracts/register-check.test.ts`, `scripts/contracts/step-problems.test.ts`, `scripts/contracts/steps.test.ts`, `scripts/contracts/write.test.ts`, `scripts/contracts/drift.test.ts` and `scripts/contracts/pins.test.ts` hold each of these, running the command or the function it runs, and those of `packages/contracts/scripts/contracts-register.test.ts` the reader's refusals.
+
+The command's tests also read a fixture register: the production register's entries, then each entry of `packages/contracts/scripts/testdata/register` and `packages/envoy/contracttest/testdata/register`, through the same reader and held by the same checks (`packages/contracts/scripts/contracts-register.ts#FIXTURE_REGISTER`).
+No field turns a check off for a fixture entry, and one that takes a production entry's id, writes a production output or names a production step with another invocation fails.
+`bun run contracts` and `bun run contracts:check` read `contracts/register` alone, so neither sees a fixture entry.
+The fixture contract, `contracts-fixture`, is the document its own emitter step writes, a Go program on the swaggest versions of the Dispatch server's emitter (`packages/contracts/scripts/testdata/contracts-fixture`).
+It holds an open answer, a closed answer, a component a request and an answer share, an open set, a bounded integer, a no-content answer and a `text/plain` answer.
+The rows of `scripts/contracts/fixture-register.test.ts` hold the fixture register and its contract.
 
 ## The commands
 

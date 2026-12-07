@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { expandGlob, isGlob } from "./contracts-register";
+import {
+  expandGlob,
+  FIXTURE_REGISTER,
+  FIXTURE_ROOTS,
+  isGlob,
+  loadRegister,
+  REGISTER_DIR,
+} from "./contracts-register";
 
 const scratch = temporaryDirectories("contracts-register-");
 
@@ -32,5 +39,240 @@ describe("expandGlob", () => {
     expect(expandGlob(root, "a[b]*")).toEqual(["a[b].json"]);
     expect(expandGlob(root, "doc[1]/*.json")).toEqual(["doc[1]/emitted.json"]);
     expect(expandGlob(root, "a?.json")).toEqual(["ab.json"]);
+  });
+});
+
+/** A tree whose register files are `files`, by repository-relative path. */
+function registerTree(files: Record<string, string>): string {
+  const root = scratch();
+  mkdirSync(join(root, REGISTER_DIR), { recursive: true });
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+
+/** What loading the one register file `text` throws, or "" where it loads. */
+function refusal(text: string): string {
+  const root = registerTree({ [`${REGISTER_DIR}/fixture-fields.yaml`]: text });
+  try {
+    loadRegister(root);
+    return "";
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const SHA256 = "0123456789abcdef".repeat(4);
+
+// The fields the copy scan, the reader checks and the case tables read are one typed shape,
+// parsed once: a row the reader cannot type is refused at load, naming the register file and the
+// row, and never reaches a check.
+describe("the register fields of the checkers, the case tables and the copy scan", () => {
+  test("loads each field typed", () => {
+    const root = registerTree({
+      [`${REGISTER_DIR}/fixture-fields.yaml`]: `id: fixture-fields
+checks: {answers: [Thing], requests: [NewThing]}
+report_off: {closed-objects: "the fixture's closed answer"}
+cases:
+  - {path: gomod/sign/testdata/cases/sign-rule.json, readers: [gomod/sign/sign_test.go, packages/x/sign.test.ts]}
+copies:
+  - {path: a.ts, symbol: Thing, schema: Thing, child: events}
+  - {path: b.go, symbol: Thing, at: "type Thing struct {", schema: Thing, child: events}
+kept_names:
+  - {path: c.ts, symbol: Message, reason: "another concept"}
+kept_matches:
+  - {path: d.go, symbol: ReleasedName, schema: SearchOwner, reason: "another contract"}
+  - path: e.go
+    symbol: Frozen
+    schema: Thing
+    reason: "a former release's reader"
+    frozen_reader: {release: legion-v1.0.0, provenance: {commit: ${COMMIT}}}
+  - path: f.ts
+    symbol: Frozen
+    schema: Thing
+    reason: "a former release's reader"
+    frozen_reader: {release: legion-v1.0.0, provenance: {sha256: "${SHA256}"}}
+`,
+    });
+    const [entry] = loadRegister(root);
+    expect(entry?.checks).toEqual({ answers: ["Thing"], requests: ["NewThing"] });
+    expect(entry?.report_off).toEqual({ "closed-objects": "the fixture's closed answer" });
+    expect(entry?.cases).toEqual([
+      {
+        path: "gomod/sign/testdata/cases/sign-rule.json",
+        readers: ["gomod/sign/sign_test.go", "packages/x/sign.test.ts"],
+      },
+    ]);
+    expect(entry?.copies.map((row) => row.at)).toEqual([undefined, "type Thing struct {"]);
+    expect(entry?.kept_names).toEqual([
+      { path: "c.ts", symbol: "Message", reason: "another concept" },
+    ]);
+    expect(entry?.kept_matches.map((row) => row.frozen_reader?.provenance)).toEqual([
+      undefined,
+      { commit: COMMIT },
+      { sha256: SHA256 },
+    ]);
+  });
+
+  test("an entry that names none of them holds empty lists and no part off", () => {
+    const [entry] = loadRegister(
+      registerTree({ [`${REGISTER_DIR}/fixture-fields.yaml`]: "id: fixture-fields\n" })
+    );
+    expect(entry?.checks).toBeUndefined();
+    expect(entry?.report_off).toEqual({});
+    expect([entry?.cases, entry?.copies, entry?.kept_names, entry?.kept_matches]).toEqual([
+      [],
+      [],
+      [],
+      [],
+    ]);
+  });
+
+  const refused: [string, string, string[]][] = [
+    [
+      "a frozen_reader without provenance",
+      "kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {release: legion-v1.0.0}}\n",
+      ["kept_matches[0].frozen_reader.provenance", "row d.go#Frozen", "provenance"],
+    ],
+    [
+      "a frozen_reader whose commit is no 40-hex commit",
+      "kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {release: legion-v1.0.0, provenance: {commit: abc123}}}\n",
+      ["kept_matches[0].frozen_reader.provenance", "row d.go#Frozen", "40 hex"],
+    ],
+    [
+      "a frozen_reader whose sha256 is no 64-hex digest",
+      `kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {release: legion-v1.0.0, provenance: {sha256: "${SHA256.slice(1)}"}}}\n`,
+      ["kept_matches[0].frozen_reader.provenance", "row d.go#Frozen", "64 hex"],
+    ],
+    [
+      "a frozen_reader whose provenance names both a commit and a digest",
+      `kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {release: legion-v1.0.0, provenance: {commit: ${COMMIT}, sha256: "${SHA256}"}}}\n`,
+      ["kept_matches[0].frozen_reader.provenance", "row d.go#Frozen"],
+    ],
+    [
+      "a frozen_reader without its release",
+      `kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {provenance: {commit: ${COMMIT}}}}\n`,
+      ["kept_matches[0].frozen_reader.release", "row d.go#Frozen"],
+    ],
+    [
+      "a copies row without child",
+      "copies:\n  - {path: a.ts, symbol: Thing, schema: Thing}\n",
+      ["copies[0].child", "row a.ts#Thing"],
+    ],
+    [
+      "a copies row without path",
+      "copies:\n  - {path: a.ts, symbol: Thing, schema: Thing, child: events}\n  - {symbol: Other, schema: Thing, child: events}\n",
+      ["copies[1].path", "row (no path)#Other"],
+    ],
+    [
+      "a copies row without symbol",
+      "copies:\n  - {path: a.ts, schema: Thing, child: events}\n",
+      ["copies[0].symbol", "row a.ts#(no symbol)"],
+    ],
+    [
+      "a copies row whose child is empty",
+      'copies:\n  - {path: a.ts, symbol: Thing, schema: Thing, child: " "}\n',
+      ["copies[0].child", "row a.ts#Thing"],
+    ],
+    [
+      "a kept_names row without reason",
+      "kept_names:\n  - {path: c.ts, symbol: Message}\n",
+      ["kept_names[0].reason", "row c.ts#Message"],
+    ],
+    [
+      "an empty report_off reason",
+      'report_off: {closed-sets: ""}\n',
+      ["report_off.closed-sets", "no reason"],
+    ],
+    [
+      "a report_off part that is no report part",
+      'report_off: {closed-object: "a reason"}\n',
+      ["report_off.closed-object", "closed-objects, closed-sets and unbounded-integers"],
+    ],
+    [
+      "a cases row with no reader",
+      "cases:\n  - {path: gomod/sign/testdata/cases/sign-rule.json, readers: []}\n",
+      ["cases[0].readers", "row gomod/sign/testdata/cases/sign-rule.json"],
+    ],
+    [
+      "a cases row whose reader is no Go or TypeScript test file",
+      "cases:\n  - {path: gomod/sign/testdata/cases/sign-rule.json, readers: [gomod/sign/sign.go]}\n",
+      ["cases[0].readers[0]", "_test.go"],
+    ],
+    [
+      "a cases row whose table is not under testdata/cases",
+      "cases:\n  - {path: gomod/sign/sign-rule.json, readers: [gomod/sign/sign_test.go]}\n",
+      ["cases[0].path", "testdata/cases/<rule>.json"],
+    ],
+    [
+      "a checks list that is no list of schema names",
+      "checks: {answers: Thing}\n",
+      ["checks.answers"],
+    ],
+  ];
+  for (const [name, fields, named] of refused) {
+    test(`refuses ${name}, naming the entry and the row`, () => {
+      const message = refusal(`id: fixture-fields\n${fields}`);
+      expect(message).toContain(`${REGISTER_DIR}/fixture-fields.yaml is not a register entry`);
+      for (const part of named) expect(message).toContain(part);
+    });
+  }
+});
+
+// The fixture register is the production register with each entry of the two fixture roots
+// beside it, read by the same reader; the production register alone is what `bun run contracts`
+// and `bun run contracts:check` read.
+describe("the fixture register", () => {
+  const entry = (id: string) => `id: ${id}\n`;
+
+  test("reads the fixture roots beside the production register, which reads none of them", () => {
+    const [first, second] = FIXTURE_ROOTS;
+    const root = registerTree({
+      [`${REGISTER_DIR}/production-entry.yaml`]: entry("production-entry"),
+      [`${first}/first-fixture.yaml`]: entry("first-fixture"),
+      [`${second}/second-fixture.yaml`]: entry("second-fixture"),
+    });
+    expect(loadRegister(root).map((found) => found.file)).toEqual([
+      `${REGISTER_DIR}/production-entry.yaml`,
+    ]);
+    expect(loadRegister(root, FIXTURE_REGISTER).map((found) => found.file)).toEqual([
+      `${REGISTER_DIR}/production-entry.yaml`,
+      `${first}/first-fixture.yaml`,
+      `${second}/second-fixture.yaml`,
+    ]);
+  });
+
+  test("a fixture root the tree does not hold holds no entry", () => {
+    const root = registerTree({
+      [`${REGISTER_DIR}/production-entry.yaml`]: entry("production-entry"),
+    });
+    expect(loadRegister(root, FIXTURE_REGISTER).map((found) => found.id)).toEqual([
+      "production-entry",
+    ]);
+  });
+
+  test("refuses a fixture entry that takes a production entry's id, naming both files", () => {
+    const [first] = FIXTURE_ROOTS;
+    const root = registerTree({
+      [`${REGISTER_DIR}/dispatch-api-v2.yaml`]: entry("dispatch-api-v2"),
+      [`${first}/dispatch-api-v2.yaml`]: entry("dispatch-api-v2"),
+    });
+    expect(() => loadRegister(root, FIXTURE_REGISTER)).toThrow(
+      `${first}/dispatch-api-v2.yaml takes the id dispatch-api-v2 of ${REGISTER_DIR}/dispatch-api-v2.yaml`
+    );
+  });
+
+  test("a fixture root is read by the same reader, so a misspelled key there fails its load", () => {
+    const [first] = FIXTURE_ROOTS;
+    const root = registerTree({
+      [`${REGISTER_DIR}/production-entry.yaml`]: entry("production-entry"),
+      [`${first}/first-fixture.yaml`]: "id: first-fixture\nreport-off: {}\n",
+    });
+    expect(() => loadRegister(root, FIXTURE_REGISTER)).toThrow(
+      `${first}/first-fixture.yaml is not a register entry`
+    );
   });
 });

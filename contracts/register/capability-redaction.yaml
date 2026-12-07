@@ -12,7 +12,11 @@ readers:
   - {path: packages/daemon/internal/capabilities, releases: [legion-v]}
   - {path: packages/daemon/internal/daemon, releases: [legion-v]}
   - {path: packages/pi-legion/src/capability-report.ts, releases: [pi-legion-v]}
-compatibility: cases
+compatibility:
+  none: >-
+    Its cases are still packages/contracts/fixtures/capability-redaction.json, which is not a case
+    table that contracts:check reads. They move onto the case harness, with their readers, in a
+    later change, which then sets this entry's compatibility for good.
 notes: >-
   The TypeScript cleanDetail in packages/pi-legion/src/capability-report.ts stays: it is the
   TypeScript reader of the redaction cases, which both languages read.

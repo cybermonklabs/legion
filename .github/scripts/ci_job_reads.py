@@ -502,11 +502,12 @@ def contracts_package_reads():
 
 def contracts_register_reads():
     """One read per path of this repository a register entry names - its source paths, the file
-    of its source symbol, each writer and reader with no repository, and each step input - since
-    `bun run contracts:check` fails when one matches nothing (`scripts/contracts/register-check.ts#checkRegister`
-    and `scripts/contracts/steps.ts#stepProblems`): a change that moves or deletes one must start the
-    check job. A directory is read whole. Read from the register files themselves, so an entry or
-    a path added later needs no edit here."""
+    of its source symbol, each writer and reader with no repository, each step input, and each case
+    table with its readers - since `bun run contracts:check` fails when one matches nothing
+    (`scripts/contracts/register-check.ts#checkRegister`, `scripts/contracts/steps.ts#stepProblems`
+    and `scripts/contracts/cases.ts#caseProblems`), and reads each table and reader: a change that
+    moves, deletes or edits one must start the check job. A directory is read whole. Read from the
+    register files themselves, so an entry or a path added later needs no edit here."""
     named = {}
     entries = [(f"{CONTRACTS_REGISTER}/{path.name}", load_repository_yaml(path) or {})
                for path in sorted((REPO / CONTRACTS_REGISTER).glob("*.yaml"))]
@@ -526,6 +527,9 @@ def contracts_register_reads():
         for step in entry.get("steps") or []:
             places += [(place, f"step {step.get('id')} input") for place in ((step.get("inputs") or {}).get("paths") or [])
                        if place not in produced]
+        for table in entry.get("cases") or []:
+            places.append((table.get("path"), "case table"))
+            places += [(reader, "case table reader") for reader in table.get("readers") or []]
         for place, role in places:
             glob = f"{place}/**" if (REPO / str(place)).is_dir() else str(place)
             named.setdefault(glob, []).append(f"{where}'s {role} {place}")

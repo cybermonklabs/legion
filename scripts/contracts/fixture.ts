@@ -279,7 +279,8 @@ export interface FixtureSuite {
 }
 
 /** Writes the tree with `extra` files added under `root`, runs the command once over it and
- * commits the result. */
+ * commits the result, which origin/main then names: the base `bun run contracts:check` compares
+ * the case tables with (scripts/contracts/base.ts). */
 function generate(suite: FixtureSuite, root: string, extra: Record<string, string>) {
   for (const [path, text] of Object.entries({ ...FIXTURE_FILES, ...extra }))
     write(root, path, text);
@@ -290,6 +291,7 @@ function generate(suite: FixtureSuite, root: string, extra: Record<string, strin
   suite.git(root, "init", "-q", "-b", "main", ".");
   suite.git(root, "add", "-A");
   suite.git(root, "commit", "-qm", "fixture");
+  suite.git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
 }
 
 /**

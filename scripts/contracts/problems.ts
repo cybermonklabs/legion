@@ -9,7 +9,9 @@ export type ProblemKind =
   | "inventory"
   | "drift"
   | "tracking"
-  | "header";
+  | "header"
+  | "cases"
+  | "base";
 
 export interface Problem {
   kind: ProblemKind;

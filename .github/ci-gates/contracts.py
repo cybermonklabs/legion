@@ -1,5 +1,6 @@
 CHECK_STEP = at("check", CONTRACTS_CHECK, CONTRACTS_FILE)
 COMMAND_TESTS = "Test the contracts command"
+BASE_STEP = at("check", "Point origin/main at the commit this run's tree lands onto", CONTRACTS_FILE)
 
 GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP), reads=contracts_package_reads() + reads(
     ("packages/contracts/**", f"{CHECK_STEP}: the generator scripts, the sources they import, the register reader and "
@@ -15,5 +16,7 @@ GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP), reads=cont
     (f"{ENVOY}/internal/dispatch/text/dashboard-pages.json", f"{CHECK_STEP} compares it with what the register's dashboard-pages step writes (the Go copy of src/dashboard-pages.json, which the server's reader embeds)"),
     (f"{ENVOY}/internal/contracts/dispatch_frame_generated.go", f"{CHECK_STEP} compares it with what the register's dispatch-frame step writes"),
     (f"{DAEMON}/internal/dispatch/keyed_generated.go", f"{CHECK_STEP} compares it with what the register's envelope step writes into the daemon's own module"),
+    (EDITED_MIGRATIONS_BASE, f"{BASE_STEP} runs it for the commit the check reads as origin/main, the base the case tables only add cases to"),
+    (".github/scripts/fetch-depth-if-shallow.sh", f"{BASE_STEP}: edited-migrations-base.sh fetches that commit through it"),
 ) + contracts_register_reads() + bun_job("check", CONTRACTS_FILE) + setup_go("check", f"{ENVOY}/go.mod", CONTRACTS_FILE)
-  + bun_test_run("check", COMMAND_TESTS, CONTRACTS_FILE))
+  + install_jj("check", CONTRACTS_FILE) + bun_test_run("check", COMMAND_TESTS, CONTRACTS_FILE))

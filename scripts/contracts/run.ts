@@ -9,7 +9,9 @@ import { isDeepStrictEqual } from "node:util";
 import {
   isFile,
   loadRegister,
+  PRODUCTION_REGISTER,
   REGISTER_DIR,
+  type RegisterDirs,
   type Step,
 } from "../../packages/contracts/scripts/contracts-register";
 import {
@@ -18,6 +20,7 @@ import {
   publishStamp,
   readStampOf,
 } from "../../packages/contracts/scripts/contracts-stamp";
+import { caseProblems } from "./cases";
 import { drift, inventory } from "./drift";
 import { goDirectoriesOf, resolveInputs, tsClosure } from "./inputs";
 import { formatProblems, type Problem } from "./problems";
@@ -46,8 +49,8 @@ function commandFiles(root: string): string[] {
   ];
 }
 
-function plan(root: string) {
-  const entries = loadRegister(root);
+function plan(root: string, dirs: RegisterDirs) {
+  const entries = loadRegister(root, dirs);
   const { steps, problems } = collectSteps(entries);
   problems.push(...stepProblems(root, steps));
   return { entries, steps, problems };
@@ -116,7 +119,7 @@ function inputContents(
  * stamp records then holds other bytes than the outputs were made from. */
 export function writeContracts(rootArg: string): string {
   const root = realpathSync(rootArg);
-  const { entries, steps, problems } = plan(root);
+  const { entries, steps, problems } = plan(root, PRODUCTION_REGISTER);
   if (problems.length > 0) throw new Error(formatProblems(problems));
   if (entries.length === 0) throw new Error(NO_ENTRY);
   requireTools(steps);
@@ -191,27 +194,32 @@ export function writeContracts(rootArg: string): string {
   return publishStamp(root, stamp);
 }
 
-/** Every problem `contracts:check` reports. The register is checked before any step runs, so a
- * step that fails is named beside every register problem rather than hiding them; then the steps
- * run into a scratch directory, whose emitted documents the source paths are checked against
- * (sourcePathProblems) and whose outputs are compared with the tree's. The overlay is off only to
- * show what it changes. */
+/** Every problem `contracts:check` reports over the register `dirs` names, the production
+ * register unless a test names the fixture register. The register is checked before any step
+ * runs, so a step that fails is named beside every register problem rather than hiding them; then
+ * the steps run into a scratch directory, whose emitted documents the source paths are checked
+ * against (sourcePathProblems) and whose outputs are compared with the tree's. The overlay is off
+ * only to show what it changes. */
 export async function checkContracts(
   rootArg: string,
-  options: { overlay: boolean } = { overlay: true }
+  options: { overlay?: boolean; register?: RegisterDirs } = {}
 ): Promise<Problem[]> {
   const root = realpathSync(rootArg);
-  const { entries, steps, problems } = plan(root);
+  const dirs = options.register ?? PRODUCTION_REGISTER;
+  const { entries, steps, problems } = plan(root, dirs);
   if (problems.length > 0) return problems;
   requireTools(steps);
   const resolved = resolveInputs(root, steps, { go: false });
-  const registered = checkRegister(root, entries, resolved);
+  const registered = [
+    ...checkRegister(root, entries, resolved),
+    ...caseProblems(root, entries, dirs),
+  ];
   const out = mkdtempSync(join(tmpdir(), "contracts-check-"));
   try {
     let ordered: PlannedStep[];
     try {
       ordered = orderSteps(entries, steps, resolved, goDirectoriesOf(root, steps));
-      runSteps(ordered, root, out, options);
+      runSteps(ordered, root, out, { overlay: options.overlay ?? true });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return [...registered, { kind: "step", message }];
