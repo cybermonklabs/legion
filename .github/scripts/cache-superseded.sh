@@ -55,7 +55,7 @@ fi
 delete() {
   while read -r id; do
     if ! [[ $id =~ ^[0-9]+$ ]]; then
-      echo "::error::the cache list gave an id that is not a number, so nothing more is deleted"
+      echo "::error::the cache list gave an id that is not a number, so nothing more is deleted" >&2
       exit 1
     fi
     echo "Deleting $1 entry $id, $2"
@@ -73,7 +73,7 @@ kept() {
   elif [ "$rc" -gt 1 ]; then
     exit "$rc"
   fi
-  echo "::warning::the new $2 entry is not among this ref's entries, so none is deleted"
+  echo "::warning::the new $2 entry is not among this ref's entries, so none is deleted" >&2
   return 1
 }
 
@@ -98,7 +98,7 @@ case "$mode" in
     # The readers' key: the saved one without the commit the fill put at its end.
     base=${KEEP%"-${SHA:?SHA must name the commit the fill saved under}"}
     if [ "$base-$SHA" != "$KEEP" ]; then
-      echo "::error::the $family key this leg saved does not end in this run's commit, so nothing is deleted"
+      echo "::error::the $family key this leg saved does not end in this run's commit, so nothing is deleted" >&2
       exit 1
     fi
     # Newest first, by GitHub's own creation order, so the new entry is among the entries read

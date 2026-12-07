@@ -118,7 +118,7 @@ jobs:
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bash .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: tools/go.mod

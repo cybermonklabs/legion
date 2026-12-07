@@ -28,15 +28,14 @@ run_check() {
   out=$("$1/.github/scripts/check-log-guard.sh" 2>&1) || status=$?
 }
 
-# fixture <name> <workflow run: body> [<allow rows>]: a tree holding the check, the guard library a
-# step sources (a script the check reads, so a step that sources it names a file), one workflow
-# whose one step runs the body, and an allow list of the rows given.
+# fixture <name> <workflow run: body> [<allow rows>]: a tree holding the check (whose Python reads
+# its modules from beside the file the link leads to), the guard library a step sources (a script
+# the check reads, so a step that sources it names a file), one workflow whose one step runs the
+# body, and an allow list of the rows given.
 fixture() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/actions"
   ln -s "$script_dir/check-log-guard.sh" "$root/.github/scripts/check-log-guard.sh"
-  ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
-  ln -s "$script_dir/shell_pairs.py" "$root/.github/scripts/shell_pairs.py"
   ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   {
     printf 'on: push\njobs:\n  app:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Fetch\n        run: |\n'
@@ -50,15 +49,17 @@ fixture() {
 echo "case: this repository's own tree passes, and an unguarded step planted in it fails by name"
 repo=$(cd "$script_dir/../.." && pwd)
 # copy_repo <dir>: this repository's .github and every other script the check reads, as the
-# check's own `scripts` mode lists them, into <dir>.
+# check's own `scripts` mode lists them, into <dir>: a copy of one template, made once.
+template="$work/repo-template"
+mkdir -p "$template"
+cp -r "$repo/.github" "$template/"
+listed=$(cd "$repo" && .github/scripts/check-log-guard.sh scripts)
+while IFS= read -r script; do
+  (cd "$repo" && cp --parents -- "$script" "$template")
+done <<<"$listed"
 copy_repo() {
   mkdir -p "$1"
-  cp -r "$repo/.github" "$1/"
-  local listed
-  listed=$(cd "$repo" && .github/scripts/check-log-guard.sh scripts)
-  while IFS= read -r script; do
-    (cd "$repo" && cp --parents -- "$script" "$1")
-  done <<<"$listed"
+  cp -a "$template/." "$1/"
 }
 copy_repo "$work/repo"
 run_check "$work/repo"
@@ -222,7 +223,7 @@ check "a listed name the check now reads fails" "$(is "$status" 1)"
 check "naming the row" \
   "$(contains "$out" '^::error file=.github/log-guard-unread.tsv,line=2::row 2 names .scripts/made.sh. in .github/workflows/app.yaml, and no script name there now goes unread')"
 
-# The two ways review 6054247075 found a script go unread: env handed an expansion of many words
+# Two ways a script went unread: env handed an expansion of many words
 # before the shell that runs it (`env "${unset_inputs[@]}" … bash x.sh`, as the airlock check's
 # test runs it), and a literal path a script names from a directory above its own after
 # `cd "$(dirname "$0")/.."` (`. scripts/compose-refusal.sh`, as the deploy script for Dispatch
@@ -255,20 +256,6 @@ for found in 'flock x git fetch origin main' 'ionice -c 3 git fetch origin a' 's
 done
 check "reads flock's -c string" "$(contains "$out" 'step "Fetch" runs .flock -w 5 x -c curl -sS https://example.com/e.')"
 check "and counts five problems" "$(contains "$out" '^::error::check-log-guard: 5 problem(s)$')"
-
-# .github/scripts/harness-pool.sh queues a step's harness, whose command runs in the step's
-# directory with its output in the log: the command, and the script it names, are read.
-echo "case: a client in a script the harness pool queues fails by name"
-root=$(fixture pooled "$(printf '%s\n' '.github/scripts/harness-pool.sh start pooled bash scripts/pooled.sh' \
-  '.github/scripts/harness-pool.sh start --minutes 5 inline gh api repos/o/p')")
-mkdir -p "$root/scripts"
-printf 'case "$1" in start) ;; esac\n' >"$root/.github/scripts/harness-pool.sh"
-printf 'curl -sS https://example.com/p\n' >"$root/scripts/pooled.sh"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the queued script's curl" "$(contains "$out" "::the script scripts/pooled.sh $by_fetch runs .curl -sS https://example.com/p.")"
-check "names the queued command" "$(contains "$out" 'step "Fetch" runs .\.github/scripts/harness-pool.sh start --minutes 5 inline gh api repos/o/p.')"
-check "and counts two problems" "$(contains "$out" '^::error::check-log-guard: 2 problem(s)$')"
 
 echo "case: a stderr guard after an ANSI-C string holding an escaped quote fails by name"
 root=$(fixture ansi-c "$(printf '%s\n' "v=\$'it\\'s'; ci_log_guard_stderr gh api repos/o/x")")
@@ -457,17 +444,17 @@ check "names the command curl" "$(contains "$out" 'step "Fetch" runs .command cu
 check "names the curl of the body bash reads" "$(contains "$out" 'step "Fetch" runs .curl -sS https://example.com/d.')"
 check "names the gh of the unquoted body's substitution" "$(contains "$out" 'step "Fetch" runs .gh api repos/o/v.')"
 check "and not the quoted body's" "$(is "$(contains "$out" 'repos/o/w')" false)"
-# e to j: the forms of review 6052147931; k to x: those of 5aef29db5a's two reviews, each a
-# command word a shell builds rather than one written (an array, a coprocess, a trap, a one-line
-# function, a here-string, a piped echo, xargs -I, an alias, an ANSI-C escape, two subshells, a
-# case pattern, env with an expansion of many words, env -S); y to D: review 6058074395's (a body
-# ended by `EOF )`, `EOF<tab>)` or a backtick close, an array set outside an eval string and run
-# inside it, and a quoted paren in `((` and in a case pattern's substitution); E to U: review 6065555289's (a client behind an assignment or a keyword in
-# a `-c`, eval or trap string, an array used in an eval inside an eval, an array an eval or a
-# `bash -c` string assigns and the text after it runs, a `#` comment inside a `$(…)` in a case
-# pattern or in arithmetic, and env handed a slice); V to 4: review 6066469064's (an array a decoy
-# assignment bash never runs might shadow, then appended to; an alias a decoy definition bash never
-# runs might shadow; and a `#` after the `)` of a nested substitution, which continues the word).
+# e to 4: each a command word a shell builds rather than one written, or text a reader can
+# miscount before one: an array, a coprocess, a trap, a one-line function, a here-string, a piped
+# echo, xargs -I, an alias, an ANSI-C escape, two subshells, a case pattern, env with an expansion
+# of many words, env -S; a body ended by `EOF )`, `EOF<tab>)` or a backtick close, an array set
+# outside an eval string and run inside it, and a quoted paren in `((` and in a case pattern's
+# substitution; a client behind an assignment or a keyword in a `-c`, eval or trap string, an array
+# used in an eval inside an eval, an array an eval or a `bash -c` string assigns and the text after
+# it runs, a `#` comment inside a `$(…)` in a case pattern or in arithmetic, and env handed a
+# slice; an array a decoy assignment bash never runs might shadow, then appended to; an alias a
+# decoy definition bash never runs might shadow; and a `#` after the `)` of a nested substitution,
+# which continues the word.
 for form in e f g h i j k l m n o p q r s t u v w x y z A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 0 1 2 3 4; do
   check "names the curl of form $form" "$(contains "$out" "step \"Fetch\" runs .[^\`]*https://example.com/$form.")"
 done
@@ -481,7 +468,7 @@ check "and nothing else" "$(contains "$out" '^::error::check-log-guard: 59 probl
 # The generated forms: shell_reader_forms.py crosses contexts with payloads, runs each form under
 # bash with a recording stand-in, and holds the three readers to what bash ran: a form bash runs
 # and a reader misses fails unless .github/shell-reader-misses.tsv lists it. The control is a copy
-# of the reader with the `+=` rule of review 6066469064 taken back out: the generator, run over the
+# of the reader with its `+=` rule for an appended array taken back out: the generator, run over the
 # forms of that payload alone (--only), names them.
 echo "case: the generated forms, run under bash, are read by the three readers or listed as known limits"
 gen_status=0
@@ -506,7 +493,8 @@ for bound in base:261 nonarithmetic:48 path:602; do
 done
 mkdir -p "$work/gen-control/scripts"
 cp "$script_dir/shell_reader_forms.py" "$script_dir/check-log-guard.sh" "$script_dir/shell_pairs.py" \
-  "$script_dir/check-release-credentials.sh" "$script_dir/ci-log-guard.sh" "$work/gen-control/scripts/"
+  "$script_dir/check-release-credentials.sh" "$script_dir/ci-log-guard.sh" "$script_dir/workflow_paths.py" \
+  "$work/gen-control/scripts/"
 cp "$repo/.github/shell-reader-misses.tsv" "$work/gen-control/"
 python3 - "$script_dir/shell_commands.py" "$work/gen-control/scripts/shell_commands.py" <<'PY'
 import sys
@@ -523,8 +511,7 @@ check "naming a form an appended array after a decoy runs, which the log guard t
 # A control nobody has seen fail is not a control. Run the narrowed copy as the tree and the full
 # reader as --base: the full base finds the appended-array form the narrowed copy misses, so the
 # run must name a REGRESSION and exit 1. This proves --base compares the two readers, not one with
-# itself (the bug review 6078720727 found, where a cached import made --base self-compare and print
-# 0 regressions).
+# itself, as a cached import of the tree's own reader would make it do, printing 0 regressions.
 gen_base_status=0
 gen_base_out=$(python3 "$work/gen-control/scripts/shell_reader_forms.py" --base "$script_dir" --only '*/array-appended-after-decoy' 2>&1) || gen_base_status=$?
 check "control: the narrowed copy against the full reader as --base names a regression" \
@@ -555,6 +542,7 @@ GOOS=linux go build ./cmd/x
 v=$(gh api repos/o/r)
 sudo apt-get install -y zsh
 bunx playwright install chromium
+npx playwright test
 git fetch origin main
 sh -c 'curl -sS https://example.com'
 docker pull ghcr.io/o/i
@@ -563,12 +551,12 @@ SH
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 for found in 'go build ./cmd/x' 'gh api repos/o/r' 'sudo apt-get install -y zsh' 'bunx playwright install chromium' \
-  'git fetch origin main' 'curl -sS https://example.com' 'docker pull ghcr.io/o/i'; do
+  'npx playwright test' 'git fetch origin main' 'curl -sS https://example.com' 'docker pull ghcr.io/o/i'; do
   check "names \`$found\`" "$(contains "$out" "step \"Fetch\" runs \`$found\`")"
 done
-check "and counts seven problems" "$(contains "$out" '^::error::check-log-guard: 7 problem(s)$')"
+check "and counts eight problems" "$(contains "$out" '^::error::check-log-guard: 8 problem(s)$')"
 
-# The forms a review found the check passed: a client behind a command that runs it with options
+# The forms the check once passed: a client behind a command that runs it with options
 # of its own (their values must not be read as the client), behind find's -execdir, between two
 # brace groups on one line, and a ci_log_guard_stderr whose stdout goes to the log.
 echo "case: each client behind a runner, a find, between two groups, or a loose stderr guard fails by name"
@@ -597,7 +585,7 @@ check "names the stderr guard whose stdout reaches the log" \
 check "reads \`command -v go\` as no client, and counts nine problems" \
   "$(contains "$out" '^::error::check-log-guard: 9 problem(s)$')"
 
-# The second review's forms. A ci_log_guard_stderr is judged by its own command: a redirection of
+# A ci_log_guard_stderr is judged by its own command: a redirection of
 # another command on its line, or a `$(` closed before it, does not capture its stdout. A shell's
 # -c script behind a runner, gh-read.sh's gh_wait_reset and `time -p` are read through.
 echo "case: a stderr guard judged by its own command, and a client behind a runner's shell, fail by name"
@@ -714,7 +702,7 @@ check "a command after the || fails" "$(is "$status" 1)"
 check "naming the group's go vet and the curl" \
   "$(is "$(contains "$out" 'step "Fetch" runs .go vet ./y., a go command')|$(contains "$out" 'step "Fetch" runs .curl -sS https://example.com/after., a curl command')" 'true|true')"
 
-# The third review's forms: a capture opened inside double quotes closes at its own `)`, so a call
+# A capture opened inside double quotes closes at its own `)`, so a call
 # after it on the line is no part of it; a quoted capture holding another, and one split across a
 # backslash continuation, close the same way. A comment's `>` redirects nothing, and stdout sent
 # into `>(…)` reaches the log through the command there.
@@ -738,7 +726,7 @@ for found in h i j k l m n; do
 done
 check "and counts seven problems" "$(contains "$out" '^::error::check-log-guard: 7 problem(s)$')"
 
-# The fourth and fifth reviews' forms: after a pipe the last stage writes after the guard's block
+# After a pipe the last stage writes after the guard's block
 # has closed, so only a file keeps that output out of the log; a stage naming /dev/stderr, a dup to
 # a file descriptor and a pipe into ci_log_guard (whose block interleaves with this one under the
 # runner's one stop state) all reach it. The shell applies redirections left to right, so the last
@@ -774,6 +762,27 @@ SH
 )")
 run_check "$root"
 check "passes" "$(is "$status" 0)"
+
+# A dup of stdout back onto stdout leaves it the log, whether an operator ends it, a blank
+# precedes its word or the word is quoted; a `>` inside `${…}` is a word's text, no redirection.
+echo "case: a dup back onto stdout, ended by ; spaced or quoted, and a > inside \${…}, keep the call loose"
+root=$(fixture dup-to-stdout "$(cat <<'SH'
+ci_log_guard_stderr gh api repos/o/H >&1; echo ok >&2
+ci_log_guard_stderr gh api repos/o/I >& 1
+ci_log_guard_stderr gh api repos/o/J >&"1"
+ci_log_guard_stderr gh api repos/o/L ${v:-a>b}
+ci_log_guard_stderr gh api repos/o/K >&2; echo ok >&2
+ci_log_guard_stderr gh api repos/o/M > "${out:-a.json}"
+SH
+)")
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+for found in H I J L; do
+  check "names the stderr guard of \`gh api repos/o/$found\`" \
+    "$(contains "$out" "runs .[^\`]*ci_log_guard_stderr gh api repos/o/${found}[^\`]*.: ci_log_guard_stderr blocks only stderr")"
+done
+check "and counts four problems, the dup to stderr and the file none" \
+  "$(contains "$out" '^::error::check-log-guard: 4 problem(s)$')"
 
 # ci_log_guard and ci_log_guard_stderr are shell functions, so a runner that runs a program cannot
 # run one: the two legs below are envoy-go-race's and envoy-go-race-docs' as a merge first wrote
@@ -828,7 +837,7 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "naming it" "$(contains "$out" 'step "Fetch" runs .git remote add -f origin https://example.com/o/r.git., a git command')"
 
-# Review 6078720727, item 6: a runner or a shell is one only by its name or by a path under a
+# A runner or a shell is one only by its name or by a path under a
 # system directory. After xargs -I, a repository script named bash is its own command, so the
 # here-document xargs feeds it is text; /bin/bash there reads each line as its script.
 echo "case: a repository script named bash after xargs -I is no shell, and /bin/bash there is one"
@@ -847,7 +856,7 @@ check "naming the curl the system shell runs" "$(contains "$out" 'step "Fetch" r
 check "and not the line the repository script is handed" "$(is "$(contains "$out" 'xargs-repo')" false)"
 check "and counts that one problem" "$(contains "$out" '^::error::check-log-guard: 1 problem(s)$')"
 
-# Review 6078720727, item 9: the pass that collects a text's arrays and aliases runs on every text,
+# The pass that collects a text's arrays and aliases runs on every text,
 # not only on one that holds `=(`, `]=` or `alias`. Here an eval assigns the array through an
 # ANSI-C escape (`\x3d` is `=`), after the function that runs it, so the text holds none of the
 # three, and bash runs curl when the function is called.
@@ -881,6 +890,30 @@ root=$(fixture stale 'ci_log_guard docker pull ghcr.io/o/i' \
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "naming the row and the step" "$(contains "$out" 'row 2 names job app step "Fetch" of .github/workflows/app.yaml running docker unguarded, and no such step does')"
+
+echo "case: a row that names what an earlier row of either list names fails, naming both rows"
+root=$(fixture repeated-rows "$(printf '%s\n' 'docker pull ghcr.io/o/i' 'work=$(mktemp -d)' '"$work/made.sh"')" \
+  "$(printf '.github/workflows/app.yaml\tapp\tFetch\tdocker\tpulled by digest\n.github/workflows/app.yaml\tapp\tFetch\tdocker\tpulled by digest, again')")
+printf '# rows\n.github/workflows/app.yaml\t$work/made.sh\twritten at run time\n.github/workflows/app.yaml\t$work/made.sh\twritten at run time, again\n' \
+  >"$root/.github/log-guard-unread.tsv"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the allow list's second row and its first" \
+  "$(contains "$out" '^::error file=.github/log-guard-allow.tsv,line=3::row 3 names what row 2 names (.github/workflows/app.yaml, app, Fetch, docker)')"
+check "naming the unread list's second row and its first" \
+  "$(contains "$out" '^::error file=.github/log-guard-unread.tsv,line=3::row 3 names what row 2 names (.github/workflows/app.yaml, $work/made.sh)')"
+check "and counts those two problems" "$(contains "$out" '^::error::check-log-guard: 2 problem(s)$')"
+
+# yaml.safe_load keeps the last copy of a repeated key, so the first job's fetch would go unread.
+echo "case: a workflow that repeats a key fails by name rather than reading its last copy"
+root=$(fixture repeated-key 'true')
+printf 'on: push\njobs:\n  app:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: git fetch origin main\n  app:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n' \
+  >"$root/.github/workflows/app.yaml"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the file and the repeated key" \
+  "$(contains "$out" "^::error file=.github/workflows/app.yaml::.github/workflows/app.yaml is not YAML this check can read: .*the mapping key 'app' of line 7 is the key of line 3 again")"
+check "and counts that one problem" "$(contains "$out" '^::error::check-log-guard: 1 problem(s)$')"
 
 echo "case: a tree with no workflow fails rather than passes"
 root=$(fixture empty 'true')

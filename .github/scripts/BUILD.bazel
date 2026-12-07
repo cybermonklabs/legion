@@ -288,13 +288,15 @@ harness_test(
 
 # Job test: the lint job's step that verifies the attestation of a changed jj pin's archives (a
 # fixture origin cloned one commit deep, and a stand-in gh). The stand-in answers with gh's
-# captured answers under testdata/jj-pin-attestation, and the script sources ci-tools.sh.
+# captured answers under testdata/jj-pin-attestation, and the script sources ci-tools.sh and
+# ci-log-guard.sh and fetches the base through fetch-depth-if-shallow.sh.
 harness_test(
     name = "jj_pin_attestation_test",
     src = "jj-pin-attestation.test.sh",
     data = glob(["testdata/jj-pin-attestation/**"]) + [
         "ci-log-guard.sh",
         "ci-tools.sh",
+        "fetch-depth-if-shallow.sh",
         "jj-pin-attestation.sh",
         "test-lib.sh",
     ],
@@ -365,6 +367,7 @@ harness_test(
     name = "postgres_service_settings_test",
     src = "postgres-service-settings.test.sh",
     data = [
+        "ci-log-guard.sh",
         "fetch-depth-if-shallow.sh",
         "postgres-service-settings.sh",
         "test-lib.sh",
@@ -576,9 +579,10 @@ harness_test(
 )
 
 # Job test: the stop-commands block a guarded network command's output goes through, read by a
-# parser of the runner's rules, with the copies the steps that hold credentials or check nothing
-# out define inline, read out of their four workflows (release.yaml, release-envoy-listener.yaml,
-# image-candidate.yaml and browser-image-publish.yaml).
+# parser of the runner's rules, with the copies the steps that hold credentials, check nothing out
+# or can run on a checkout without the library define inline, read out of their six workflows
+# (release.yaml, release-envoy-listener.yaml, image-candidate.yaml, browser-image-publish.yaml,
+# worker-image.yaml and ci-results.yaml, all in //:github_workflows).
 harness_test(
     name = "ci_log_guard_test",
     src = "ci-log-guard.test.sh",
@@ -771,6 +775,7 @@ harness_test(
     name = "edited_migrations_base_test",
     src = "edited-migrations-base.test.sh",
     data = [
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
@@ -955,6 +960,7 @@ harness_test(
     src = "check-go-work-sum.test.sh",
     data = [
         "check-go-work-sum.sh",
+        "ci-log-guard.sh",
         "test-lib.sh",
         "//packages/daemon:go.mod",
     ],
@@ -1014,6 +1020,7 @@ harness_test(
     src = "check-go-work-sum.sh",
     checkout = True,
     data = [
+        "ci-log-guard.sh",
         "//:go_work",
         "//packages/daemon:tree",
         "//packages/envoy:tree",
@@ -1914,6 +1921,7 @@ exports_files(
         "//packages/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
+        "//packages/envoy/cmd/ci-report:__pkg__",
         "//packages/envoy/infra:__pkg__",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:__pkg__",
         "//packages/envoy/internal/tests3:__pkg__",

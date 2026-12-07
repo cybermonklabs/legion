@@ -8,9 +8,9 @@ on:
       - '.github/actions/**'
       - '.github/log-guard-allow.tsv'
       - '.github/log-guard-unread.tsv'
-      - '.github/scripts/check-log-guard.sh'
       - '.github/scripts/shell_commands.py'
       - '.github/scripts/shell_pairs.py'
+      - '.github/scripts/workflow_paths.py'
       - '**/*.sh'
 
 # why: .github/ci-notes/workflow-files.md#what-a-newer-push-cancels
@@ -54,10 +54,11 @@ jobs:
         if: ${{ !cancelled() }}
         # The image is pulled first, inside .github/scripts/ci-log-guard.sh's block, so a registry's
         # error stays text; the run that follows starts it from the local copy, and its output is
-        # actionlint's own ::error lines, which must stay commands.
+        # actionlint's own ::error lines, which must stay commands: on stderr, where they stay in
+        # order with that block.
         run: |
           . .github/scripts/ci-log-guard.sh
           ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           docker run --rm -e SHELLCHECK_OPTS=--severity=warning -v "$PWD:/repo" -w /repo \
             ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
-            -verbose -format '{{range $err := .}}::error file={{$err.Filepath}},line={{$err.Line}},col={{$err.Column}}::{{$err.Filepath}}:{{$err.Line}}:{{$err.Column}}: {{$err.Message}} [{{$err.Kind}}]\n{{end}}'
+            -verbose -format '{{range $err := .}}::error file={{$err.Filepath}},line={{$err.Line}},col={{$err.Column}}::{{$err.Filepath}}:{{$err.Line}}:{{$err.Column}}: {{$err.Message}} [{{$err.Kind}}]\n{{end}}' >&2

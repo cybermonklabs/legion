@@ -42,10 +42,11 @@
 #      version while the row and its URLs move names a path the new archive does not hold, so
 #      that install fetches the right bytes and then fails to find the tool inside them. Where
 #      that is found depends on the side the member is written on. A stale `primary_member`
-#      breaks the install that reads the primary, which for uv, a row that names one, is the uv
-#      ci_tool repository bazel/tools/repositories.bzl fetches for every target that runs uv, and
-#      for jj and jj-aarch64, the other two, is .github/actions/install-jj and the jj ci_tool
-#      repository; a stale member on the second side is read only where that source is, which
+#      breaks the install that reads the primary, which for uv and uv-aarch64, two of the four
+#      rows that name one, is the uv ci_tool repository bazel/tools/repositories.bzl fetches for
+#      every target that runs uv, and for jj and jj-aarch64, the other two, is
+#      .github/actions/install-jj and the jj ci_tool repository; a stale member on the second
+#      side is read only where that source is, which
 #      is the tool fallback proof (//.github/ci/jobs:tool_fallback_test), a run of about five
 #      minutes (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s). This gate says it in lint, in a
 #      second.
@@ -322,7 +323,8 @@ SECOND_FIELDS = {
 # A field whose value may be empty: `primary` on a row whose bytes a third party fetches,
 # `mirror_member` on a row that pushes an archive whole, `second_member` on a row whose second
 # source serves the pinned bytes themselves, and the three `primary_*` fields on a row whose
-# primary serves exactly what the row pins, which is every row but uv, jj and jj-aarch64.
+# primary serves exactly what the row pins, which is every row but uv, uv-aarch64, jj and
+# jj-aarch64.
 MAY_BE_EMPTY = {
     "primary",
     "mirror_member",

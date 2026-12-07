@@ -30,8 +30,9 @@ failure and acts on it. The verdict main requires is still `ci-ok`.
 A pull request touching .github/workflows runs it, draft or not, and so does one touching what
 .github/scripts/check-log-guard.sh, its second step, reads: the composite actions, the allow list
 .github/log-guard-allow.tsv, the list of script names it need not read
-.github/log-guard-unread.tsv, the check and its scanner (.github/scripts/shell_commands.py and
-.github/scripts/shell_pairs.py), and any `*.sh` file, since the check reads each shell script a
+.github/log-guard-unread.tsv, the check (a `*.sh` file), its scanner
+(.github/scripts/shell_commands.py and .github/scripts/shell_pairs.py) and its YAML loader
+(.github/scripts/workflow_paths.py), and any `*.sh` file, since the check reads each shell script a
 step runs. ci.yaml's lint job runs the same check as //.github/scripts:check_log_guard, which
 holds the whole tree. The trigger names no `types:`,
 so it is GitHub's default of `opened, synchronize, reopened`, which a draft's own pushes arrive
@@ -65,10 +66,11 @@ of the tree and writes nothing, here or anywhere.
 
 `.github` and every `*.sh` file of the tree, as non-cone patterns (`/.github/` and `*.sh`, with
 `sparse-checkout-cone-mode: false`; cone mode takes directories alone). check-workflow-files.sh
-reads `.github/workflows` only, but .github/scripts/check-log-guard.sh reads each shell script a
-step runs, under `packages/` and `scripts/` as under `.github/scripts`, and a row of
-.github/log-guard-allow.tsv that names a script this checkout lacked would read as a row no
-command matches. Every script that check reads ends in `.sh`; its `scripts` mode lists them.
+reads `.github/workflows`, `.github/actions` and `.github/scripts`, all under `.github`, but
+.github/scripts/check-log-guard.sh reads each shell script a step runs, under `packages/` and
+`scripts/` as under `.github/scripts`, and a row of .github/log-guard-allow.tsv that names a
+script this checkout lacked would read as a row no command matches. Every script that check
+reads ends in `.sh`; its `scripts` mode lists them.
 
 ## What the check step measures, and with which copy of the check
 

@@ -127,10 +127,8 @@ jobs:
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
-        # The script's stderr, git's replies from the server among them, stays text (ci-log-guard.sh).
         run: |
-          . .github/scripts/ci-log-guard.sh
-          base=$(ci_log_guard_stderr .github/scripts/edited-migrations-base.sh)
+          base=$(.github/scripts/edited-migrations-base.sh)
           base=$(git rev-parse --verify "$base^{commit}")
           echo "sha=$base" >> "$GITHUB_OUTPUT"
           mode='head'
@@ -308,14 +306,14 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header. Its fetch's replies stay text.
+      # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bash .github/scripts/postgres-service-settings.sh "$POSTGRES_CONTAINER" postgres
+        run: .github/scripts/postgres-service-settings.sh "$POSTGRES_CONTAINER" postgres
       # why: .github/ci-notes/ci.md#why-every-shard-job-starts-a-second-postgres
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
@@ -369,7 +367,7 @@ jobs:
           fi
           grep -qx stamp <<<"$reads" || exit 0
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$head")
-          [ -n "$stamp" ] || { echo "::error::scripts/daemon-contract-order.sh printed no stamp for $head, whose Dockerfile requires one"; exit 1; }
+          [ -n "$stamp" ] || { echo "::error::scripts/daemon-contract-order.sh printed no stamp for $head, whose Dockerfile requires one" >&2; exit 1; }
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
       # The airlock's Go fuzz corpus, which //tests/models:airlock_ci_test holds through
       # @airlock_fuzz_corpus (bazel/go/fuzz_corpus.bzl): restored on each arm64 entry, the formal
@@ -652,7 +650,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/gh-read.test.sh --runner-worker
       # The provenance of a changed jj pin, proved once, with the job's token, since a Bazel test
-      # holds none; an unchanged pin reads nothing. One entry of the matrix runs it.
+      # holds none; an unchanged pin reads nothing. The `if:` names the matrix's entry `lint`, the
+      # plan's one lint entry now, so an entry the plan adds beside it does not prove it again.
       # why: .github/ci-notes/ci.md#a-jj-pin-change-proves-its-archives-provenance
       - name: Verify the attestation of each archive a changed jj pin names
         if: ${{ !cancelled() && matrix.entry.entry == 'lint' }}
@@ -1029,8 +1028,7 @@ jobs:
           persist-credentials: false
       - name: Warn about added changelog fragments
         run: |
-          . .github/scripts/ci-log-guard.sh
-          base=$(ci_log_guard_stderr .github/scripts/edited-migrations-base.sh)
+          base=$(.github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
 
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top

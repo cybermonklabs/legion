@@ -155,7 +155,7 @@ jobs:
             -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
             -o out/envoy-listener ./cmd/listener
           go version -m out/envoy-listener | grep -F -- "buildversion.commit=$SHA" >/dev/null \
-            || { echo "::error::out/envoy-listener was not built with buildversion.commit=$SHA"; exit 1; }
+            || { echo "::error::out/envoy-listener was not built with buildversion.commit=$SHA" >&2; exit 1; }
           GOOS=linux GOARCH=${{ matrix.arch }} ci_log_guard ../../scripts/go-third-party-notices.sh out/THIRD_PARTY_NOTICES ./cmd/listener
           tar czf legion-envoy-${{ matrix.arch }}.tar.gz -C out envoy-listener THIRD_PARTY_NOTICES
         working-directory: packages/envoy
@@ -865,7 +865,7 @@ jobs:
               fi
             else
               echo "should_tag_latest=false" >> "$GITHUB_OUTPUT"
-              ci_log_guard_stderr echo "latest already names descendant $latest_sha" >&2
+              echo "latest already names descendant $latest_sha"
             fi
           fi
 

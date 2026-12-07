@@ -50,8 +50,12 @@
 #   3. a word naming a `.sh` that no file of this repository answers (a script a harness writes at
 #      run time, such as `"$work/x.sh"`, or a copy of one in a fixture tree) that no row of
 #      .github/log-guard-unread.tsv names (file, word) with the reason it needs no reading, so a
-#      script the walk stops finding fails rather than passes unread; and
-#   4. a row of that list whose word is read now, or gone.
+#      script the walk stops finding fails rather than passes unread;
+#   4. a row of that list whose word is read now, or gone;
+#   5. a row of either list that names what an earlier row names, naming both lines; and
+#   6. a workflow or action file that is not YAML it can read, one whose mapping repeats a key
+#      among them (workflow_paths.UniqueKeyLoader, as GitHub's parser refuses one), so no step of
+#      it goes unread behind the copy of a key that a plain load keeps.
 # Its last line counts the steps under a shell other than bash or sh, which it does not read, and
 # the unread words, which `unresolved` lists.
 #
@@ -79,8 +83,9 @@ import sys
 from pathlib import Path
 
 import yaml
-from shell_commands import (ASSIGNMENT, EXPRESSION, INTERPRETERS, RUNNERS, SKIP_WORDS, Scanner, command_of,
-                            named_program, quoted_line_starts, shed_prefix, strip_runner, without_heredocs)
+from shell_commands import (EXPRESSION, INTERPRETERS, RUNNERS, SKIP_WORDS, Scanner, command_of, named_program,
+                            quoted_line_starts, shed_prefix, strip_runner, without_heredocs)
+from workflow_paths import UniqueKeyLoader
 
 MODE = sys.argv[1]
 ALLOW = Path(".github/log-guard-allow.tsv")
@@ -263,10 +268,11 @@ def _scan(line: str, upto: int):
     """The state of the line at `upto`: the frames still open, outermost first, each (kind, the
     index it opened at, the quote it opened inside), the quote open in the innermost frame, and
     whether the character at `upto` is escaped. A frame is a `capture` (`$(…)`, `<(…)`), a
-    backtick pair, a `procout` (`>(…)`), a `subshell` (`(…)`) or a `brace` group (`{ …; }`). Each
-    frame starts unquoted and keeps the quote it opened inside: a `$(` inside double quotes opens
-    a capture whose `)` closes it, and the outer quote resumes there, so `v="$(date)"; …` closes
-    its capture before the `;`."""
+    backtick pair, a `procout` (`>(…)`), a `subshell` (`(…)`), a `brace` group (`{ …; }`) or a
+    `parameter` expansion (`${…}`), whose text is a word's, so a `>` in `${v:-a>b}` redirects
+    nothing. Each frame starts unquoted and keeps the quote it opened inside: a `$(` inside double
+    quotes opens a capture whose `)` closes it, and the outer quote resumes there, so
+    `v="$(date)"; …` closes its capture before the `;`."""
     stack, quote, i = [], None, 0
     while i < upto:
         ch, nxt = line[i], line[i + 1:i + 2]
@@ -294,6 +300,10 @@ def _scan(line: str, upto: int):
             stack.append(("capture", i, quote))
             quote = None
             i += 1
+        elif ch == "$" and nxt == "{":
+            stack.append(("parameter", i, quote))
+            quote = None
+            i += 1
         elif quote == '"':
             if ch == '"':
                 quote = None
@@ -305,6 +315,8 @@ def _scan(line: str, upto: int):
         elif ch == "(":
             stack.append(("subshell", i, None))
         elif ch == ")" and stack and stack[-1][0] in ("capture", "procout", "subshell"):
+            quote = stack.pop()[2]
+        elif ch == "}" and stack and stack[-1][0] == "parameter":
             quote = stack.pop()[2]
         elif ch == "{" and _word_start(line, i) and nxt in (" ", "\t", ""):
             stack.append(("brace", i, None))
@@ -334,10 +346,11 @@ LOG_TARGETS = ("/dev/stdout", "/dev/stderr", "/dev/fd/1", "/dev/fd/2", "/proc/se
 
 def _target(line: str, i: int) -> str:
     """The target of the redirection whose `>` (or `&>`'s `>`) is at `i`: `&<fd>` for a dup, `(`
-    for a `>(…)`, else the target word, with its quotes taken off."""
+    for a `>(…)`, else the target word; a word, a dup's among them (`>& 1`), may follow blanks, and
+    ends at a blank or an operator (`>&1;`), with its quotes taken off."""
     rest = line[i + 1:].lstrip(">|")
     if rest.startswith("&"):
-        return "&" + re.match(r"&(\S*)", rest).group(1)
+        return "&" + re.match(r"&[ \t]*([^\s;&|<>()]*)", rest).group(1).strip("'\"")
     rest = rest.lstrip(" \t")
     if rest.startswith("(") or rest.startswith(">("):
         return "("
@@ -414,12 +427,10 @@ def stdout_safe(line: str, start: int, frames: list) -> bool:
         return verdict
     if piped:
         return False
-    groups = [f for f in frames if f[0] in ("brace", "subshell")]
-    if not groups or frames[-1][0] not in ("brace", "subshell"):
+    if not frames or frames[-1][0] not in ("brace", "subshell"):
         return False
-    group = groups[-1]
-    end = _close_of(line, group)
-    return end > 0 and stdout_safe(line, end, frames[:frames.index(group)])
+    end = _close_of(line, frames[-1])
+    return end > 0 and stdout_safe(line, end, frames[:-1])
 
 
 # The assignment word just before an array's `(`: `a=`, `a+=`, `a[1]=`, at a word's start.
@@ -435,6 +446,8 @@ def loose_stderr_guards(run: str) -> list:
     or eval runs, whose client the finding rule reads as not routed. A call among an array's
     values (`a=(ci_log_guard_stderr curl …)`) is loose wherever it stands: it runs where
     `"${a[@]}"` stands, which this reader does not follow."""
+    if not any(helper in run for helper in ("ci_log_guard_stderr", *GH_READ)):
+        return []
     loose = []
     text = EXPRESSION.sub("EXPR", run).replace("\\\n", " ")
     starts = quoted_line_starts(text)
@@ -478,13 +491,6 @@ def run_commands(words: list) -> list:
             return [run for inner in command_of(["sh", "-c", words[1]]) for run in run_commands(inner)]
     if not words:
         return []
-    if words[0].rsplit("/", 1)[-1] == "harness-pool.sh" and words[1:2] == ["start"]:
-        # .github/scripts/harness-pool.sh start [--minutes <n>] <name> <command>...: the script, and
-        # the command it queues, which runs in the step's directory with its output in the log.
-        rest = words[2:]
-        if rest[:1] == ["--minutes"]:
-            rest = rest[2:]
-        return [words[:1]] + run_commands(rest[1:])
     if named_program(words[0], INTERPRETERS) or words[0] == "eval":
         return [run for inner in command_of(list(words)) if inner != words for run in run_commands(inner)]
     if words[0].rsplit("/", 1)[-1] == "find":
@@ -494,8 +500,14 @@ def run_commands(words: list) -> list:
 
 def network_client(words: list) -> str:
     """The client of NETWORK the words run against a server, or ''."""
-    for run in run_commands(words):
-        if run[0].rsplit("/", 1)[-1] in ("bunx", "npx") and len(run) > 1 and run[1].startswith("playwright"):
+    return client_of(run_commands(words))
+
+
+def client_of(runs: list) -> str:
+    """The client of NETWORK the commands run_commands gave run against a server, or ''. A bunx
+    that runs Playwright is read as Playwright; an npx is npx, whatever it runs."""
+    for run in runs:
+        if run[0].rsplit("/", 1)[-1] == "bunx" and len(run) > 1 and run[1].startswith("playwright"):
             run = ["playwright"] + run[2:]
         client = run[0].rsplit("/", 1)[-1]
         if client not in NETWORK:
@@ -544,16 +556,21 @@ def guard_behind_runner(words: list) -> str:
     return behind if words and words[0] in WRAPPERS else ""
 
 
+def run_setting(document: dict, holder: dict, step: dict, key: str):
+    """The step's `key` of `run:` settings (`shell`, `working-directory`), else its job's
+    `defaults.run`, else the workflow's, as GitHub resolves it; None where none sets it."""
+    return step.get(key) or ((holder.get("defaults") or {}).get("run") or {}).get(key) \
+        or ((document.get("defaults") or {}).get("run") or {}).get(key)
+
+
 def shell_of(document: dict, holder: dict, step: dict):
-    shell = step.get("shell") or ((holder.get("defaults") or {}).get("run") or {}).get("shell") \
-        or ((document.get("defaults") or {}).get("run") or {}).get("shell")
+    shell = run_setting(document, holder, step, "shell")
     return str(shell).split()[0].rsplit("/", 1)[-1] if shell else None
 
 
 def workdir_of(document: dict, holder: dict, step: dict):
     """The directory a step runs in, from the repository root, or None where an expression names it."""
-    given = str(step.get("working-directory") or ((holder.get("defaults") or {}).get("run") or {}).get(
-        "working-directory") or ((document.get("defaults") or {}).get("run") or {}).get("working-directory") or ".")
+    given = str(run_setting(document, holder, step, "working-directory") or ".")
     given = re.sub(r"^\$\{\{\s*github\.workspace\s*\}\}", ".", given)
     return None if "${{" in given else os.path.normpath(given)
 
@@ -652,18 +669,19 @@ def read(text: str, key: tuple, workdir, action, runner: tuple, own) -> None:
         behind = guard_behind_runner(words)
         if behind:
             unrunnable.append(key + (behind, " ".join(words)))
-        client = network_client(words)
+        runs = run_commands(words)
+        client = client_of(runs)
         if client:
             findings.setdefault(key + (client,), []).append(" ".join(words))
-        for run in run_commands(words):
+        for run in runs:
             script, missed = script_path(run[0], workdir, action, own, moved, below)
             if missed:
-                unresolved.setdefault((key[0], run[0]), runner)
+                unresolved.add((key[0], run[0]))
             if script and script not in scripts:
                 scripts[script] = runner
                 with open(script, errors="replace") as handle:
                     read(handle.read(), (script, "-", "-"), workdir, action, runner, os.path.dirname(script))
-    loose.extend(key + found for found in loose_stderr_guards(without_heredocs(text)))
+    loose.extend(key + found for found in loose_stderr_guards(without_heredocs(text) if "<<" in text else text))
 
 
 files = sorted(p for p in Path(".github/workflows").iterdir() if p.suffix in (".yaml", ".yml"))
@@ -672,10 +690,16 @@ findings = {}  # (file, job, step, client) -> [command text]; a script's job and
 loose = []  # (file, job, step, helper, line): a call of STDERR_CALL whose stdout reaches the log
 unrunnable = []  # (file, job, step, runner, line): a guard behind a runner that runs a program
 scripts = {}  # each script read -> (file, job, step) of the first step that runs it
-unresolved = {}  # (the file, a word naming a script this check found no file for) -> the step that ran it
+unresolved = set()  # (the file, a word naming a script this check found no file for)
 unread = 0
+unloaded = []  # an ::error line for each file that is not YAML this check can read
 for path in files:
-    document = yaml.safe_load(path.read_text()) or {}
+    try:
+        document = yaml.load(path.read_text(), Loader=UniqueKeyLoader) or {}
+    except yaml.YAMLError as error:
+        unloaded.append(f"::error file={path}::{path} is not YAML this check can read: {' '.join(str(error).split())}; "
+                        f"fix it, so that its steps are read")
+        continue
     holders = [(job_id, job) for job_id, job in (document.get("jobs") or {}).items() if isinstance(job, dict)]
     action = None
     if isinstance(document.get("runs"), dict):
@@ -712,37 +736,47 @@ if MODE == "unresolved":
         print(f"{file}\t{word}")
     sys.exit(0)
 
-rows = {}
-problems = [f"::error file={file}::{subject(file, job, label)} runs `{line}`: {helper} blocks only "
-            f"stderr, and this command's stdout is neither captured in $(…) nor redirected, so it reaches the "
-            f"log outside the block; run it as `ci_log_guard …`, or capture or redirect its stdout"
-            for file, job, label, helper, line in loose]
+problems = unloaded + [f"::error file={file}::{subject(file, job, label)} runs `{line}`: {helper} blocks only "
+                       f"stderr, and this command's stdout is neither captured in $(…) nor redirected, so it reaches "
+                       f"the log outside the block; run it as `ci_log_guard …`, or capture or redirect its stdout"
+                       for file, job, label, helper, line in loose]
 problems += [f"::error file={file}::{subject(file, job, label)} runs `{line}`: {runner} runs a program, and "
              f"ci_log_guard and ci_log_guard_stderr are shell functions ci-log-guard.sh defines, so {runner} "
              f"cannot run the guard and the step fails; guard the whole command in the shell instead, as "
              f"`{{ …; }} 2>&1 | ci_log_guard cat` under `set -o pipefail`"
              for file, job, label, runner, line in unrunnable]
-for number, line in enumerate(ALLOW.read_text().split("\n"), 1):
-    if not line.strip() or line.startswith("#"):
-        continue
-    fields = line.split("\t")
-    if len(fields) != 5 or not fields[4].strip():
-        problems.append(f"::error file={ALLOW},line={number}::row {number} is not file, job, step, client and a "
-                        f"reason, tab-separated, with the reason given: a row says why its step needs no guard")
-        continue
-    rows[tuple(fields[:4])] = number
 
-listed = {}
-for number, line in enumerate(UNREAD.read_text().split("\n") if UNREAD.is_file() else [], 1):
-    if not line.strip() or line.startswith("#"):
-        continue
-    fields = line.split("\t")
-    if len(fields) != 3 or not fields[2].strip():
-        problems.append(f"::error file={UNREAD},line={number}::row {number} is not file, script name and a reason, "
-                        f"tab-separated, with the reason given: a row says why its script needs no reading")
-        continue
-    listed[tuple(fields[:2])] = number
-for (file, word), runner in sorted(unresolved.items()):
+
+def listed_rows(path: Path, text: str, shape: str, width: int, why: str) -> dict:
+    """{each row's fields but its last, the reason: its line} of a tab-separated list's text, which
+    a `#` line and a blank one leave out. A row of another width, one with no reason, and one whose
+    fields an earlier row holds each add a problem naming its line, and only the first of two equal
+    rows is kept, so neither stands unread for the other."""
+    rows = {}
+    for number, line in enumerate(text.split("\n"), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != width or not fields[-1].strip():
+            problems.append(f"::error file={path},line={number}::row {number} is not {shape} and a reason, "
+                            f"tab-separated, with the reason given: a row says why {why}")
+            continue
+        key = tuple(fields[:-1])
+        if key in rows:
+            problems.append(f"::error file={path},line={number}::row {number} names what row {rows[key]} names "
+                            f"({', '.join(key)}): each has one row and one reason, so remove one of the two")
+            continue
+        rows[key] = number
+    return rows
+
+
+rows = listed_rows(ALLOW, ALLOW.read_text(), "file, job, step, client", 5, "its step needs no guard")
+try:
+    unread_text = UNREAD.read_text()
+except FileNotFoundError:
+    unread_text = ""
+listed = listed_rows(UNREAD, unread_text, "file, script name", 3, "its script needs no reading")
+for file, word in sorted(unresolved):
     if (file, word) not in listed:
         problems.append(f"::error file={file}::{file} runs `{word}`, a script no file of this repository answers, so "
                         f"this check cannot read it: name it by a path the check resolves, or add a row to {UNREAD} "
@@ -752,7 +786,6 @@ for (file, word), number in sorted(listed.items(), key=lambda item: item[1]):
         problems.append(f"::error file={UNREAD},line={number}::row {number} names `{word}` in {file}, and no script "
                         f"name there now goes unread (it names a file the check reads, or {file} no longer holds it): "
                         f"remove the row")
-
 for key in sorted(findings):
     if key not in rows:
         file, job, label, client = key

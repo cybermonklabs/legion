@@ -8,11 +8,12 @@
 #
 # Each case clones a fixture origin the way actions/checkout leaves the lint job's tree, one commit
 # deep at the head (over file://, so git honours --depth), with a base commit below it whose
-# .github/ci-tools.yaml holds the case's base rows, and runs the real script and the real
-# .github/scripts/ci-tools.sh from that checkout with the base's sha, as the step does. So every
-# case fetches the base from origin first. The rows' release archives are small tarballs this file
-# builds, served over file:// through the helper's CI_TOOLS_GITHUB_BASE seam, and a stand-in curl
-# first on PATH records each address it is handed before it runs the real curl.
+# .github/ci-tools.yaml holds the case's base rows, and runs the real script, the real
+# .github/scripts/ci-tools.sh and the real .github/scripts/fetch-depth-if-shallow.sh from that
+# checkout with the base's sha, as the step does. So every case fetches the base from origin
+# first. The rows' release archives are small tarballs this file builds, served over file://
+# through the helper's CI_TOOLS_GITHUB_BASE seam, and a stand-in curl first on PATH records each
+# address it is handed before it runs the real curl.
 # A stand-in `gh` first on PATH answers `gh attestation verify` as gh 2.98.0 answers it for the
 # attestation the case gives the archives, with the captured shape that answer is, kept in
 # testdata/jj-pin-attestation (its README gives the command that captured each one):
@@ -28,7 +29,7 @@
 # It records each call it gets, with the sha256 of the archive the call names, so a case reads which
 # archive was verified, how, and for which repository.
 #
-# The cases, each beside the control (.github/ci-notes/ci.md#a-jj-pin-change-proves-its-archives-provenance)
+# The seven cases, each beside the control (.github/ci-notes/ci.md#a-jj-pin-change-proves-its-archives-provenance)
 # that it fails under:
 #   1. an unchanged jj pin makes no attestation read and passes: the head's rows name the primary,
 #      the workflow and the ref of the release the base already pinned, as the rows did not before;
@@ -40,7 +41,9 @@
 #      own, `.github/workflows/deploy` for `deployment.yml`, with its own ref, and rows with its own
 #      workflow and another ref;
 #   5. a changed pin whose row names no signer workflow or no source ref fails before any read;
-#   6. a changed pin whose release has no attestation fails and names the release: both rows move to
+#   6. gh's words that carry a carriage return, a planted `\r::warning::` in its last line, stay
+#      on the refusal's own line, each carriage return written as a space;
+#   7. a changed pin whose release has no attestation fails and names the release: both rows move to
 #      the sjawhar/jj release the manifest pins.
 # Every case runs under `timeout`, so a script that waits for ever fails its case.
 #
@@ -230,7 +233,7 @@ run_case() {
   git_fixture clone -q --depth 1 --branch main "file://$origin" "$checkout"
   mkdir -p "$checkout/.github/scripts" "$work/$name/runner-temp"
   cp "$script_dir/jj-pin-attestation.sh" "$script_dir/ci-tools.sh" "$script_dir/ci-log-guard.sh" \
-    "$checkout/.github/scripts/"
+    "$script_dir/fetch-depth-if-shallow.sh" "$checkout/.github/scripts/"
   printf '%s\n' "$attestation" > "$work/stage/attestation"
   : > "$work/gh-calls"
   : > "$work/curl-calls"
@@ -359,4 +362,4 @@ check "names the release and says it has no attestation" \
 check "and names no other cause" \
   "$(is "$(contains "$out" 'does not verify\|another workflow\|another ref')" false)"
 
-summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, and on a release with none"
+summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, and on a release with none, quoting gh's words on its own line"

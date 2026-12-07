@@ -46,8 +46,6 @@
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=.github/scripts/ci-log-guard.sh
-. "$script_dir/ci-log-guard.sh"
 
 if [ $# -ne 1 ] || ! [[ $1 =~ ^[0-9]+$ ]]; then
   echo "::error::usage: merge-group-entries.sh <number>, the pull request the merge group's branch names" >&2
@@ -65,11 +63,14 @@ fi
 head=$GITHUB_SHA
 group="the merge group of #$number"
 
-# The base script's lines go to stderr as they come, inside a stop-commands block: they hold
-# git fetch's words, the server's remote: lines and its error reply among them.
+# The base script's lines go to stderr as they come, each of its fetches inside a stop-commands
+# block of its own (edited-migrations-base.sh's header), so git's words stay text and its own
+# ::error:: lines stay annotations. A script the bound kills inside a fetch leaves that block
+# open, so the lines after it, the bound's ::error:: below among them, read as text; the step
+# fails all the same.
 base_seconds=180
 status=0
-base=$(ci_log_guard_stderr timeout -k 5 "$base_seconds" "$script_dir/edited-migrations-base.sh") || status=$?
+base=$(timeout -k 5 "$base_seconds" "$script_dir/edited-migrations-base.sh") || status=$?
 if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
   echo "::error::edited-migrations-base.sh did not find main's commit under $group within its bound of $base_seconds s (exit $status), so which pull requests the group lands is unknown" >&2
   exit 1

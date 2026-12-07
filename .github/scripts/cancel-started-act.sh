@@ -54,7 +54,7 @@ started_act() {
     [ "$act" = cancel ] || continue
     gh_wait_reset gh api --silent --method POST \
       "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" >&2 ||
-      echo "::warning::force-cancel of run $id failed; it may have completed already"
+      echo "::warning::force-cancel of run $id failed; it may have completed already" >&2
   done <<<"$acts"
 }
 
@@ -143,15 +143,16 @@ removal_act() {
     refused=0
     gh_wait_reset --stderr "$words" gh api --silent --method POST \
       "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null >&2 || refused=$?
-    # gh's words, bare in the file, stay text in the log (ci-log-guard.sh, which gh-read.sh sources).
-    ci_log_guard_stderr cat "$words" >&2
+    # gh's words, bare in the file, stay text in the log (ci-log-guard.sh, which gh-read.sh
+    # sources); a call that left no words prints no block.
+    [ ! -s "$words" ] || ci_log_guard cat "$words"
     if [ "$refused" = 0 ]; then
       echo "cancelled $id"
       continue
     elif grep -q 'HTTP 409' "$words"; then
-      echo "::warning::force-cancel of run $id was answered 409: the run completed between the list and the call"
+      echo "::warning::force-cancel of run $id was answered 409: the run completed between the list and the call" >&2
     else
-      echo "::error::force-cancel of run $id failed: $(head -n 1 "$words")" >&2
+      echo "::error::force-cancel of run $id failed: $(ci_log_first_line "$words")" >&2
       failed=1
     fi
   done <<<"$acts"

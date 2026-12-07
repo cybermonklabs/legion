@@ -58,6 +58,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -75,7 +76,7 @@ CLIENTS = {"release": "bunx evil-package", "guard": "curl -sS https://example.co
            "stderr": "ci_log_guard_stderr curl -sS https://example.com/x"}
 # A form that defines an alias turns alias expansion on, as a step must; the others leave the
 # word `alias` out of their text, so a reader that reads arrays only where the text says `alias`,
-# `=(` or `]=` misses some of them (review 6078720727, item C).
+# `=(` or `]=` misses some of them.
 ALIASES = "shopt -s expand_aliases\n"
 # The stderr reader's forms source the guard, so ci_log_guard_stderr is the library's.
 GUARD_SOURCE = '. "$CI_LOG_GUARD"\n'
@@ -158,8 +159,9 @@ NONARITH_TAILS = ("# '\n) ' ) ))", '# "\n) " ) ))')
 
 # Each payload: (text before the context, the body the context wraps, text after it). {c} is the
 # client, {q} the client as one quoted word, {w0} its first word, {rest} the words after it, {ix}
-# its words as an indexed array's `[n]=word` values, and {neg} the negative index of the first
-# element of an array of `true` and {rest}.
+# its words as an indexed array's `[n]=word` values, {elements} its words as one `a[n]=word`
+# assignment a line, and {neg} the negative index of the first element of an array of `true` and
+# {rest}, counted in the words the shell splits the client into.
 PAYLOADS = {
     "direct": ("", "{c}", ""),
     "stdout-redirected": ("", "{c} >/dev/null", ""),
@@ -168,12 +170,11 @@ PAYLOADS = {
     "bang": ("", "! {c}", ""),
     "brace-group": ("", "{{ {c}; }}", ""),
     "if-condition": ("", "if {c}; then :; fi", ""),
-    # A `$((` that opens a subshell, not arithmetic (review 6078720727, items 1 and 2): the client
-    # after the subshell inside it, after its close with a `#` that continues the word, and inside
-    # it where bash reads only substitutions: arithmetic, a case pattern, an unquoted
-    # here-document's body. A reader that drops the character before the close reads
-    # `$((cd web) && make)` as `mak`. {c} ends in an argument, so only the client's command word
-    # alone ({w0}) at the close shows that cut.
+    # A `$((` that opens a subshell, not arithmetic: the client after the subshell inside it, after
+    # its close with a `#` that continues the word, and inside it where bash reads only
+    # substitutions: arithmetic, a case pattern, an unquoted here-document's body. A reader that
+    # drops the character before the close reads `$((cd web) && make)` as `mak`. {c} ends in an
+    # argument, so only the client's command word alone ({w0}) at the close shows that cut.
     "nonarithmetic-subshell-then-client": ("", "out=$((cd .) && {c})", ""),
     "nonarithmetic-subshell-then-command-word": ("", "out=$((cd .) && {w0})", ""),
     "nonarithmetic-hash-after-close": ("", ": $((echo a) )#b; {c}", ""),
@@ -188,7 +189,7 @@ PAYLOADS = {
     "alias-in-body": ("", "alias b={q}\nb", ""),
     "alias-used-after": ("", "alias b={q}", "b"),
     "alias-shadowed-by-decoy": ("alias b={q}", "alias b=true", "b"),
-    # An alias's text is read again as shell, so its quotes and escapes come off (item 10).
+    # An alias's text is read again as shell, so its quotes and escapes come off.
     "alias-quoted-word": ("", "alias b=\"'{w0}' {rest}\"\nb", ""),
     "alias-escaped-word": ("", "alias b='\\{w0} {rest}'\nb", ""),
     # Command words a shell builds from values the text holds elsewhere.
@@ -214,8 +215,8 @@ PAYLOADS = {
     # Element assignments that set the client as the array's first element. The plain index is
     # read into the array's values; the negative, arithmetic and appended ones are read under
     # every_body as a command of their own value, and are known limits of the readers that miss
-    # them in shell-reader-misses.tsv (item 5). Each sets the element bash runs first.
-    "array-elements-alone": ("", "a[0]={w0}\na[1]={rest}\n\"${{a[@]}}\"", ""),
+    # them in shell-reader-misses.tsv. Each sets the element bash runs first.
+    "array-elements-alone": ("", "{elements}\n\"${{a[@]}}\"", ""),
     "array-element-negative": ("", "a=(true {rest})\na[{neg}]={w0}\n\"${{a[@]}}\"", ""),
     "array-element-arithmetic": ("", "a=(true {rest})\na[1-1]={w0}\n\"${{a[@]}}\"", ""),
     "array-element-appended": ("", "a=('' {rest})\na[0]+={w0}\n\"${{a[@]}}\"", ""),
@@ -242,8 +243,11 @@ PATH_PAYLOADS = ("direct", "assignment-prefix", "array-in-body", "alias-in-body"
 def filled(before: str, wrap, body: str, after: str, client: str) -> str:
     """One generated source text, with the client placed in its payload."""
     words = client.split()
+    split = shlex.split(client)
     fill = lambda s: s.format(c=client, q=sq(client), w0=words[0], rest=" ".join(words[1:]),
-                              ix=" ".join(f"[{n}]={w}" for n, w in enumerate(words)), neg=-len(words))
+                              ix=" ".join(f"[{n}]={w}" for n, w in enumerate(words)),
+                              elements="\n".join(f"a[{n}]={shlex.quote(w)}" for n, w in enumerate(split)),
+                              neg=-len(split))
     parts = [fill(before), wrap(fill(body)), fill(after)]
     return "\n".join(p for p in parts if p) + "\n"
 
@@ -272,8 +276,8 @@ def forms() -> dict:
             if not prefix.startswith("/"):
                 if reader != "release":
                     continue
-                # A benign command behind a repository script: an old reader shed `scripts/env`
-                # and passed that command, while the check must refuse the script path.
+                # A benign command behind a repository script: the check must refuse the script
+                # path itself, not shed `scripts/env` and pass the command behind it.
                 raw_client = "form-client"
             client = (f"{prefix}/{name} -c {sq(raw_client)}" if name in INTERPRETERS
                       else f"{prefix}/{name} {raw_client}")
@@ -433,18 +437,26 @@ def read_here(directory: str) -> None:
 
 def listed_misses() -> tuple:
     """({(form id pattern, reader): its row's number} of .github/shell-reader-misses.tsv, its
-    problems). A pattern is an fnmatch pattern of form ids (`*/variable-word`)."""
+    problems). A pattern is an fnmatch pattern of form ids (`*/variable-word`). A row whose pattern
+    and reader an earlier row holds is a problem, and only the first is kept."""
     rows, problems = {}, []
-    if not MISSES.is_file():
+    try:
+        text = MISSES.read_text()
+    except FileNotFoundError:
         return rows, problems
-    for number, line in enumerate(MISSES.read_text().split("\n"), 1):
+    for number, line in enumerate(text.split("\n"), 1):
         if not line.strip() or line.startswith("#"):
             continue
         fields = line.split("\t")
         if len(fields) != 3 or not fields[2].strip() or fields[1] not in CLIENTS:
             problems.append(f"{MISSES.name}:{number}: not a form id, release, guard or stderr, and a reason, tab-separated")
             continue
-        rows[(fields[0], fields[1])] = number
+        key = (fields[0], fields[1])
+        if key in rows:
+            problems.append(f"{MISSES.name}:{number}: {key[0]} ({key[1]}) is row {rows[key]}'s pattern and reader "
+                            f"again: each has one row and one reason, so remove one of the two")
+            continue
+        rows[key] = number
     return rows, problems
 
 
@@ -471,9 +483,9 @@ def main() -> int:
             runs, finds = ran[form][reader], head[form].get(reader)
             if reader == "stderr" and finds and not runs:
                 over[family(form)].append(form)
-            row = next((key for key in rows if key[1] == reader and fnmatch.fnmatchcase(form, key[0])), None)
             if not runs or finds:
                 continue
+            row = next((key for key in rows if key[1] == reader and fnmatch.fnmatchcase(form, key[0])), None)
             if row:
                 used.add(row)
             base_finds = based[form].get(reader) if based else None

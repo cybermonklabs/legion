@@ -28,9 +28,11 @@
 #
 # The fifteen steps that hold credentials or check nothing out define the guard inline (they run
 # no script of this repository), in release.yaml, release-envoy-listener.yaml, image-candidate.yaml
-# and browser-image-publish.yaml, and so do worker-image.yaml's two steps whose checkout can lack
-# ci-log-guard.sh and whose text the image trigger check pins: each one's run: text is read out of
-# its workflow, its definition driven with the stand-in client as the library is, and each npm
+# and browser-image-publish.yaml; so do worker-image.yaml's two steps whose checkout can lack
+# ci-log-guard.sh and whose text the image trigger check pins, and ci-results.yaml's four steps,
+# which main's copy runs on a pushed branch's checkout that can lack it too, three of them with
+# ci_log_guard defined over the inline ci_log_guard_stderr: each one's run: text is read out of its
+# workflow, each definition driven with the stand-in client as the library is, and each npm
 # publish step run whole against a stand-in npm; the control is the same text with the inline
 # guard taken out.
 #
@@ -349,11 +351,12 @@ check "stderr guard to a file: the file holds no marker" \
 echo
 echo "The inline guard of the steps that hold credentials or check nothing out"
 
-# Each step of those five workflows that defines ci_log_guard_stderr inline, read out of the
-# workflow as GitHub hands it to bash: its run: text in inline.<n>.run, the definition alone in
-# inline.<n>.def, and the text with the guard taken out (the definition dropped, each call left
-# as the bare command) in inline.<n>.bare. One line per step: <n>, file, step name, and whether it
-# is an npm publish step.
+# Each step of those six workflows that defines ci_log_guard_stderr inline, read out of the
+# workflow as GitHub hands it to bash: its run: text in inline.<n>.run, the definitions alone in
+# inline.<n>.def (ci_log_guard_stderr's, and the one-line ci_log_guard over it where the step
+# defines that too), and the text with the guard taken out (the definitions dropped, each call left
+# as the bare command) in inline.<n>.bare. One line per step: <n>, file, step name, whether it is
+# an npm publish step, and whether it defines ci_log_guard.
 repo=$(cd "$script_dir/../.." && pwd)
 mapfile -t inline < <(python3 - "$repo" "$work" <<'PY'
 import pathlib
@@ -364,9 +367,10 @@ import yaml
 
 repo, work = sys.argv[1:3]
 n = 0
+GUARD = 'ci_log_guard() { ci_log_guard_stderr "$@" >&2; }'
 for rel in (".github/workflows/release.yaml", ".github/workflows/release-envoy-listener.yaml",
             ".github/workflows/image-candidate.yaml", ".github/workflows/browser-image-publish.yaml",
-            ".github/workflows/worker-image.yaml"):
+            ".github/workflows/worker-image.yaml", ".github/workflows/ci-results.yaml"):
     for job in (yaml.safe_load(pathlib.Path(repo, rel).read_text()).get("jobs") or {}).values():
         for step in job.get("steps") or []:
             run = step.get("run") or ""
@@ -376,17 +380,23 @@ for rel in (".github/workflows/release.yaml", ".github/workflows/release-envoy-l
                 continue
             start = starts[0]
             end = next(i for i in range(start, len(lines)) if lines[i].strip() == "}")
+            both = end + 1 < len(lines) and lines[end + 1].strip() == GUARD
+            if both:
+                end += 1
             n += 1
             pathlib.Path(work, f"inline.{n}.run").write_text(run)
             pathlib.Path(work, f"inline.{n}.def").write_text("\n".join(lines[start:end + 1]) + "\n")
             bare = lines[:start] + lines[end + 1:]
-            bare = [re.sub(r"\bci_log_guard_stderr ", "", line) for line in bare]
+            bare = [re.sub(r"\bci_log_guard(_stderr)? ", "", line) for line in bare]
             pathlib.Path(work, f"inline.{n}.bare").write_text("\n".join(bare))
             publish = "npm publish" in run
-            print(f"{n}\t{rel}\t{step.get('name')}\t{'publish' if publish else 'other'}")
+            print(f"{n}\t{rel}\t{step.get('name') or step.get('id')}\t{'publish' if publish else 'other'}\t"
+                  f"{'both' if both else 'stderr'}")
 PY
 )
-check "the reader finds the seventeen steps that define the guard inline" "$(is "${#inline[@]}" 17)"
+check "the reader finds the twenty-one steps that define the guard inline" "$(is "${#inline[@]}" 21)"
+check "and the three that define ci_log_guard over it" \
+  "$(is "$(printf '%s\n' "${inline[@]}" | grep -c $'\tboth$' || true)" 3)"
 
 # A stand-in npm for a whole publish step: `npm view <name> name` finds the package (with
 # $NPM_VIEW_EXIT set, it answers with the planted forms and exits with it), `npm view` of a version
@@ -418,7 +428,7 @@ publish_step() {
 real_lib=$lib
 reads=0
 for row in "${inline[@]}"; do
-  IFS=$'\t' read -r n file name kind <<<"$row"
+  IFS=$'\t' read -r n file name kind guards <<<"$row"
   lib="$work/inline.$n.def"
   for attempt in 0 7; do
     step "inline-$n-$attempt" "
@@ -432,6 +442,21 @@ for row in "${inline[@]}"; do
       "$(is "$(count "$got" "^stdout-in-block	stderr	warning	own-after\$")" 1)"
     check "$file \"$name\", its inline guard, exit $attempt: the command's exit status comes back" \
       "$(is "$(cat "$work/inline-$n-$attempt.status")" "$attempt")"
+    [ "$guards" = both ] || continue
+    # The inline ci_log_guard, its stdout left to it: the client's stdout goes inside the block.
+    step "inline-guard-$n-$attempt" "
+      ci_log_guard '$work/client' $attempt && rc=0 || rc=\$?
+      echo '::warning::own-after' >&2
+      exit \$rc"
+    got=$(parse "$work/inline-guard-$n-$attempt.out" "$work/inline-guard-$n-$attempt.err")
+    check "$file \"$name\", its inline ci_log_guard, exit $attempt: no planted command in any order" \
+      "$(is "$(count "$got" planted)" 0)"
+    check "$file \"$name\", its inline ci_log_guard, exit $attempt: nothing reaches stdout" \
+      "$(is "$(wc -c <"$work/inline-guard-$n-$attempt.out" | tr -d ' ')" 0)"
+    check "$file \"$name\", its inline ci_log_guard, exit $attempt: the step's own warning after it works" \
+      "$(is "$(count "$got" "^stdout-in-block	stderr	warning	own-after\$")" 1)"
+    check "$file \"$name\", its inline ci_log_guard, exit $attempt: the command's exit status comes back" \
+      "$(is "$(cat "$work/inline-guard-$n-$attempt.status")" "$attempt")"
   done
   if [ "$kind" = publish ]; then
     for attempt in 0 1; do
@@ -502,6 +527,15 @@ check "ci_log_guard refuses to run no command" "$(is "$(cat "$work/no-command.st
 step no-command-stderr "ci_log_guard_stderr"
 check "ci_log_guard_stderr refuses to run no command" "$(is "$(cat "$work/no-command-stderr.status")" 2)"
 
+# ci_log_first_line: a file's first line, and standard input's, each carriage return a space, so
+# a quote of a server's words inside a step's own ::error:: line ends nowhere but at its newline.
+printf 'HTTP 409\r::warning::planted-first\rlast\nsecond line\n' >"$work/words"
+got=$(bash -c ". '$lib'; ci_log_first_line '$work/words'")
+check "ci_log_first_line prints a file's first line, each carriage return a space" \
+  "$(is "$got" 'HTTP 409 ::warning::planted-first last')"
+got=$(bash -c ". '$lib'; ci_log_first_line" <"$work/words")
+check "and standard input's, with no file named" "$(is "$got" 'HTTP 409 ::warning::planted-first last')"
+
 # Sourcing and calling leave the caller's shell as it was: no option set, no variable left. The
 # two controls are copies of the library that leave a variable and that set an option.
 cat >"$work/state.sh" <<'SH'
@@ -514,6 +548,7 @@ before=$(snap)
 ci_log_guard true 2>/dev/null
 ci_log_guard_stderr true 2>/dev/null
 ci_log_block_open "$(ci_log_token)" 2>/dev/null
+ci_log_first_line /dev/null
 after=$(snap)
 if [ "$before" = "$after" ]; then echo same; else echo changed; fi
 SH
@@ -540,6 +575,7 @@ before=$(snap)
 ci_log_guard true 2>/dev/null
 ci_log_guard_stderr true 2>/dev/null
 ci_log_block_open "$(ci_log_token)" 2>/dev/null
+ci_log_first_line /dev/null
 after=$(snap)
 if [ "$before" = "$after" ]; then echo same; else echo changed; fi
 SH

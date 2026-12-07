@@ -245,6 +245,9 @@ bazel-shards' `run` and `report-skips` write their own `::error::` lines (a fail
 A failed target's own `::error`, `::warning` and `::group` lines become text in the step's log: check_workflow_files' and the lint checks' `::error file=…` lines, and the tool fallback proof's `::group::` lines, among them.
 Bazel prints them in the same test.log as any server's reply the target met, and no line of that log says whose it is, so no step can print them after the block without printing the server's too.
 The job's results artifact keeps each target's test.log as it was.
+The same holds for the merge of the browser targets' blob reports, browser-report's step here and the report job's of `.github/workflows/dispatch-browser.yaml`, both `bazel run //packages/dispatch:e2e_report_merge` under `ci_log_guard`.
+Its script, `.github/scripts/dispatch-browser-report.sh`, writes its own `::error::` lines on stderr inside that block: a merged report that holds failed rows, a merge that wrote no report, a blob report with no invocation manifest and two blob reports of one target at one attempt.
+They become text in the step's log, beside the merge's own output, Playwright's words among it; the step still fails with the script's status, and the merged report the job uploads names each failed row.
 
 ## What the lint job runs
 
@@ -296,10 +299,10 @@ An attestation of the repository alone is one any of its workflows could have ma
 gh answers an attestation that another workflow made in the words it answers one that does not verify, so where that read fails with an attestation present, a second, `--repo <owner>/<repo> --source-ref <source_ref> --format json`, tells them apart.
 The step fails on an attestation that does not verify, saying so in gh's own words; on one that a run on another ref made, in gh's words, which name both refs; on one that another workflow made, naming its identity beside the one the row holds it to; and on a release with no attestation of that archive, naming the release and saying that it has none, so that a person decides that release; the messages differ.
 The pinned `sjawhar/jj` release carries no attestation (`gh attestation verify` answers 404), so a pin change to a release of that fork with none fails this step until a person decides it.
-The step runs in the matrix's `lint` entry alone, after the entry's targets, with the job's token in GH_TOKEN, since a Bazel test holds none.
+The step runs in the matrix's `lint` entry alone, after the entry's targets, with the job's token in GH_TOKEN, since a Bazel test holds none; its `if:` names that entry, so an entry the plan adds beside it proves nothing twice.
 The job's `permissions:` block grants the token `attestations: read` for the attestations gh reads (#why-the-routers-permissions-block-is-empty), and a read that the token is refused fails the step.
-The lint job checks out one commit deep, so the script fetches the base from origin, one commit deep and without blobs, where the checkout lacks it, as the base-reading checks do.
-`.github/scripts/jj-pin-attestation.test.sh`, the target `//.github/scripts:jj_pin_attestation_test`, holds its six cases with a stand-in gh that answers as gh 2.98.0 does, in what the real `gh attestation verify` answered for each shape; `.github/scripts/testdata/jj-pin-attestation/README.md` gives each command.
+The lint job checks out one commit deep, so where the checkout lacks the base the script fetches it from origin without blobs, through `.github/scripts/fetch-depth-if-shallow.sh` (one commit deep into a shallow checkout, whole into a full clone), as the base-reading checks do; that fetch and the manifest blob's own fetch, which its read makes, run inside a stop-commands block.
+`.github/scripts/jj-pin-attestation.test.sh`, the target `//.github/scripts:jj_pin_attestation_test`, holds its seven cases with a stand-in gh that answers as gh 2.98.0 does, in what the real `gh attestation verify` answered for each shape: an unchanged pin, a verified attestation, one that does not verify, one another workflow or ref made, a row that names neither, gh's words that carry a carriage return, which the refusal quotes on its own line with each carriage return a space, and a release with no attestation; `.github/scripts/testdata/jj-pin-attestation/README.md` gives each command.
 
 ## Why the Azure CLI lock check reads two files
 
@@ -2477,6 +2480,16 @@ What stays the same: a branch's test code still runs in the job that writes the 
 still print a false verdict, as it could when the job wrote its results through the broker. The
 commit, the job and the check of each result are read from GitHub's record of the run and from
 the files at its commit, never from the job.
+
+## The inline stop-commands guard of the CI results workflow
+
+The steps of `.github/workflows/ci-results.yaml` that run go or `.github/scripts/postgres-service-settings.sh` define `ci_log_guard_stderr`, and where they need it `ci_log_guard`, inline, rather than source `.github/scripts/ci-log-guard.sh`.
+A push of a branch runs main's copy of the workflow on the pushed commit (#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input), so the checkout is the branch's, and a branch that has not merged main since that library came holds no copy of it: a step that sourced it would fail there before it ran a check.
+The inline copy writes the same block as the library: a fresh token from /dev/urandom, both markers on stderr, and the end marker on a line of its own after the command exits; `ci_log_guard` sends the command's stdout to stderr inside that block.
+`.github/scripts/ci-log-guard.test.sh` reads each inline definition out of the workflow and drives it with the forms a server can plant.
+
+The read-back step runs the whole script inside the block, where the other workflows run it bare: a newer copy of the script guards its own fetch of the workflow revision, and an older branch's copy does not.
+So in this step the script's own `::error::` lines are text, not annotations; the step still fails, and its log names each setting that is off.
 
 ## Where a job's tools come from, and the steps that became targets
 

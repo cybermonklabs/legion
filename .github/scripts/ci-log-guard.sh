@@ -43,6 +43,10 @@
 #                                 returns CMD's exit status; CMD's standard output goes where the
 #                                 caller sent it, so `v=$(ci_log_guard_stderr gh api …)` reads a
 #                                 value with no marker in it.
+#   ci_log_first_line [FILE]      prints FILE's first line (standard input's with no FILE), each
+#                                 carriage return in it written as a space: for a client's words a
+#                                 step quotes inside an ::error:: line of its own, where a `\r`
+#                                 left in would end that line and start one of the server's.
 #
 # The two guards run CMD in an `&&`/`||` list, so a caller's `set -e` cannot end the shell before
 # the block closes. The shell runs a function passed as CMD without errexit there.
@@ -94,16 +98,11 @@ ci_log_block_close() {
 }
 
 ci_log_guard() {
-  local token status
   if [ "$#" -eq 0 ]; then
     echo "ci_log_guard: no command to run" >&2
     return 2
   fi
-  token=$(ci_log_token) || return 1
-  ci_log_block_open "$token" || return 1
-  "$@" >&2 && status=0 || status=$?
-  ci_log_block_close "$token" || return 1
-  return "$status"
+  ci_log_guard_stderr "$@" >&2
 }
 
 ci_log_guard_stderr() {
@@ -117,4 +116,8 @@ ci_log_guard_stderr() {
   "$@" && status=0 || status=$?
   ci_log_block_close "$token" || return 1
   return "$status"
+}
+
+ci_log_first_line() {
+  head -n 1 "$@" | tr '\r' ' '
 }

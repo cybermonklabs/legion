@@ -152,7 +152,8 @@
 #            waits out a spent API budget within the step's
 #            JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh, the
 #            shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk and
-#            getconf, reads /proc, and sources nothing. A `release` create
+#            getconf, reads /proc, and sources ci-log-guard.sh beside it alone,
+#            whose blocks hold each run's words. A `release` create
 #            GitHub refuses after gh created the draft leaves the draft, which
 #            the step's re-run publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
@@ -179,7 +180,8 @@
 #            sha256 of 64 lower-case hex. A branch on GitHub that already holds
 #            HEAD (a re-run, whose commit carries the same date and so the same
 #            id) is left as it is, and the command says so; any other branch of
-#            that name takes HEAD only as a fast-forward. It runs git and the
+#            that name takes HEAD only as a fast-forward. It runs git, each
+#            ls-remote, fetch and push under ci-log-guard.sh's guards, and the
 #            leak guard alone.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
@@ -1090,11 +1092,11 @@ case "$command" in
         on_exit_remove "$npm_err"
         # npm's answer is the registry's text, so each answer printed below goes inside a
         # stop-commands block of its own, after this command's own ::error:: line.
+        # shellcheck source=.github/scripts/ci-log-guard.sh
+        source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
         if npm view --json "$first_npm" version >"$npm_out" 2>"$npm_err"; then
           prev_version=$(jq -er 'if type == "string" then . else error("no version string") end' "$npm_out") || {
             echo "::error::release-push.sh version: npm view --json $first_npm answered no version string, so the version npm carries is unknown; its answer follows" >&2
-            # shellcheck source=.github/scripts/ci-log-guard.sh
-            source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
             ci_log_guard cat "$npm_out"
             exit 1
           }
@@ -1104,8 +1106,6 @@ case "$command" in
             prev_version=0.0.0
           else
             echo "::error::release-push.sh version: npm view $first_npm failed with ${npm_code:-no error code in its JSON answer}, not E404, so the version npm carries is unknown; npm's own output follows" >&2
-            # shellcheck source=.github/scripts/ci-log-guard.sh
-            source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
             ci_log_guard cat "$npm_out" "$npm_err"
             exit 1
           fi
@@ -1199,8 +1199,6 @@ case "$command" in
     head=$(git rev-parse HEAD)
     # shellcheck source=.github/scripts/gh-read.sh
     source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
-    # shellcheck source=.github/scripts/ci-log-guard.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
     # Each in a command substitution, so a gh or jq failure fails the command.
     runs=$(gh_wait_reset gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
       --branch "$branch" --limit 50 --json databaseId,number,headSha,status)
@@ -1292,19 +1290,19 @@ case "$command" in
       true)
         leak_guard 'the asset upload to the draft release' "$@" --
         gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber >&2 || {
-          echo "::error::Uploading this run's assets to the draft release $tag failed; the draft is left unpublished."
+          echo "::error::Uploading this run's assets to the draft release $tag failed; the draft is left unpublished." >&2
           exit 1
         }
         # The draft as GitHub holds it now, which publishing it makes public: an
         # earlier attempt wrote that title and body, and this run has not read
         # them before.
         draft=$(gh_wait_reset gh release view "$tag" --repo "$repo" --json name,body -q '.name, .body') || {
-          echo "::error::Reading the draft release $tag back before publishing it failed; it is left unpublished."
+          echo "::error::Reading the draft release $tag back before publishing it failed; it is left unpublished." >&2
           exit 1
         }
         leak_guard 'the draft release publish' -- "$draft"
         gh_wait_reset gh release edit "$tag" --repo "$repo" --draft=false >&2 || {
-          echo "::error::Publishing the draft release $tag failed; it holds this run's assets and is still a draft."
+          echo "::error::Publishing the draft release $tag failed; it holds this run's assets and is still a draft." >&2
           exit 1
         }
         echo "Published the draft release $tag with this run's assets"
@@ -1313,7 +1311,7 @@ case "$command" in
         if [ "$upload_to_published" = true ]; then
           leak_guard 'the asset upload to the published release' "$@" --
           gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber >&2 || {
-            echo "::error::Uploading this run's assets to the published release $tag failed."
+            echo "::error::Uploading this run's assets to the published release $tag failed." >&2
             exit 1
           }
           echo "Release $tag already exists; uploaded this run's assets over its own"

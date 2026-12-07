@@ -54,7 +54,10 @@
 # Every fetch goes through fetch-depth-if-shallow.sh: in CI's shallow checkout it fetches with
 # the depth written here, which deepens the checkout only as far as the base needs; in a whole
 # clone, such as a developer's, it fetches with no depth, since a depth would make the clone
-# shallow and cut the history that every worktree of the clone reads.
+# shallow and cut the history that every worktree of the clone reads. Each fetch runs under
+# ci_log_guard (ci-log-guard.sh, beside this file), so git's words, the server's remote: lines and
+# its error reply among them, stay text, while this script's own ::error:: lines stand outside
+# every block, where the runner acts on them; a caller runs this script bare.
 #
 # Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor].
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
@@ -73,6 +76,8 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$script_dir/ci-log-guard.sh"
 
 case "$#:${1:-}" in
   0:|1:--require-ancestor) ;;
@@ -90,7 +95,7 @@ deepen_until() {
       status=$?
     fi
     [ "$status" -eq 1 ] || return "$status"
-    "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$@" >&2
+    ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$@"
     depth=$((depth * 4))
   done
 }
@@ -136,7 +141,7 @@ if [ "${CI_BASE_SHA+set}" = set ]; then
     exit 2
   fi
   if ! git cat-file -e "$CI_BASE_SHA^{commit}" 2>/dev/null; then
-    "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$CI_BASE_SHA" >&2
+    ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$CI_BASE_SHA"
   fi
   if [ "${1:-}" = --require-ancestor ]; then
     head=$(git rev-parse --verify 'HEAD^{commit}')
@@ -152,7 +157,7 @@ event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
 if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
-  "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
+  ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha"
   base=$(git rev-parse HEAD^1)
   echo "edited-migrations base: $base, the first parent of $sha, the commit this $event run checked out" >&2
   echo "$base"
@@ -172,7 +177,7 @@ else
   remedy="; name one with -f migration-base=<commit>"
 fi
 if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
-  "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
+  ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE"
   if [ "${1:-}" = --require-ancestor ]; then
     explicit_ancestor_ready() {
       local status
@@ -234,7 +239,7 @@ fi
 # object), not an answer, so the script prints git's message and exits 2 naming the code.
 main=refs/remotes/origin/main
 depth=64
-"$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main" >&2
+ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main"
 main_sha=$(git rev-parse "$main")
 # On success, branch_base_ready sets base to the complete merge base.
 branch_base_ready() {

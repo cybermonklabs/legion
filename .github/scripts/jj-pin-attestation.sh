@@ -39,7 +39,9 @@
 # The base is CI_BASE_SHA, the commit the run is measured against
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), which the step reads from the
 # shard plan. The lint job checks out one commit deep, so where the checkout lacks the base it is
-# fetched from origin, one commit deep and without blobs, and the manifest's one blob is read then.
+# fetched from origin without blobs, through fetch-depth-if-shallow.sh (one commit deep into a
+# shallow checkout, whole into a full clone), and the manifest's one blob is fetched when it is
+# read; both fetches run inside a stop-commands block (ci-log-guard.sh).
 # gh reads GH_TOKEN, the job's token, and a read that token is refused fails the step.
 # .github/scripts/testdata/jj-pin-attestation holds what gh answered for each shape this reads, with
 # the command that captured it, and .github/scripts/jj-pin-attestation.test.sh is its harness.
@@ -62,11 +64,12 @@ rows=(jj jj-aarch64)
 
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
   # git prints the server's remote: lines and error text: they stay text (ci-log-guard.sh).
-  ci_log_guard git fetch --no-tags --depth=1 --filter=blob:none origin "$base"
+  ci_log_guard .github/scripts/fetch-depth-if-shallow.sh --depth=1 --filter=blob:none --no-tags origin "$base"
 fi
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-git show "$base:$manifest" > "$scratch/base-ci-tools.yaml"
+# A fetch without blobs leaves the manifest's blob for git show, which fetches it from origin.
+ci_log_guard_stderr git show "$base:$manifest" > "$scratch/base-ci-tools.yaml"
 
 # pin_of <manifest> <row>: that row's pin in that manifest, `github:<owner>/<repo>@<version>` and
 # the binary's sha256, or nothing where the manifest holds no row of that name.
@@ -167,11 +170,10 @@ for row in "${changed[@]}"; do
   elif grep -q 'expected SourceRepositoryRef' <<<"$second"; then
     # gh's lines can carry the server's text, and a carriage return in one quoted below would end
     # the ::error:: line and start another the runner reads as a command, so none is kept.
-    mismatch=$(grep -m 1 'expected SourceRepositoryRef' <<<"$second")
-    echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) was made by a run on another ref than $ref, which this row holds it to: ${mismatch//$'\r'/ }" >&2
+    mismatch=$(grep -m 1 'expected SourceRepositoryRef' <<<"$second" | ci_log_first_line)
+    echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) was made by a run on another ref than $ref, which this row holds it to: $mismatch" >&2
   else
-    last=$(grep -v '^[[:space:]]*$' <<<"$answer" | tail -n 1 || true)
-    last=${last//$'\r'/ }
+    last=$(grep -v '^[[:space:]]*$' <<<"$answer" | tail -n 1 | ci_log_first_line || true)
     echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) does not verify for $repo: gh attestation verify exited $verify_status: ${last:-and printed nothing}" >&2
   fi
 done

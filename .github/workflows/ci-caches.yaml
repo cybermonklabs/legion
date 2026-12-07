@@ -107,9 +107,7 @@ jobs:
       - name: Write every Go release archive's third-party notices and cross-build the commands
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/go-notices-xdg-cache
-        run: |
-          . .github/scripts/ci-log-guard.sh
-          ci_log_guard .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
+        run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-notices-working-set"
@@ -483,7 +481,7 @@ jobs:
           . .github/scripts/ci-log-guard.sh
           goroot=$(ci_log_guard_stderr bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
           export PATH="$goroot/bin:$PATH"
-          ci_log_guard .github/scripts/check-go-work-sum.sh
+          .github/scripts/check-go-work-sum.sh
           execroot=$(bazel info execution_root)
           for repo in dispatch_previous_source dispatch_first_rollout_source; do
             mkdir -p "$RUNNER_TEMP/$repo"
@@ -504,7 +502,7 @@ jobs:
           done
           pin=tools/quality/internal/tools/golangci.go
           version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' "$pin")
-          [ -n "$version" ] || { echo "::error file=$pin::GolangciVersion names no pinned golangci-lint version"; exit 1; }
+          [ -n "$version" ] || { echo "::error file=$pin::GolangciVersion names no pinned golangci-lint version" >&2; exit 1; }
           module=github.com/golangci/golangci-lint/v2
           GOWORK=off ci_log_guard go mod download "$module@$version"
           (cd "$(go env GOMODCACHE)/$module@$version" && GOWORK=off GOFLAGS=-mod=readonly ci_log_guard_stderr go list -deps ./cmd/golangci-lint > /dev/null)
