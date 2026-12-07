@@ -20,6 +20,7 @@ import (
 // render it while it is unset, and every unset row fails; render it into the listener or the front
 // door too, and requireOnlyTheAppEnvDiffers fails on that object.
 func TestDispatchRendersTheConversationFrameOrigins(t *testing.T) {
+	t.Parallel()
 	sites := []string{"https://evals.example", "https://dashboards.example/"}
 	const joined = "https://evals.example,https://dashboards.example"
 	withLists := dispatchArgsWith(func(a *gcp.DispatchArgs) {
@@ -71,6 +72,7 @@ func TestDispatchRendersTheConversationFrameOrigins(t *testing.T) {
 // publicOrigin, the sandbox's own Service, a served and a former address). The same sites on hosts
 // of their own resolve.
 func TestDispatchRefusesAConversationFrameOriginDispatchWouldRefuse(t *testing.T) {
+	t.Parallel()
 	const otherSites = ": the input names other sites, and a page of Dispatch's own needs no setting to frame one"
 	frontDoorHost := strings.TrimPrefix(dispatchFrontDoorURL, "https://")
 	for _, row := range []struct {
