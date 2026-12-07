@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -37,7 +38,9 @@ import (
 //
 // A tree architect whose own launches run out is the case the controller still hears, from an
 // outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
-// registered controller session holds the controller's role live. Here the listener refuses the
+// registered controller session holds the controller's role live. Here that architect is one the
+// operator starts, on its tree under the key of a root that waits in the line, the one workflow
+// record an operator's tree stands beside (record.OperatorHoldsTree). The listener refuses the
 // controller's role topic twice first, as a stream outage answers: only the controller's row
 // retries, so the architect's topic is sent the worker-died once however long the controller's
 // topic keeps failing, and every try carries the one key the controller's subscriber dedupes on.
@@ -55,7 +58,14 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
+	// The test applies a fact with the workflow's own handlers, as the daemon's rank reader applies
+	// its facts (overrides.supervising), to run an admission pass at a moment of its choosing.
+	applies := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		applies <- apply
+	}
 	d := startDaemon(t, cfg, o)
+	apply := <-applies
 
 	token, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -89,39 +99,83 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
-	// Each issue's tree is admitted: its record, the slot its work holds and its open lifecycle are
-	// written in one transaction, as promotion writes them. The lifecycle is what says the tree
-	// runs now that a slot counts one issue at work, so a pass that saw the slot without it would
-	// take the tree out of the workflow and its architect would be told nothing. A tree whose
-	// architect the operator starts here holds its lifecycle under the operator's authority, which
-	// that start asks for; every other tree holds it under the workflow's. Slot indexes are unique
-	// across the shared database, so each tree takes the next free one.
-	runningTree := func(issue string, authority treelifecycle.Authority) {
+	// standing is where a root stands as an admission pass reads it: its phase, its status, whether
+	// its tree lingers and whether it holds a slot. runningTree answers the one it recorded, and
+	// standingOf reads the one the record holds now.
+	type standing struct {
+		phase   phase.Phase
+		status  string
+		lingers bool
+		slotted bool
+	}
+	// Each tree is recorded in one transaction, as the daemon writes it. A tree the workflow runs is
+	// admitted: its record at work, the slot its work holds and its lifecycle open under the
+	// workflow's authority, as promotion writes them. The lifecycle is what says the tree runs now
+	// that a slot counts one issue at work, so a pass that saw the slot without it would take the
+	// tree out of the workflow and its architect would be told nothing. A tree whose architect the
+	// operator starts here holds its lifecycle under the operator's authority, which that start asks
+	// for, and the one workflow record such a tree stands beside is its root waiting in the line, at
+	// todo with no slot (record.OperatorHoldsTree): promotion waits on the operator's lifetime
+	// (treelifecycle.ErrAuthorityHeld), so an admission pass leaves that root where it stands
+	// whenever one runs, the passes the rank reader's reads apply among them. Slot indexes are
+	// unique across the shared database, so each slotted tree takes the next free one.
+	runningTree := func(issue string, authority treelifecycle.Authority) standing {
 		t.Helper()
+		recorded := record.Issue{
+			Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: "held", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U",
+		}
+		if authority == treelifecycle.AuthorityOperator {
+			recorded.Phase, recorded.Status, recorded.HandedOver = phase.Admitted, "todo", true
+		}
+		slotted := authority == treelifecycle.AuthorityWorkflow
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
-			if err := records.PutIssue(context.Background(), tx, record.Issue{
-				Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: "held", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U",
-			}); err != nil {
+			if err := records.PutIssue(context.Background(), tx, recorded); err != nil {
 				return err
 			}
-			taken, err := records.Slots(context.Background(), tx)
-			if err != nil {
-				return err
+			if slotted {
+				taken, err := records.Slots(context.Background(), tx)
+				if err != nil {
+					return err
+				}
+				index := 0
+				for _, slot := range taken {
+					index = max(index, slot.Index+1)
+				}
+				if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: issue, Index: index, AdmittedAt: time.Now()}); err != nil {
+					return err
+				}
 			}
-			index := 0
-			for _, slot := range taken {
-				index = max(index, slot.Index+1)
-			}
-			if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: issue, Index: index, AdmittedAt: time.Now()}); err != nil {
-				return err
-			}
-			_, err = records.OpenTreeLifecycle(context.Background(), tx, token, issue, authority)
+			_, err := records.OpenTreeLifecycle(context.Background(), tx, token, issue, authority)
 			return err
 		}); err != nil {
 			t.Fatalf("record the running tree %s: %v", issue, err)
 		}
 		hostWorkspace(t, cfg.StateDir, "acme/widgets", issue)
+		return standing{phase: recorded.Phase, status: recorded.Status, slotted: slotted}
+	}
+	standingOf := func(issue string) standing {
+		t.Helper()
+		stands, err := store.ReadOnly(context.Background(), pool, "read where "+issue+" stands", func(ctx context.Context, tx pgx.Tx) (standing, error) {
+			records := record.NewStore()
+			recorded, err := records.Issue(ctx, tx, issue)
+			if err != nil {
+				return standing{}, err
+			}
+			if recorded == nil {
+				return standing{}, errors.New(issue + " has no record")
+			}
+			slots, err := records.Slots(ctx, tx)
+			if err != nil {
+				return standing{}, err
+			}
+			return standing{phase: recorded.Phase, status: recorded.Status, lingers: recorded.LingerUntil != nil,
+				slotted: slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == issue })}, nil
+		})
+		if err != nil {
+			t.Fatalf("read where %s stands: %v", issue, err)
+		}
+		return stands
 	}
 	rowsOf := func(issue string) int {
 		t.Helper()
@@ -175,10 +229,23 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			payload, payload.Failure, want, want.Failure)
 	}
 
-	// A tree architect's own launch runs out on another tree, whose root is not done: the
-	// controller is told from a row of its own, and its topic refuses the first two tries.
+	// A tree architect's own launch runs out on another tree, the operator's, whose root waits in
+	// the line and is not done: the controller is told from a row of its own, and its topic refuses
+	// the first two tries.
 	failed := cfg.Project + "-2"
-	runningTree(failed, treelifecycle.AuthorityOperator)
+	recorded := runningTree(failed, treelifecycle.AuthorityOperator)
+	// One admission pass runs here, before the launch, whatever else runs one: a fact of the
+	// daemon's rank reader (delivery_rank.go), which runs the pass rule's pass whatever it wrote
+	// (admit's passFact), as the read that took the root out in CI did. The read's own fact
+	// (intake.RankDecisionRead) runs that pass only for the ask admission holds out, which the test
+	// cannot name, so this is the reader's other one, an expiry, which marks nothing unread of a
+	// decision with no hidden inputs. The pass leaves the operator's root where it stands.
+	if _, err := apply(context.Background(), "delivery-rank", "delivery-rank-expired:"+cfg.Project+":forced-pass", intake.RankExpired{At: time.Now()}); err != nil {
+		t.Fatalf("run an admission pass: %v", err)
+	}
+	if stands := standingOf(failed); stands != recorded {
+		t.Fatalf("after an admission pass the operator's root %s stands %+v, want %+v as it was recorded: a pass leaves a root that waits behind the operator's tree where it stands", failed, stands, recorded)
+	}
 	died := "worker-died on " + failed
 	listener.refuseFirstOf(controllerTopic, died, 2)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
@@ -209,8 +276,8 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// The controller's copy of the tree architect's own worker-died carries the failure record, as
 	// the planner's hold above carries it to its architect, so its reason leaves out the sentence
 	// the record's detail holds (workflow's deathReason); the launch recorded no pod end, so the
-	// reason is empty.
-	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
+	// reason is empty. Its phase is the root's, admitted, where the root waits in the line.
+	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted, Failure: want.Failure}
 	if !reflect.DeepEqual(payload, wantController) {
 		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
 			payload, payload.Failure, wantController, wantController.Failure)
