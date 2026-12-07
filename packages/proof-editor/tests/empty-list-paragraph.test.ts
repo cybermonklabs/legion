@@ -3,7 +3,8 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { Transform } from "@milkdown/kit/prose/transform";
 
-import { createHeadlessProof } from "../src/lib-headless";
+import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
 type Json = { readonly attrs?: Readonly<Record<string, unknown>>; readonly content?: Json[] };
@@ -212,14 +213,110 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   });
 }
 
-// An empty sub-item that holds a code block is written with a bare marker line, the code block on
-// the lines after it. A bare marker interrupts no paragraph, so that line reads back as more of the
-// words `a`, and the empty sub-item is lost.
-test("an empty sub-item that holds a code block is written with a bare marker line", async () => {
-  const engine = await createHeadlessProof();
-  const read = engine.parseMarkdown("* a\n  * ```\n    x\n    ```\n* b\n");
-  expect(engine.serializeMarkdown(read)).toBe("* a\n  *\n    ```\n    x\n    ```\n* b\n");
+// An item with words whose sublist's first item holds an empty paragraph and then another block: a
+// code block, a footnote definition, a quote, a heading, a rule, a table or a typed block, in a
+// bullet and in an ordered list. In the tight rows every list is tight, as the editor's Enter and
+// Tab make it. A bare marker interrupts no paragraph, so the sub-item's marker written alone on
+// the line after the item's words would read back as more of those words, and the sublist would be
+// lost: each writer puts a blank line before that marker. In the spread rows the sub-item also
+// holds a paragraph `y` after the block, so it is spread. A blank line after its bare marker would
+// end it there, so each writer writes the block on its marker line, as Go does, and a list whose
+// item opens with a rule with `-`, since `*` would make that line a rule. Each writer gives the
+// exact Markdown `written` builds, and the engine reads it back as the exact tree, block ids left
+// out, and spread too in a tight row (the blank line spreads the item). The table is left-aligned:
+// the live editor holds a cell it reads from a Y.Doc without an alignment as left-aligned, whatever
+// list it stands in. pmdoc's sublist_opening_with_a_block_test.go reads the same bytes back in Go.
+const sublistBlocks: readonly (readonly [
+  name: string,
+  node: string,
+  lines: readonly string[],
+  writtenLines?: readonly string[],
+  next?: string,
+])[] = [
+  ["code block", "code_block", ["```", "x", "```"]],
+  ["footnote definition", "footnote_definition", ["[^n]: note"], undefined, "Q[^n]"],
+  ["quote", "blockquote", ["> q"]],
+  ["heading", "heading", ["# h"]],
+  ["rule", "hr", ["***"]],
+  [
+    "table",
+    "table",
+    ["| a | b |", "| :- | :- |", "| c | d |"],
+    ["| a  | b  |", "| :- | :- |", "| c  | d  |"],
+  ],
+  ["callout", "callout", [':::callout{#c1 kind="note" title="T"}', "Body.", ":::"]],
+];
+
+/** `node`'s JSON as the rows below compare it: block ids left out, and spread too unless
+ *  `withSpread`. */
+const exactTree = ({ attrs, content, ...rest }: Json, withSpread: boolean): Json => ({
+  ...rest,
+  ...(attrs === undefined
+    ? {}
+    : {
+        attrs: Object.fromEntries(
+          Object.entries(attrs).filter(
+            ([key]) => key !== BLOCK_ID_ATTR && (withSpread || key !== "spread")
+          )
+        ),
+      }),
+  ...(content === undefined
+    ? {}
+    : { content: content.map((child) => exactTree(child, withSpread)) }),
 });
+
+for (const spread of [false, true]) {
+  for (const ordered of [false, true]) {
+    for (const [name, node, lines, writtenLines = lines, next = "Q"] of sublistBlocks) {
+      const [parent, second] = ordered ? ["1. ", "2. "] : ["- ", "- "];
+      const [proofParent, proofSecond] = ordered ? ["1. ", "2. "] : ["* ", "* "];
+      const proofSub = !ordered && spread && node === "hr" ? "- " : proofParent;
+      const indent = " ".repeat(parent.length);
+      const under = (blockLines: readonly string[]) =>
+        blockLines.map((line) => `${indent}${indent}${line}\n`).join("");
+      const y = spread ? `\n${indent}${indent}y\n` : "";
+      // The input writes the block's first line on the sub-item's marker line, as Go does.
+      const markdown = `${parent}P\n${indent}${parent}${lines[0]}\n${under(lines.slice(1))}${y}${second}${next}\n`;
+      const written = spread
+        ? `${proofParent}P\n${indent}${proofSub}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${proofSecond}${next}\n`
+        : `${proofParent}P\n\n${indent}${proofParent.trimEnd()}\n${under(writtenLines)}${proofSecond}${next}\n`;
+      test(`an item with words keeps a ${spread ? "spread " : ""}sublist item that opens with a ${name}: ${JSON.stringify(markdown)}`, async () => {
+        const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+        const read = engine.parseMarkdown(markdown).toJSON() as Json;
+        const doc = engine.schema.nodeFromJSON(spread ? read : tight(read));
+        // The input holds the shape: an item with the words `P` whose sublist's first item holds an
+        // empty paragraph and then the block, and in a spread row the paragraph `y` after it.
+        const item = doc.firstChild?.firstChild;
+        expect(item?.content.content.map((block) => block.type.name)).toEqual([
+          "paragraph",
+          ordered ? "ordered_list" : "bullet_list",
+        ]);
+        expect(item?.firstChild?.textContent).toBe("P");
+        const sub = item?.lastChild?.firstChild;
+        expect(sub?.content.content.map((block) => block.type.name)).toEqual(
+          spread ? ["paragraph", node, "paragraph"] : ["paragraph", node]
+        );
+        expect(sub?.firstChild?.content.size).toBe(0);
+        expect(sub?.attrs.spread).toBe(spread);
+        const want = exactTree(doc.toJSON() as Json, spread);
+        // The headless engine's writer, then the live editor's.
+        const saved = engine.serializeMarkdown(doc);
+        expect(saved).toBe(written);
+        expect(exactTree(engine.parseMarkdown(saved).toJSON() as Json, spread)).toEqual(want);
+        await withMarksEditor(
+          "",
+          ({ handle }) => {
+            handle.setDocumentJSON(doc.toJSON());
+            const live = handle.getMarkdown();
+            expect(live).toBe(written);
+            expect(exactTree(engine.parseMarkdown(live).toJSON() as Json, spread)).toEqual(want);
+          },
+          { blockSchema: serverBlockSchema, proofMarks: false }
+        );
+      });
+    }
+  }
+}
 
 // An empty item whose content starts on the next line holds its sublist there with no blank line:
 // CommonMark lets a list item begin with at most one blank line, so `-` then a blank line ends the
