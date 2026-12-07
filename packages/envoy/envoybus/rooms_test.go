@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/rooms"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1610,7 +1611,7 @@ func (h roomHub) streamReadHoldsNoPlaintext(t *testing.T) {
 		require.NoError(t, err)
 	})
 	widened := original
-	widened.Subjects = append(slices.Clone(original.Subjects), bus.RoomSubjectPrefix+">")
+	widened.Subjects = append(slices.Clone(original.Subjects), rooms.RoomSubjectPrefix+">")
 	body, err := json.Marshal(widened)
 	require.NoError(t, err)
 	answer, err := listener.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.UPDATE."+bus.Stream, body)

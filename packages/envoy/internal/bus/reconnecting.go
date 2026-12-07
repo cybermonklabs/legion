@@ -81,6 +81,14 @@ func Reconnecting(err error) error {
 	return err
 }
 
+// ReconnectingRefusal names refusal, a send's error, as the ErrReconnecting it is
+// (reconnectingSend), whatever error it is, for a caller outside this package that reads as a
+// reconnect an error Reconnecting does not name: rooms.Rooms names so the nats.ErrConnectionClosed
+// of a send on a connection the client is replacing.
+func ReconnectingRefusal(refusal error) error {
+	return reconnectingSend{refusal: refusal}
+}
+
 // namedRequests is a legacy JetStream context whose requests name their error (namedWith): each
 // method below sends one or more JetStream API requests on the context's connection, and answers an
 // error it returns while nats.go connects or reconnects that connection as the ErrReconnecting it

@@ -1,11 +1,10 @@
-package bus
+package rooms
 
 import (
 	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -16,13 +15,16 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/chacha20poly1305"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Run go test -count=1 -run '^TestRoomReplyShapes$' ./internal/bus/ -args -capture-room-replies
+// Run go test -count=1 -run '^TestRoomReplyShapes$' ./internal/bus/rooms/ -args -capture-room-replies
 // from packages/envoy to capture the messages the server delivers to the reply subscription.
-var captureRoomReplies = flag.Bool("capture-room-replies", false, "write live NATS room reply fixtures")
+// TestMain registers the flag.
+var captureRoomReplies bool
 
 type roomReplyFixture struct {
 	Subject string      `json:"subject"`
@@ -76,7 +78,7 @@ func TestRoomReplyShapes(t *testing.T) {
 			// NextMsg would translate status 503 to an error; the channel gives us the frame.
 			answer := testwait.Receive(t, "the raw room reply", answers)
 			got := roomReplyFixture{answer.Subject, answer.Header, append([]byte{}, answer.Data...)}
-			if *captureRoomReplies {
+			if captureRoomReplies {
 				dir := filepath.Join("testdata", "room-replies")
 				require.NoError(t, os.MkdirAll(dir, 0o755))
 				raw, err := json.MarshalIndent(got, "", "  ")
@@ -189,7 +191,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	publisher := testnats.Connect(t, url)
 	t.Cleanup(publisher.Close)
 	closed, replace := make(chan struct{}), make(chan struct{})
-	client, err := ConnectOwningStream([]string{url}, answered(t, WithClosedHook(func() {
+	client, err := bus.ConnectOwningStream([]string{url}, bustest.Answered(t, bus.WithClosedHookForTest(func() {
 		select {
 		case <-closed: // Later closes, including cleanup, need no hold.
 		default:
@@ -319,7 +321,7 @@ func TestASupersededRebindLeavesTheLostSignalOwed(t *testing.T) {
 			if row.supersede {
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
-				require.ErrorIs(t, rooms.rebind(ctx, replacement), errRunSuperseded)
+				require.ErrorIs(t, rooms.rebind(ctx, replacement), bus.ErrRunSuperseded)
 				require.Empty(t, sub.Lost(), "a superseded rebind must not signal Lost")
 			}
 

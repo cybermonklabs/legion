@@ -1,4 +1,4 @@
-package bus
+package rooms
 
 import (
 	"context"
@@ -17,6 +17,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
 	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // RoomSubjectPrefix starts the document-room subjects. A room subject is
@@ -187,7 +190,7 @@ func roomAssociatedData(wire []byte, subject string) []byte {
 	return append(aad, subject...)
 }
 
-// Rooms owns a Client dedicated to document rooms. Core NATS echoes a connection's
+// Rooms owns a bus.Client dedicated to document rooms. Core NATS echoes a connection's
 // publishes to its own matching subscriptions. One publisher's messages reach
 // a subscription in the order sent; there is no ordering across publishers.
 //
@@ -195,7 +198,7 @@ func roomAssociatedData(wire []byte, subject string) []byte {
 // connection's last error (nats.go v1.55.0, nats.go:4142), which could otherwise
 // affect confirmation of another client's core publishes.
 type Rooms struct {
-	client *Client
+	client *bus.Client
 	seal   roomSeal
 
 	mu     sync.Mutex
@@ -206,7 +209,7 @@ type Rooms struct {
 // NewRooms copies the keys and takes ownership of client on success. Do not
 // share client with other operations or add more reconnect hooks after
 // calling NewRooms. The first key seals; every key can open.
-func NewRooms(client *Client, keys [][]byte) (*Rooms, error) {
+func NewRooms(client *bus.Client, keys [][]byte) (*Rooms, error) {
 	seal, err := newRoomSeal(keys)
 	if err != nil {
 		return nil, err
@@ -215,19 +218,19 @@ func NewRooms(client *Client, keys [][]byte) (*Rooms, error) {
 }
 
 // ConnectRooms validates and copies keys before making the dedicated client.
-func ConnectRooms(urls []string, keys [][]byte, options ...ConnectOption) (*Rooms, error) {
+func ConnectRooms(urls []string, keys [][]byte, options ...bus.ConnectOption) (*Rooms, error) {
 	seal, err := newRoomSeal(keys)
 	if err != nil {
 		return nil, err
 	}
-	client, err := Connect(urls, options...)
+	client, err := bus.Connect(urls, options...)
 	if err != nil {
 		return nil, err
 	}
 	return newRooms(client, seal), nil
 }
 
-func newRooms(client *Client, seal roomSeal) *Rooms {
+func newRooms(client *bus.Client, seal roomSeal) *Rooms {
 	r := &Rooms{client: client, seal: seal, subs: make(map[*RoomSubscription]struct{})}
 	client.AddReconnectHook(r.rebind)
 	return r
@@ -242,13 +245,7 @@ func (r *Rooms) ConnectionChanged() <-chan struct{} { return r.client.Connection
 // MaxPayload returns the largest message body that fits the server's payload
 // limit after sealing, or zero before the first connection.
 func (r *Rooms) MaxPayload() int64 {
-	r.client.mu.Lock()
-	conn, awaiting := r.client.Conn, r.client.awaitingConnection
-	r.client.mu.Unlock()
-	if conn == nil || (awaiting && !conn.IsConnected()) {
-		return 0
-	}
-	return max(0, conn.MaxPayload()-roomOverhead)
+	return max(0, r.client.MaxPayload()-roomOverhead)
 }
 
 // Close refuses new operations with ErrRoomsClosed, ends the subscriptions and
@@ -279,7 +276,7 @@ func (r *Rooms) Close() error {
 }
 
 // Publish sends one sealed core message. It does not wait for a connection or
-// confirm receipt. An oversized body returns ErrTooLarge; an outage returns ErrReconnecting.
+// confirm receipt. An oversized body returns bus.ErrTooLarge; an outage returns bus.ErrReconnecting.
 // Once Close begins, Publish returns ErrRoomsClosed instead.
 func (r *Rooms) Publish(subject string, data []byte) error {
 	if r.closed.Load() {
@@ -321,7 +318,7 @@ func (r *Rooms) prepareSend(conn *nats.Conn, subject, reply string, data []byte)
 		return nil, err
 	}
 	if conn == nil || !conn.IsConnected() {
-		return nil, Reconnecting(nats.ErrConnectionReconnecting)
+		return nil, bus.Reconnecting(nats.ErrConnectionReconnecting)
 	}
 	if int64(len(data)) > conn.MaxPayload()-roomOverhead {
 		return nil, roomSendError(conn, nats.ErrMaxPayload, len(data))
@@ -331,8 +328,8 @@ func (r *Rooms) prepareSend(conn *nats.Conn, subject, reply string, data []byte)
 
 // checkRoomSubjectSize applies the bus's protocol-line limit after grammar validation.
 func checkRoomSubjectSize(size int) error {
-	if size > maxSubjectBytes {
-		return fmt.Errorf("%w: room subjects of %d bytes, past %d", ErrTooLarge, size, maxSubjectBytes)
+	if size > contracts.SubjectMaxBytes {
+		return fmt.Errorf("%w: room subjects of %d bytes, past %d", bus.ErrTooLarge, size, contracts.SubjectMaxBytes)
 	}
 	return nil
 }
@@ -342,12 +339,12 @@ func roomSendError(conn *nats.Conn, err error, size int) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, nats.ErrConnectionClosed):
-		return reconnectingSend{refusal: err}
+		return bus.ReconnectingRefusal(err)
 	case errors.Is(err, nats.ErrMaxPayload):
 		return fmt.Errorf("%w: room body of %d bytes with %d bytes of seal overhead against the server's max payload of %d bytes",
-			ErrTooLarge, size, roomOverhead, conn.MaxPayload())
+			bus.ErrTooLarge, size, roomOverhead, conn.MaxPayload())
 	default:
-		return Reconnecting(err)
+		return bus.Reconnecting(err)
 	}
 }
 
@@ -394,7 +391,7 @@ func (r *Rooms) Subscribe(pattern string, bound RoomQueueBound, handler func(Roo
 //
 // A reconnect in place resends the reply subscription (nats.go v1.55.0,
 // nats.go:3599-3604). A replacement does not: the request ends at its deadline,
-// not with ErrNoResponders. An outage before the send returns ErrReconnecting.
+// not with ErrNoResponders. An outage before the send returns bus.ErrReconnecting.
 // A query that the responder's channel drops also goes unanswered; treat that
 // deadline as a refusal. If the receive channel or handler queue dropped replies,
 // the context error also wraps ErrRepliesDropped.
@@ -543,7 +540,7 @@ func (r *Rooms) rebind(ctx context.Context, conn *nats.Conn) error {
 			signal = append(signal, lived{sub, reconnects})
 		}
 	}
-	if err := runSuperseded(ctx, conn); err != nil {
+	if err := bus.RunSuperseded(ctx, conn); err != nil {
 		return err
 	}
 	for _, each := range signal {

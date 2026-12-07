@@ -4,23 +4,24 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/rooms"
 )
 
 // RoomSubjectPrefix is the prefix of every room subject and reply address.
-const RoomSubjectPrefix string = bus.RoomSubjectPrefix
+const RoomSubjectPrefix string = rooms.RoomSubjectPrefix
 
 var (
 	// ErrNotRoomSubject means an operation refused a subject outside the room grammar.
-	ErrNotRoomSubject error = bus.ErrNotRoomSubject
+	ErrNotRoomSubject error = rooms.ErrNotRoomSubject
 	// ErrClosed is returned by Publish, Request, Subscribe and Reply once Close
 	// begins. It also ends an in-flight Request.
-	ErrClosed error = bus.ErrRoomsClosed
+	ErrClosed error = rooms.ErrRoomsClosed
 	// ErrNoResponders means no subscription matched a room request.
-	ErrNoResponders error = bus.ErrNoResponders
+	ErrNoResponders error = rooms.ErrNoResponders
 	// ErrNoDeadline means the request's context did not have a deadline.
-	ErrNoDeadline error = bus.ErrNoDeadline
+	ErrNoDeadline error = rooms.ErrNoDeadline
 	// ErrRepliesDropped accompanies the context error when the receive channel or queue dropped replies.
-	ErrRepliesDropped error = bus.ErrRepliesDropped
+	ErrRepliesDropped error = rooms.ErrRepliesDropped
 	// ErrTooLarge means a payload or subject exceeded its send limit.
 	ErrTooLarge error = bus.ErrTooLarge
 	// ErrReconnecting means the send met a connection that was down.
@@ -29,7 +30,7 @@ var (
 
 // Rooms owns a connection dedicated to document-room operations.
 type Rooms struct {
-	rooms *bus.Rooms
+	rooms *rooms.Rooms
 }
 
 // ConnectRooms opens a dedicated connection in the background using the credentials
@@ -38,12 +39,12 @@ type Rooms struct {
 // Keys must be 32 bytes each. The first key seals messages; any key can open
 // them. At least one key is required, and the keys are copied before dialing.
 func ConnectRooms(name string, urls []string, environment func(string) (string, bool), keys [][]byte) (*Rooms, error) {
-	rooms, err := bus.ConnectRooms(urls, keys, bus.WithName(name), bus.WithEnvironment(environment),
+	inner, err := rooms.ConnectRooms(urls, keys, bus.WithName(name), bus.WithEnvironment(environment),
 		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
 		return nil, err
 	}
-	return &Rooms{rooms: rooms}, nil
+	return &Rooms{rooms: inner}, nil
 }
 
 // QueueBound caps the receive channel at Messages and the handler queue at both
@@ -57,10 +58,10 @@ type QueueBound struct {
 type RoomMessage struct {
 	Subject string
 	Data    []byte
-	request bus.RoomMessage
+	request rooms.RoomMessage
 }
 
-func roomMessage(m bus.RoomMessage) RoomMessage {
+func roomMessage(m rooms.RoomMessage) RoomMessage {
 	subject, data := m.Subject, m.Data
 	m.Subject, m.Data = "", nil // Keep only the private address in the wrapped value.
 	return RoomMessage{Subject: subject, Data: data, request: m}
@@ -68,7 +69,7 @@ func roomMessage(m bus.RoomMessage) RoomMessage {
 
 // RoomSubscription delivers room messages in arrival order to one handler.
 type RoomSubscription struct {
-	sub *bus.RoomSubscription
+	sub *rooms.RoomSubscription
 }
 
 // RoomDrops counts drops at the handler queue, at the receive channel, and
@@ -93,13 +94,13 @@ type Replies struct {
 // It returns ErrNotRoomSubject for empty or invalid UTF-8 tokens, dots,
 // wildcards, whitespace or control characters.
 func RoomSubject(document, kind string) (string, error) {
-	return bus.RoomSubject(document, kind)
+	return rooms.RoomSubject(document, kind)
 }
 
 // RoomPattern builds a subscription pattern like RoomSubject, but allows either
 // or both tokens to be "*". It does not allow ">" or a partial wildcard.
 func RoomPattern(document, kind string) (string, error) {
-	return bus.RoomPattern(document, kind)
+	return rooms.RoomPattern(document, kind)
 }
 
 // Publish seals and sends one message on a room subject without confirming receipt. It
@@ -118,18 +119,18 @@ func (r *Rooms) Publish(subject string, data []byte) error {
 // subscriptions remain active on a reconnect and bind again on a replacement.
 // Once Close begins, Subscribe returns ErrClosed.
 func (r *Rooms) Subscribe(pattern string, bound QueueBound, handler func(RoomMessage), dropped func(RoomMessage)) (*RoomSubscription, error) {
-	sub, err := r.rooms.Subscribe(pattern, bus.RoomQueueBound(bound), wrapHandler(handler), wrapHandler(dropped))
+	sub, err := r.rooms.Subscribe(pattern, rooms.RoomQueueBound(bound), wrapHandler(handler), wrapHandler(dropped))
 	if err != nil {
 		return nil, err
 	}
 	return &RoomSubscription{sub: sub}, nil
 }
 
-func wrapHandler(handler func(RoomMessage)) func(bus.RoomMessage) {
+func wrapHandler(handler func(RoomMessage)) func(rooms.RoomMessage) {
 	if handler == nil {
 		return nil
 	}
-	return func(m bus.RoomMessage) { handler(roomMessage(m)) }
+	return func(m rooms.RoomMessage) { handler(roomMessage(m)) }
 }
 
 // Request seals and sends once, then passes each reply, including empty replies, to each
@@ -141,11 +142,11 @@ func wrapHandler(handler func(RoomMessage)) func(bus.RoomMessage) {
 // Close ends an in-flight request with ErrClosed and refuses new requests
 // with the same error.
 func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound QueueBound, each func(RoomMessage) (done bool)) (Replies, error) {
-	var callback func(bus.RoomMessage) bool
+	var callback func(rooms.RoomMessage) bool
 	if each != nil {
-		callback = func(m bus.RoomMessage) bool { return each(roomMessage(m)) }
+		callback = func(m rooms.RoomMessage) bool { return each(roomMessage(m)) }
 	}
-	replies, err := r.rooms.Request(ctx, subject, data, bus.RoomQueueBound(bound), callback)
+	replies, err := r.rooms.Request(ctx, subject, data, rooms.RoomQueueBound(bound), callback)
 	return Replies{Read: replies.Read, Dropped: RoomDrops(replies.Dropped)}, err
 }
 

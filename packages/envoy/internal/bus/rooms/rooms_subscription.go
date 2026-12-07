@@ -1,4 +1,4 @@
-package bus
+package rooms
 
 import (
 	"errors"

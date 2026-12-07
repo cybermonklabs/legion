@@ -1,4 +1,4 @@
-package bus_test
+package rooms_test
 
 import (
 	"context"
@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/bus/rooms"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatscallout"
@@ -27,7 +29,7 @@ type roomConnectionTest struct {
 	admin  *nats.Conn
 	client *bus.Client
 	proxy  *testnats.Proxy
-	rooms  *bus.Rooms
+	rooms  *rooms.Rooms
 }
 
 func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) roomConnectionTest {
@@ -59,17 +61,17 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
 	env := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	proxy := testnats.StartProxy(t, hub.URL())
-	client, err := bus.Connect([]string{proxy.URL()}, bus.Answered(t, bus.WithLogger(logger), bus.WithEnvironment(func(name string) (string, bool) {
+	client, err := bus.Connect([]string{proxy.URL()}, bustest.Answered(t, bus.WithLogger(logger), bus.WithEnvironment(func(name string) (string, bool) {
 		value, ok := env[name]
 		return value, ok
 	}))...)
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 	client.AddReconnectHook(hook)
-	rooms, err := bus.NewRooms(client, [][]byte{make([]byte, 32)})
+	room, err := rooms.NewRooms(client, [][]byte{make([]byte, 32)})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = rooms.Close() })
-	return roomConnectionTest{admin, client, proxy, rooms}
+	t.Cleanup(func() { _ = room.Close() })
+	return roomConnectionTest{admin, client, proxy, room}
 }
 
 func flushRoomConnection(t *testing.T, conn *nats.Conn) {
@@ -79,12 +81,12 @@ func flushRoomConnection(t *testing.T, conn *nats.Conn) {
 
 func (rig roomConnectionTest) publish(t *testing.T, subject, data string) {
 	t.Helper()
-	require.NoError(t, rig.admin.Publish(subject, bus.SealRoomForTest(rig.rooms, subject, []byte(data))))
+	require.NoError(t, rig.admin.Publish(subject, rooms.SealRoomForTest(rig.rooms, subject, []byte(data))))
 }
 
-func (rig roomConnectionTest) subscribe(t *testing.T, subject string, messages int, handler, dropped func(bus.RoomMessage)) *bus.RoomSubscription {
+func (rig roomConnectionTest) subscribe(t *testing.T, subject string, messages int, handler, dropped func(rooms.RoomMessage)) *rooms.RoomSubscription {
 	t.Helper()
-	sub, err := rig.rooms.Subscribe(subject, bus.RoomQueueBound{Messages: messages, Bytes: 1 << 20}, handler, dropped)
+	sub, err := rig.rooms.Subscribe(subject, rooms.RoomQueueBound{Messages: messages, Bytes: 1 << 20}, handler, dropped)
 	require.NoError(t, err)
 	flushRoomConnection(t, rig.client.Connection())
 	return sub
@@ -111,7 +113,7 @@ func settledRoomEvents(t *testing.T, client *bus.Client) uint64 {
 	var last uint64
 	var since time.Time
 	return testwait.Until(t, "the event and coverage counts to agree for 100 ms", func() (uint64, bool) {
-		events, covered := bus.HookCoverage(client)
+		events, covered := bus.HookCoverageForTest(client)
 		now := time.Now()
 		if events != covered {
 			since = time.Time{}
@@ -125,16 +127,16 @@ func settledRoomEvents(t *testing.T, client *bus.Client) uint64 {
 func waitRoomCoverage(t *testing.T, client *bus.Client, before uint64) uint64 {
 	t.Helper()
 	event := testwait.Until(t, "the connection event to be counted", func() (uint64, bool) {
-		events, _ := bus.HookCoverage(client)
+		events, _ := bus.HookCoverageForTest(client)
 		return events, events > before
 	})
 	return testwait.Until(t, "the reconnect hooks to cover the event", func() (uint64, bool) {
-		_, covered := bus.HookCoverage(client)
+		_, covered := bus.HookCoverageForTest(client)
 		return covered, covered >= event
 	})
 }
 
-func expectRoomLoss(t *testing.T, sub *bus.RoomSubscription) {
+func expectRoomLoss(t *testing.T, sub *rooms.RoomSubscription) {
 	t.Helper()
 	select {
 	case <-sub.Lost():
@@ -143,7 +145,7 @@ func expectRoomLoss(t *testing.T, sub *bus.RoomSubscription) {
 	}
 }
 
-func expectNoRoomLoss(t *testing.T, sub *bus.RoomSubscription) {
+func expectNoRoomLoss(t *testing.T, sub *rooms.RoomSubscription) {
 	t.Helper()
 	select {
 	case <-sub.Lost():
@@ -160,7 +162,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		dropped := make(chan string, 4)
 		handlerRelease, dropRelease := make(chan struct{}), make(chan struct{})
 		var handled atomic.Uint64
-		sub := rig.subscribe(t, roomRelay, 1, func(msg bus.RoomMessage) {
+		sub := rig.subscribe(t, roomRelay, 1, func(msg rooms.RoomMessage) {
 			data := string(msg.Data)
 			handled.Add(1)
 			got <- data
@@ -170,7 +172,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 				case <-t.Context().Done():
 				}
 			}
-		}, func(msg bus.RoomMessage) {
+		}, func(msg rooms.RoomMessage) {
 			data := string(msg.Data)
 			dropped <- data
 			if data == "3" {
@@ -184,7 +186,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		require.Equal(t, "P0", testwait.Receive(t, "probe P0", got))
 		const marker = "dispatch.rooms.marker.done"
 		seen := make(chan struct{}, 1)
-		rig.subscribe(t, marker, 1, func(bus.RoomMessage) { seen <- struct{}{} }, nil)
+		rig.subscribe(t, marker, 1, func(rooms.RoomMessage) { seen <- struct{}{} }, nil)
 		mark := func() {
 			rig.publish(t, marker, "marker")
 			testwait.Receive(t, "the marker on the receiver's connection", seen)
@@ -229,7 +231,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 	t.Run("C2", func(t *testing.T) {
 		rig := roomConnection(t, nil)
 		got := make(chan string, 12)
-		sub := rig.subscribe(t, roomRelay, 8, func(msg bus.RoomMessage) { got <- string(msg.Data) }, nil)
+		sub := rig.subscribe(t, roomRelay, 8, func(msg rooms.RoomMessage) { got <- string(msg.Data) }, nil)
 		rig.publish(t, roomRelay, "P0")
 		require.Equal(t, "P0", testwait.Receive(t, "probe P0", got))
 		select {
@@ -240,7 +242,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		before := settledRoomEvents(t, rig.client)
 		rig.cut(t)
 		for n := range 10 {
-			wire := bus.SealRoomForTest(rig.rooms, roomRelay, []byte{byte(n)})
+			wire := rooms.SealRoomForTest(rig.rooms, roomRelay, []byte{byte(n)})
 			require.NoError(t, rig.admin.Publish(roomRelay, wire))
 		}
 		flushRoomConnection(t, rig.admin)
@@ -267,14 +269,14 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 			}
 		})
 		got := make(chan string, 1)
-		sub := rig.subscribe(t, roomRelay, 8, func(msg bus.RoomMessage) { got <- string(msg.Data) }, nil)
+		sub := rig.subscribe(t, roomRelay, 8, func(msg rooms.RoomMessage) { got <- string(msg.Data) }, nil)
 		before := settledRoomEvents(t, rig.client)
 		for range 3 {
 			rig.cut(t)
 			rig.proxy.Restore()
 			testwait.Receive(t, "the reconnect run to enter the held hook", entered)
 			expectNoRoomLoss(t, sub)
-			_, covered := bus.HookCoverage(rig.client)
+			_, covered := bus.HookCoverageForTest(rig.client)
 			require.Equal(t, before, covered)
 		}
 		close(release)
@@ -307,12 +309,12 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 			return nil
 		})
 		got := make(chan string, 1)
-		sub := rig.subscribe(t, roomRelay, 8, func(msg bus.RoomMessage) { got <- string(msg.Data) }, nil)
+		sub := rig.subscribe(t, roomRelay, 8, func(msg rooms.RoomMessage) { got <- string(msg.Data) }, nil)
 		before := settledRoomEvents(t, rig.client)
 		rig.cut(t)
 		rig.proxy.Restore()
 		testwait.Receive(t, "the retry to enter the held hook", entered)
-		events, covered := bus.HookCoverage(rig.client)
+		events, covered := bus.HookCoverageForTest(rig.client)
 		require.Equal(t, before+1, events)
 		require.Equal(t, before, covered)
 		expectNoRoomLoss(t, sub)
@@ -340,7 +342,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 			}
 		})
 		oldGot, newGot := make(chan string, 1), make(chan string, 1)
-		old := rig.subscribe(t, roomRelay, 8, func(msg bus.RoomMessage) { oldGot <- string(msg.Data) }, nil)
+		old := rig.subscribe(t, roomRelay, 8, func(msg rooms.RoomMessage) { oldGot <- string(msg.Data) }, nil)
 		before := settledRoomEvents(t, rig.client)
 		rig.cut(t)
 		rig.proxy.Restore()
@@ -348,7 +350,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		// the connection reads connected: a subscription made now is made after the event.
 		testwait.Receive(t, "the reconnect run to enter the held hook", entered)
 		require.True(t, rig.rooms.Connected())
-		made := rig.subscribe(t, "dispatch.rooms.doc-1.*", 8, func(msg bus.RoomMessage) { newGot <- string(msg.Data) }, nil)
+		made := rig.subscribe(t, "dispatch.rooms.doc-1.*", 8, func(msg rooms.RoomMessage) { newGot <- string(msg.Data) }, nil)
 		close(release)
 		require.Equal(t, before+1, waitRoomCoverage(t, rig.client, before))
 		flushRoomConnection(t, rig.client.Connection())
@@ -377,20 +379,20 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			type result struct {
-				replies bus.RoomReplies
+				replies rooms.RoomReplies
 				err     error
 			}
 			end := make(chan result, 1)
 			answers := make(chan string, 1)
 			go func() {
-				replies, err := rig.rooms.Request(ctx, subject, []byte("query"), bus.RoomQueueBound{Messages: 8, Bytes: 1 << 20}, func(msg bus.RoomMessage) bool {
+				replies, err := rig.rooms.Request(ctx, subject, []byte("query"), rooms.RoomQueueBound{Messages: 8, Bytes: 1 << 20}, func(msg rooms.RoomMessage) bool {
 					answers <- string(msg.Data)
 					return string(msg.Data) == named
 				})
 				end <- result{replies, err}
 			}()
 			query := testwait.Receive(t, "the responder to receive the query", queries)
-			body, verified := bus.OpenRoomForTest(rig.rooms, query.Subject, query.Data)
+			body, verified := rooms.OpenRoomForTest(rig.rooms, query.Subject, query.Data)
 			require.True(t, verified)
 			require.Equal(t, "query", string(body))
 			old := rig.client.Connection()
@@ -409,7 +411,7 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 				require.Same(t, old, next)
 			}
 			flushRoomConnection(t, next)
-			require.NoError(t, query.Respond(bus.SealRoomForTest(rig.rooms, query.Reply, []byte(named))))
+			require.NoError(t, query.Respond(rooms.SealRoomForTest(rig.rooms, query.Reply, []byte(named))))
 			flushRoomConnection(t, rig.admin)
 			var got result
 			if row.replace {
@@ -430,7 +432,7 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 				require.Equal(t, 1, got.replies.Read)
 				require.Equal(t, named, testwait.Receive(t, "the named reply", answers))
 			}
-			require.NotErrorIs(t, got.err, bus.ErrNoResponders)
+			require.NotErrorIs(t, got.err, rooms.ErrNoResponders)
 		})
 	}
 }

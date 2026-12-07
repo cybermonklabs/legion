@@ -719,8 +719,9 @@ type Client struct {
 	// decision and the send it makes on that decision (PublishAckOn).
 	afterPublishTransport func(topic string, jetStream bool)
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
-	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
-	// close sets off, so a caller that returned before that work ran is caught reading too early.
+	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go, or, outside package
+	// bus, WithClosedHookForTest, testhooks.go) to hold the work a close sets off, so a caller that
+	// returned before that work ran is caught reading too early.
 	// closeSettleBound, when above zero, replaces failedStartCloseBound in closeSettled; it is zero
 	// outside tests (WithCloseSettleBound, export_test.go), so a test that holds a close can hold it
 	// longer than the production bound without the bound ending the wait first.
@@ -1413,7 +1414,7 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 // and waits for nothing: a connection that reports no version has dropped again, and a run of the
 // hooks that waited out that outage would keep the next reconnect's run behind it (rewatch). A
 // connection reports no version only when it is not CONNECTED, so the run that met it is
-// superseded (runSuperseded): it starts no recovery and leaves the hooks due, and the run the next
+// superseded (RunSuperseded): it starts no recovery and leaves the hooks due, and the run the next
 // connection event brings makes the ensure again (onReconnect, onClosed). Every request of the
 // ensure is made under ctx, the run's context (requestsUnder), so one sent on a connection that
 // drops ends with it, and the ensure's waits on the server end with it too. The hooks run one at a
@@ -1850,6 +1851,20 @@ func (c *Client) Connection() *nats.Conn {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.Conn
+}
+
+// MaxPayload is the server's max payload on the client's connection now, read under its lock, or
+// zero before the first connection: for a client that holds no connection, and for one that
+// connects in the background (WithConnectInBackground) whose connection has not connected yet.
+// rooms.Rooms reads its largest sealed body from it.
+func (c *Client) MaxPayload() int64 {
+	c.mu.Lock()
+	conn, awaiting := c.Conn, c.awaitingConnection
+	c.mu.Unlock()
+	if conn == nil || (awaiting && !conn.IsConnected()) {
+		return 0
+	}
+	return conn.MaxPayload()
 }
 
 // ConnectionChanged returns a channel that is closed at the client's next connection event: a

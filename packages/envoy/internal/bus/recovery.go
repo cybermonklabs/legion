@@ -193,7 +193,7 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 		// A run its connection's loss cancelled is superseded, not failed: the hooks stay due, and
 		// the reconnect or the recovery that replaces the connection runs them again. It is still
 		// the stall's ERROR once the hooks have been uncovered for RepairGrace (reportSuperseded).
-		if errors.Is(hookErr, errRunSuperseded) {
+		if errors.Is(hookErr, ErrRunSuperseded) {
 			c.reportSuperseded(hookErr)
 			hookErr = nil
 		} else {
@@ -355,7 +355,7 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 // if they are still due. A run that succeeds covers the connection events counted when it began, so
 // an event during the run leaves the hooks due for one more. It keeps what HookStall reports: the
 // error of a run that failed, and the clearing of the stall by a run that covered every event
-// counted since. A run superseded by its connection's loss or the client's stop (errRunSuperseded)
+// counted since. A run superseded by its connection's loss or the client's stop (ErrRunSuperseded)
 // is neither: it keeps no error and covers nothing, so the hooks stay due and the run the next
 // connection event brings moves every piece of state again, whatever this one moved before it was
 // cancelled.
@@ -370,7 +370,7 @@ func (c *Client) rewatch() error {
 		return nil
 	}
 	if err := c.runReconnectHooks(conn); err != nil {
-		if errors.Is(err, errRunSuperseded) {
+		if errors.Is(err, ErrRunSuperseded) {
 			return err
 		}
 		c.mu.Lock()
@@ -430,7 +430,7 @@ func (c *Client) reportHookFailure(err error) {
 }
 
 // reportSuperseded reports err, the error of a run its connection's loss or the client's stop
-// superseded (errRunSuperseded). That is no failure of the hooks, so it is an INFO line, until the
+// superseded (ErrRunSuperseded). That is no failure of the hooks, so it is an INFO line, until the
 // hooks have been uncovered for RepairGrace or longer: then it is the stall's ERROR all the same
 // (reportHookFailure), since a link that drops during every run supersedes every run, and the
 // paging alarm reads only that ERROR (infra/aws/rendering/metricfilters.go,
@@ -446,7 +446,7 @@ func (c *Client) reportSuperseded(err error) {
 
 // runReconnectHooks runs the reconnect hooks on conn, one after another, under a context that ends
 // when conn leaves CONNECTED or the client stops (whileConnected). A run whose context ended, or
-// whose connection is not CONNECTED when its hooks return, is superseded (errRunSuperseded),
+// whose connection is not CONNECTED when its hooks return, is superseded (ErrRunSuperseded),
 // whatever its hooks returned: a hook may have moved its state before the cancel, or swallowed the
 // cancel and returned nil, so the run covers nothing and every hook runs again on the connection
 // that replaces this one (rewatch).
@@ -462,7 +462,7 @@ func (c *Client) runReconnectHooks(conn *nats.Conn) error {
 			break
 		}
 	}
-	if err := runSuperseded(ctx, conn); err != nil {
+	if err := RunSuperseded(ctx, conn); err != nil {
 		return errors.Join(err, hookErr)
 	}
 	return hookErr
@@ -470,7 +470,7 @@ func (c *Client) runReconnectHooks(conn *nats.Conn) error {
 
 // RunEnded reports whether the reconnect hooks' run that gave a hook ctx and conn is over: its
 // context (whileConnected) ended, or conn is not CONNECTED. It is the one rule for that, which
-// runSuperseded and every hook that decides on its own whether a failure is a failure read, so the
+// RunSuperseded and every hook that decides on its own whether a failure is a failure read, so the
 // two cannot disagree. The status is read beside the context because the context is cancelled by
 // a goroutine of its own: nats.go sets RECONNECTING before that goroutine hears of it, and a
 // request made in between fails at once ("outbound buffer limit exceeded", the bus buffers nothing
@@ -480,26 +480,26 @@ func RunEnded(ctx context.Context, conn *nats.Conn) bool {
 	return ctx.Err() != nil || conn == nil || conn.Status() != nats.CONNECTED
 }
 
-// runSuperseded is the errRunSuperseded of a run that is over (RunEnded), naming why, and nil for
+// RunSuperseded is the ErrRunSuperseded of a run that is over (RunEnded), naming why, and nil for
 // a run that is not.
-func runSuperseded(ctx context.Context, conn *nats.Conn) error {
+func RunSuperseded(ctx context.Context, conn *nats.Conn) error {
 	if !RunEnded(ctx, conn) {
 		return nil
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("%w: %w", errRunSuperseded, context.Cause(ctx))
+		return fmt.Errorf("%w: %w", ErrRunSuperseded, context.Cause(ctx))
 	}
-	return fmt.Errorf("%w: %w", errRunSuperseded, errRunConnectionLost)
+	return fmt.Errorf("%w: %w", ErrRunSuperseded, errRunConnectionLost)
 }
 
 // errRunConnectionLost is the cause of a run's context (context.Cause) when its connection left
-// CONNECTED during the run, and errRunStopped when the client stopped. errRunSuperseded marks a
+// CONNECTED during the run, and errRunStopped when the client stopped. ErrRunSuperseded marks a
 // run either one ended: no failure of the hooks, so it keeps no error, logs no WARN and leaves the
 // hooks due for the run that replaces it (rewatch, onReconnect, recoverUntilHealthy).
 var (
 	errRunConnectionLost = errors.New("bus: the connection the reconnect hooks ran on left CONNECTED")
 	errRunStopped        = errors.New("bus: the client stopped while the reconnect hooks ran")
-	errRunSuperseded     = errors.New("bus: the run of the reconnect hooks was superseded")
+	ErrRunSuperseded     = errors.New("bus: the run of the reconnect hooks was superseded")
 )
 
 // whileConnected is the context of one run of the reconnect hooks on conn: it ends when conn
@@ -625,7 +625,7 @@ func (c *Client) recoverUntilHealthy() {
 			c.log().Error(failure, slog.String("name", c.name), slog.Int("attempt", attempt), slog.String("error", err.Error()))
 		}
 		if hookErr != nil {
-			if errors.Is(hookErr, errRunSuperseded) {
+			if errors.Is(hookErr, ErrRunSuperseded) {
 				c.reportSuperseded(hookErr)
 			} else {
 				c.reportHookFailure(hookErr)

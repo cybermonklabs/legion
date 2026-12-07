@@ -1839,7 +1839,7 @@ func main() {
 	// answer from a copy that stopped following the bucket. A move whose run is over (bus.RunEnded:
 	// its context ended, or the connection left CONNECTED) is no failure: this hook logs no WARN
 	// for it and the store arms no retry for it, since the run is superseded and the run the next
-	// connection event brings moves the store again (bus.errRunSuperseded). The store still counts
+	// connection event brings moves the store again (bus.ErrRunSuperseded). The store still counts
 	// it a failed move, so the move that succeeds after it logs the store's INFO "back" line
 	// (attemptRepair).
 	client.AddDisconnectHook(known.Disconnected)

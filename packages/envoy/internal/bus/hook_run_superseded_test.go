@@ -61,7 +61,7 @@ func markHooksDue(c *Client) {
 }
 
 // A run of the reconnect hooks whose connection is lost while it runs is superseded, not failed:
-// rewatch returns errRunSuperseded and keeps no error for HookStall, which /healthz reports, and the
+// rewatch returns ErrRunSuperseded and keeps no error for HookStall, which /healthz reports, and the
 // run onReconnect makes after a reconnect logs it at INFO, with neither the WARN of a failed run
 // nor the ERROR of a stall. The first run is the test's own (rewatch), the second the reconnect's
 // (onReconnect), and both lose their connection to a stopped server; the third covers the
@@ -85,8 +85,8 @@ func TestASupersededRunKeepsNoErrorAndLogsNoWarning(t *testing.T) {
 
 	markHooksDue(client)
 	err = client.rewatch()
-	if !errors.Is(err, errRunSuperseded) {
-		t.Fatalf("a run whose connection was lost under it returned %v, want errRunSuperseded", err)
+	if !errors.Is(err, ErrRunSuperseded) {
+		t.Fatalf("a run whose connection was lost under it returned %v, want ErrRunSuperseded", err)
 	}
 	if _, kept := client.HookStall(); kept != nil {
 		t.Fatalf("a superseded run kept its error for HookStall: %v", kept)
@@ -184,8 +184,8 @@ func TestASupersededRunLeavesEveryHookDue(t *testing.T) {
 			if !client.hooksDue() {
 				t.Fatalf("a run its connection's loss superseded covered its connection event (rewatch returned %v); want every hook due", err)
 			}
-			if !errors.Is(err, errRunSuperseded) {
-				t.Fatalf("a run whose connection was lost under it returned %v, want errRunSuperseded", err)
+			if !errors.Is(err, ErrRunSuperseded) {
+				t.Fatalf("a run whose connection was lost under it returned %v, want ErrRunSuperseded", err)
 			}
 
 			srv.Start(t)

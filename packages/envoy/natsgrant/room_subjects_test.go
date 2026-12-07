@@ -9,12 +9,12 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/rooms"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestOnlyDispatchsGrantReachesTheRoomSubjects(t *testing.T) {
-	require.Equal(t, "dispatch.rooms.", bus.RoomSubjectPrefix)
+	require.Equal(t, "dispatch.rooms.", rooms.RoomSubjectPrefix)
 	for name, grant := range grantTable(t) {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, roomGrantProblem(name, grant, strings.HasPrefix(name, "Dispatch(")))
