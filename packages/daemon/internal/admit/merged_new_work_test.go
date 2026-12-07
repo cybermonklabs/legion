@@ -484,7 +484,7 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 			}
 		})
 	}
-	putClaimRow(t, pool, mnwRoot, mnwRoot, claim.RoleArchitect, 1, "suspended")
+	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, "suspended")
 	if members {
 		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
 	}
@@ -577,7 +577,7 @@ func mnwPlacements() []mnwPlacement {
 				mnwSnapshot(t, pool, mnwChild)
 				mnwGate(t, pool, mnwChild)
 				seedLifecycle(t, pool, mnwChild)
-				putClaimRow(t, pool, mnwChild, mnwChild, claim.RoleArchitect, 2, "suspended")
+				putClaimRow(t, pool, mnwChild, mnwChild, "", claim.RoleArchitect, 2, "suspended")
 				if members {
 					midPhaseChild(t, pool, mnwChild, mnwLeaf, phase.Implementing, "in_progress")
 				}
