@@ -102,6 +102,20 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/steps/{id}"],
+      ["PUT", "/api/v1/issues/{key}/steps/{id}/experiment"],
+      ["PUT", "/api/v1/issues/{key}/steps/{id}/rating"],
+      ["PUT", "/api/v2/issues/{key}/steps/{id}"],
+      ["PUT", "/api/v2/issues/{key}/steps/{id}/experiment"],
+      ["PUT", "/api/v2/issues/{key}/steps/{id}/rating"],
+    ]),
+    fields: exclusions([
+      "profile",
+      "the role profile the daemon launched the run's agent with (legacy or rebuilt), not person-written prose",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
