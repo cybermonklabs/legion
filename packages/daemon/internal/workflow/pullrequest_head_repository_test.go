@@ -46,9 +46,9 @@ func TestAPullRequestHeadRepositoryControlsIssueAttribution(t *testing.T) {
 				pool := migratedPool(t)
 				openTree(t, pool)
 				parent := "LEGION-208"
-				seedIssue(t, pool, record.Issue{Key: "LEGION-209", Tree: parent, Parent: &parent, Project: "LEGION", Title: "child",
+				seedAt(t, pool, record.Issue{Key: "LEGION-209", Tree: parent, Parent: &parent, Project: "LEGION", Title: "child",
 					Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion", DefaultBranch: "main", Phase: phase.Implementing,
-					Generation: 1, Status: "in_progress", Rank: "V"})
+					Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
 				if recorded {
 					seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 42,
 						Branch: "legion/LEGION-209", HeadSHA: "own-head", State: record.PullRequestOpen, Failing: []string{}, Generation: 1})

@@ -54,14 +54,14 @@ func owedStartsOf(t *testing.T, pool *pgxpool.Pool, issue string) []owedStart {
 	return starts
 }
 
-// seedAppendOnlyRoot records a root of its own whose planner has finished, so the fact below
-// moves it into implementing, with the pull request its implementing round ends over: the
-// implementer's completion moves the issue on only while its change is open on GitHub
-// (record.LetsImplementationMove).
+// seedAppendOnlyRoot records a root of its own standing in planning (seedAt) whose planner has
+// finished, so the fact below moves it into implementing, with the pull request its implementing
+// round ends over: the implementer's completion moves the issue on only while its change is open on
+// GitHub (record.LetsImplementationMove).
 func seedAppendOnlyRoot(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: key, Project: "LEGION", Title: "root " + key, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: key, Project: "LEGION", Title: "root " + key, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 	seedTreeLifecycle(t, pool, key)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: number,
 		Branch: "legion/" + key, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})

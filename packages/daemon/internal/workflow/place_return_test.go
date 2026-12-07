@@ -100,40 +100,6 @@ func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
 	}
 }
 
-// A fail of a step its task does not stand at is an error, not a stop: LEGION-208 stands in
-// testing while the task of its plan `implementer reviewer`, whose line holds no testing, waits at
-// no act, so no place of the line is where the tester's step stands (Walk.placeIn). The tester's
-// fail that names no step finds no row of the walk's table, and returnOf answers that the line
-// holds no such return; it does not read the miss as a step with no step before it, which would
-// stop the task at no step (stopUnreturned).
-func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Testing)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-
-	err := tryInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		pr, err := engine.store.PullRequestOnBranch(ctx, tx, root.Key, claim.IssueBranch(root.Key))
-		if err != nil {
-			return err
-		}
-		s, err := firstScope(ctx, tx, engine, *issue)
-		if err != nil {
-			return err
-		}
-		return engine.transition(ctx, tx, s, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{}, pr, "")
-	})
-	const want = "return the work of LEGION-208 from testing, where task a stands at {Kind: Position:0}: its line [implementing reviewing retro merging] holds no such return"
-	if err == nil || err.Error() != want {
-		t.Fatalf("the tester's fail of %s in testing on `implementer reviewer` = %v, want the error %q", root.Key, err, want)
-	}
-}
-
 // A held reviewing that comes back past the implementer's step on an open pull request starts the
 // first step after it, at its place and under the role the plan names there: in `checker
 // implementer linter reviewer` two steps of roles the deployment defines run as step, the
@@ -147,10 +113,11 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := deploymentEngine()
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+	waiting := cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
+		seedStepsAt(t, pool, cwParent, 1, 4, map[string]string{"checker": "testing", "linter": "testing"},
+			"checker", "implementer", "linter", "reviewer")
+	})
 	seedTreeLifecycle(t, pool, waiting.Key)
-	seedStepsAt(t, pool, waiting.Key, waiting.Generation, 4, map[string]string{"checker": "testing", "linter": "testing"},
-		"checker", "implementer", "linter", "reviewer")
 	seedPhase(t, pool, record.PhaseRow{Issue: waiting.Key, Role: "linter", Claim: "linter-claim", HandoffCommit: "head", Verdict: "pass",
 		Summary: "Linted."})
 

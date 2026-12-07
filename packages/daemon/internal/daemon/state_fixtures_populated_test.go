@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
@@ -238,11 +238,11 @@ func populatedRecord(s *seeding) {
 	// seed of each record below keeps the open run of the place it stands the task at, and opens
 	// each run it writes itself with no entry (recordtest.SeedAt).
 	for _, run := range []populatedRun{
-		{key: "LEGION-208", generation: 3, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 4, started: at(22, 8, 58, 14)},
-		{key: "LEGION-211", generation: 2, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 2, started: at(21, 9, 18, 0)},
-		{key: "LEGION-218", generation: 1, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 1, started: at(22, 8, 58, 40)},
-		{key: "LEGION-219", generation: 3, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 2, started: at(20, 14, 5, 33)},
-		{key: "LEGION-220", generation: 1, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 1, started: at(22, 8, 20, 5)},
+		{key: "LEGION-208", generation: 3, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 4, started: at(22, 8, 58, 14)},
+		{key: "LEGION-211", generation: 2, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 2, started: at(21, 9, 18, 0)},
+		{key: "LEGION-218", generation: 1, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 1, started: at(22, 8, 58, 40)},
+		{key: "LEGION-219", generation: 3, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 2, started: at(20, 14, 5, 33)},
+		{key: "LEGION-220", generation: 1, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 1, started: at(22, 8, 20, 5)},
 		{key: "LEGION-240", generation: 1, task: "a", steps: populatedStepSteps("LEGION-240"), stands: phase.Step, entry: 1, started: at(22, 8, 36, 9)},
 	} {
 		run.open(s)
@@ -444,7 +444,7 @@ func populatedRecord(s *seeding) {
 		{"LEGION-219", 3, record.ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}}},
 	} {
 		s.in(counted.key+"'s implementer counts", func(ctx context.Context, tx pgx.Tx) error {
-			return s.records.PutReturnCounts(ctx, tx, counted.key, counted.generation, plan.DefaultTask, counted.counts)
+			return s.records.PutReturnCounts(ctx, tx, counted.key, counted.generation, planwords.DefaultTask, counted.counts)
 		})
 	}
 }

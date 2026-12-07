@@ -546,7 +546,7 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		steps []string // none: no plan rows, today's line
+		steps []string // none: today's plan, which the seed at at writes (seedConflictIssue)
 		at    phase.Phase
 		pr    record.PullRequest
 		ask   []string

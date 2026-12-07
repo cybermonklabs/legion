@@ -57,7 +57,8 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			wantCode:  "PHASE_NOT_RESTARTED",
 		},
 		{
-			// Admitted is the architect's own phase (phase.RoleFor), which no phase worker works.
+			// Admitted is the architect's own phase, its admission, where today's line names no
+			// step's role (record.TodaysRole), so no phase worker works it.
 			name:      "the architect's own phase, admitted",
 			issue:     record.Issue{Phase: phase.Admitted},
 			role:      claim.RolePlanner,
@@ -88,14 +89,14 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			if tc.lingers {
 				rootIssue.Phase, rootIssue.Status, rootIssue.LingerUntil = phase.Done, "done", &until
 			}
-			seedIssue(t, pool, rootIssue)
+			seedAt(t, pool, rootIssue, rootIssue.Phase)
 			child := tc.issue
 			child.Key, child.Repo, child.DefaultBranch, child.GitHubRepo = "LEGION-209", "acme/widgets", "main", "acme/widgets"
 			child.Tree, child.Parent, child.Project, child.Title, child.Generation, child.Rank = root, &root, "LEGION", "child", 1, "V"
 			if child.Status == "" {
 				child.Status = "in_progress"
 			}
-			seedIssue(t, pool, child)
+			seedAt(t, pool, child, child.Phase)
 
 			result, err := intake.ApplyFact(ctx, pool, "api", "operator-restart",
 				intake.RestartPhase{Issue: child.Key, Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
@@ -155,12 +156,12 @@ func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			var logged bytes.Buffer
-			seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 			child := tc.issue
 			child.Key, child.Repo, child.DefaultBranch, child.GitHubRepo = "LEGION-209", "acme/widgets", "main", "acme/widgets"
 			child.Tree, child.Parent, child.Project, child.Title, child.Generation, child.Rank, child.Status = root, &root, "LEGION", "child", 1, "V", "in_progress"
-			seedIssue(t, pool, child)
+			seedAt(t, pool, child, child.Phase)
 
 			result, err := intake.ApplyFact(context.Background(), pool, "api", "operator-restart",
 				intake.RestartPhase{Issue: child.Key, Role: claim.RoleImplementer},
@@ -212,14 +213,15 @@ func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Implementing)
-			if tc.hold != nil {
-				root.Phase, root.Hold = tc.at, tc.hold
-				seedIssue(t, pool, root)
-			}
 			seedTasks(t, pool, root.Key, root.Generation, tc.tasks...)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return record.NewStore().StopTask(t.Context(), tx, root.Key, root.Generation, "b", stopped)
 			})
+			standAsRows(t, pool, root.Key)
+			if issue := storedIssue(t, pool, root.Key); issue.Phase != tc.at || (issue.Hold == nil) != (tc.hold == nil) ||
+				tc.hold != nil && (issue.Hold.From != tc.hold.From || issue.Hold.Reason != tc.hold.Reason) {
+				t.Fatalf("premise: %s with b stopped stands in %s with hold %+v, want %s with hold %+v", root.Key, issue.Phase, issue.Hold, tc.at, tc.hold)
+			}
 
 			result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer})
 

@@ -53,6 +53,7 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 		}
 		return nil
 	})
+	standAsRows(t, pool, issue.Key)
 	// Each task's step started, and its start wrote the run its worker runs (startStep).
 	seedRun(t, pool, issue.Key, 1, "a", 1, agentClaim(t, issue.Key, "implementer"), true)
 	seedRun(t, pool, issue.Key, 1, "b", 1, agentClaim(t, issue.Key, "reviewer"), true)
@@ -74,11 +75,13 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 	})
 }
 
+// A start of an issue with no plan rows names no branch: the issue stands at admitted, as a
+// generation with no plan rows and no task started does (seedAt).
 func TestAStartOfAnIssueWithNoPlanRowsNamesNoBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := branchStartIssue()
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, phase.Admitted)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Task: "Continue.", Generation: 1, Phase: phase.Implementing}
 		if got := startRowOf(t, tx, issue.Key, start).Branch; got != "" {
@@ -156,6 +159,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				}
 				return nil
 			})
+			standAsRows(t, pool, key)
 			switch kind {
 			case "transition":
 				taskMoves(t, pool, engine, key, "b", TriggerImplementationReady, "")
