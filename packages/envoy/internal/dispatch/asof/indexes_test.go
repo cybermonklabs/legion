@@ -20,7 +20,8 @@ import (
 )
 
 // The reads at a cut each have an index of their own on events (decision 15 of the plan, each
-// measured on a copy of production's event log): the issue listing reads each
+// measured on a copy of production's event log or, where its migration header says so, on the
+// `--scale 1` seed database): the issue listing reads each
 // issue's newest state through events_issue_state, its claim through events_issue_claim and when
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
@@ -328,57 +329,55 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	//
 	// Control: the reads with events_artifact_created dropped in their own transaction read the
 	// issue's events instead, each of them made before the document, and the bound fails them.
-	for _, document := range []struct{ name, issue, slug, cut string }{
-		{"a document whose artifact.created no event holds", "IDX-401", "verification-md", "2026-11-01T02:30:00Z"},
-	} {
-		name := "the kind at the cut of " + document.name
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			at := mustCut(t, document.cut)
-			var id string
-			if err := w.database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and slug = $2`,
-				document.issue, document.slug).Scan(&id); err != nil {
-				t.Fatalf("read the id of %s's %s: %v", document.issue, document.slug, err)
+	const document = "a document whose artifact.created no event holds"
+	const name = "the kind at the cut of " + document
+	const kindCut = "2026-11-01T02:30:00Z"
+	t.Run(name, func(t *testing.T) {
+		ctx := context.Background()
+		at := mustCut(t, kindCut)
+		var id string
+		if err := w.database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and slug = $2`,
+			"IDX-401", "verification-md").Scan(&id); err != nil {
+			t.Fatalf("read the id of IDX-401's verification-md: %v", err)
+		}
+		statement := `select a.kind, coalesce(a.role, '') from artifacts a where a.id = $1::uuid`
+		bound, err := asof.Bind(statement, at)
+		if err != nil {
+			t.Fatalf("Bind(%q): %v", statement, err)
+		}
+		var kind, role string
+		if err := w.database.Pool.QueryRow(ctx, bound, id).Scan(&kind, &role); err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if kind != "file" || role != "" {
+			t.Errorf("%s answers kind %s and role %q, want the file it was, with no role", name, kind, role)
+		}
+		if !kindsNotGiven(t, w, kindCut, id)[id] {
+			t.Errorf("%s: the statement does not name the document, whose kind no record gives", name)
+		}
+		for _, read := range []struct {
+			name, statement string
+			arguments       []any
+		}{
+			{"the shadow's kind and role", bound, []any{id}},
+			{"the kinds no record gives", asof.ArtifactKindsNotGivenStatement, []any{[]string{id}, at.Time()}},
+		} {
+			subject := read.name + " at the cut of " + document
+			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, read.statement, read.arguments...)
+			keys.RequireIndexKeyed(t, plan, "events_artifact_created", subject, explaintest.CondRequired)
+			probes, events := kindEventReads(t, plan)
+			if probes == 0 {
+				t.Errorf("%s runs no probe of events_artifact_created:\n%s", subject, text)
 			}
-			statement := `select a.kind, coalesce(a.role, '') from artifacts a where a.id = $1::uuid`
-			bound, err := asof.Bind(statement, at)
-			if err != nil {
-				t.Fatalf("Bind(%q): %v", statement, err)
-			}
-			var kind, role string
-			if err := w.database.Pool.QueryRow(ctx, bound, id).Scan(&kind, &role); err != nil {
-				t.Fatalf("read %s: %v", name, err)
-			}
-			if kind != "file" || role != "" {
-				t.Errorf("%s answers kind %s and role %q, want the file it was, with no role", name, kind, role)
-			}
-			if !kindsNotGiven(t, w, document.cut, id)[id] {
-				t.Errorf("%s: the statement does not name the document, whose kind no record gives", name)
-			}
-			for _, read := range []struct {
-				name, statement string
-				arguments       []any
-			}{
-				{"the shadow's kind and role", bound, []any{id}},
-				{"the kinds no record gives", asof.ArtifactKindsNotGivenStatement, []any{[]string{id}, at.Time()}},
-			} {
-				subject := read.name + " at the cut of " + document.name
-				plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, read.statement, read.arguments...)
-				keys.RequireIndexKeyed(t, plan, "events_artifact_created", subject, explaintest.CondRequired)
-				probes, events := kindEventReads(t, plan)
-				if probes == 0 {
-					t.Errorf("%s runs no probe of events_artifact_created:\n%s", subject, text)
-				}
-				checkKindRead(t, subject, plan)
-				t.Logf("%s reads %v rows of events over %v probes of events_artifact_created", subject, events, probes)
-				control := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, read.statement,
-					[]string{"set local enable_seqscan = off", "drop index events_artifact_created"}, read.arguments...)
-				explaintest.RequireControlFails(t, subject+" with events_artifact_created dropped", "the control",
-					"a read of the document's own artifact.created from a read of every event of its issue", control,
-					func(tb testing.TB) { checkKindRead(tb, subject, control) })
-			}
-		})
-	}
+			checkKindRead(t, subject, plan)
+			t.Logf("%s reads %v rows of events over %v probes of events_artifact_created", subject, events, probes)
+			control := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, read.statement,
+				[]string{"set local enable_seqscan = off", "drop index events_artifact_created"}, read.arguments...)
+			explaintest.RequireControlFails(t, subject+" with events_artifact_created dropped", "the control",
+				"a read of the document's own artifact.created from a read of every event of its issue", control,
+				func(tb testing.TB) { checkKindRead(tb, subject, control) })
+		}
+	})
 }
 
 // roleReadBound is the most rows the role read at a cut takes from the owner's events index for a

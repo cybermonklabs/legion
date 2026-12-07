@@ -7,11 +7,8 @@ import { readPictures } from "../dispatch-picture-tools";
 
 // At a cut Dispatch leaves out the kind of an issue's document whose kind no record then gives,
 // and names it in `Dispatch-As-Of-Absent` (`documentsAtTheCut`,
-// packages/envoy/internal/dispatch/api/document_as_of.go). This row reads two pictures at a cut
-// from a stub Dispatch: plan.md, whose kind the answer leaves out, and data.txt, a file whose kind
-// it gives. A picture line names a kind left out in words, never as `undefined`.
-// doc-read-file-token.test.ts holds `doc-read` of such documents, and dispatch-as-of.test.ts the
-// issue read's list of documents, to the same words.
+// packages/envoy/internal/dispatch/api/document_as_of.go). A picture line names a kind left out
+// in words, never as `undefined`.
 
 /** The cut the read sends, and the cut each answer names, as Dispatch names it. */
 const CUT = "2026-11-10T12:00:00Z";

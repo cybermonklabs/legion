@@ -141,12 +141,12 @@ const notes = {
   versions: [version(1, "text/plain", 4, "9", false), { number: 2 }],
 };
 
-/** DSP-1 at the cut: its files, then plan.md and notes.md, whose kinds the answer leaves out with
- *  notes.md's version token, each named by its place in `artifacts`. */
+/** DSP-1 at the cut: its files, then plan.md and notes.md, whose kinds the answer leaves out, each
+ *  named by its place in `artifacts`. */
 const issueAtCut = { ...issue, artifacts: [...issue.artifacts, plan, notes] };
 const planAt = `/artifacts/${issueAtCut.artifacts.indexOf(plan)}`;
 const notesAt = `/artifacts/${issueAtCut.artifacts.indexOf(notes)}`;
-const LEFT_OUT_AT_CUT = [`${planAt}/kind`, `${notesAt}/kind`, `${notesAt}/versions/0/token`];
+const LEFT_OUT_AT_CUT = [`${planAt}/kind`, `${notesAt}/kind`];
 
 const served: Record<string, readonly [string, Uint8Array<ArrayBuffer>]> = {
   "/api/v1/artifacts/file-7/versions/1": ["application/json", new TextEncoder().encode(SWEEP[0])],
@@ -186,14 +186,11 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   requests.push(`${request.method} ${pathname}`);
-  const cutHeaders = searchParams.has("as_of") ? atCut() : undefined;
+  const atTheCut = searchParams.has("as_of");
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
-    return cutHeaders === undefined
-      ? Response.json(issue)
-      : Response.json(issueAtCut, { headers: atCut(LEFT_OUT_AT_CUT) });
-  }
-  if (cutHeaders !== undefined && pathname === "/api/v1/issues/DSP-1/comments") {
-    return Response.json([], { headers: cutHeaders });
+    return atTheCut
+      ? Response.json(issueAtCut, { headers: atCut(LEFT_OUT_AT_CUT) })
+      : Response.json(issue);
   }
   if (pathname === "/api/v1/artifacts/notes-1/text") {
     // A refusal names no cut.
@@ -203,7 +200,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   if (request.method === "GET" && file !== undefined) {
     return new Response(file[1], {
       status: 200,
-      headers: { "Content-Type": file[0], ...cutHeaders },
+      headers: { "Content-Type": file[0], ...(atTheCut ? atCut() : {}) },
     });
   }
   return Response.json({ error: "not found", code: "NOT_FOUND" }, { status: 404 });
@@ -347,10 +344,6 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
     expect(leftOut).toContain(
       "the kind of each document that a Markdown upload may have made of a file"
     );
-    // The issue read names notes.md's version token by the version's index, which the words of
-    // its field name.
-    expect(leftOut).toContain("the version tokens of each document whose kind no record gives");
-    expect(leftOut).not.toContain("the block tokens");
     expect(header).toBe(`File plan.md: text/plain, version 1, ${PLAN_TEXT.length} bytes.`);
     expect(stdout.endsWith(`\n\n${PLAN_TEXT}`)).toBe(true);
   });

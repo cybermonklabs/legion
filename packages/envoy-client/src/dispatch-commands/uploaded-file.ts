@@ -64,8 +64,7 @@ export async function readUploadedFile(
   const number = requested ?? latest;
   const of = number === latest ? "" : ` of ${latest}`;
   const bytesRoute = `GET /api/v1/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
-  const stated =
-    requested === undefined ? newest : versions.find((version) => version.number === requested);
+  const stated = versions.find((version) => version.number === number);
   // Keep the token in the header so the file's text can be copied back byte for byte.
   const hashLine =
     requested === undefined
