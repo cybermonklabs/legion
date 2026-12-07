@@ -207,6 +207,17 @@ var sendSizeRows = []sendSizeRow{
 		}
 		return err
 	}},
+	{method: "Client.StartRequestStoredWithin", how: "a forward whose window has ended, its server gone", envelope: sendSizeCoreTopic, header: msgIDHeader(sendSizeForwardID), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
+		// The forward's window reports its deadline, as StartRequestStoredWithin asks, and that
+		// deadline has passed.
+		window, cancel := context.WithDeadline(context.Background(), time.Time{})
+		defer cancel()
+		forward, err := rig.client.StartRequestStoredWithin(window, sendSizeHolder, sizeEnvelope(sendSizeCoreTopic, body), sendSizeForwardID)
+		if err == nil {
+			_, err = forward.Wait()
+		}
+		return err
+	}},
 	{method: "Client.PublishEachWithin", how: "its context ended, its server gone", envelope: sendSizeStoredTopic, header: sendSizeStoredHeader(), condition: ErrReconnecting, send: func(rig *sendSizeRig, body string) error {
 		return rig.client.PublishEachWithin(rig.ended, sizeEnvelope(sendSizeStoredTopic, body), nil)
 	}},
