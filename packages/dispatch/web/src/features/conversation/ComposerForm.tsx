@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode, RefObject, SubmitEvent } from "react";
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
+import type { usePressCapture } from "../../lib/usePressCapture";
 import { ComposerLateStatus } from "./ComposerLateStatus";
 
 export function ComposerForm({
@@ -14,6 +15,7 @@ export function ComposerForm({
   heldSend,
   late,
   outlined,
+  pressCapture,
   submit,
 }: {
   readonly ariaLabel: string;
@@ -26,6 +28,11 @@ export function ComposerForm({
   readonly heldSend: boolean;
   readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
   readonly outlined: boolean;
+  /** Keeps the press that submits the form, for the timed comment's mark (`usePressCapture`). */
+  readonly pressCapture: Pick<
+    ReturnType<typeof usePressCapture>,
+    "onClickCapture" | "onKeyDownCapture"
+  >;
   readonly submit: (event: SubmitEvent<HTMLFormElement>) => void;
 }): ReactNode {
   const form = (
@@ -34,6 +41,14 @@ export function ComposerForm({
       className={className}
       data-issue-composer={outlined ? "" : undefined}
       {...(heldSend ? ARM_ON_PRESS : undefined)}
+      onClickCapture={(event) => {
+        if (heldSend) ARM_ON_PRESS.onClickCapture(event);
+        pressCapture.onClickCapture(event);
+      }}
+      onKeyDownCapture={(event) => {
+        if (heldSend) ARM_ON_PRESS.onKeyDownCapture(event);
+        pressCapture.onKeyDownCapture(event);
+      }}
       onSubmit={submit}
       ref={formRef}
     >

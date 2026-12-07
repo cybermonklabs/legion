@@ -524,6 +524,7 @@ function DrawnText({
             status mark. */}
         <WordedLinksMarked.Provider value={false}>
           <MarkdownBody
+            elementTiming="issue-page-row"
             markdown={markdown}
             namesScrollers={false}
             onRendered={link}
