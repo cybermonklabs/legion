@@ -177,7 +177,7 @@ fi
 # THE DEFAULT PATTERN matches only a tool's own line for such an answer, anchored on that tool's
 # own prefix, so that no text a 5xx's body or a gateway's page carries by accident ends a ladder.
 # Each alternative, and the stderr it rests on (captured on this issue's pod on 2026-12-05, or on
-# 2026-12-06 where its row says so, unless it names another source, each command in
+# 2026-12-06 or 2026-12-07 where its row says so, unless it names another source, each command in
 # .github/scripts/testdata/permanent-answers/README.md; .github/scripts/ci-retry.test.sh drives
 # every one):
 #   curl -f        `curl: (22) The requested URL returned error: 404`, and 401, 403, 410 (curl
@@ -210,7 +210,9 @@ fi
 #                  which a later attempt reads whole.
 #   git            `fatal: repository '<url>' not found` (a 404), `fatal: unable to access
 #                  '<url>': The requested URL returned error: 403` (and 401, 404, 410), and the
-#                  two lines of a 401 git can offer no credential for or a refused one.
+#                  two lines of a 401 git can offer no credential for or a refused one. And
+#                  GitHub's `fatal: remote error: upload-pack: not our ref <sha>` for a fetch of
+#                  a commit it does not serve (git 2.47.3, 2026-12-07).
 #   sha256sum      `sha256sum: WARNING: 1 computed checksum(s) did NOT match` (GNU) and `… 1 of 1
 #                  computed checksums did NOT match` (BusyBox).
 #   registries     crane's `Error: … MANIFEST_UNKNOWN: manifest unknown`, `DENIED: …`,
@@ -332,7 +334,7 @@ retry_fetch() {
   # apt
   permanent_default=$permanent_default'|^E: Failed to fetch [^ ]+ +(401|403|404|410) '
   # git
-  permanent_default=$permanent_default'|^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) '
+  permanent_default=$permanent_default'|^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'
   # sha256sum
   permanent_default=$permanent_default'|^sha256sum: WARNING: .*computed checksum.* did NOT match$'
   # crane, docker, skopeo and buildx

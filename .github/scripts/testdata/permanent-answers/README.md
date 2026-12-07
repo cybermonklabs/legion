@@ -172,3 +172,12 @@ The manifest then gained `b` as `file:./b`.
 | File | Command and fault input |
 | --- | --- |
 | `bun-frozen.permanent.stderr` | `BUN_INSTALL_CACHE_DIR=<cache> bun install --frozen-lockfile`, using the same cache after the manifest gained `b`. Exit 1, captured as `bun-install-frozen.stderr` |
+
+## Git fetch of a commit GitHub does not serve, on 2026-12-07
+
+git 2.47.3 ran on its own, not as Go's subprocess, through the pod's own git wrapper.
+`<scratch-repo.git>` is a scratch bare repository whose `origin` is `https://github.com/cybermonklabs/legion.git`.
+
+| File | Tool | Command, capture time and exit |
+| --- | --- | --- |
+| `git-fetch-not-our-ref.permanent.stderr` | git 2.47.3 | `git -C <scratch-repo.git> fetch --quiet --no-tags --filter=blob:none origin 1111111111111111111111111111111111111111`, captured 2026-12-07T01:42:58Z; exit 128 |
