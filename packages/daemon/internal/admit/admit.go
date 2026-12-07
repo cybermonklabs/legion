@@ -879,18 +879,20 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 //
 // Which notices count as the same one is the kind's own rule (record.NoticePerClaim): a kind
 // that speaks for the project is one wake per project, which is what the slot wakes and the tick
-// want, and a kind that speaks for one claim is one wake per claim — its issue and its role. The
-// second is the provider-errors notice: in an outage every claim's turns fail, each claim owes a
-// notice of its own, and the machine tells at exactly the sixth turn in a row, so a notice
-// dropped because another claim's still waited would never be sent. Two claims of one issue, an
-// architect and its worker, are two such claims, which is why the role is part of the key. The
-// tree-stalled notice is keyed the same way with no role at all, which keys it by its issue
-// alone: a role that is empty is a term the pending read leaves out.
+// want, and a kind that speaks for one claim is one wake per claim — its issue, its role and the
+// claim the notice names (record.Notice.Claim, none for the role's own claim). The second is the
+// provider-errors notice: in an outage every claim's turns fail, each claim owes a notice of its
+// own, and the machine tells at exactly the sixth turn in a row, so a notice dropped because
+// another claim's still waited would never be sent. Two claims of one issue, an architect and its
+// worker, or a role's second claim (record.WorkerClaim), are two such claims,
+// which is why the role and the claim are part of the key. The tree-stalled notice is keyed the
+// same way with no role and no claim at all, which keys it by its issue alone: a role and a claim
+// that are empty are terms the pending read leaves out.
 //
 // It answers whether it queued a row. Two of its own rules queue nothing and are no error: no
 // controller is registered, and the controller that registers next reads the project's state at
 // its start, so a wake queued now would only repeat it; and an older notice of the same
-// kind, issue and role still waits unsent. A caller that records something of its own about
+// kind, issue, role and claim still waits unsent. A caller that records something of its own about
 // the wake must know which happened, and one does: the stalled-tree rule marks a root only for
 // a notice that went into the outbox, in this same transaction, so a tree that stopped while
 // no controller ran is told at a later pass instead of being marked told and lost
@@ -900,11 +902,11 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	if err != nil || session == "" {
 		return false, err
 	}
-	of, from := "", claim.Role("")
+	of, from, named := "", claim.Role(""), claim.Token("")
 	if record.NoticePerClaim(notice.Kind) {
-		of, from = issue, notice.Role
+		of, from, named = issue, notice.Role, notice.Claim
 	}
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of, from)
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of, from, named)
 	if err != nil || pending {
 		return false, err
 	}
@@ -1138,36 +1140,37 @@ func (a *Admission) logUnclassified(rows []record.HeldIssue, issues []record.Iss
 	}
 }
 
-// phaseWorker is one candidate of a repair over phase workers: the issue, the root of its tree
-// as the live records hold it, the role that works the issue's phase and the claim of the agent
-// that works that role's step (record.WorkerClaimOf). The entry repair holds a root's own
-// architect in the same shape (rootArchitectOf).
+// phaseWorker is one candidate of a repair over phase workers: the issue, standing at the phase
+// its step runs as (workflow.IssueAtStep), the root of its tree as the live records hold it, the
+// role of the step, the claim of the agent that works that step, the scope of the step's task and
+// the step's row (workflow.OpenStepWorkers). The entry repair holds a root's own architect in the
+// same shape (rootArchitectOf), with no scope, and with the architect's row now as its row
+// (readSlotHolders).
 type phaseWorker struct {
 	issue record.Issue
 	root  record.Issue
 	role  claim.Role
 	token claim.Token
+	scope workflow.TaskScope
+	row   record.PhaseRow
 }
 
-// phaseWorkersOf is issue as candidates of a repair over phase workers, one for each of its steps
-// that take work (workflow.OpenStepsOf, which reads the running steps with the issue, so at step
-// the role the plan gives a step), where the record shows the issue's work under way in a tree
-// that does not linger, and none otherwise. project is the project's claim
-// token (claim.ProjectToken), and byKey is the project's live records by key, which the tree
-// roots are read from and which the slot repair walks its slots and its issues in accepting,
-// retro or merging through. entries is the caller's one batched read of the phases rows of its
-// candidates (record.Store.PhaseEntries), which the claim of each step's worker is read from
-// (record.WorkerClaimOf): a keyed agent on a step of another role is that step's worker.
+// phaseWorkerRoot is the root of issue's tree where issue is a candidate of a repair over phase
+// workers, and whether it is one: it has steps that take work (workflow.OpenStepsOf, which reads
+// the running steps with the issue, so at step the role the plan gives a step), the record shows
+// its work under way, and its tree does not linger. byKey is the project's live records by key,
+// which the tree roots are read from and which the slot repair walks its slots and its issues in
+// accepting, retro or merging through.
 //
 // Its two callers are the repairs over phase workers: the tick's silent list (silentWorkers,
 // through phaseWorkers) and the selection of the roles behind the entry their phases row names
-// (owedEntryRoles, which resumeSlottedWorkers sends). They select one candidate the same way so
-// that the two read one claim alike, and each judges what it selected in a loop of its own,
-// which is where the two differ. A silent claim behind its entry is the one both can name:
-// admission sends it that entry's work (workflow.SendOwedEntry) and so does the silence handler
-// (workflow's repairSilence), and whichever writes first leaves a queued start carrying that
-// entry, which the other's rule reads and passes over (workflow.OwedEntry, and the queued start
-// unpromptedPhaseWorker refuses).
+// (owedEntryRoles, which resumeSlottedWorkers sends). They select their candidates the same way,
+// and name each candidate's workers the same way (phaseWorkersOf), so that the two read one claim
+// alike, and each judges what it selected in a loop of its own, which is where the two differ. A
+// silent claim behind its entry is the one both can name: admission sends it that entry's work
+// (workflow.SendOwedEntry) and so does the silence handler (workflow's repairSilence), and
+// whichever writes first leaves a queued start carrying that entry, which the other's rule reads
+// and passes over (workflow.OwedEntry, and the queued start unpromptedPhaseWorker refuses).
 //
 // A candidate with no work where it stands is passed over, because both repairs are about a
 // worker that is owed a turn, and that candidate has none to start. The gate is unreachable on
@@ -1178,58 +1181,99 @@ type phaseWorker struct {
 // worker role of its own, in a state record.AtWork answers false for, is sent nothing by either
 // repair, and so record.AtWork stays the one statement of what work is rather than a second list of
 // phases here.
-//
-// An issue whose key yields no claim token has no run to read, so it is passed over rather
-// than failing the whole fact, as the wait reconcile passes over such a root (workflow's
-// ReconcileAwaiting). A claim that works two of the issue's steps is one candidate, and each
-// candidate's issue stands at the phase its step runs as (workflow.IssueAtStep).
-func (a *Admission) phaseWorkersOf(project string, issue record.Issue, byKey map[string]record.Issue,
-	facts record.LineFacts, entries map[record.PhaseRole]record.PhaseEntry,
-) []phaseWorker {
-	steps := workflow.OpenRoleSteps(issue)
-	if len(steps) == 0 || !record.AtWork(issue, facts.Gates[issue.Tree]) {
-		return nil
+func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts record.LineFacts) (record.Issue, bool) {
+	if len(workflow.OpenStepsOf(issue)) == 0 || !record.AtWork(issue, facts.Gates[issue.Tree]) {
+		return record.Issue{}, false
 	}
 	root, rooted := byKey[issue.Tree]
 	if !rooted || root.Lingers() {
-		return nil
+		return record.Issue{}, false
 	}
-	var workers []phaseWorker
-	for _, step := range steps {
-		token, err := record.WorkerClaimOf(project, issue.Key, step.Role, entries)
-		if err != nil || slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
-			continue
-		}
-		workers = append(workers, phaseWorker{issue: workflow.IssueAtStep(issue, step), root: root, role: step.Role, token: token})
-	}
-	return workers
+	return root, true
 }
 
-// phaseWorkers is, of candidates, every one phaseWorkersOf selects, with that role's run: the
-// candidates of the tick's silent list (silentWorkers). The phases rows the claims are read from
-// are one batched record.Store.PhaseEntries read over the candidates, and the runs one batched
-// record.RoleRuns call, never a call per candidate, because a tick runs over the whole project.
+// phaseWorkersOf is issue, a candidate phaseWorkerRoot selected under root, as candidates of a
+// repair over phase workers: one for each of its steps that take work, with the claim of the
+// worker on that step, the scope of its task and its row (workflow.OpenStepWorkers), over rows and
+// stored, the issue's phases rows and the plan of its run, which each caller reads for every
+// candidate in one statement (record.Store.PhasesOf, PlansOf). A claim that works two of the issue's
+// steps is one candidate, and each candidate's issue stands at the phase its step runs as
+// (workflow.IssueAtStep). An issue whose workers cannot be named — a key that yields no claim
+// token, or a plan that holds no task a running step names — has no run to read, so it is logged
+// with the error and passed over rather than failing the whole fact, as the wait reconcile passes
+// over such a root (workflow's ReconcileAwaiting).
+func (a *Admission) phaseWorkersOf(issue, root record.Issue, rows []record.PhaseRow, stored *record.StoredPlan) []phaseWorker {
+	workers, err := workflow.OpenStepWorkers(issue, stored, rows)
+	if err != nil {
+		a.log.Warn("admission passes over an issue whose steps' workers cannot be named", "issue", issue.Key, "error", err)
+		return nil
+	}
+	candidates := make([]phaseWorker, 0, len(workers))
+	for _, worker := range workers {
+		candidates = append(candidates, phaseWorker{issue: workflow.IssueAtStep(issue, worker.Step), root: root, role: worker.Step.Role,
+			token: worker.Token, scope: worker.Scope, row: worker.Row})
+	}
+	return candidates
+}
+
+// stepReading is the phases rows and the plan of each candidate of a repair over phase workers,
+// read for all of them in one statement each (record.Store.PhasesOf, PlansOf), never a read per
+// candidate: the tick runs over the whole project, and the slot repair on every pass.
+type stepReading struct {
+	rows  map[string][]record.PhaseRow
+	plans map[string]*record.StoredPlan
+}
+
+// readSteps reads the phases rows of issues and the plans of those of them that stand at an open
+// step (workflow.OpenStepsOf), the only ones whose workers a plan names (stepReading). No issue
+// reads no rows, and no issue at an open step reads no plan, since neither read is made then.
+func (a *Admission) readSteps(ctx context.Context, tx pgx.Tx, issues []record.Issue) (stepReading, error) {
+	keys := make([]string, 0, len(issues))
+	var stepped []string
+	for _, issue := range issues {
+		keys = append(keys, issue.Key)
+		if len(workflow.OpenStepsOf(issue)) > 0 {
+			stepped = append(stepped, issue.Key)
+		}
+	}
+	rows, err := a.store.PhasesOf(ctx, tx, keys)
+	if err != nil {
+		return stepReading{}, fmt.Errorf("read the phases rows of %d candidates of a repair over phase workers: %w", len(keys), err)
+	}
+	plans, err := a.store.PlansOf(ctx, tx, stepped)
+	if err != nil {
+		return stepReading{}, fmt.Errorf("read the plans of %d candidates of a repair over phase workers: %w", len(stepped), err)
+	}
+	return stepReading{rows: rows, plans: plans}, nil
+}
+
+// phaseWorkers is, of candidates, every one phaseWorkerRoot selects, as phaseWorkersOf names them,
+// with each worker's run: the candidates of the tick's silent list (silentWorkers). The phases rows
+// and the plans the workers are named from are read over the selected candidates in one statement
+// each (readSteps), and the runs one batched record.RoleRuns call, never a call per candidate,
+// because a tick runs over the whole project.
 func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []record.Issue,
 	byKey map[string]record.Issue, facts record.LineFacts,
 ) ([]phaseWorker, map[claim.Token]record.RoleRun, error) {
-	project, err := claim.ProjectToken(a.project)
+	type selected struct{ issue, root record.Issue }
+	var chosen []selected
+	var issues []record.Issue
+	for _, issue := range candidates {
+		if root, ok := phaseWorkerRoot(issue, byKey, facts); ok {
+			chosen = append(chosen, selected{issue: issue, root: root})
+			issues = append(issues, issue)
+		}
+	}
+	steps, err := a.readSteps(ctx, tx, issues)
 	if err != nil {
 		return nil, nil, err
 	}
-	issues := make([]string, 0, len(candidates))
-	for _, issue := range candidates {
-		issues = append(issues, issue.Key)
-	}
-	entries, err := a.store.PhaseEntries(ctx, tx, issues)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the phases rows of %d phase workers: %w", len(issues), err)
-	}
 	var workers []phaseWorker
 	var keys []record.RoleRunKey
-	for _, issue := range candidates {
-		for _, worker := range a.phaseWorkersOf(project, issue, byKey, facts, entries) {
+	for _, c := range chosen {
+		for _, worker := range a.phaseWorkersOf(c.issue, c.root, steps.rows[c.issue.Key], steps.plans[c.issue.Key]) {
 			workers = append(workers, worker)
-			keys = append(keys, record.RunKey(worker.token, issue, worker.role))
+			keys = append(keys, record.RunKey(worker.token, c.issue, worker.role))
 		}
 	}
 	if len(keys) == 0 {
@@ -1295,12 +1339,13 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 // deployment's roll-forward is the answer to it.
 //
 // The candidates are the project's live issues, each selected as the repair of a slot selects
-// its own (phaseWorkersOf) and read in one batch (phaseWorkers). The last step and the report
-// come from the claim the record holds (record.RoleClaim), because admission holds no claim of
-// the supervisor at all, where the sweep reads the live one.
+// its own (phaseWorkerRoot, phaseWorkersOf) and read in one batch (phaseWorkers): one worker for
+// each step that takes work. The last step and the report come from the claim the record holds
+// (record.RoleClaim), because admission holds no claim of the supervisor at all, where the sweep
+// reads the live one.
 //
-// The list is in issue order so that two ticks over one record name the silent issues in one
-// order, whatever order the live read answered in.
+// The list is in issue order, and the steps of one issue in task id order, so that two ticks over
+// one record name the silent issues in one order, whatever order the live read answered in.
 func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) ([]record.SilentIssue, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
@@ -1324,10 +1369,10 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		}
 		// A worker owed no turn is left out, as the silence handlers leave it (workflow's
 		// phaseWorkerRecord): a merged root's merger, or a role whose completion of this phase
-		// entry was accepted. The rules read no store, so the pull request and the phase row
-		// that say so are read here, and only for a worker a rule has already named, never for
-		// every issue of the project.
-		_, owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, tx, held.issue, held.role)
+		// entry was accepted on its step's row. The rules read no store, so the pull request that
+		// says so is read here, and only for a worker a rule has already named, never for every
+		// issue of the project.
+		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, tx, held.issue, held.row)
 		if err != nil {
 			return nil, err
 		}
@@ -1344,7 +1389,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		}
 		silent = append(silent, entry)
 	}
-	slices.SortFunc(silent, func(x, y record.SilentIssue) int { return cmp.Compare(x.Issue, y.Issue) })
+	slices.SortStableFunc(silent, func(x, y record.SilentIssue) int { return cmp.Compare(x.Issue, y.Issue) })
 	return silent, nil
 }
 
@@ -4283,8 +4328,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // ordinary case of a phase still to be worked, so gating that start on a claim row would mean the
 // phase never runs again.
 //
-// The roles are enumerated as every other sweep of them does, over claim.Roles (the engine's
-// everyClaim).
+// The claims are enumerated as every other sweep of them does, over record.Store.IssueClaims (the
+// engine's one read of an issue's claims).
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
 // (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass
@@ -4320,18 +4365,19 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	type roleToken struct {
 		role  claim.Role
 		token claim.Token
+		// owner marks the claim as a phase worker's own, the one workflow.ScopeWorker gives the
+		// step of its task: it takes StartPromotedWorker's start rather than the generic start
+		// the other claims take. Marking it on the token read from the phases rows, rather than
+		// looking the owner up again by role, gives a numbered agent that works the step its own
+		// one start where two claims of one issue hold the role (record.WorkerClaim).
+		owner bool
+		// scope is an owner's: the scope of the task of its step (workflow's PromotedScope), which
+		// its StartPromotedWorker starts on; the zero scope for every other claim.
+		scope workflow.TaskScope
 	}
 	type midPhaseMember struct {
 		issue record.Issue
-		// owners are the roles whose phase workers the return starts for the member, one for each
-		// of its steps that take work, none wherever it starts none: a step an architect works
-		// (accepting), a phase no step runs at, a member in awaiting_children, and a merging
-		// member whose pull request has merged.
-		owners []claim.Role
-		// scopes are the scopes the owners start on, one for each owner in its order: the scope of
-		// the task of the owner's step (workflow's PromotedScope).
-		scopes []workflow.TaskScope
-		roles  []roleToken
+		roles []roleToken
 		// carriedSlot is k12's exemption of the member's carried start, which the root's walk
 		// alone carries.
 		carriedSlot bool
@@ -4392,38 +4438,61 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				owners = nil
 			}
 		}
-		standing := midPhaseMember{issue: member, owners: owners, carriedSlot: carried}
-		// Each owner starts on the scope of the task of its step (workflow's PromotedScope), whose
-		// copy stands in that task's phase.
-		for _, owner := range owners {
-			scope, err := a.engine.PromotedScope(ctx, tx, member, owner)
+		standing := midPhaseMember{issue: member, carriedSlot: carried}
+		// One owner of each role starts (workflow.PromotedOwners), on the scope of the first open
+		// step of that role in task id order (workflow's PromotedScope), whose copy stands in that
+		// task's phase, with the claim of that step (workflow.ScopeWorker, read off the member's
+		// phases rows): the claim the promotion's start names (workflow.Engine.StartPromotedWorker),
+		// which may hold no claims row of its own yet, so it is taken here rather than only from
+		// IssueClaims below. Another task's claim of the role comes back with the stored claims
+		// below. Its token's refusal stays the fact's: the phase's own role is the member's work
+		// rather than a session brought back.
+		ownerClaims := map[claim.Token]bool{}
+		if len(owners) > 0 {
+			rows, err := a.store.Phases(ctx, tx, member.Key)
 			if err != nil {
 				return err
 			}
-			standing.scopes = append(standing.scopes, scope)
+			for _, owner := range owners {
+				scope, err := a.engine.PromotedScope(ctx, tx, member, owner)
+				if err != nil {
+					return err
+				}
+				token, err := workflow.ScopeWorker(scope, owner, rows)
+				if err != nil {
+					return err
+				}
+				ownerClaims[token] = true
+				standing.roles = append(standing.roles, roleToken{role: owner, token: token, owner: true, scope: scope})
+				keys = append(keys, record.RunKey(token, member, owner))
+			}
 		}
-		for _, role := range claim.Roles {
-			// The tree's architect is promotion's own start, with the task that hands it its
-			// tree; a member's own architect, which the daemon started with that member's first
-			// phase, is no phase worker and comes back with the rest.
-			if claim.IsTreeArchitect(role, member.Key, member.Tree) {
+		// Every other stored claim of the member comes back with the tree, named by its token with
+		// its stored role (record.Store.IssueClaims): two claims of one issue can hold one role
+		// (record.WorkerClaim), a second agent of a role among them, and each gets one start. An
+		// owner's own claim is already in from the phases above, and the tree's architect is
+		// promotion's own start, with the task that hands it its tree; a member's own architect is
+		// no phase worker and comes back with the rest.
+		stored, err := a.store.IssueClaims(ctx, tx, project, member.Key)
+		if err != nil {
+			return err
+		}
+		for _, c := range stored {
+			if ownerClaims[c.Token] || claim.IsTreeArchitect(c.Role, member.Key, member.Tree) {
 				continue
 			}
-			token, err := claim.NewToken(project, member.Key, role)
-			if err != nil {
-				// An issue whose key yields no claim token holds no claim row at all, so no role
-				// of it has ever run and none of the roles this brings back is started, as the
-				// slot repair passes over such an issue rather than failing the whole fact
-				// (resumeSlottedWorkers). The phase's own role is the member's work rather than
-				// a session brought back, and its token's refusal stays the fact's, as it was.
-				if !slices.Contains(owners, role) {
-					continue
-				}
-				return err
-			}
-			standing.roles = append(standing.roles, roleToken{role: role, token: token})
-			keys = append(keys, record.RunKey(token, member, role))
+			standing.roles = append(standing.roles, roleToken{role: c.Role, token: c.Token})
+			keys = append(keys, record.RunKey(c.Token, member, c.Role))
 		}
+		rank := func(r claim.Role) int {
+			if i := slices.Index(claim.Roles, r); i >= 0 {
+				return i
+			}
+			return len(claim.Roles)
+		}
+		slices.SortStableFunc(standing.roles, func(x, y roleToken) int {
+			return cmp.Or(cmp.Compare(rank(x.role), rank(y.role)), cmp.Compare(string(x.role), string(y.role)), cmp.Compare(x.token, y.token))
+		})
 		members = append(members, standing)
 		return nil
 	}
@@ -4456,16 +4525,19 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				return err
 			}
 		}
-		// R9 judges the member before any role of it comes back, as startMidPhaseMembers' doc says.
+		// R9 judges the member before any claim of it comes back, as startMidPhaseMembers' doc says.
+		// A phase worker's own claim (roleToken.owner) comes back through StartPromotedWorker and
+		// StopPromotedWorker below rather than the generic start the other claims take: the owner
+		// is the token workflow.ScopeWorker named off the phases rows, so the one a numbered agent
+		// works the step on gets its own start where two claims of one issue hold the role.
 		var held, started bool
 		var err error
-		for i, owner := range standing.owners {
-			at := slices.IndexFunc(standing.roles, func(r roleToken) bool { return r.role == owner })
-			if held || at < 0 || !workflow.StartFor(runs[standing.roles[at].token], root, member.GenerationOf("start", owner), member.Phase) {
+		for _, other := range standing.roles {
+			if !other.owner || held || !workflow.StartFor(runs[other.token], root, member.GenerationOf("start", other.role), member.Phase) {
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, standing.scopes[i], owner, standing.carriedSlot, root.Readmitted()); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, other.scope, other.role, standing.carriedSlot, root.Readmitted()); err != nil {
 				return err
 			}
 		}
@@ -4479,15 +4551,22 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			continue
 		}
 		for _, other := range standing.roles {
-			// No claim row, so the role has never run: there is no session to bring back and no
-			// task this start could carry, and the one it would make could only ever be woken by
-			// a message. Each start is the re-admission's, which a person's or the controller's todo
-			// made, so it names the root's re-admission and starts the hour of the claim's failed
-			// launches over once (record.SuperviseRequest.Readmission).
-			if slices.Contains(standing.owners, other.role) || runs[other.token].Claim == nil {
+			// No claim row, so the claim has never run: there is no session to bring back and no
+			// task this start could carry, and the one it would make could only ever be woken by a
+			// message. The phase worker's own claim comes back through StartPromotedWorker above.
+			// Each start is the re-admission's, which a person's or the controller's todo made, so
+			// it names the root's re-admission and starts the hour of the claim's failed launches
+			// over once (record.SuperviseRequest.Readmission).
+			if other.owner || runs[other.token].Claim == nil {
 				continue
 			}
-			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role,
+			// The row names the claim beside its role by the one rule (record.SuperviseClaimNamed):
+			// none for the role's own token, so the role runs read it back as that claim's.
+			named, err := record.SuperviseClaimNamed(project, member.Key, other.role, other.token)
+			if err != nil {
+				return err
+			}
+			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
 				Generation: member.GenerationOf("start", other.role), Phase: member.Phase, Readmission: root.Readmitted()}, now); err != nil {
 				return err
 			}
@@ -4511,13 +4590,15 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 
 // owedEntryRole is one role the entry work is owed to: the issue whose current phase it is the
 // role of, or the root whose own architect it is, the phases row the work and the entry are read
-// from, how the pass sends that work (Send), and the entry that role's claim was last given, which
-// only the log line of the send reads. It stays unexported: the shape of this selection is this
-// package's, and the one question another package asks of it is OwesEntryWork's yes or no.
+// from, the scope of a phase worker's step's task, which its work is sent on (none for an
+// architect), how the pass sends that work (Send), and the entry that role's claim was last given,
+// which only the log line of the send reads. It stays unexported: the shape of this selection is
+// this package's, and the one question another package asks of it is OwesEntryWork's yes or no.
 type owedEntryRole struct {
 	Issue record.Issue
 	Role  claim.Role
 	Row   record.PhaseRow
+	Scope workflow.TaskScope
 	Send  entrySend
 	Given int64
 }
@@ -4632,14 +4713,17 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // size of it on every pass, while the rule asked here costs two map lookups for each issue
 // in accepting, retro or merging, of which a healthy project has a handful.
 //
-// Only the roles of each candidate's steps that take work are read (workflow.OpenStepsOf, which at
-// step names the role of the running step, in the selection both repairs over phase workers make,
-// phaseWorkersOf), and a root's own architect (rootArchitectOf), so a role the issue's step has
-// left is no part of the answer: its phases row keeps the entry it was last handed work on, and
-// nothing here would ever send that work again. A step's own worker is held where a worker of
-// that issue has work where it stands (readSlotHolders, record.AtWork).
+// Only the workers of each candidate's steps that take work are read, one for each step, each with
+// its step's claim, scope and row (workflow.OpenStepWorkers, in the selection both repairs over
+// phase workers make, phaseWorkersOf), and a root's own architect (rootArchitectOf), so a role the
+// issue's step has left is no part of the answer: its phases row keeps the entry it was last
+// handed work on, and nothing here would ever send that work again. Each step's worker is weighed
+// against the entry its step's row names and sent that row's work on its step's scope, so where two
+// tasks each stand at a step of one role, each step is repaired by its own claim and row. A step's
+// own worker is held where a worker of that issue has work where it stands (phaseWorkerRoot,
+// record.AtWork).
 //
-// The per-issue tests of the shared selection (phaseWorkersOf) bound the phase workers it names,
+// The per-issue tests of the shared selection (phaseWorkerRoot) bound the phase workers it names,
 // and they are what keeps it from starting a worker the cap has not admitted:
 // workflow.OpenStepsOf answers no step of the architect, whose accepting is the own phase of the
 // architect that owns the issue, so the selection passes over it, and record.AtWork is false for
@@ -4674,11 +4758,10 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // them.
 //
 // The whole selection asks the same statements whatever number of slots the project holds,
-// which is what every pass of the project pays (the statements a fact's pass asks): the two
-// batched reads of readSlotHolders, and, for the rare holder that is owed something, that
-// holder's own reads — the architect's reach, and the phases row whose work is sent. It answers
-// the reading beside the selection, since the stall reading the pass makes after its sends reads
-// the same holders (architectStalls).
+// which is what every pass of the project pays (the statements a fact's pass asks): the batched
+// reads of readSlotHolders, and, for the rare architect that is owed something, its reach. It
+// answers the reading beside the selection, since the stall reading the pass makes after its sends
+// reads the same holders (architectStalls).
 func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts,
 ) ([]owedEntryRole, slotReading, error) {
@@ -4691,8 +4774,9 @@ func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []reco
 }
 
 // slotHolder is one role of a candidate the rule weighs, an issue holding a slot, one past its
-// review or a root released for a wait: the issue, its tree's root, the role and its claim token,
-// in the shape both selections answer (phaseWorker: phaseWorkersOf and rootArchitectOf), and when
+// review or a root released for a wait: the issue, its tree's root, the role, its claim token and
+// its row (for a phase worker its step's scope and row, for a root's architect its row now), in
+// the shape both selections answer (phaseWorker: phaseWorkersOf and rootArchitectOf), and when
 // the issue was admitted (record.Slot.AdmittedAt), which the gate arm of the stall reading weighs
 // its bound from (architectStalls). An issue in accepting, retro or merging and a root released for a wait hold
 // no slot and carry the zero time, and that arm reads a root at admitted with no step of its
@@ -4703,15 +4787,13 @@ type slotHolder struct {
 	admittedAt time.Time
 }
 
-// slotReading is what one pass reads of the holders its selection names, once: the holders, the
-// run of each holder's role (record.RoleRun) and the phase entry each holder's row names with the
-// moment it was raised (record.Store.PhaseEntries). The selection of the owed roles (owedOf) and
-// the stall reading of the roots' architects (architectStalls) both read it, so the pass that
-// sends and then wakes asks the two batched statements once.
+// slotReading is what one pass reads of the holders its selection names, once: the holders, each
+// with its row, and the run of each holder's role (record.RoleRun). The selection of the owed
+// roles (owedOf) and the stall reading of the roots' architects (architectStalls) both read it, so
+// the pass that sends and then wakes asks the batched statements once.
 type slotReading struct {
 	holders []slotHolder
 	runs    map[claim.Token]record.RoleRun
-	entries map[record.PhaseRole]record.PhaseEntry
 }
 
 // readSlotHolders is the reading owedEntryRoles weighs, over its domain: every slot of the
@@ -4723,9 +4805,9 @@ type slotReading struct {
 // one issue. The phase's own worker is held where a worker of that issue has work where it
 // stands: a slot no longer says one has — an issue keeps its row through phases no worker of it
 // works (record.KeepsSlot) — so a candidate record.AtWork answers false for is passed over, at
-// the skip the shared selection states (phaseWorkersOf). The caller hands that selection the facts
-// of its own pass, so the gate AtWork is asked with is the issue's real one and the call stays
-// honest against its contract, at one map lookup a candidate.
+// the skip the shared selection states (phaseWorkerRoot). The caller hands that selection the
+// facts of its own pass, so the gate AtWork is asked with is the issue's real one and the call
+// stays honest against its contract, at one map lookup a candidate.
 //
 // A root released for a wait (record.Issue.ReleasedForWaitAt, releaseSlotsForWaits) holds no row
 // and goes on working, and its architect alone is held: a root at admitted whose design gate has
@@ -4737,15 +4819,15 @@ type slotReading struct {
 // a row (releaseSlots clears it), and the loop asks the same two terms the past-review half asks,
 // so a parked root, or one whose tree left the workflow, is weighed by nothing here.
 //
-// It reads over at most the cap's worth of slotted issues, the handful in accepting, retro or merging and the
-// roots released for a wait, which the cap does not bound, through one batched read of the
-// candidates' phases rows (record.Store.PhaseEntries): the entry each holder's row names with the
-// moment it was raised, the zero entry where the record holds no row of that role, and the claim
-// that works each step (phaseWorkersOf), so the candidates are gathered before any is held. Then
-// one batched record.RoleRuns read rather than a read per holder. Both are one statement for the
-// whole pass: every root's architect of the domain is weighed beside its phase's worker on every
-// pass of the project, and a statement a candidate is hundreds of round trips a pass for a project
-// running hundreds of trees (TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
+// It reads over at most the cap's worth of slotted issues, the handful in accepting, retro or
+// merging and the roots released for a wait, which the cap does not bound, through one batched
+// read of the candidates' phases rows and one of their plans (readSteps): each step's worker,
+// scope and row (phaseWorkersOf), and each root architect's row now (record.PhaseRowOf), the zero
+// row where the record holds no row of the architect, so the candidates are gathered before any is
+// held. Then one batched record.RoleRuns read rather than a read per holder. Each is one statement
+// for the whole pass: every root's architect of the domain is weighed beside its phase's workers on
+// every pass of the project, and a statement a candidate is hundreds of round trips a pass for a
+// project running hundreds of trees (TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
 func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts,
 ) (slotReading, error) {
@@ -4802,15 +4884,13 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		seen[issue.Key] = struct{}{}
 		candidates = append(candidates, candidate{issue: issue, architectOnly: true})
 	}
-	if len(candidates) == 0 {
-		return read, nil
-	}
-	weighed := make([]string, 0, len(candidates))
+	weighed := make([]record.Issue, 0, len(candidates))
 	for _, c := range candidates {
-		weighed = append(weighed, c.issue.Key)
+		weighed = append(weighed, c.issue)
 	}
-	if read.entries, err = a.store.PhaseEntries(ctx, tx, weighed); err != nil {
-		return slotReading{}, fmt.Errorf("read the phase entries of %d slot holders: %w", len(weighed), err)
+	steps, err := a.readSteps(ctx, tx, weighed)
+	if err != nil {
+		return slotReading{}, err
 	}
 	var keys []record.RoleRunKey
 	hold := func(held phaseWorker, admittedAt time.Time) {
@@ -4819,15 +4899,18 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	}
 	for _, c := range candidates {
 		if !c.architectOnly {
-			for _, worker := range a.phaseWorkersOf(project, c.issue, byKey, facts, read.entries) {
-				hold(worker, c.admittedAt)
+			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
+				for _, worker := range a.phaseWorkersOf(c.issue, root, steps.rows[c.issue.Key], steps.plans[c.issue.Key]) {
+					hold(worker, c.admittedAt)
+				}
 			}
 		}
-		// The architect of a root is weighed beside the phase's worker, because two roles can
+		// The architect of a root is weighed beside the phase's workers, because two roles can
 		// stand on one issue: a root at admitted holds no phase worker at all, and a root a
 		// hand-over carried in has both its phase's worker and an architect that has still to
 		// be told the tree is its own.
 		if architect, selected := a.rootArchitectOf(project, c.issue); selected {
+			architect.row = record.PhaseRowOf(steps.rows[c.issue.Key], claim.RoleArchitect)
 			hold(architect, c.admittedAt)
 		}
 	}
@@ -4846,7 +4929,9 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 	var owed []owedEntryRole
 	for _, held := range read.holders {
 		run := read.runs[held.token]
-		entry := read.entries[record.PhaseRole{Issue: held.issue.Key, Role: held.role}]
+		// Each holder is weighed against the entry its row names: a phase worker's step's row,
+		// whose work it is sent (phaseWorkersOf), and a root architect's row now.
+		row, entry := held.row, record.EntryOfRow(held.row)
 		send := sendPhaseEntry
 		if held.role == claim.RoleArchitect {
 			send = resendArchitectStart
@@ -4911,16 +4996,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 				continue
 			}
 		}
-		// The role's phases row is read here, once the role is owed its entry's work, so a
-		// holder owed nothing costs no query of its own. The whole row is read and carried out
-		// of here, so the row whose work is sent is read once per owed role, in the transaction
-		// the entry above was read in.
-		rows, err := a.store.Phases(ctx, tx, held.issue.Key)
-		if err != nil {
-			return nil, fmt.Errorf("read the phase rows of %s: %w", held.issue.Key, err)
-		}
-		row := record.PhaseRowOf(rows, held.role)
-		owed = append(owed, owedEntryRole{Issue: held.issue, Role: held.role, Row: row, Send: send, Given: workflow.GivenEntry(run)})
+		owed = append(owed, owedEntryRole{Issue: held.issue, Role: held.role, Row: row, Scope: held.scope, Send: send, Given: workflow.GivenEntry(run)})
 	}
 	return owed, nil
 }
@@ -5079,13 +5155,9 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			startedArchitect(role.Issue.Key)
 			store.OnCommit(ctx, behind)
 		case sendPhaseEntry:
-			// The worker is sent its entry's work on the scope of its role's step's task
-			// (workflow's PromotedScope), as the promotion's start is.
-			scope, err := a.engine.PromotedScope(ctx, tx, role.Issue, role.Role)
-			if err != nil {
-				return err
-			}
-			if err := a.engine.SendOwedEntry(ctx, tx, scope, role.Role, role.Row); err != nil {
+			// The worker is sent its step's row's work on the scope of its step's task, with the
+			// claim of that step (phaseWorkersOf, workflow.OpenStepWorkers).
+			if err := a.engine.SendOwedEntry(ctx, tx, role.Scope, role.Role, role.Row); err != nil {
 				return fmt.Errorf("start the worker of slotted issue %s again: %w", role.Issue.Key, err)
 			}
 			store.OnCommit(ctx, behind)
@@ -5198,8 +5270,8 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		return finished, nil
 	}
 	// The claim each kept row would start is the claim of its role's worker
-	// (record.WorkerClaimOf), read from the rows' phases rows in one statement: a keyed agent on a
-	// step of another role is that step's worker. A row whose issue and role yield no claim token
+	// (record.WorkerClaimOf), read from the rows' phases rows in one statement (the claim
+	// record.WorkerClaim names). A row whose issue and role yield no claim token
 	// has no run to read, as the slot repair's holders have none (resumeSlottedWorkers): it stays
 	// owed and the rule passes over it rather than failing the whole fact.
 	owedIssues := make([]string, 0, len(kept))

@@ -6,7 +6,44 @@ paths: [packages/envoy/internal/dispatch/pmdoc]
 ---
 Parse, render and search over the Proof document tree: the typed-block schema (`schema/blocks.json`), block-id minting and repair, and the fixtures generated from the fork's headless engine (`gen`). The package `pmdoc` imports three other packages of the server: `model`, `text` and the small byte-bounded cache `bytelru`. It also imports `internal/contracts`, the Go package of the `contracts` component, for the size limit of a markdown document (`MaxDocumentBytes`).
 
+Core nodes and marks use typed attribute fields (`attrs.go`).
+A node's `Attrs{BlockID, Core, Block, carried}` holds its id, its core fields or typed block values, and any carried attributes.
+A mark's `MarkAttrs` holds its core fields and any unrecognized attributes.
+An `Attr[T]` distinguishes an absent field, an explicit null and a held value.
+The tree stores each core number as a `float64`, including each width in a table cell's `colwidth`.
+When writing Yjs, `yjsAttributeValue` follows lib0's integer rule: a whole number with magnitude at most 2³¹−1 uses tag 125, except negative zero.
+Other core numbers go to the encoder as `float64` values.
+
+The private `carried` map preserves attributes that this build does not declare and values that do not match their fields.
+It keeps those values in the form Yjs supplied so the encoders can write them back without converting them.
+When a transform replaces a typed field, it removes any carried value with the same name.
+Typed blocks keep their values in `BlockValues` instead, so validation can still refuse an attribute the installed manifest does not declare.
+A malformed non-string `blockId` stays in `carried` on both core and typed blocks; on a typed block, validation refuses it as outside the schema.
+Each core field's declaration gives its JSON name, the editor default, whether display JSON omits that default, and any live Yjs value for none.
+
+A heading's `level` is typed only for an integer from 1 to 6.
+An ordered list's `order` is typed only for an integer from 0 to 999,999,999.
+When later list items reach the largest marker, the renderer repeats it: CommonMark sets the start from the first marker alone.
+The decoder keeps other values unchanged in `carried`, and readers use the default of 1 for either field.
+`Read` does not refuse those malformed numbers: one collaborator's write must not make a document unreadable.
+Table spans remain typed numbers: the renderer already caps `colspan` at 1,000 and `rowspan` at the remaining rows, within a shared budget of 100,000 added cells.
+`IntOr` uses the caller's default for NaN, +Inf and -Inf, and saturates a finite value outside the Go `int` range.
+The server preserves `colwidth` but does not use the entries to size a table.
+
+`genviews` reads the `ask` and `check` entries in `schema/blocks.json` and writes `AskView` and `CheckView` to `block_views_generated.go`.
+The views read and write the `BlockValues` of a node, an opener or a patch without filling in defaults.
+From `packages/envoy`, run `go generate ./internal/dispatch/pmdoc/` after changing those entries.
+
 The schema is at version 15. A manifest element can name `since`, the version from which a build reads it, and `creatable_since`, the version from which a build creates it. Where the manifest names neither, as for each node, each mark, the `callout` and `ask` blocks and most attributes, the compiled manifest sets both to 1 (`normalizeVersions`, `manifest.go`). A build at or above `since` and below `creatable_since` reads the element but refuses a write that adds it to a document that does not hold it (`refuseUncreatable`), unless a test process is told to create it (`DISPATCH_TEST_CREATE_STAGED`, which `dispatch-server` describes).
+
+`compileManifest` is the only function that interprets `waits_on_person`.
+`TypeWaitsOnPerson` tests membership in the installed manifest's set of waiting types, and `WaitingTypes` lists them in manifest order.
+The embedded manifest marks exactly one type, `ask`, as waiting; the process refuses to start if the file marks none or more than one.
+A waiting type must use the content rule `paragraph+ bullet_list?`.
+It must declare each attribute that the embedded waiting type reads from version 1, with the same kind, `server` flag, effective `markdown` flag (true when omitted), `since` version and, for an enum, each choice that this build reads as of the store's schema version, in order.
+A choice counts only as of the lower of the store's version and this build's, so a choice that only a newer release reads, which a store that release migrated holds, does not refuse the store.
+`shaped` is not required because it is read from version 12.
+This server rule does not change the schema version.
 
 Among its attributes, the `plan_task` block declares `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9), and `merges` (read from 11, created from 12). `owner` is a string that names the role of the task's sub-owner. `merges` is an enum with the values `"true"` and `"false"`. This build creates `parent`, `owner` and `merges` (`TestThisBuildCreatesTheTaskMerges`). It reads the `decision` and `reading` blocks, every attribute of `decision` and an ask's `shaped` from version 12 and creates them from version 15, so this build creates them and a build at version 12, 13 or 14 reads them and creates none. It reads the `plan_role` block from version 13 and creates it from version 16, so it does not create it, unless a test process is told to create it (`DISPATCH_TEST_CREATE_STAGED`, which `dispatch-server` describes), and a build at version 12 does not declare it (`TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion`). The `check` block declares `ci_repo`, a string that names one GitHub repository as `owner/repo`, read from version 14 and created from version 16. This build reads `ci_repo` and does not create it, unless a test process is told to create it. A build at version 13 does not declare `ci_repo`, and reads a check that holds it as an element it does not know (`TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack`). Version 14 moved the `creatable_since` of the `decision` group and of `plan_role` from 14 to 15, and version 15 moved that of `plan_role` and `ci_repo` from 15 to 16: a raise of the version by a change that is not an element's writer sets that element's `creatable_since` to the new version plus one (`TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo`). A release that creates a staged attribute follows a deployed release that reads it (see “Stored documents” in `packages/envoy/cmd/dispatch/README.md`).
 
@@ -15,6 +52,22 @@ A build at version 7 does not declare `owner`. It reads a document that holds `o
 The display trees a read shows beside stored text (`DisplayJSON`) are kept in one cache per process (`displayCache`, a `bytelru`), bounded at `DisplayCacheBytes`, 64 MiB. Each tree is charged what it holds: its array, its key and its entry (`displayCacheEntrySize`).
 
 `ReadInView` reads the document's fragment as a remote apply has left it, for a check that runs inside that apply (`crdt.Doc.SetApplyCheck`) under the document's write lock: it reads each text through the apply's own view (`crdt.ApplyView.TextDelta`), which takes no lock, where `ReadForRendering`'s `ToDelta` takes that lock and would deadlock. Like `ReadForRendering`, it copies none of the document's values, so its caller renders the tree and drops it before the check returns (`TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck`).
+
+Attribute numbers compare as `float64`, with two NaNs treated as equal; value types inside carried objects still matter.
+Encoding the edit token, display tree or full JSON writes NaN and both infinities as `null`; encoding does not mutate the tree or its live Yjs document.
+The Y.Text key of an anchor mark is its type and a digest of its canonical attributes (`markAttributeKey`), in which a NaN or an infinity is written as `null`.
+
+`testdata/attribute-encodings.json` captures the base build's attribute encodings for the regression test `TestEveryAttributeEncodingIsTheBases`.
+To make the capture again, copy `attribute_encodings_test.go` and `testdata/browser-attributes.json` into their corresponding paths in a checkout of the base commit.
+Run the command in the fixture's first field, `command`, from the root of that checkout.
+When capturing a different base, set `PMDOC_CAPTURE_BASE` to that commit.
+Copy the resulting `testdata/attribute-encodings.json` from the base checkout back into this tree.
+
+The fixture lists its partial captures in `recapture_commands`, in the order they ran.
+To capture only named in-memory rows after an approved change, run the matching command from the root of a copy of that revision with the existing fixture in place.
+The command sets `PMDOC_CAPTURE_ROWS` to the comma-separated row names, `PMDOC_CAPTURE_BASE` to the recapture revision, and `PMDOC_CAPTURE_REASON` to the decision that changed the rows.
+It records the revision and reason on those rows and leaves the original `command`, `base` and other rows unchanged.
+It appends the command or replaces the entry with the same rows, revision and reason.
 
 `VersionSource` (`version_source.go`) lists a stored document version from its own bytes, for a reader of a past version that must not read a rendering of it. It lists every block of the version's whole parse in document order, each with its path (`2.0` is the first block of the document's third block), its type and the id its markdown names, with no id repaired or minted. For each typed block, at every depth the parser admits one, it also lists the block's byte range in the stored bytes and every attribute its opening line holds, in the schema's order, including an attribute whose schema entry has `markdown: false`. The parse reads front matter, CR LF, a lone carriage return and U+0000 as every other reader of a document does, and the listing maps each offset back to the stored bytes, so a range cuts those bytes unchanged (`TestSourceRangesKeepCRLFAndMultibyteBytes`, `TestNestedTypedSourceRangesDoNotNormalize`). It reads with the document parser's own goldmark configuration and refusals (`storedVersionReader`), with one reading of its own: a line of colons and a typed block's name with no attributes at all (`:::requirement`), which a stored version can hold, opens that block holding no attributes (`parseStoredDirectiveOpen`, marked on the parse by `storedOpeningKey`). `Parse` and every write refuse that line. The typed block parser records where each opening fence starts and the last line each typed block holds (`typedDirective.opener` and `end`): a typed block that no line of its own closes ends at that line, or at the closing line of the typed block that holds it. `VersionSource`'s one caller is the document service's source view (`dispatch-docs`).
 

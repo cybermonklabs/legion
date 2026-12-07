@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `BlockTypeSchema` has an optional `waits_on_person` field. Set it to `true` for a block type
+  that waits for a person's answer. If the field is absent, it means `false`.
+time: 2026-12-03T11:44:06Z
+custom:
+    Issue: block-waits-on-person

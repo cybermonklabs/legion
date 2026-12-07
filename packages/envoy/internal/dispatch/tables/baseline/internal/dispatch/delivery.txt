@@ -108,6 +108,7 @@ place func PruneAppliedDeliveries sites=1 writes=applied_deliveries
 place func PruneChanges sites=1 writes=delivery_changes
 place func PruneMergedPullRequestProgress sites=1 writes=delivery_reconcile_progress
 place func PutSettings sites=1 writes=delivery_reconcile_progress,delivery_settings
+place func QueueSessionTitles sites=1 writes=
 place func ReadDaysDeploys sites=1 writes=
 place func ReadDeployHistory sites=1 writes=
 place func ReadDeployedRepositories sites=1 writes=
