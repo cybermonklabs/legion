@@ -998,7 +998,9 @@ html:has([data-issue-page])
 @media (width < 80rem) and (any-pointer: coarse) {
   html:has([data-issue-page])
     [data-issue-composer]
-    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *):not([role="grid"] *) {
+    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *):not(
+      [role="grid"] *
+    ) {
     display: revert-layer;
   }
 
