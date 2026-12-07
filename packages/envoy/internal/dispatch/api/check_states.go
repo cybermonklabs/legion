@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -143,7 +144,28 @@ func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-
 // one connection of the lease pool and no more.
 func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 	ctx = store.WithTransactionTracking(ctx)
-	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.minGap, Waiting: c.hooks.waiting, Pass: c.pass})
+	var woken atomic.Bool
+	relay := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				woken.Store(true)
+				select {
+				case relay <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	duty.RunWoken(ctx, duty.WokenLoop{Wake: relay, MinGap: c.schedule.minGap, Waiting: c.hooks.waiting, Pass: func(ctx context.Context) time.Time {
+		if woken.Swap(false) {
+			c.pass(ctx)
+		}
+		return time.Time{}
+	}})
 }
 
 // pass settles up to batch issues that hold a due mark, the issue of the oldest mark first, each
