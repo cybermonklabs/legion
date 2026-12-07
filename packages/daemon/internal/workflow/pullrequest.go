@@ -1122,7 +1122,7 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, num
 // completion was applied with GitHub unread, or the pull request it read was closed without
 // merging since. The notice names the issue, the repository, the branch and the handoff commit,
 // and the topic of the implementer to tell: the claim that works the implementer's step
-// (implementerWorker, over the implementer's row read here). It says what to do. It tells
+// (rowWorker, over the implementer's row read here). It says what to do. It tells
 // nothing when the issue has left implementing, its implementer's handoff is another commit, or an
 // open or merged pull request is recorded: the read asked GitHub before the record changed, or the
 // merge told the architect (merged) and a completion moves the issue on it. A pull request
@@ -1145,7 +1145,7 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	worker, err := implementerWorker(issue, row)
+	worker, err := rowWorker(issue, claim.RoleImplementer, row)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1161,14 +1161,14 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 // pull request the record holds open for the issue, stands at another head: the issue stays in
 // implementing (heldImplementationReady, and handoff's hold of a completion applied with GitHub
 // unread). The reason names both heads and the topic of the implementer to tell
-// (implementerWorker), and says what moves the issue on in a way the `legion` tool takes, which
+// (rowWorker), and says what moves the issue on in a way the `legion` tool takes, which
 // holds an implementing round's record to the commit the workspace stands on, `@-`, and that
 // commit to the branch at origin: where the pull request's head holds the completion's commit,
 // the implementer stands on that head and completes there; where the completion's commit is newer,
 // GitHub did not move the pull request onto the push, and the implementer carries it with an empty
 // commit of its own, pushes it and completes there.
 func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr record.PullRequest) error {
-	worker, err := implementerWorker(issue, row)
+	worker, err := rowWorker(issue, claim.RoleImplementer, row)
 	if err != nil {
 		return err
 	}
@@ -1180,15 +1180,4 @@ func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, is
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
 			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, issue.Key, notify.RoleTopicPrefix, worker,
 			pr.HeadSHA, row.HandoffCommit, pr.Branch, pr.HeadSHA, row.HandoffCommit, issue.Key, issue.Key, issue.Key)})
-}
-
-// implementerWorker is the claim that works issue's implementer step, whose phases row is row
-// (record.WorkerClaim): the topic a notice tells the architect to reach the implementer on, not a
-// topic spelled from the role.
-func implementerWorker(issue record.Issue, row record.PhaseRow) (claim.Token, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
-	return record.WorkerClaim(project, issue.Key, claim.RoleImplementer, []record.PhaseRow{row})
 }
