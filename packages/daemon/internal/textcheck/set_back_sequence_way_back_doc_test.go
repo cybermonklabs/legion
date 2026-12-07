@@ -9,7 +9,6 @@ import "testing"
 // internal/store's TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads runs the header's
 // block over pending rows and reads what it leaves. This test holds the guide's block to that one,
 // so the block an operator runs is the block that test proves.
-// Reads docs/kubernetes.md and docs/rollbacks/*.md.
 const (
 	// setBackSequenceVersion is the version of the migration whose header carries the block.
 	setBackSequenceVersion = 20261120012547

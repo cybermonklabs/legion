@@ -28,11 +28,6 @@
 // late-completion and busy-relaunch proofs make (streamAnthropicToolUse).
 package daemon
 
-// Reads packages/pi-envoy/**, packages/pi-legion/**, packages/pi-shared/**,
-// packages/envoy-client/**, packages/cipher-client/**, packages/contracts/**, skills/**,
-// package.json, bun.lock, patches/**, scripts/pi-plugin-prepack.sh,
-// scripts/third-party-notices.ts and the Go sources under packages/daemon and packages/envoy.
-
 import (
 	"context"
 	"encoding/json"

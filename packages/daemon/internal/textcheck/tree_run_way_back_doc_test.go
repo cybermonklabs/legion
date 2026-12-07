@@ -1,7 +1,5 @@
 package textcheck
 
-// Reads docs/kubernetes.md and docs/rollbacks/*.md.
-
 import "testing"
 
 // The way back of the release that reads the tree's run stands in two files: the header of store

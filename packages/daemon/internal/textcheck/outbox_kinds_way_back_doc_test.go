@@ -1,7 +1,5 @@
 package textcheck
 
-// Reads docs/kubernetes.md and docs/rollbacks/*.md.
-
 import "testing"
 
 // The way back of the release that keeps the outbox's kinds in a table stands in two files: the

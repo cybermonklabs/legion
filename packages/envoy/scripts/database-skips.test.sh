@@ -40,11 +40,16 @@
 #      counter; a failure planted in internal/fold fails the counter, which prints it; a run of
 #      internal/fold alone prints database_skips=NONE and passes, and fails on that planted
 #      failure; and the option is refused beside --report and with no package.
-#   7. -run, as a leg of envoy-go-race-api pipes it in: a run of the API package under a -run that
-#      leaves most of its EXPECTED_SKIPS tests out passes, those lines being other legs'; a copy of
-#      the counter with a line for a test the package does not have reads UNKNOWN under a -run and
+#   7. -run, as a run of a part of a package: a run of the API package under a -run that leaves
+#      most of its EXPECTED_SKIPS tests out passes, those lines being other parts'; a copy of the
+#      counter with a line for a test the package does not have reads UNKNOWN under a -run and
 #      names that line alone; a name with a non-ASCII letter is taken; a -run that is no list of
-#      whole test names is refused before any test runs; and the option is refused beside --report.
+#      whole test names is refused before any test runs. Beside --report, -run= and -skip= are a
+#      Bazel target's -test.run and -test.skip, as a report of that target's log alone takes them: a
+#      report of one target's tests passes with the lines of the tests the pattern leaves out
+#      unheld, a line whose test the pattern takes and the report lacks reads UNKNOWN and is the
+#      one named, a skip outside the table is still counted, a -skip= that is no list of whole
+#      test names is refused, and -skip= is refused without --report.
 #   8. a control that passes prints no line that a reader or a grep of the CI log takes for a
 #      test failure (MARKER): judge fails, and counts as failed, a passing control whose evidence
 #      holds one, each kind of marker wherever a run's printed lines put it, and fails none for a
@@ -564,9 +569,43 @@ count leg-unicode bash "$COUNTER" --var DISPATCH_TEST_DATABASE_URL --var BROKER_
 judge "$([ "$(code leg-unicode)" = 0 ] && ! said leg-unicode 'usage:' && grep -qxF 'database_skips=0' "$WORK/leg-unicode.out" &&
   echo 0 || echo 1)" \
   "control 7: a -run name holding a non-ASCII letter is taken, as a test group takes it" "$(seen leg-unicode)"
-count leg-report bash "$COUNTER" --report "$WORK/quiet.json" "-run=^($API_ANCHOR)\$" "${QUIET[@]}"
-judge "$([ "$(code leg-report)" = 1 ] && said leg-report 'refused beside it' && echo 0 || echo 1)" \
-  "control 7: -run is refused beside --report" "$(seen leg-report)"
+# Beside --report, the pattern is the selection of the run that wrote the report, a Bazel target's
+# -test.run or -test.skip: each report holds that target's tests alone, and runs nothing here, so
+# no line is held to the package's test list. Each report holds the anchor, which passes, and the
+# one expected skip it keeps, TestNearCopyRefusalReplay.
+api_others="$(table_tests "$API" | grep -vx TestNearCopyRefusalReplay | paste -sd '|')"
+{ ev pass "$API" "$API_ANCHOR"; ev skip "$API" TestNearCopyRefusalReplay; ev pass "$API"; } >"$WORK/target.json"
+count target-run bash "$COUNTER" --report "$WORK/target.json" "-run=^($API_ANCHOR|TestNearCopyRefusalReplay)\$" ./internal/dispatch/api/
+judge "$([ "$(code target-run)" = 0 ] && grep -qxF 'database_skips=0' "$WORK/target-run.out" && echo 0 || echo 1)" \
+  "control 7: beside --report, -run= leaves the lines of the tests it does not name to other targets, and the report passes" \
+  "$(seen target-run)"
+count target-skip bash "$COUNTER" --report "$WORK/target.json" "-skip=^($api_others)\$" ./internal/dispatch/api/
+judge "$([ "$(code target-skip)" = 0 ] && grep -qxF 'database_skips=0' "$WORK/target-skip.out" && echo 0 || echo 1)" \
+  "control 7: beside --report, -skip= leaves the lines of the tests it names to other targets, and the report passes" \
+  "$(seen target-skip)"
+{ ev pass "$API" "$API_ANCHOR"; ev pass "$API"; } >"$WORK/target-lacking.json"
+count target-lacking bash "$COUNTER" --report "$WORK/target-lacking.json" "-run=^($API_ANCHOR|TestNearCopyRefusalReplay)\$" ./internal/dispatch/api/
+judge "$([ "$(code target-lacking)" = 1 ] && grep -qxF 'database_skips=UNKNOWN' "$WORK/target-lacking.out" &&
+  said target-lacking "EXPECTED_SKIPS names $API TestNearCopyRefusalReplay, under" && echo 0 || echo 1)" \
+  "control 7: beside --report, a line whose test -run= names and the report lacks reads UNKNOWN, and it alone is named" \
+  "$(seen target-lacking)"
+count target-lacking-skip bash "$COUNTER" --report "$WORK/target-lacking.json" "-skip=^($api_others)\$" ./internal/dispatch/api/
+judge "$([ "$(code target-lacking-skip)" = 1 ] && grep -qxF 'database_skips=UNKNOWN' "$WORK/target-lacking-skip.out" &&
+  said target-lacking-skip "EXPECTED_SKIPS names $API TestNearCopyRefusalReplay, under" && echo 0 || echo 1)" \
+  "control 7: beside --report, a line whose test -skip= leaves in and the report lacks reads UNKNOWN, and it alone is named" \
+  "$(seen target-lacking-skip)"
+{ ev pass "$API" "$API_ANCHOR"; ev skip "$API" TestNearCopyRefusalReplay; ev skip "$API" TestPlantedSkip; ev pass "$API"; } >"$WORK/target-planted.json"
+count target-planted bash "$COUNTER" --report "$WORK/target-planted.json" "-skip=^($api_others)\$" ./internal/dispatch/api/
+judge "$([ "$(code target-planted)" = 1 ] && [ "$(grep -c '^SKIP ' "$WORK/target-planted.out")" = 1 ] &&
+  grep -qxF "SKIP $API TestPlantedSkip" "$WORK/target-planted.out" && grep -qxF 'database_skips=1' "$WORK/target-planted.out" &&
+  echo 0 || echo 1)" \
+  "control 7: beside --report and -skip=, a skip outside the table is counted, and fails the counter" "$(seen target-planted)"
+count target-shape bash "$COUNTER" --report "$WORK/target.json" '-skip=^(.*)$' ./internal/dispatch/api/
+judge "$([ "$(code target-shape)" = 1 ] && said target-shape 'usage:' && echo 0 || echo 1)" \
+  "control 7: a -skip= that is no list of whole test names is refused" "$(seen target-shape)"
+count skip-run bash "$COUNTER" "-skip=^($API_ANCHOR)\$" ./internal/dispatch/api/
+judge "$([ "$(code skip-run)" = 1 ] && said skip-run 'a run of its own leaves tests out with --skip' && echo 0 || echo 1)" \
+  "control 7: -skip= is refused without --report" "$(seen skip-run)"
 
 echo "database-skips.test.sh: control 8, a control that passes prints no test failure" >&2
 # probe <0 for a pass> <what was seen> [<what the planted tests printed>]: one judgement by judge, in

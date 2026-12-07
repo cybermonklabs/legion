@@ -1,7 +1,5 @@
 package textcheck
 
-// Reads docs/kubernetes.md and docs/rollbacks/*.md.
-
 import "testing"
 
 // The way back of the release that runs a closed issue's retro after its close stands in two

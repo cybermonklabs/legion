@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
@@ -107,15 +108,7 @@ func registryReport(ctx context.Context, dir string) (check.Report, error) {
 // another repository's history passes registryReport that repository's directory itself
 // (report_test.go).
 func TestMain(m *testing.M) {
-	self, err := filepath.EvalSymlinks("registry_test.go")
-	if err == nil {
-		err = os.Chdir(filepath.Dir(self))
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "run in the checkout's directory of the package:", err)
-		os.Exit(1)
-	}
-	os.Exit(m.Run())
+	testcheckout.Main(m, "registry_test.go")
 }
 
 // baseHelpers are the scripts the keyed mode of registryReport runs from the repository root.

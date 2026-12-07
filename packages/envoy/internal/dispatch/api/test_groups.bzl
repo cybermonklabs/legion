@@ -1065,8 +1065,6 @@ GROUPS = [
         "TestAParentInAnotherProjectPassesOnNoAssignee",
         "TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck",
         "TestAParkedLanesTimerStartsOnceNoGoroutineServesIt",
-        # In group 2: leg 2 of ci-job-envoy-go-race-api.yaml, which runs api_group2_test, alone
-        # installs the PostgreSQL 18 client this restore test runs.
         "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce",
         "TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling",
         "TestAPatchThatWaitedNeverMovesUpdatedAtBackward",

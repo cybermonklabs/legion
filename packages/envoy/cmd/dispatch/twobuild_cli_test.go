@@ -5,9 +5,6 @@
 
 package main
 
-// Reads packages/envoy-client/bin/dispatch.ts, packages/envoy-client/src/**,
-// packages/cipher-client/src/** and packages/contracts/src/**.
-
 import (
 	"bytes"
 	"encoding/json"

@@ -10,7 +10,6 @@ import "testing"
 // TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run the header's block
 // over a store and read what it leaves; this test holds the guide's block to that one, so the
 // block an operator runs is the block those tests prove.
-// Reads docs/kubernetes.md and docs/rollbacks/*.md.
 //
 // The header's block is read by the one reader of a migration's way back (migrations.WayBack),
 // which internal/store's tests run, so the text held to the guide is the text those tests run, and

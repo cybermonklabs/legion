@@ -1,9 +1,5 @@
 package textcheck
 
-// Reads packages/daemon/internal/daemon/upgrade_way_back_extract.txt,
-// packages/daemon/internal/daemon/upgrade_architect_entry_way_back_extract.txt,
-// docs/kubernetes.md and docs/rollbacks/*.md.
-
 import (
 	"errors"
 	"fmt"

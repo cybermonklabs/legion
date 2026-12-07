@@ -19,14 +19,19 @@ ALONE = [
 # by its runfiles path in the variable the suite reads (twobuild_harness_test.go, openBuild):
 # the previous release and the first-rollout release, or under twobuild-same this tree's own build
 # as the previous build and no first-rollout build, whose row then skips. Both hold the
-# first-rollout pin, which firstRolloutRelease reads. The other configurations hold none of them.
+# first-rollout pin, which firstRolloutRelease reads, and the contracts' sources, which this tree's
+# CLI imports from the checkout where the twobuild CLI rows run it (`bun
+# packages/envoy-client/bin/dispatch.ts`), so a change to the contracts alone runs those rows. The
+# other configurations hold none of them.
 # keep
 _TWOBUILD_DATA = select({
     "//packages/envoy/scripts:twobuild_head": [
+        "//packages/contracts:srcs",
         "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
         "//packages/envoy/scripts:dispatch_head_build",
     ],
     "//packages/envoy/scripts:twobuild": [
+        "//packages/contracts:srcs",
         "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
         "//packages/envoy/scripts:dispatch_first_rollout_build",
         "//packages/envoy/scripts:dispatch_previous_build",

@@ -333,7 +333,7 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 // recognised a daemon by another shape would refuse this daemon's clean stop and count its notices.
 func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	listener := newCredentialListener(t)
 	env := map[string]string{
 		cipherclient.BrokerURLVar: rig.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,

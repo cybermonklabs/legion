@@ -1,11 +1,5 @@
 package textcheck
 
-// TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram walks the repository from ../../../..
-// and parses every .go file (test files and testdata files included, node_modules and vendor
-// left out, Go source under .github read too), and runs go list ./... from packages/envoy under
-// the root go.work, which reads the module files go.work binds: its Bazel target
-// (textcheck_go_list_test) declares all of it via //:tree in its data.
-
 import (
 	"bytes"
 	"encoding/json"
