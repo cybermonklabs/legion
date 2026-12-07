@@ -37,8 +37,8 @@ func scratchDir(m string) string { return scratchRoot + "/" + m + "p" }
 // internalTo is the directory whose tree alone may import the package in dir, where an internal
 // element of dir's path keeps every package under scratchRoot from importing it (Go's internal
 // rule: a path holding .../a/internal/... is importable only from a's tree), and ok is true. The
-// bar is judged from scratchRoot, where the fixtures that import a target sit, so Go refuses such
-// a package's import from each of them before any lint reads it, and no row can plant it.
+// bar is judged from scratchRoot alone, so a package it bars is no target of any row, wherever the
+// row's file sits.
 func internalTo(dir string) (parent string, ok bool) {
 	elems := strings.Split(dir, "/")
 	for i := len(elems) - 1; i > 0; i-- {
