@@ -162,7 +162,9 @@ The walk's result depends on the tags as well as on the target's inputs, so a re
 A failed row failed its target too, so the report gates nothing the targets do not; `ci-ok` judges the shard and browser jobs.
 Where no target's blob report is there, because every browser target of the run was served from the cache with no outputs, it says so and ends.
 The target holds the pinned Bun and `@bun_deps`' install, which the script places in the checkout through `//bazel/tools:with_tools` before the merge, so the job installs no tool.
-The nightly uploads the merged report as `dispatch-browser-report-<attempt>`, the name `packages/dispatch/e2e/tools/shard-weights.ts` reads main's row times from.
+`browser-report` uploads the merged report as `browser-report-<attempt>`, and the nightly's merge job as `dispatch-browser-report-<attempt>`.
+Each uploads `report.json` and `report-html` of one directory, and actions/upload-artifact roots a zip of several paths at their common directory, so `report.json` is at the root of either zip: the nightly's of run 47811622603 holds it there, beside `report-html/`.
+`packages/dispatch/e2e/tools/shard-weights.ts` reads main's row times from both names: it finds each upload step by its id, `merged-report`, and reads the artifact name the step gives on a run's first attempt, the nightly's with the `job` input `dispatch-browser-nightly.yaml` passes, so a renamed artifact is read where it is renamed, and a step it cannot find or a name it cannot read stops it, naming the file and the step.
 
 Readings one and three of the merge job left with it.
 They read the run's jobs through the API to name the legs that owed a blob and the legs that failed with no failed row, and in a run the cache decides a leg is a target, which owes nothing when it is served.

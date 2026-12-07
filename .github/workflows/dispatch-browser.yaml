@@ -138,8 +138,11 @@ jobs:
           path: ${{ runner.temp }}/kept
       - name: Merge the legs' blob reports and read them
         run: bazel run --config=ci //packages/dispatch:e2e_report_merge -- "$RUNNER_TEMP/report" "$RUNNER_TEMP/kept"
-      # The name packages/dispatch/e2e/tools/shard-weights.ts reads the merged report by.
+      # Found by its id by packages/dispatch/e2e/tools/shard-weights.ts, which reads the merged
+      # report by the artifact name this step gives on a run's first attempt, with the job input
+      # dispatch-browser-nightly.yaml passes.
       - name: Upload the merged report
+        id: merged-report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

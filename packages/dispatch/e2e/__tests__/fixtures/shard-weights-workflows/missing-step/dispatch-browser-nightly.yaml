@@ -1,0 +1,8 @@
+# A test input for e2e/tools/shard-weights.ts in the shape of
+# .github/workflows/dispatch-browser-nightly.yaml, as in ../both.
+jobs:
+  nightly-browser:
+    uses: ./.github/workflows/dispatch-browser.yaml
+    with:
+      lane: full
+      job: nightly-browser

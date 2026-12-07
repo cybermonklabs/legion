@@ -64,9 +64,8 @@ jobs:
   # runs //packages/dispatch:e2e_report_merge over them, then uploads the merged report. This
   # workflow posts no check.
   #
-  # The job passes `dispatch-browser` as `job`, so its artifacts use that prefix:
-  # packages/dispatch/e2e/tools/shard-weights.ts reads the merged report by the artifact name
-  # `dispatch-browser-report-1`.
+  # The job passes `job`, the prefix of every artifact it uploads: packages/dispatch/e2e/tools/
+  # shard-weights.ts reads it here to name the merged report's artifact.
   dispatch-browser:
     permissions:
       contents: read

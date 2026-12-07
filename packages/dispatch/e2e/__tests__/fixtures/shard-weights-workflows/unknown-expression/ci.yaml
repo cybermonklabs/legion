@@ -1,0 +1,12 @@
+# A test input for e2e/tools/shard-weights.ts in the shape of .github/workflows/ci.yaml whose
+# upload of the merged report names its artifact by an expression the tool does not read: a run's
+# id, which no listing of the artifact can be read under.
+jobs:
+  browser-report:
+    steps:
+      - name: Upload the merged report
+        id: merged-report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-merged-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.identity-out.outputs.report }}
