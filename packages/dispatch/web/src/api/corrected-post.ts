@@ -20,7 +20,7 @@ import { ApiError, ambiguousItems } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
-import { readingAs, readInPlaceOf } from "./read-purpose";
+import { readInPlaceOf, readingAs } from "./read-purpose";
 import type {
   Actor,
   Artifact,

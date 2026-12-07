@@ -371,7 +371,7 @@ test("a picker a typed trigger opens reads its lists as the person's", async () 
     act(() => comment.focus());
     await userEvent.setup().keyboard(`${BRACKETS}r`);
     await waitFor(() => expect(sent).toHaveLength(4));
-    expect(sent.toSorted()).toEqual([
+    expect([...sent].sort()).toEqual([
       "interactive /api/v1/agents",
       "interactive /api/v1/issues/CORE-1/collaborators",
       "interactive /api/v1/projects/CORE/architecture",

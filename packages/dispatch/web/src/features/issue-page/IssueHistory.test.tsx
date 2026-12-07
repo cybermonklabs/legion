@@ -1417,7 +1417,7 @@ function eventNamesLog(queryClient: QueryClient): void {
  *  page (`settled`). A page of the log that lands while a refetch of the log is owed is drawn by
  *  React and refetched by the refresh scheduler in tasks of their own, in either order. Holding
  *  this read makes the refetch start before the history reads on. */
-function holdComments(): PromiseWithResolvers<void> {
+function holdComments(): ReturnType<typeof Promise.withResolvers<void>> {
   const answered = Promise.withResolvers<void>();
   (api.listComments as unknown as Mock<typeof api.listComments>).mockImplementation(async () => {
     await answered.promise;
