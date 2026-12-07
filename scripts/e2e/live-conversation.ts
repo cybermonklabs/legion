@@ -191,12 +191,17 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
       }
       if (!(await stat(session.fifo)).isFIFO()) throw new Error("The fixture input is not a FIFO");
     }
+    // The bridge makes its inbox under the run's private runtime directory, which keeps the
+    // socket's path short (`cc_runtime_dir` in envoy-session-delivery.sh).
+    const runtime = await realpath(rig.ccRuntime);
     const inbox = await realpath(rig.ccInbox);
     if (
-      !inbox.startsWith(`${await realpath(rig.cc.home)}/tmp/`) ||
+      !runtime.startsWith("/tmp/envoy-cc.") ||
+      ((await stat(runtime)).mode & 0o077) !== 0 ||
+      !inbox.startsWith(`${runtime}/`) ||
       !(await stat(inbox)).isSocket()
     ) {
-      throw new Error("The Claude Code inbox is not a Unix socket in this run's scratch directory");
+      throw new Error("The Claude Code inbox is not a Unix socket in this run's runtime directory");
     }
     const checkedRig = { ...rig, ccInbox: inbox };
     cases = await withBrowser(

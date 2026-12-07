@@ -21,6 +21,8 @@ export type Rig = {
   plugins: string;
   web: string;
   ccInbox: string;
+  /** The bridge's private runtime directory, which holds `ccInbox`. */
+  ccRuntime: string;
   claudeReported: string;
   nativeModelUrl?: string;
   pi: Runtime;

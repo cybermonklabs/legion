@@ -1340,18 +1340,21 @@ if [[ -n "$serve" ]]; then
   printf 'Dispatch database    %s\n' "$database"
   printf 'evidence             %s\n' "$work"
   if [[ -n "$conversation_fixtures" ]]; then
-    cc_inboxes=("${home[cc]}"/tmp/legion-claude-*/inbox.sock)
+    # The bridge runs with TMPDIR set to the short runtime directory (start_cc), and makes its
+    # inbox there; Claude Code alone gets the session's own TMPDIR.
+    cc_inboxes=("$cc_runtime_dir"/legion-claude-*/inbox.sock)
     [[ ${#cc_inboxes[@]} -eq 1 && -S "${cc_inboxes[0]}" ]] ||
       fail "expected the fresh Claude Code bridge's one inbox socket"
     jq -n --arg url "$dispatch_url" --arg person "$dispatch_person" --arg listener "$(listener_url dispatch)" \
       --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" --arg piFile "${transcript[pi]}" --arg ccFile "${transcript[cc]}" \
-      --arg issue "$followed_issue" --arg ccInbox "${cc_inboxes[0]}" \
+      --arg issue "$followed_issue" --arg ccInbox "${cc_inboxes[0]}" --arg ccRuntime "$cc_runtime_dir" \
       --arg piHome "${home[pi]}" --arg ccHome "${home[cc]}" --arg plugins "$plugins_label" --arg web "$web_dist" \
       --arg piFifo "$(stdin_path pi)" --arg ccFifo "$(stdin_path cc)" \
       --arg piRpc "$(rpc_log pi)" --arg ccRpc "$(rpc_log cc)" \
       --arg piErr "$(err_log pi)" --arg ccErr "$(err_log cc)" \
       --arg claudeReported "$claude_reported" --arg nativeModelUrl "$native_model_url" \
       '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
+        ccRuntime: $ccRuntime,
         claudeReported: $claudeReported, nativeModelUrl: $nativeModelUrl,
         pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
         cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}' \
