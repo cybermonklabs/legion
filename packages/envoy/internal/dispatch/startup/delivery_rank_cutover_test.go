@@ -23,7 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The release before the cutover's (INFRA-8306's), and two builds of the cutover's release.
+// The release before the cutover's, which stores the setting in a table, and two builds of the
+// cutover's release.
 const (
 	rankBefore = "8306830683068306830683068306830683068306"
 	rankFirst  = "6648664866486648664866486648664866486648"
@@ -276,9 +277,10 @@ func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) 
 	}
 }
 
-// The rollback script undoes the cutover: no default, board_rank_alone in every project's row,
-// ELDER's included. While a process of the cutover's release still serves alone, its next pass
-// tries the cutover again, which the narrowed check refuses, so nothing of the rollback is undone.
+// The rollback script puts every project on board_rank_alone and narrows the check: no default,
+// board_rank_alone in every project's row, ELDER's included. While a process of the cutover's
+// release still serves alone, its next pass tries the cutover again, which the narrowed check
+// refuses, so nothing of the rollback is undone.
 // Once a build of the cutover's release boots again, which applies the migration again, the next
 // agreement makes the cutover again.
 func TestTheDeliveryRankCutoverIsMadeAgainAfterTheDownMigration(t *testing.T) {

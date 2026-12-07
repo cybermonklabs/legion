@@ -374,8 +374,8 @@ func covers(project string, private bool, visible func(string, bool) bool) bool 
 // no input of that read at all, as if it did not exist, and its row never leaves the database:
 // readableProjects states this rule for each query of the read. LoadAcross reads by the caller's
 // Readable; Load and LoadEach read every project (everyProject), since an input the caller cannot
-// see still affects their ranks. Once Postgres row security decides what a caller reads
-// (cybermonklabs/legion#6138), it takes this rule's place.
+// see still affects their ranks. Once Postgres row security decides what a caller reads, it takes
+// this rule's place.
 type Readable struct {
 	Every   bool
 	Private []string

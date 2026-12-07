@@ -76,14 +76,15 @@ func (p *deliveryRankProof) readAgain(state api.State, before time.Time) {
 	p.note("the daemon read again: its decision was read at %s, after the discarded answer's %s", state.Admission.Rank.ReadAt.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 }
 
-// noSettingReader is c-no-setting's "Reader": a daemon of INFRA-7240's merge runs A against the
-// branch's Dispatch, after the cutover, with A's row of project_rank_orders set to priority_first
-// by SQL, which no code of this change reads. Dispatch's decision for A names board_rank_alone and
-// one band all, that daemon's `legion state` shows N2 first and says board rank alone, and N2
-// takes the slot that frees. The step starts on the branch's unstamped build, which the startup
-// announcer never names, gives A its Legion setting, and then serves the stamped build, whose
-// first look makes the cutover with A's event; once it is made the unstamped build serves again,
-// so no later agreement of the fleet makes the cutover again over the row the step writes.
+// noSettingReader is c-no-setting's "Reader": a daemon of the reader release's merge runs A
+// against the branch's Dispatch, after the cutover, with A's row of project_rank_orders set to
+// priority_first by SQL, which no code of this change reads. Dispatch's decision for A names
+// board_rank_alone and one band all, that daemon's `legion state` shows N2 first and says board
+// rank alone, and N2 takes the slot that frees. The step starts on the branch's unstamped build,
+// which the startup announcer never names, gives A its Legion setting, and then serves the stamped
+// build, whose first look makes the cutover with A's event; once it is made the unstamped build
+// serves again, so no later agreement of the fleet makes the cutover again over the row the step
+// writes.
 func (p *deliveryRankProof) noSettingReader() {
 	board := p.stampedBoard(p.unstampedBranch(), rankSigningKey)
 	a := board.project("A", 1)
@@ -262,11 +263,11 @@ func (p *deliveryRankProof) projectEvents(base, project, at string) []rankLogEve
 	return events
 }
 
-// noSettingUpgrade is c-no-setting's "Upgrade": a daemon of INFRA-7240's merge runs A against the
-// earlier release, which ranks A by priority first, N1 first in the P1 band. Dispatch is replaced
-// by the branch's build on the same database, and no input of A's line changes: Dispatch records
-// one project.updated for A, and before any slot frees `legion state` shows N2 first and says
-// board rank alone. Then N2 takes the slot that frees.
+// noSettingUpgrade is c-no-setting's "Upgrade": a daemon of the reader release's merge runs A
+// against the earlier release, which ranks A by priority first, N1 first in the P1 band. Dispatch
+// is replaced by the branch's build on the same database, and no input of A's line changes:
+// Dispatch records one project.updated for A, and before any slot frees `legion state` shows N2
+// first and says board rank alone. Then N2 takes the slot that frees.
 func (p *deliveryRankProof) noSettingUpgrade() {
 	board := p.earlierBoard()
 	a := board.project("A", 1)
@@ -481,14 +482,14 @@ func (b *rankBoardRig) noRejoin(server *scratchDispatch, commit string) {
 }
 
 // noSettingLapse is c-no-setting's "Lapse": P and Q rank by priority first under the earlier
-// release, and Q's daemon is INFRA-7240's. D2 of P (place 15) is blocked by B2 of Q (place 90), and
-// X2 of Q has place 50; Q has no free slot. A branch process serves beside the earlier one, whose
-// heartbeat then fails for good while its rank route still answers, and the proof prunes its row
-// (lapse). The fleet agrees on the branch, and the cutover is made. One slot of Q frees, and Q's
-// daemon's next rank read reaches the earlier process: it answers no decision, and Q's daemon
-// starts nothing. The earlier process stops without rejoining, Q's daemon reads again from the
-// branch, and B2 takes Q's slot ahead of X2. No answer of the earlier process after the cutover
-// is a decision, so no slot of Q goes by its comparison.
+// release, and Q's daemon is the reader release's. D2 of P (place 15) is blocked by B2 of Q (place
+// 90), and X2 of Q has place 50; Q has no free slot. A branch process serves beside the earlier
+// one, whose heartbeat then fails for good while its rank route still answers, and the proof
+// prunes its row (lapse). The fleet agrees on the branch, and the cutover is made. One slot of Q
+// frees, and Q's daemon's next rank read reaches the earlier process: it answers no decision, and
+// Q's daemon starts nothing. The earlier process stops without rejoining, Q's daemon reads again
+// from the branch, and B2 takes Q's slot ahead of X2. No answer of the earlier process after the
+// cutover is a decision, so no slot of Q goes by its comparison.
 func (p *deliveryRankProof) noSettingLapse() {
 	board := p.earlierBoard()
 	pp, q := board.project("P", 1), board.project("Q", 1)
@@ -539,7 +540,7 @@ func (p *deliveryRankProof) noSettingLapse() {
 }
 
 // noSettingNewProjectEarlier is c-no-setting's "New project": after the cutover, the earlier
-// process creates project R through its own project route, and a daemon of INFRA-7240's release
+// process creates project R through its own project route, and a daemon of the reader release
 // for R asks it for R's decision. It answers no decision, and R's daemon starts nothing until a
 // process of this change answers. The earlier process serves beside the branch's from the
 // cutover on, so the fleet disagrees and no later look of the announcer writes R's row: R's row
@@ -601,16 +602,16 @@ func (p *deliveryRankProof) noSettingNewProjectOfThisChange() {
 }
 
 // noSettingOldProject is c-no-setting's "Old project": project S has no row of project_rank_orders
-// before the cutover, as a project created before INFRA-8306's release, which the step makes by
-// deleting the row the earlier release's create inserted. After the cutover, S's row holds
-// one_board_order, and the earlier process answers no decision for S.
+// before the cutover, as a project created before the release that stores the setting in a table
+// has none, which the step makes by deleting the row the earlier release's create inserted. After
+// the cutover, S's row holds one_board_order, and the earlier process answers no decision for S.
 func (p *deliveryRankProof) noSettingOldProject() {
 	board := p.earlierBoard()
 	s := board.project("S", 1)
 	if _, err := board.pool.Exec(p.t.Context(), `delete from project_rank_orders where project_key = $1`, s.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}
-	board.note("deleted S's row of project_rank_orders, as a project created before INFRA-8306's release has none")
+	board.note("deleted S's row of project_rank_orders, as a project created before the release that stores the setting in a table has none")
 	n := s.file("N: S's first new root", 2, nil)
 	status, body := p.earlierRanks(board.server.base, s.cfg.Project, n)
 	if status != http.StatusOK {
@@ -800,7 +801,7 @@ const rankTwoBuildsTest = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollback
 // step's own database, migrated by the earlier release: the pre-deploy census (envoy-dispatch
 // census) over this change's pending migrations names no lock on projects above ACCESS SHARE, the
 // cutover changes no schema of projects, and after the rollback the earlier release's rank route
-// answers board_rank_alone for A and `legion state` of A, whose daemon of INFRA-7240's release did
+// answers board_rank_alone for A and `legion state` of A, whose daemon of the reader release did
 // not restart, says board rank alone.
 func (p *deliveryRankProof) noSettingTwoBuilds() {
 	t := p.t

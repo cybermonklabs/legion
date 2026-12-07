@@ -43,7 +43,7 @@ type deliveryRankProof struct {
 }
 
 // rankStep is one step of the proof. Its name starts with the id of the check it serves: the
-// checks of INFRA-6648's Verification document (c-one-order, c-returned, c-own-place,
+// checks of this change's Verification document (c-one-order, c-returned, c-own-place,
 // c-dependencies, c-across, c-unread, c-no-setting), and the reader release's own checks it still
 // proves (c-event, c-unread, c-compat, c-scope, c-release). base asks for the archived pre-reader
 // build (buildBase), and cli for the branch's `legion` executable.
@@ -95,7 +95,8 @@ func TestDeliveryRankLive(t *testing.T) {
 		// c-unread: a rank the merge window cannot read frees nothing.
 		{"c-unread-window", false, false, (*deliveryRankProof).unreadWindow},
 		// c-no-setting: no project has a rank setting, and the one rule starts at the cutover, beside
-		// the daemon of INFRA-7240's release and Dispatch of the release before this change.
+		// the daemon of the release that reads its rank from Dispatch's decision and Dispatch of the
+		// release before this change.
 		{"c-no-setting-reader", false, false, (*deliveryRankProof).noSettingReader},
 		{"c-no-setting-project", false, false, (*deliveryRankProof).noSettingProject},
 		{"c-no-setting-upgrade", false, false, (*deliveryRankProof).noSettingUpgrade},
@@ -109,7 +110,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-no-setting-window-stand-down", false, false, (*deliveryRankProof).noSettingWindowStandDown},
 		{"c-no-setting-window-in-flight", false, false, (*deliveryRankProof).noSettingWindowInFlight},
 		{"c-no-setting-two-builds", false, false, (*deliveryRankProof).noSettingTwoBuilds},
-		// The reader release's own checks (INFRA-7240), on the one order.
+		// The reader release's own checks, on the one order.
 		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
 		{"c-unread-refusal", false, true, (*deliveryRankProof).refusal},
 		{"c-unread-move", false, false, (*deliveryRankProof).moveDuringRead},
@@ -302,10 +303,9 @@ func (b *rankBoardRig) places(issues ...scratchIssue) []rankPlace {
 // order places issues, of any projects, in the one board order in the order given, highest first,
 // strictly by board rank, through Dispatch's own moves, and reads the order back (places).
 // Dispatch moves an issue only among the issues of its own project: a neighbour of another project
-// is 400 RANK_INPUT, and dispatch://INFRA-8196 builds moves between neighbours of two projects. So
-// each issue in turn moves to the end of its own project's board (PATCH rank {}), and where that
-// end does not rank below the issue placed before it, a spacer filed at the end of the project
-// pushes the end down before the issue moves there again.
+// is 400 RANK_INPUT. So each issue in turn moves to the end of its own project's board (PATCH rank
+// {}), and where that end does not rank below the issue placed before it, a spacer filed at the
+// end of the project pushes the end down before the issue moves there again.
 func (b *rankBoardRig) order(issues ...scratchIssue) []rankPlace {
 	b.t.Helper()
 	var floor string

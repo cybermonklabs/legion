@@ -26,7 +26,9 @@ body: |-
   serves after the cutover answers no rank decision, and its merge window posts no verdict.
   Migration `20261207062052_project_rank_orders_one_board_order` widens the table's check to take
   that value; it takes no lock on `projects` and rewrites no row. Before rolling Dispatch back to
-  the release before, run that migration's `.down.sql` by hand: it undoes the cutover.
+  the release before, run that migration's `.down.sql` by hand: it puts every project on
+  `board_rank_alone` and narrows the check, so a project that ranked `priority_first` before the
+  cutover ranks `board_rank_alone` after the rollback.
 time: 2026-12-07T06:47:33Z
 custom:
     Issue: pr7693

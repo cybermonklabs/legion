@@ -144,8 +144,7 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 // are judged (publish), then posts every repository's patches (patch), so every create of every
 // repository posts before any patch, and then ends each repository's pass (end). An
 // installation's creates wait for its own repositories and for the installations judged before it
-// in the pass. It reads no stored delivery-rank setting: the window ranks every issue by
-// deliveryrank's one order (CompareRank).
+// in the pass.
 //
 // A pass that judges any repository of the installation also judges each held one whose check token
 // is cached, so its failures go first. A held repository without a token, an unread repository,

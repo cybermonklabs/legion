@@ -198,12 +198,12 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 // at its board rank, as in "ACME-3 at board rank V, inheriting the rank of ACME-1 at board rank A,
 // which waits on it through blocked_by"; "no Dispatch issue"; or the fact not read. GitHub shows
 // the run to every reader of the repository, and an issue a reader cannot read shows nothing of
-// itself (dispatch://INFRA-6648/spec R4): where the pull request's own issue is of a private
-// project, the line names its key alone, which the pull request's branch and body name already,
-// and not its board rank, as in "PRIV-3, inheriting the rank of ACME-1 at board rank A, which
-// waits on it through blocked_by"; where the issue it inherits from is of a private project, the
-// line names neither that issue nor its board rank, as in "ACME-3 at board rank V, inheriting a
-// higher rank from an unfinished issue that waits on it through blocked_by".
+// itself: where the pull request's own issue is of a private project, the line names its key
+// alone, which the pull request's branch and body name already, and not its board rank, as in
+// "PRIV-3, inheriting the rank of ACME-1 at board rank A, which waits on it through blocked_by";
+// where the issue it inherits from is of a private project, the line names neither that issue nor
+// its board rank, as in "ACME-3 at board rank V, inheriting a higher rank from an unfinished issue
+// that waits on it through blocked_by".
 func rankText(r DeliveryRank) string {
 	return rankWords(r, false, func(b deliveryrank.Base) string { return "board rank " + b.Board })
 }

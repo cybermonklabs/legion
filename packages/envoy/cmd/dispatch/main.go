@@ -1731,7 +1731,7 @@ func main() {
 	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
 	// the publish to a process whose bus answers. It announces only the commit it registers under,
 	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
-	// INFRA-6648: in the transaction of a pass that finds every live process serving this build's
+	// In the transaction of a pass that finds every live process serving this build's
 	// own stamped commit, it makes the delivery-rank cutover (api.DeliveryRankCutover) the first
 	// time, so the cutover waits for the last live process of the release before, and commits with
 	// that agreement; every later agreement finds it made.

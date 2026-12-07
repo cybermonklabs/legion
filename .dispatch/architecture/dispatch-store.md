@@ -166,7 +166,8 @@ Migration `20261130120828_issues_due_date` adds nullable `issues.due_date date` 
 `issuesShadow` (`asof/shadows_issues.go`) answers `(s.payload->>'due_date')::date as due_date` in the table's column order, with no `asof.AbsentFields` entry.
 Payloads written before the field existed, and payloads the previous release writes while it serves the migrated database (during the roll or after a rollback, `TestThePreviousBuildKeepsADueDateItDoesNotKnow`), carry no `due_date`, so a read at a cut after such an event answers null even where the issue's row holds a day, as it does for `repo`.
 
-`project_rank_orders`, keyed by the project's key, holds a `rank_order` of `priority_first`, `board_rank_alone`, `one_board_order` or null, and no read of this release takes it: Dispatch ranks the issues of every project by one board order, and no project has a delivery-rank setting.
+`project_rank_orders`, keyed by the project's key, holds a `rank_order` of `priority_first`, `board_rank_alone`, `one_board_order` or null: Dispatch ranks the issues of every project by one board order, and no project has a delivery-rank setting.
+This release reads the table in the delivery-rank cutover's check (`api`'s `deliveryRankCutoverMade`), at each announcer pass that finds the fleet agreeing on its build, and writes it at each project create and in the cutover.
 Each project that a create route makes (`POST /api/v1/projects`, `POST /api/v2/projects`) gets its row in the create's transaction, naming only the key, so the row holds the column's default.
 Migration `20261201141645_project_rank_order` creates the table with a `select 0` census, writes no row and takes no lock on `projects`.
 Its first text added the column `projects.rank_order` instead, whose `ALTER TABLE` takes ACCESS EXCLUSIVE on `projects`, and the edited file names that text in a replaces line.
@@ -174,6 +175,7 @@ A database that ran the first text gets the table, and each value its column hol
 Migration `20261207062052_project_rank_orders_one_board_order` drops the table's check and adds it back `not valid`, taking `one_board_order` too: catalog-only forms that read and rewrite no row, with a `select 0` census, on no table but `project_rank_orders`, so it takes no lock on `projects`.
 The delivery-rank cutover (`api.DeliveryRankCutover`), which the startup announcer makes once every live server process serves this build's stamped commit, stores `one_board_order` in every row, inserts a row holding it for each project that has none, and makes it the column's default.
 So a process of the release before, which ranks each project by its row and refuses a value it does not know, answers no decision from then on, and the cutover's one write of `projects` is the `last_seq` its `project.updated` events move.
-The migration's hand-run `.down.sql` undoes the cutover and the widening in one statement: it drops the default, stores `board_rank_alone` in place of `one_board_order`, inserts a row holding `board_rank_alone` for each project that has none, narrows the check back to the two values, and deletes the version's row.
-The table has no shadow, since no read takes it at a cut or now, the `projects` shadow (`asof`'s `projectsShadow`) answers no `rank_order`, and `project.created` and `project.updated` carry none.
-A child of INFRA-6648 drops the table in the next release.
+The migration's hand-run `.down.sql`, in one statement, puts every project on `board_rank_alone` and narrows the check: it drops the default, stores `board_rank_alone` in place of `one_board_order`, inserts a row holding `board_rank_alone` for each project that has none, narrows the check back to the two values, and deletes the version's row.
+It does not undo the cutover: a project that ranked `priority_first` before the cutover ranks `board_rank_alone` after the rollback.
+The table has no shadow, since no read takes it at a cut, the `projects` shadow (`asof`'s `projectsShadow`) answers no `rank_order`, and `project.created` and `project.updated` carry none.
+The table's drop ships no earlier than the release after the one that stops reading and writing it.

@@ -21,30 +21,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The c-no-setting steps run the releases before INFRA-6648 beside the branch: the Legion daemon
-// of INFRA-7240's merge, which takes the setting and the bands from Dispatch's answer and compares
-// nothing of its own (record.OrderLine), and Dispatch of the release before this change, which
-// ranks each project by its row of project_rank_orders and refuses a value it does not know. Each
-// step runs one database that the earlier release migrates first, as production's is, and the
-// branch's Dispatch rolls in beside it or replaces it. The cutover is the branch's own
-// (api.DeliveryRankCutover), made by the startup announcer when every live server process serves
-// the branch's stamped commit, so every branch process of these steps is a stamped build. rankBuilds
-// builds each of them once per run, on the first step that needs it.
+// The c-no-setting steps run the releases before this change beside the branch: the Legion daemon
+// of the release that reads its rank from Dispatch's decision, which takes the setting and the
+// bands from Dispatch's answer and compares nothing of its own (record.OrderLine), and Dispatch of
+// the release before this change, which ranks each project by its row of project_rank_orders and
+// refuses a value it does not know. Each step runs one database that the earlier release migrates
+// first, as production's is, and the branch's Dispatch rolls in beside it or replaces it. The
+// cutover is the branch's own (api.DeliveryRankCutover), made by the startup announcer when every
+// live server process serves the branch's stamped commit, so every branch process of these steps
+// is a stamped build. rankBuilds builds each of them once per run, on the first step that needs
+// it.
 
-// rankEarlierDaemonCommit is INFRA-7240's merge commit (cybermonklabs/legion#6726), the release of
-// the daemons production runs.
+// rankEarlierDaemonCommit is the merge commit of the daemon release that reads its rank from
+// Dispatch's decision, the release of the daemons production runs.
 const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 
 // rankEarlierDispatchDefault is the earlier Dispatch release when
-// DELIVERY_RANK_EARLIER_DISPATCH_COMMIT names none: the later of the merge commits of INFRA-8306
-// and INFRA-8328, which carries INFRA-7240, the setting's table and the window's stand-down.
-// INFRA-8306 (#7664) has not merged, so it is that branch's head, which carries INFRA-7240 and
-// INFRA-8328, and which this branch holds, as build-dispatch-build.sh builds only an ancestor of
-// HEAD. It holds every text of an edited migration the branch's database records, since a release
-// refuses a text it has never seen (cmd/dispatch/README.md, "The limit"): an edit main makes in
-// place moves it to a commit of that branch that holds the edit. The variable moves the proof to
-// the merge commit once there is one.
-const rankEarlierDispatchDefault = "d1d4bb70333facf4c7b871ea5ad77c8a27a1efba"
+// DELIVERY_RANK_EARLIER_DISPATCH_COMMIT names none: the later of the two merge commits of the
+// release before this change, the merge that stores the setting in a table, which came after the
+// merge that makes the window stand down on a setting it cannot read. It carries the release
+// before this change whole: the per-project rank route the earlier daemon reads, the setting's
+// table and the window's stand-down. This branch holds it, as build-dispatch-build.sh builds only
+// an ancestor of HEAD. It holds every text of an edited migration the branch's database records,
+// since a release refuses a text it has never seen (cmd/dispatch/README.md, "The limit"): an edit
+// main makes in place moves it to a later commit of main that holds the edit.
+const rankEarlierDispatchDefault = "c5465e6545e442bfd04d3bfad400a558108a42fe"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
 const rankFloorTag = "legion-envoy-v30.11.0"
@@ -112,10 +113,10 @@ func (b *rankBuilds) archive(t *testing.T, commit, dir string) string {
 	return tree
 }
 
-// earlierDaemon is the `legion` of INFRA-7240's merge, archived and built as buildBase builds the
-// pre-reader base, with the plugin contract its archive declares, the OMP stand-in its panes run
-// and the fixture seed. The executable is named legion in a directory of its own, which startLegion
-// puts first on the daemon's PATH.
+// earlierDaemon is the `legion` of rankEarlierDaemonCommit, archived and built as buildBase builds
+// the pre-reader base, with the plugin contract its archive declares, the OMP stand-in its panes
+// run and the fixture seed. The executable is named legion in a directory of its own, which
+// startLegion puts first on the daemon's PATH.
 func (p *deliveryRankProof) earlierDaemon() rankDaemonBuild {
 	b, t := p.builds, p.t
 	t.Helper()
@@ -132,7 +133,7 @@ func (p *deliveryRankProof) earlierDaemon() rankDaemonBuild {
 		contract := rankRun(t, tree, "bash", "scripts/daemon-contract.sh")
 		standin, seedRepo, seedSHA := rankStandinAndSeed(t, b.root, filepath.Join(b.work, "daemon-earlier-fixtures"))
 		b.daemon = &rankDaemonBuild{legion: legion, contract: contract, standin: standin, seedRepo: seedRepo, seedSHA: seedSHA}
-		p.note("archived %s (INFRA-7240's merge) and built its legion (contract %s) in %s", rankEarlierDaemonCommit, contract, time.Since(started).Round(time.Millisecond))
+		p.note("archived %s (the earlier daemon release's merge) and built its legion (contract %s) in %s", rankEarlierDaemonCommit, contract, time.Since(started).Round(time.Millisecond))
 	}
 	return *b.daemon
 }
@@ -627,7 +628,7 @@ func (p *deliveryRankProof) earlierRanks(base, project string, issues ...scratch
 	return dispatchAnswerWith(p.t, base, http.MethodPost, "/api/v2/projects/"+project+"/delivery-rank", rankRequestBody(issueKeys(issues)...), bearing(scratchAgentToken))
 }
 
-// startEarlierDaemon starts the daemon of INFRA-7240's merge for r's project.
+// startEarlierDaemon starts the daemon of rankEarlierDaemonCommit for r's project.
 func (p *deliveryRankProof) startEarlierDaemon(r *rankProject) func() {
 	return p.startLegion(r, p.earlierDaemon())
 }

@@ -1,14 +1,16 @@
 package api
 
-// delivery_rank_cutover.go is INFRA-6648's cutover: the one moment from which Dispatch ranks every
-// issue by one board order across projects (deliveryrank) and a process of the release before
-// (INFRA-8306's), which ranks each project by its row of project_rank_orders, answers no decision.
-// That release refuses to rank a project whose value it does not know (its
-// deliveryrank.ParseSetting), so the cutover stores such a value, one_board_order, in every
-// project's row, inserts a row holding it for each project that has none, and makes it the
-// column's default, which the row of every project created after it takes, whichever release
-// creates it: each create of either release inserts its project's row naming only project_key.
-// Nothing of this release reads the table; the release after it drops the table.
+// delivery_rank_cutover.go is the delivery-rank cutover: the one moment from which Dispatch ranks
+// every issue by one board order across projects (deliveryrank) and a process of the release
+// before this one, which ranks each project by its row of project_rank_orders, answers no
+// decision. That release refuses to rank a project whose value it does not know, so the cutover
+// stores such a value, one_board_order, in every project's row, inserts a row holding it for each
+// project that has none, and makes it the column's default, which the row of every project
+// created after it takes, whichever release creates it: each create of either release inserts its
+// project's row naming only project_key. This release reads the table in the cutover's check
+// (deliveryRankCutoverMade) at each announcer pass that finds the fleet agreeing on its build, and
+// writes a row at each project create, so the table's drop ships no earlier than the release after
+// the one that stops reading and writing it.
 //
 // The startup announcer runs it (startup.Deps.Agreed) in the transaction in which it finds every
 // live server process serving its own stamped commit, so the cutover waits for the last live
@@ -78,11 +80,12 @@ const deliveryRankCutoverLockWait = "500ms"
 // default it set: a database with no row to refuse the value, an empty one, takes no default its
 // earlier release's creates would store either. It then stores one_board_order in every row that
 // holds another value or none, inserts a row holding it for each project that has none (a project
-// created before INFRA-8306's release), and appends one project.updated to each project that has
-// a Legion setting, as Dispatch's system actor model.DeliveryRankCutoverActor, with the project as
-// loadProject reads it, which moves the project's last_seq: the cutover's only write of projects.
-// A daemon of INFRA-7240's release discards a decision it read before the cutover once it hears
-// that event, since the decision's read set holds an earlier sequence of the project. The hook
+// created before the release that stores the setting in a table), and appends one project.updated
+// to each project that has a Legion setting, as Dispatch's system actor
+// model.DeliveryRankCutoverActor, with the project as loadProject reads it, which moves the
+// project's last_seq: the cutover's only write of projects. A Legion daemon that reads its rank
+// from Dispatch's decision discards a decision it read before the cutover once it hears that
+// event, since the decision's read set holds an earlier sequence of the project. The hook
 // answers the publish of those events, for the announcer to run once the transaction has
 // committed. Before it returns, wherever the transaction continues, it sets lock_timeout back to
 // what the transaction held before the bound, so the announcer's statements after it wait as they

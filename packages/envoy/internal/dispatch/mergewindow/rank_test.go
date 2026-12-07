@@ -148,13 +148,12 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 }
 
 // The check run GitHub shows every reader of the repository names nothing of an issue of a
-// private project (dispatch://INFRA-6648/spec R4). L (ACME-90, #1) is an unfinished start
-// prerequisite of PRIV-10, of the private project PRIV, at board rank R0010, and the unrelated K
-// (ACME-50, #2) conflicts with it: L takes PRIV-10's rank, so it holds K, and each run says that
-// L inherits a higher rank, while no title or summary names PRIV-10, its project or its board
-// rank. Once PRIV is public, each run's summary is patched to name PRIV-10 at its board rank.
-// Board ranks start with R, which no commit's hexadecimal name holds, so a summary holds R0010
-// only where it names that rank.
+// private project. L (ACME-90, #1) is an unfinished start prerequisite of PRIV-10, of the private
+// project PRIV, at board rank R0010, and the unrelated K (ACME-50, #2) conflicts with it: L takes
+// PRIV-10's rank, so it holds K, and each run says that L inherits a higher rank, while no title
+// or summary names PRIV-10, its project or its board rank. Once PRIV is public, each run's summary
+// is patched to name PRIV-10 at its board rank. Board ranks start with R, which no commit's
+// hexadecimal name holds, so a summary holds R0010 only where it names that rank.
 func TestTheCheckRunNamesNoRankSourceOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -196,13 +195,12 @@ func TestTheCheckRunNamesNoRankSourceOfAPrivateProject(t *testing.T) {
 }
 
 // The check run names a pull request's own issue of a private project by its key alone, which the
-// pull request's branch and body name already, and never by its board rank
-// (dispatch://INFRA-6648/spec R4). P (#1) is of PRIV-20, of the private project PRIV, at board
-// rank R0020, an unfinished start prerequisite of ACME-10, at R0010, and the unrelated K (ACME-50,
-// #2) conflicts with it: P takes ACME-10's rank, so it holds K, and each run names PRIV-20 and the
-// rank it inherits, while no title or summary holds R0020. Once PRIV is public, each run's summary
-// is patched to name PRIV-20 at its board rank. Board ranks start with R, which no commit's
-// hexadecimal name holds.
+// pull request's branch and body name already, and never by its board rank. P (#1) is of PRIV-20,
+// of the private project PRIV, at board rank R0020, an unfinished start prerequisite of ACME-10,
+// at R0010, and the unrelated K (ACME-50, #2) conflicts with it: P takes ACME-10's rank, so it
+// holds K, and each run names PRIV-20 and the rank it inherits, while no title or summary holds
+// R0020. Once PRIV is public, each run's summary is patched to name PRIV-20 at its board rank.
+// Board ranks start with R, which no commit's hexadecimal name holds.
 func TestTheCheckRunNamesNoBoardRankOfAPrivateOwnIssue(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

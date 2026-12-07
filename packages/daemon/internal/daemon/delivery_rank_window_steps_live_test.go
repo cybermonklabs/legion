@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// The merge window steps of INFRA-6648's checks. Each reads the window's verdict for its ready
+// The merge window steps of this change's checks. Each reads the window's verdict for its ready
 // pull requests, the merge-window check runs the evaluator of the step's Dispatch posts to the
 // step's fake GitHub (delivery_rank_window_live_test.go), and each places its issues in the one
 // board order through Dispatch's moves before it opens their pull requests.

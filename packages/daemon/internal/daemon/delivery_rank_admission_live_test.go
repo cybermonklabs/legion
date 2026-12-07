@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The admission steps of INFRA-6648's checks. Each place a check names is a position in the one
+// The admission steps of this change's checks. Each place a check names is a position in the one
 // board order across projects, a smaller number higher; a step sets the order of its issues
 // through Dispatch's moves and reads it back (places) before it reads the daemon's line.
 

@@ -4771,9 +4771,11 @@ The `c-no-setting` steps run the releases before INFRA-6648 beside the branch (`
 
 - The daemon of INFRA-7240's merge (`47a8e01774cf45e16632cd7156c2213f4b5af4bb`), archived and built as the pre-reader base's `legion` is, and run with the OMP stand-in; the steps read its line with its own `legion state`.
 
-- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `d1d4bb70333facf4c7b871ea5ad77c8a27a1efba`, the head of INFRA-8306's branch (#7664), which carries INFRA-7240 and INFRA-8328's window stand-down, and which this branch holds, as `build-dispatch-build.sh` builds only an ancestor of `HEAD`.
+- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `c5465e6545e442bfd04d3bfad400a558108a42fe`, INFRA-8306's merge into `main` (#7664), the later of its merge commit and INFRA-8328's (`e692215cd3652f767e79ae952250439b468c33af`, #7663).
+  It carries the release before this change: INFRA-7240's reader, the setting's table and the window's stand-down.
+  This branch holds it, through its merge of `main` at `3704c669`, as `build-dispatch-build.sh` builds only an ancestor of `HEAD`.
   It must hold every text of an edited migration that the branch's database records, since a release refuses a text it has never seen (`packages/envoy/cmd/dispatch/README.md`, "The limit"): `c-no-setting-new-project-earlier` starts the earlier process after the branch migrated the database, and an earlier commit than `main`'s edit of `20261203165018_question_map_revisions` refuses that database.
-  Once INFRA-8306 merges, the later of its and INFRA-8328's merge commits takes that place, a one-line change of `rankEarlierDispatchDefault`.
+  An edit `main` makes in place of such a migration moves the default to a later commit of `main` that holds the edit, a one-line change of `rankEarlierDispatchDefault`.
   `packages/envoy/scripts/build-dispatch-build.sh --commit <it>` builds it, with its web app and `dispatch` command, the directory `c-no-setting-two-builds` hands the two-build test; it runs `bun install` in the archive.
   `DELIVERY_RANK_EARLIER_DISPATCH_BUILD` names a directory the script wrote for that commit, which it then leaves as it is, so a second run builds nothing.
 

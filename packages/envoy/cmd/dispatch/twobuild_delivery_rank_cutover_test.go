@@ -1,7 +1,7 @@
 //go:build twobuild
 
-// The delivery-rank cutover across a roll and a rollback (INFRA-6648), on the database both builds
-// share (twobuild_harness_test.go holds the harness both builds start with). The cutover is made by
+// The delivery-rank cutover across a roll and a rollback, on the database both builds share
+// (twobuild_harness_test.go holds the harness both builds start with). The cutover is made by
 // a process of this tree when the startup announcer finds every live server process serving its own
 // stamped commit (api.DeliveryRankCutover, startup.Deps.Agreed), so the row runs this tree as a
 // stamped build of its own: the harness's unstamped build, which every other row runs, never agrees
@@ -33,9 +33,10 @@ const rankCutoverStamp = "6648664866486648664866486648664866486648"
 var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch", "store", "migrations",
 	"20261207062052_project_rank_orders_one_board_order.down.sql")
 
-// The cutover waits for the roll and a rollback undoes it. The row creates a project with a Legion
-// setting and two issues through the previous build and starts this tree's stamped build beside it.
-// While both serve, the previous build's project reads and its POST
+// The cutover waits for the roll, and the rollback script puts every project on board_rank_alone
+// and narrows the check. The row creates a project with a Legion setting and two issues through
+// the previous build and starts this tree's stamped build beside it. While both serve, the
+// previous build's project reads and its POST
 // /api/v2/projects/{key}/delivery-rank answer. Once the previous build's process goes, the cutover
 // is made: one_board_order is the default of project_rank_orders.rank_order and every project's
 // row holds it. A process of the previous build started after that still answers its project
@@ -48,9 +49,9 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 // What the previous build does around the cutover is the build's own, and the row reads which it is
 // from its project list before the cutover:
 //
-//   - A build that ranks each project by its stored setting, as INFRA-8306's (7f88eb1e, which
-//     carries INFRA-7240 and INFRA-8328) does from project_rank_orders, lists rank_order. Nothing
-//     of it makes the cutover, and the lane's database holds none: no cutover is made while both
+//   - A build that ranks each project by its stored setting, as the release that stores the
+//     setting in a table does from project_rank_orders, lists rank_order. Nothing of it makes the
+//     cutover, and the lane's database holds none: no cutover is made while both
 //     builds serve, the first one appends the project's project.updated, and after it the build's
 //     rank route answers no decision, since the build refuses a value it does not know.
 //   - A build that reads no setting, as this tree built as the previous build is (CI's same-build
@@ -60,11 +61,12 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 //     board_rank_alone throughout, and after the rollback it tries the cutover again and is refused
 //     by the narrowed check until a boot applies the migration again.
 //
-// The previous build must serve the per-project rank route, which INFRA-7240's release added, and
-// read the setting from project_rank_orders, as INFRA-8306's does: a build before the route fails
-// the row at its first rank read, naming the route, and one that reads projects.rank_order, as
-// INFRA-7240's merge does, fails it once the cutover is made, since the cutover writes no row of
-// projects and that build's rank route still answers a decision.
+// The previous build must serve the per-project rank route and read the setting from
+// project_rank_orders, as the release that stores the setting in a table does: a build before the
+// route fails the row at its first rank read, naming the route, and one that reads
+// projects.rank_order, as the release that added the route does, fails it once the cutover is
+// made, since the cutover writes no row of projects and that build's rank route still answers a
+// decision.
 func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackUndoesIt(t *testing.T) {
 	builds := newTwoBuilds(t)
 	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp)
@@ -191,7 +193,7 @@ func rankDecision(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, 
 	answer := p.send(t, http.MethodPost, "/api/v2/projects/"+project+"/delivery-rank",
 		jsonBody(t, map[string]any{"returned": []string{}, "starting": []string{lower, higher}}), asUser(dispatchTestLogin))
 	if answer.status == http.StatusNotFound && answer.code() == "NOT_FOUND" {
-		t.Fatalf("the %s serves no POST /api/v2/projects/{key}/delivery-rank (%s): this row needs a previous build of INFRA-7240's release or later", builds.buildName(p), answer)
+		t.Fatalf("the %s serves no POST /api/v2/projects/{key}/delivery-rank (%s): this row needs a previous build of the release that added that route or later", builds.buildName(p), answer)
 	}
 	var decision struct {
 		Setting *string `json:"rank_order"`

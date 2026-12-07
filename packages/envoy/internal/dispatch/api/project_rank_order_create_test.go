@@ -8,7 +8,8 @@ import (
 
 // Each project create, POST /api/v1/projects and POST /api/v2/projects alike, inserts the
 // project's row of project_rank_orders in its own transaction, naming only the key, and neither
-// its answer nor its project.created carries a rank_order: no read of this release reads the row.
+// its answer nor its project.created carries a rank_order: of this release's reads, only the
+// cutover's check (deliveryRankCutoverMade) takes the row.
 // Before the delivery-rank cutover the column's default is null, and the row holds null; after it
 // (DeliveryRankCutover, run as the startup announcer runs it, in a transaction of its own), the
 // row of a project created by this build's route holds the cutover's default, one_board_order,

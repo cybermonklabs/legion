@@ -2422,7 +2422,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each lock the cutover waits for, the owner locks of those projects and the table lock its default takes, is bounded at 500 ms, below Postgres's one-second `deadlock_timeout`, so in a lock cycle with a request the cutover gives up first, and the announcer's next pass, five seconds later, tries it again.
   A process of the release before that serves after the cutover still answers its project reads, which list `rank_order` `one_board_order`, answers `POST /api/v1|v2/projects/{key}/delivery-rank` with no decision, since it refuses that value, and its merge window evaluator stands down on every pass and posts nothing, so only this release posts verdicts.
   Like every decision over the fleet, the agreement counts a process silent past the registry's live window as gone, so a process of the release before that falls silent, and serves again after the cutover, answers so too.
-  A rollback to the release before runs migration `20261207062052`'s rollback script first, which undoes the cutover (Database migrations, below).
+  A rollback to the release before runs migration `20261207062052`'s rollback script first, which puts every project on `board_rank_alone` and narrows the check (Database migrations, below).
 
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
@@ -3180,7 +3180,8 @@ What the operator does:
   Without that support, a database that ran the earlier text can lack the edit's tables or columns, so reset it as above.
   `20261201141645_project_rank_order` is such an edit.
   Its new text creates `project_rank_orders`, the table of a project's delivery-rank setting, and each project that a create route makes gets its row there in the create's transaction, naming only the key, so the row holds the column's default.
-  No read of this release takes the table, since Dispatch ranks every project by one board order, and the delivery-rank cutover stores `one_board_order` in every row for the release before ("Two builds at once", above, and `20261207062052`, below).
+  Dispatch ranks every project by one board order, and the delivery-rank cutover stores `one_board_order` in every row for the release before ("Two builds at once", above, and `20261207062052`, below).
+  This release reads the table in the cutover's check, at each announcer pass that finds the fleet agreeing on its build, and writes a row on each project create, so the table's drop ships no earlier than the release after the one that stops reading and writing it.
   Its first text added the column `projects.rank_order` instead.
   A database that ran the first text gets that table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, and keeps the column, which no build of this release reads or writes, as the carry migration's header says.
   `20261204090404_message_send_request_key` is such an edit too.
@@ -4939,7 +4940,7 @@ The attribution of pull requests, the results read, the writers of `pull_request
 So a row that a failed pass left on an old name still attaches its pull requests.
 
 Migration `20261207062052_project_rank_orders_one_board_order` widens the check on `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and `board_rank_alone`: the value the delivery-rank cutover stores in every row, a value the release before does not know, so that from the cutover on that release answers no rank ("Two builds at once", above).
-No read of this release takes the table, and its writes are each project create's row, which names only the key and so holds the column's default, and the cutover's.
+This release reads the table in the cutover's check (`api`'s `deliveryRankCutoverMade`), at each announcer pass that finds the fleet agreeing on its build, and writes it in each project create's row, which names only the key and so holds the column's default, and in the cutover.
 It drops the check without `cascade` and adds the wider one back `not valid`, both catalog-only forms of `alter table` (`pgmigrate`'s `catalogOnlyAlterTable`), so it reads and rewrites no stored row, each of which the narrower check took, and its census answers `0`.
 It names no table but `project_rank_orders`, so it takes no lock on `projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under the runner's `lock_timeout`.
 The check widens what the table takes and narrows nothing, so the release before serves beside it while it rolls: that release writes no value, since its create's row holds the column's default, null, and reads the two values it knows, which the check still takes.
@@ -4948,9 +4949,12 @@ Before Dispatch goes back to the release before this one, run `20261207062052_pr
 It is one statement, so one transaction, and it first takes ACCESS EXCLUSIVE on `project_rank_orders` under a five-second `lock_timeout`, so no project create inserts its row between its steps; a wait past that fails it, changing nothing, and it is run again.
 It drops the default the cutover set, so a project created after it holds null, as the release before creates it, stores `board_rank_alone` wherever a row holds `one_board_order`, inserts a row holding `board_rank_alone` for each project that has none, reading `projects` with a reader's ACCESS SHARE alone, narrows the check back to `priority_first` and `board_rank_alone`, and deletes the version's row.
 So the release before ranks every project that exists by board rank alone, within each project.
+The script does not undo the cutover: a project that ranked `priority_first` before the cutover ranks `board_rank_alone` after the rollback.
 A process of this release that still serves tries the cutover again at the announcer's next pass, every five seconds, and the narrowed check refuses it: the cutover reads the check from the catalog once it holds its lock, and its whole transaction rolls back, until a boot applies the migration again.
 The next boot of a release that carries the migration widens the check again, and the fleet's next agreement on such a build makes the cutover again.
-A child of INFRA-6648 drops `project_rank_orders` in the next release.
+Since the script deletes the version's row, a process of this release that restarts after the script and before the release before serves applies the widening again at its boot and, while the fleet still agrees on this build, makes the cutover again.
+So no process of this release may restart between the script and the deploy of the release before, and if one does, run the script again.
+The table's drop ships no earlier than the release after the one that stops reading and writing it, as "A migration must leave the release before it able to read and write the schema" (above) requires.
 
 Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it reads GitHub about a commit:
 has any open or merged stored pull request this commit of this repository as its head, whatever issue it is attributed to (`delivery.HeadStoredAt`)?

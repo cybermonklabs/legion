@@ -1,20 +1,25 @@
 -- 20261207062052_project_rank_orders_one_board_order.down.sql
 --
--- The rollback an operator runs by hand, before Dispatch goes back to the release before
--- INFRA-6648 (INFRA-8306's), which reads project_rank_orders, answers no delivery-rank decision
--- for a project whose value it does not know, and reads a null or a missing row as priority_first.
--- It undoes the delivery-rank cutover and this migration together. It drops the column default
--- the cutover set, so a project created after it holds null, as that release creates it. It
--- stores 'board_rank_alone' wherever a row holds 'one_board_order' and inserts a row holding
--- 'board_rank_alone' for each project that has none, so that release ranks every project that
--- exists by board rank alone, inside each project. It narrows the check back to the two values
--- that release knows, as 20261201141645 made it. Last, it deletes this migration's version row,
--- so the next boot of a release that carries the migration widens the check again, and the next
--- agreement of the fleet on such a build makes the cutover again.
+-- The rollback an operator runs by hand, before Dispatch goes back to the release before this
+-- migration's, which reads project_rank_orders, answers no delivery-rank decision for a project
+-- whose value it does not know, and reads a null or a missing row as priority_first. It puts every
+-- project on 'board_rank_alone' and narrows the check; it does not undo the cutover, so a project
+-- that ranked priority_first before the cutover ranks board_rank_alone after the script. It drops
+-- the column default the cutover set, so a project created after the script holds null, as that
+-- release creates it. It stores 'board_rank_alone' wherever a row holds 'one_board_order' and
+-- inserts a row holding 'board_rank_alone' for each project that has none, so that release ranks
+-- every project that exists by board rank alone, inside each project. It narrows the check back to
+-- the two values that release knows, as 20261201141645 made it. Last, it deletes this migration's
+-- version row, so the next boot of a release that carries the migration widens the check again,
+-- and the next agreement of the fleet on such a build makes the cutover again.
 --
--- A process of INFRA-6648's release that still serves tries the cutover again at its next look,
--- every 5 seconds, reads this narrowed check from the catalogue and refuses, changing nothing,
--- on an empty database too, until the release before serves alone.
+-- A process of this migration's release that still serves tries the cutover again at its next
+-- look, every 5 seconds, reads this narrowed check from the catalogue and refuses, changing
+-- nothing, on an empty database too, until the release before serves alone. A process of this
+-- migration's release that restarts after the script, before the release before serves, applies
+-- the widening again at its boot and, while the fleet still agrees on its build, makes the cutover
+-- again; so none restarts between the script and the deploy of the release before, and where one
+-- does, the operator runs the script again.
 --
 -- It is one statement, so its changes are one transaction however it is run. The table lock comes
 -- first, so no project create inserts its row between the drop of the default and the narrowed
