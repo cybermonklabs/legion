@@ -1,7 +1,12 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ABSENT_FIELD_WORDS, absentFieldWords, LEFT_OUT } from "../dispatch-commands/as-of";
+import {
+  ABSENT_FIELD_WORDS,
+  absentFieldWords,
+  LEFT_OUT,
+  ReadCut,
+} from "../dispatch-commands/as-of";
 import {
   ASK_OPENED,
   callsAtCutProblems,
@@ -113,7 +118,8 @@ const ASK_WORDING_FIELDS = [
 ];
 
 /** The words for the fields the issue read leaves out at the cut: its route, its holder's
- *  liveness, its components, its place in the reference graph and its open ask's wording. */
+ *  liveness, its components, its place in the reference graph, its plan's kind and its open ask's
+ *  wording. */
 const ISSUE_FIELDS = [
   "the route's state now",
   "the route's holder now",
@@ -125,6 +131,7 @@ const ISSUE_FIELDS = [
   "how many nodes reference each item now",
   "the component ids",
   "the unknown components",
+  "the kind of each document that a Markdown upload may have made of a file",
   ...ASK_WORDING_FIELDS,
 ];
 
@@ -145,6 +152,7 @@ describe("each read command with and without --as-of", () => {
         `Claimed by: ${HOLDER_TITLE} since ${AT}`,
         `Route: role:implementer (held by ${HOLDER_TITLE})`,
         "Components: cli",
+        "- plan-md (plan.md, doc)",
         "- a5c00001-0000-4000-8000-000000000001: Which way should the release go?",
       ])
     );
@@ -156,6 +164,7 @@ describe("each read command with and without --as-of", () => {
         `Route: role:implementer (whether it reaches anyone is left out at ${CUT})`,
         `Components: left out at ${CUT}`,
         `Coverage: left out at ${CUT}`,
+        `- plan-md (plan.md, left out at ${CUT})`,
         `- a5c00001-0000-4000-8000-000000000001: left out at ${CUT}`,
       ])
     );
@@ -499,5 +508,61 @@ describe("the words of the Left out at line", () => {
           )
       ),
     }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [] });
+  });
+
+  // An answer names each element it leaves a member out of by the element's index, as
+  // documentsAtTheCut names `/artifacts/2/versions/0/token` and leaveOutAskParts
+  // `/open_asks/0/options/1/id` (packages/envoy/internal/dispatch/api), where AbsentFields
+  // writes `*`.
+  test("name a field an answer names by its array indexes as they name its pointer with `*`", () => {
+    const byRoute: Record<string, readonly string[]> = JSON.parse(
+      readFileSync(ABSENT_FIELDS, "utf8")
+    );
+    const patterns = [...new Set(Object.values(byRoute).flat())]
+      .filter((pointer) => pointer.includes("*"))
+      .sort();
+    expect({
+      some: patterns.length > 0,
+      differing: patterns.filter(
+        (pattern) => absentFieldWords(pattern.replaceAll("*", "3")) !== absentFieldWords(pattern)
+      ),
+    }).toEqual({ some: true, differing: [] });
+  });
+
+  test("word a version token and an option id by their own field, keep a whole pointer and a block token, and name a pointer of no field as itself", () => {
+    expect(
+      [
+        "/artifacts/2/versions/0/token",
+        "/versions/1/token",
+        "/open_asks/0/options/1/id",
+        "/ask/options/12/id",
+        "/blocks/3/token",
+        "/blocks/*/token",
+        "/token",
+        "/made/0/up",
+      ].map(absentFieldWords)
+    ).toEqual([
+      "the version tokens of each document whose kind no record gives",
+      "the version tokens of each document whose kind no record gives",
+      "the ids of ask options",
+      "the ids of ask options",
+      "the block tokens",
+      "the block tokens",
+      "the document token",
+      "/made/0/up",
+    ]);
+  });
+
+  test("the Left out at line names each field of the members an answer left out by index once", () => {
+    const cut = new ReadCut(CUT);
+    cut.absent([
+      "/artifacts/2/versions/0/token",
+      "/artifacts/2/versions/1/token",
+      "/open_asks/0/options/0/id",
+      "/open_asks/0/options/1/id",
+    ]);
+    expect(cut.line()).toBe(
+      `Left out at ${CUT}: the version tokens of each document whose kind no record gives, the ids of ask options`
+    );
   });
 });

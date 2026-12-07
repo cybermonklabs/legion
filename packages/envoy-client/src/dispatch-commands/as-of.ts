@@ -83,10 +83,12 @@ export function resultsAtACutProblem(cut: string): string {
 /**
  * The words for a field an answer named in `Dispatch-As-Of-Absent`, by the end of its JSON
  * Pointer: a key starting with `/` is the whole pointer, any other the pointer's last segments
- * (`/open_asks/*\/referenced_by_count` ends in `referenced_by_count`). The longest match wins, and
- * a pointer that matches none is named as the pointer itself. The fields are each pointer that
- * `AbsentFields` in `packages/envoy/internal/dispatch/asof/absent.go` names, which is the only
- * table a route names absent fields from.
+ * (`/open_asks/*\/referenced_by_count` ends in `referenced_by_count`), in which `*` stands for
+ * any element of an array: an answer names an element by its index (`/open_asks/0/options/1/id`
+ * ends in `options/*\/id`). The longest match wins, and a pointer that matches none is named as
+ * the pointer itself. The fields are each pointer that `AbsentFields` in
+ * `packages/envoy/internal/dispatch/asof/absent.go` names, which is the only table a route names
+ * absent fields from.
  */
 export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   route_status: "the route's state now",
@@ -157,14 +159,17 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   snippet_tree: "the snippet tree of each ask hit whose wording a restore changed",
 };
 
-/** A field an answer named absent, in words (`ABSENT_FIELD_WORDS`). */
+/** A field an answer named absent, in words (`ABSENT_FIELD_WORDS`): each array index of the
+ *  pointer is read as the `*` a key writes in its place, and a key that is a whole pointer matches
+ *  the pointer as it is. */
 export function absentFieldWords(pointer: string): string {
   const whole = ABSENT_FIELD_WORDS[pointer];
   if (whole !== undefined) return whole;
+  const pattern = pointer.replace(/\/\d+(?=\/|$)/g, "/*");
   let words: string | undefined;
   let longest = 0;
   for (const [end, named] of Object.entries(ABSENT_FIELD_WORDS)) {
-    if (!end.startsWith("/") && pointer.endsWith(`/${end}`) && end.length > longest) {
+    if (!end.startsWith("/") && pattern.endsWith(`/${end}`) && end.length > longest) {
       words = named;
       longest = end.length;
     }

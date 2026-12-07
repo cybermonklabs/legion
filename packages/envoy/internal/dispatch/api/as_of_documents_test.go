@@ -38,13 +38,13 @@ func settleServed(t *testing.T, served *server) {
 	safeHorizon(t, served)
 }
 
-// requireRefusedAtCut fails the test unless answer is 404 with code.
-func requireRefusedAtCut(t *testing.T, what string, answer asOfAnswer, code string) {
+// requireRefusedAtCut fails the test unless answer is status with code.
+func requireRefusedAtCut(t *testing.T, what string, answer asOfAnswer, status int, code string) {
 	t.Helper()
 	var refusal refusalAnswer
 	_ = json.Unmarshal(answer.body, &refusal)
-	if answer.status != http.StatusNotFound || refusal.Code != code {
-		t.Errorf("%s answers %d %s, want 404 %s", what, answer.status, abbreviateAnswer(answer.body), code)
+	if answer.status != status || refusal.Code != code {
+		t.Errorf("%s answers %d %s, want %d %s", what, answer.status, abbreviateAnswer(answer.body), status, code)
 	}
 }
 
@@ -300,8 +300,8 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	settleServed(t, served)
 
 	for _, target := range reads {
-		requireRefusedAtCut(t, "GET "+target+" now", documentRead(t, handler, target), "ARTIFACT_NOT_FOUND")
-		requireRefusedAtCut(t, "GET "+target+" as of the cut", documentRead(t, handler, withAsOf(t, target, cut)), "ARTIFACT_NOT_FOUND")
+		requireRefusedAtCut(t, "GET "+target+" now", documentRead(t, handler, target), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+		requireRefusedAtCut(t, "GET "+target+" as of the cut", documentRead(t, handler, withAsOf(t, target, cut)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 	}
 	for index, list := range lists {
 		asOf := documentRead(t, handler, withAsOf(t, list.target, cut))

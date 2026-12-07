@@ -16,6 +16,7 @@ import type {
 import { SESSION_ID_PATTERN } from "@legion/contracts";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, wholeCarriedBody } from "./delivery";
+import { leftOutWords } from "./dispatch-commands/as-of";
 import {
   type AsOfRead,
   type DispatchClient,
@@ -478,8 +479,15 @@ export async function readPictures(
         skip(`${artifact.name} has no version ${target.version}`);
         continue;
       }
-      if (artifact.kind !== "image") {
-        skip(`${artifact.name} is a ${artifact.kind}, not a picture`);
+      // At a cut Dispatch can leave out the kind of a document an upload may have made of a file
+      // (`Dispatch-As-Of-Absent`): it is shown as no picture, and its kind prints in words.
+      const kind: Artifact["kind"] | undefined = artifact.kind;
+      if (kind !== "image") {
+        skip(
+          kind === undefined
+            ? `${artifact.name}'s kind is ${leftOutWords(read.asOf)}, so it is not shown as a picture`
+            : `${artifact.name} is a ${kind}, not a picture`
+        );
         continue;
       }
       const mime = version.mime?.split(";")[0]?.trim();

@@ -3,6 +3,7 @@ package asof_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -23,8 +25,9 @@ import (
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
-// their renames through events_artifact_renamed, and the role of one retired after the cut and
-// its retirement at the cut from its owner's events, by the owner's key; the projects read their
+// their renames through events_artifact_renamed, an issue's document its artifact.created through
+// events_artifact_created, and the role of one retired after the cut and its retirement at the cut
+// from its owner's events, by the owner's key; the projects read their
 // settings through events_project_setting. An issue's children and the issues it blocks take
 // their candidates at the cut through events_issue_parent and events_issue_blocked_by
 // (asof.IssuesNamingParent, asof.IssuesNamingBlocker). The bound of an event log's page reads the
@@ -33,10 +36,9 @@ import (
 // expression drifts from its index, the shadow still answers right, but reads each event of each
 // issue or ask again. On the copy, the issue listing took 1,215 ms without events_issue_state and
 // 33 ms with it, and an issue's asks with their threads 19 s without events_comment_state. A bound
-// written as `order by id desc limit 1` reads each event after the cut. The kind at the cut of an
-// issue's document reads its artifact.created from the issue's events by the issue's key, a read
-// no copy of the log measured. The plan of each read, bound to a cut amid the seeded events, is
-// what this test holds.
+// written as `order by id desc limit 1` reads each event after the cut. The plan of each read,
+// bound to a cut amid the seeded events, is what this test holds, and so is how many rows of
+// events the role read and the kind read take where their owner holds many events.
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
@@ -54,6 +56,9 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		// whole allows a read to scan its index without an index condition. The project settings
 		// index holds only three event types, none among the seeded events.
 		whole bool
+		// eventsThrough holds every read of events to these indexes, each under a condition on its
+		// first key column, and requires a read of each (requireEventsReadThrough).
+		eventsThrough []string
 		// keyedBy holds the reads of each relation it names to the indexes that lead with the
 		// column it names, whichever of them the planner costs lowest, and requires one such read
 		// (requireReadKeyedBy).
@@ -153,18 +158,24 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		},
 		{
 			// Which issue documents' kind no record gives at the cut (api's documentsAtTheCut): each
-			// document's versions through an index that leads with artifact_id, of which
-			// artifact_versions holds one, its unique (artifact_id, number), and the artifact.created
-			// event its issue holds for it through an index of the issue's events that leads with
-			// issue_key, whichever the planner costs lowest (events_issue_activity, whose predicate
-			// the type implies, or events_issue_key_seq_key), so the case names no index. No read
-			// of events may take an index that leads with another column, as events_created_at
-			// does, or scan the log.
-			name:      "the documents whose kind no record gives",
-			statement: asof.ArtifactKindsNotGivenStatement,
-			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
-			index:     explaintest.AnyIndex,
-			keyedBy:   map[string]string{"events": "issue_key", "artifact_versions": "artifact_id"},
+			// document's versions through an index that leads with artifact_id, and its
+			// artifact.created through events_artifact_created, by the document's id (createdKind).
+			name:          "the documents whose kind no record gives",
+			statement:     asof.ArtifactKindsNotGivenStatement,
+			arguments:     []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			index:         explaintest.AnyIndex,
+			eventsThrough: []string{"events_artifact_created"},
+			keyedBy:       map[string]string{"artifact_versions": "artifact_id"},
+		},
+		{
+			// The kind at the cut of IDX-7's plan.md, a file that an upload made the issue's plan
+			// after the cut (seedKindEvidence), as the artifacts shadow gives it: the same reads.
+			name:          "the kind at the cut of a document converted after the cut",
+			statement:     `select a.kind from artifacts a where a.issue_key = $1 and a.slug = $2`,
+			arguments:     []any{"IDX-7", "plan-md"},
+			index:         explaintest.AnyIndex,
+			eventsThrough: []string{"events_artifact_created"},
+			keyedBy:       map[string]string{"artifact_versions": "artifact_id"},
 		},
 		{
 			// The candidates of an issue's children at the cut (api's issueChildrenStatementAtCut
@@ -214,6 +225,9 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut", rule)
 			if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, "events") {
 				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
+			}
+			if len(read.eventsThrough) > 0 {
+				requireEventsReadThrough(t, keys, plan, read.name+" at a cut", read.eventsThrough...)
 			}
 			for relation, column := range read.keyedBy {
 				requireReadKeyedBy(t, keys, plan, read.name+" at a cut", relation, column)
@@ -297,6 +311,80 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			}
 		})
 	}
+
+	// The kind at a cut of an issue's document whose artifact.created records a file, IDX-7's
+	// plan.md, and of one whose artifact.created no event holds, IDX-401's verification.md, made
+	// after the issue's 500 comments and after 100 artifact.created events of its other files
+	// (seedKindEvidence): each read of the kind probes events_artifact_created under the
+	// document's id, and each probe reads at most the events that name the document, one and none,
+	// and no other event of its issue. The shadow's kind and role read it twice, and the statement
+	// that names the kinds no record gives once. Both documents read as the file they were, with no
+	// role.
+	//
+	// Control: the reads of the second with events_artifact_created dropped in their own
+	// transaction read the issue's events instead, each of them made before the document, and
+	// the bound fails them.
+	for _, document := range []struct {
+		name, issue, slug, cut string
+		// created is how many artifact.created events at or before the row name the document.
+		created float64
+		// given is whether the records at the cut give the kind.
+		given bool
+	}{
+		{"a document whose artifact.created records a file", "IDX-7", "plan-md", "2026-11-01T01:40:00Z", 1, true},
+		{"a document whose artifact.created no event holds", "IDX-401", "verification-md", "2026-11-01T02:30:00Z", 0, false},
+	} {
+		name := "the kind at the cut of " + document.name
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			at := mustCut(t, document.cut)
+			var id string
+			if err := w.database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and slug = $2`,
+				document.issue, document.slug).Scan(&id); err != nil {
+				t.Fatalf("read the id of %s's %s: %v", document.issue, document.slug, err)
+			}
+			statement := `select a.kind, coalesce(a.role, '') from artifacts a where a.id = $1::uuid`
+			bound, err := asof.Bind(statement, at)
+			if err != nil {
+				t.Fatalf("Bind(%q): %v", statement, err)
+			}
+			var kind, role string
+			if err := w.database.Pool.QueryRow(ctx, bound, id).Scan(&kind, &role); err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			if kind != "file" || role != "" {
+				t.Errorf("%s answers kind %s and role %q, want the file it was, with no role", name, kind, role)
+			}
+			if named := kindsNotGiven(t, w, document.cut, id)[id]; named == document.given {
+				t.Errorf("%s: the statement names the kind not given: %t, want %t", name, named, !document.given)
+			}
+			for _, read := range []struct {
+				name, statement string
+				arguments       []any
+			}{
+				{"the shadow's kind and role", bound, []any{id}},
+				{"the kinds no record gives", asof.ArtifactKindsNotGivenStatement, []any{[]string{id}, at.Time()}},
+			} {
+				subject := read.name + " at the cut of " + document.name
+				plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, read.statement, read.arguments...)
+				keys.RequireIndexKeyed(t, plan, "events_artifact_created", subject, explaintest.CondRequired)
+				probes, events := kindEventReads(t, plan)
+				if probes == 0 {
+					t.Errorf("%s runs no probe of events_artifact_created:\n%s", subject, text)
+				}
+				checkKindRead(t, subject, plan, document.created)
+				t.Logf("%s reads %v rows of events over %v probes of events_artifact_created", subject, events, probes)
+				if document.created > 0 {
+					continue
+				}
+				control := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, read.statement,
+					[]string{"set local enable_seqscan = off", "drop index events_artifact_created"}, read.arguments...)
+				explaintest.RequireControlFails(t, subject+" with events_artifact_created dropped", "the control",
+					"a read of the document's own artifact.created from a read of every event of its issue", control,
+					func(tb testing.TB) { checkKindRead(tb, subject, control, document.created) })
+			}
+		})
+	}
 }
 
 // roleReadBound is the most rows the role read at a cut takes from the owner's events index for a
@@ -310,14 +398,46 @@ const roleReadBound = 2
 // removed, over every loop; probed is whether such a scan ran.
 func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map[string]bool, plan json.RawMessage, owner string) (read float64, probed bool) {
 	t.Helper()
+	keyed := keyedByColumn(t, keys, owner)
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Loops > 0 && eventIndexes[node.Index] && keys.FirstKey(t, node.Index) == owner &&
-			explaintest.CondNamesFirstKey(node.IndexCond, owner) {
+		if node.Loops > 0 && eventIndexes[node.Index] && keyed(node) {
 			probed = true
 			read += (node.Rows + node.RowsRemovedByFilter) * node.Loops
 		}
 	}
 	return read, probed
+}
+
+// kindEventReads is what plan, an analyzed plan of a read that takes createdKind, read of events:
+// how many times its scans of events_artifact_created ran, and the rows it read of events through
+// every scan but a Bitmap Index Scan, whose rows its bitmap heap scan reads again
+// (explaintest.ScanReads).
+func kindEventReads(tb testing.TB, plan json.RawMessage) (probes, read float64) {
+	tb.Helper()
+	for _, scan := range explaintest.ScanReads(tb, plan) {
+		if scan.Relation != "events" {
+			continue
+		}
+		if scan.Node.Index == "events_artifact_created" {
+			probes += scan.Node.Loops
+		}
+		if scan.Node.Type != "Bitmap Index Scan" {
+			read += scan.RowsRead
+		}
+	}
+	return probes, read
+}
+
+// checkKindRead fails tb where plan, an analyzed plan of subject, a read that takes createdKind,
+// reads more rows of events than created, the artifact.created events that name the document, for
+// each probe of events_artifact_created: it reads no other event. It reports through Errorf, so
+// that RequireControlFails can hold a control's plan to it.
+func checkKindRead(tb testing.TB, subject string, plan json.RawMessage, created float64) {
+	tb.Helper()
+	if probes, read := kindEventReads(tb, plan); read > created*probes {
+		tb.Errorf("%s reads %v rows of events over %v probes of events_artifact_created, want at most %v a probe, the artifact.created events that name the document:\n%s",
+			subject, read, probes, created, plan)
+	}
 }
 
 // Each read of one item's events by the item's id goes through the item's own index, keyed by
@@ -554,70 +674,51 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 }
 
 // requireEventsReadThrough holds every scan of events in plan to one of indexes, keyed by its
-// first key column: each index scan of events reads one of them under a condition on that column,
-// and each bitmap heap scan of events builds its bitmap from such scans alone. Any other read of
-// events, through another index or none, fails t naming subject, the read under test, and so does
-// an index of indexes that no scan of the plan reads.
+// first key column (requireScansKeyed, throughIndexes), and fails t naming subject, the read under
+// test, where an index of indexes is one that no scan of the plan reads.
 func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
 	t.Helper()
-	read := map[string]bool{}
-	keyed := func(scan explaintest.Node) bool {
-		if !slices.Contains(indexes, scan.Index) || !explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index)) {
-			return false
-		}
-		read[scan.Index] = true
-		return true
-	}
-	want := strings.Join(indexes, " or ")
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
-			continue
-		}
-		if !keyed(node) {
-			t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
-		}
-	}
-	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		if len(scan.BitmapIndexScans) == 0 {
-			t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
-		}
-		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
-				t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
-					subject, bitmap, bitmap.IndexCond, want, plan)
-			}
-		}
-	}
+	want := strings.Join(indexes, " or ") + " keyed by its first key column"
+	read := requireScansKeyed(t, plan, subject, "events", want, throughIndexes(t, keys, indexes...))
 	for _, index := range indexes {
-		if !read[index] {
+		if !slices.ContainsFunc(read, func(scan explaintest.Node) bool { return scan.Index == index }) {
 			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
 		}
 	}
 }
 
 // requireReadKeyedBy holds every scan of relation in plan to an index whose first key column is
-// column, under a condition on it: each index scan of relation reads such an index, and each
-// bitmap heap scan of relation builds its bitmap from such scans alone. A read that two indexes
-// leading with column can serve is held to the column rather than to one of them, as an issue's
-// events are, through events_issue_activity or events_issue_key_seq_key. Any other read of
-// relation, through an index that leads with another column or through none, fails t naming
-// subject, the read under test, and so does a plan that reads relation through no such index.
+// column, under a condition on it (requireScansKeyed, keyedByColumn): a read that two indexes
+// leading with column can serve is held to the column rather than to one of them. It fails t naming
+// subject, the read under test, where the plan reads relation through no such index.
 func requireReadKeyedBy(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject, relation, column string) {
 	t.Helper()
-	read := 0
-	keyed := func(scan explaintest.Node) bool {
-		if scan.Index == "" || keys.FirstKey(t, scan.Index) != column || !explaintest.CondNamesFirstKey(scan.IndexCond, column) {
+	if len(requireScansKeyed(t, plan, subject, relation, "an index keyed by "+column, keyedByColumn(t, keys, column))) == 0 {
+		t.Errorf("%s reads %s through no index keyed by %s:\n%s", subject, relation, column, plan)
+	}
+}
+
+// requireScansKeyed is the one walk of plan's reads of relation: each index scan of relation, and
+// each Bitmap Index Scan that builds the bitmap of a bitmap heap scan of relation, must pass keyed,
+// and each such bitmap heap scan must build its bitmap from at least one scan. Any other read of
+// relation, through an index keyed rejects or through none, fails t naming subject, the read under
+// test, and want, the reads keyed takes. It answers the scans that passed keyed.
+func requireScansKeyed(t *testing.T, plan json.RawMessage, subject, relation, want string, keyed func(explaintest.Node) bool) []explaintest.Node {
+	t.Helper()
+	var read []explaintest.Node
+	pass := func(scan explaintest.Node) bool {
+		if !keyed(scan) {
 			return false
 		}
-		read++
+		read = append(read, scan)
 		return true
 	}
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != relation || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
-		if !keyed(node) {
-			t.Errorf("%s reads %s by %s on `%s`, not by an index keyed by %s:\n%s", subject, relation, node, node.IndexCond, column, plan)
+		if !pass(node) {
+			t.Errorf("%s reads %s by %s on `%s`, not by %s:\n%s", subject, relation, node, node.IndexCond, want, plan)
 		}
 	}
 	for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
@@ -625,14 +726,27 @@ func requireReadKeyedBy(t *testing.T, keys *explaintest.IndexKeys, plan json.Raw
 			t.Errorf("%s reads %s by %s through no Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
 		}
 		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
-				t.Errorf("%s reads %s by a bitmap of %s on `%s`, not by an index keyed by %s:\n%s",
-					subject, relation, bitmap, bitmap.IndexCond, column, plan)
+			if !pass(bitmap) {
+				t.Errorf("%s reads %s by a bitmap of %s on `%s`, not by %s:\n%s", subject, relation, bitmap, bitmap.IndexCond, want, plan)
 			}
 		}
 	}
-	if read == 0 {
-		t.Errorf("%s reads %s through no index keyed by %s:\n%s", subject, relation, column, plan)
+	return read
+}
+
+// throughIndexes is the test of a scan that it reads one of indexes under a condition on that
+// index's first key column.
+func throughIndexes(t *testing.T, keys *explaintest.IndexKeys, indexes ...string) func(explaintest.Node) bool {
+	return func(scan explaintest.Node) bool {
+		return slices.Contains(indexes, scan.Index) && explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index))
+	}
+}
+
+// keyedByColumn is the test of a scan that it reads an index whose first key column is column,
+// under a condition on that column.
+func keyedByColumn(t *testing.T, keys *explaintest.IndexKeys, column string) func(explaintest.Node) bool {
+	return func(scan explaintest.Node) bool {
+		return scan.Index != "" && keys.FirstKey(t, scan.Index) == column && explaintest.CondNamesFirstKey(scan.IndexCond, column)
 	}
 }
 
@@ -759,8 +873,10 @@ func indexedTypes(t *testing.T, index string) []string {
 // events_post_text_changes (20261121160853), the index of every post's text change, keyed by
 // event id, as production's holds every edit and delete of every post; no read of a post's edits
 // may take it (TestAReadOfOneItemsEventsGoesThroughItsOwnIndex). It also writes
-// seedLongHistory's two documents, whose owners hold 500 events after the retirement. The seed
-// vacuums and analyzes the tables, so the planner uses these counts.
+// seedLongHistory's two documents, whose owners hold 500 events after the retirement, and
+// seedKindEvidence's documents, whose kind at a cut their artifact.created gives or no event
+// gives. The seed vacuums and analyzes the tables, artifact_versions among them, so the planner
+// uses these counts.
 func seedIndexedReads(t *testing.T, w world) {
 	t.Helper()
 	w.exec(`insert into projects (key, name, default_assignee, created_at) values ('IDX', 'IDX', 'carol', '2026-11-01T00:00:00Z')`)
@@ -851,7 +967,8 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`)
+	seedKindEvidence(t, w)
+	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_versions, artifact_retirements`)
 }
 
 // seedLongHistory writes two documents whose owner's first events are a creation and the
@@ -889,6 +1006,34 @@ func seedLongHistory(t *testing.T, w world) {
 		cross join lateral (select a.issue_key is not null as issue) owned
 		cross join generate_series(1, 502) s
 		where a.id in (md5('long-notes')::uuid, md5('long-handbook')::uuid)`)
+}
+
+// seedKindEvidence writes the issue documents whose kind at a cut the artifacts shadow reads from
+// their artifact.created events (createdKind), as their writers leave them (storeArtifact,
+// convertToDocument), on the issues as seedIndexedReads and seedLongHistory left them:
+//   - IDX-7's plan.md, a file whose bytes the file store holds, made at 00:03:40.5 amid the
+//     issue's events with its artifact.created, which an upload made the issue's plan at 02:00,
+//     after the test's cut;
+//   - 100 files of IDX-401, one a second from 02:08:30, after the issue's 500 comments, each with
+//     its artifact.created; and
+//   - IDX-401's verification.md, a file whose bytes the file store holds, made at 02:15 with no
+//     artifact.created, which an upload made the issue's Verification document at 03:00.
+func seedKindEvidence(t *testing.T, w world) {
+	t.Helper()
+	planned := model.Issue{Key: "IDX-7", Project: "IDX"}
+	plan := w.storeArtifact(planned, "plan.md", "file",
+		byteVersion("text/plain", []byte("The plan.\n"), true, when(t, "2026-11-01T00:03:40.5Z")), true)
+	w.convertToDocument(planned, plan, "plan.md", model.ArtifactRolePlan, 2, when(t, "2026-11-01T02:00:00Z"))
+	long := model.Issue{Key: "IDX-401", Project: "IDX"}
+	files := when(t, "2026-11-01T02:08:30Z")
+	for n := range 100 {
+		name := fmt.Sprintf("data-%d.txt", n+1)
+		w.storeArtifact(long, name, "file",
+			byteVersion("text/plain", []byte(name+"\n"), true, files.Add(time.Duration(n)*time.Second)), true)
+	}
+	verification := w.storeArtifact(long, "verification.md", "file",
+		byteVersion("text/plain", []byte("The checks.\n"), true, when(t, "2026-11-01T02:15:00Z")), false)
+	w.convertToDocument(long, verification, "verification.md", model.ArtifactRoleVerification, 2, when(t, "2026-11-01T03:00:00Z"))
 }
 
 // planWithoutSequentialScans is the plan PostgreSQL makes for statement in a transaction of its

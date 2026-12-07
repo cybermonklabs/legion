@@ -2039,11 +2039,16 @@ the command did not read, and each field that an answer named in `Dispatch-As-Of
 (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each member that
 `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a test of
 `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words for no
-member. A member that a newer Dispatch names and this table does not is named by its JSON
+member. An answer names a member of an array element by the element's index
+(`/open_asks/0/options/1/id`), which matches the `*` that the table writes in its place
+(`options/*/id`). A member that a newer Dispatch names and this table does not is named by its JSON
 Pointer. Every age and window counts from the cut. `answers` lists what people wrote in the 72
 hours before the cut, and says so. `open-asks` counts each age from the cut. `inbox` counts its
 bands and ages from the cut, and leaves out its `Later` band, because no event records a snooze.
 `read` prints no present-tense route or claim line for a field that the answer left out.
+`doc-read` reads a document whose kind an answer left out, and whose newest version at the cut
+carries `sha256`, as a file: that version stores bytes, and Dispatch's text route refuses such a
+document at the cut.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and

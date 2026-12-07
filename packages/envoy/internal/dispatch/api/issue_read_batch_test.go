@@ -141,10 +141,11 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 
 // sequentialIssueRead builds getIssue's body from the loaders the other routes call, in the order
 // getIssue once called them, written with WriteJSON's own encoding into the one type the read
-// answers (issueDetail). loadArtifacts and queryOwnerAsks send the same queueArtifactDetails and
-// queueAskDetails the read queues, so the comparison checks how readIssue puts its two batches
-// and its answer together, not those detail statements themselves. The read it is compared with
-// sends no `Dispatch-Trees` header, so neither path carries a display tree.
+// answers (issueDetail). listedArtifacts, which writeArtifactList calls with
+// issueArtifactsStatement for the issue's list route, and queryOwnerAsks send the same
+// queueArtifactDetails and queueAskDetails the read queues, so the comparison checks how readIssue
+// puts its two batches and its answer together, not those detail statements themselves. The read
+// it is compared with sends no `Dispatch-Trees` header, so neither path carries a display tree.
 func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	t.Helper()
 	served := directServer(deps)
@@ -158,7 +159,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err := pool.QueryRow(ctx, issueBlocksStatement, issue.Key).Scan(&blocks); err != nil {
 		t.Fatalf("read the issues it blocks: %v", err)
 	}
-	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key)
+	artifacts, err := listedArtifacts(ctx, pool, issueArtifactsStatement, issue.Key)
 	if err != nil {
 		t.Fatalf("load the artifacts: %v", err)
 	}

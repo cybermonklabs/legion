@@ -1735,7 +1735,8 @@ type issueRead struct {
 }
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
-// loaders run - loadIssueWithProgress, issueBlocksStatement, loadArtifacts, queryOwnerAsks with
+// loaders run - loadIssueWithProgress, issueBlocksStatement, listedArtifacts with
+// issueArtifactsStatement (writeArtifactList's, for the issue's list route), queryOwnerAsks with
 // issueOpenAsksOf, issueChildrenStatement with scanIssueChildren, issueCommentCountStatement and
 // refs.BacklinkCounts - so the two paths answer the same bytes. trees is what the request asked
 // for (wantsDisplayTrees): the display trees of the documents' approval reasons, the open asks'
@@ -1760,7 +1761,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		ReferencedByCount: parts.referencedByCount,
 	}
 	// The approvals are read by the second batch, so their reasons are registered after it,
-	// where the sequential loader read them after loadArtifacts. The reasons, the open asks'
+	// where the sequential loader read them after listedArtifacts. The reasons, the open asks'
 	// texts and the attachment's reason are one query of the stored trees, and what it did not
 	// hold is stored on a goroutine of its own, beside the rest of the request.
 	reader := s.readDisplayTrees(ctx, trees)

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -17,12 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestAPlanConvertedAfterTheCutReadsAsTheFileItWas: an issue's plan-md stored as a file, as
-// dispatch://BET-1328/artifact/plan-md was, becomes the issue's plan when a Markdown upload under
-// plan.md converts it (storeArtifact), and the decisions step can retire it after that
-// (docs.RetireDocument). A read as of a cut before the conversion answers what the read at that cut
-// answered: the artifact is a file with no role, its text route refuses it 400 NOT_DOCUMENT, and its
-// version 1 serves the file's bytes, whether the version's row holds them or the file store does.
+// TestAPlanConvertedAfterTheCutReadsAsTheFileItWas: an issue's plan-md stored as a file becomes
+// the issue's plan when a Markdown upload under plan.md converts it (storeArtifact), and the
+// decisions step can retire it after that (docs.RetireDocument). A read as of a cut before the
+// conversion answers what the read at that cut answered: the artifact is a file with no role, its
+// text route refuses it 400 NOT_DOCUMENT, and its version 1 serves the file's bytes, whether the
+// version's row holds them or the file store does.
 // So do the issue's list of documents, the read by slug and the issue read. That holds after the
 // retirement too, whose event records the role plan. A read as of a cut after the conversion and
 // before the retirement answers the plan document as the read at that cut did, its text included.
@@ -75,7 +76,7 @@ func TestAPlanConvertedAfterTheCutReadsAsTheFileItWas(t *testing.T) {
 					want := http.StatusOK
 					if planIsFile && read.target == planRead+"/text" {
 						want = http.StatusBadRequest
-						requireNotDocument(t, "GET "+read.target+" of the plan stored as a file", answers[index])
+						requireRefusedAtCut(t, "GET "+read.target+" of the plan stored as a file", answers[index], http.StatusBadRequest, "NOT_DOCUMENT")
 					}
 					if answers[index].status != want {
 						t.Fatalf("GET %s: status=%d body=%s, want %d", read.target, answers[index].status, answers[index].body, want)
@@ -260,65 +261,44 @@ func requireArtifactKind(t *testing.T, what string, answer asOfAnswer, kind, rol
 	}
 }
 
-// requireNotDocument fails the test unless answer is 400 NOT_DOCUMENT.
-func requireNotDocument(t *testing.T, what string, answer asOfAnswer) {
-	t.Helper()
-	var refusal refusalAnswer
-	_ = json.Unmarshal(answer.body, &refusal)
-	if answer.status != http.StatusBadRequest || refusal.Code != "NOT_DOCUMENT" {
-		t.Errorf("%s answers %d %s, want 400 NOT_DOCUMENT", what, answer.status, abbreviateAnswer(answer.body))
-	}
-}
-
-// seedRoleFileAsAnEarlierUpload stores issueKey's artifact named name as kind (file or image),
-// with no role, and its version 1 holding content under contentType: the rows that an upload of a
-// file under a role's name left before such an upload was refused (ARTIFACT_ROLE_NAME). With
-// recorded, the same transaction appends the artifact.created event the upload appended on the
-// issue (docs.ArtifactCreatedEventPayload); without it no record holds the kind the artifact was
-// created as. With inStore, memory, the server's file store, holds the bytes, and the version's
-// content is null with its sha256 naming them, as queueFileVersion writes a version where a file
-// store holds its bytes; else the row holds them. It answers the artifact's id.
+// seedRoleFileAsAnEarlierUpload is apitest.SeedRoleDocumentAsFile in one transaction with what the
+// upload of the file wrote beside those two rows. With recorded, the transaction appends the
+// artifact.created event the upload appended on the issue (docs.ArtifactCreatedEventPayload);
+// without it no record holds the kind the artifact was created as. With inStore, memory, the
+// server's file store, holds the bytes, and the version's content is null with its sha256 naming
+// them, as queueFileVersion writes a version where a file store holds its bytes. It answers the
+// artifact's id.
 func seedRoleFileAsAnEarlierUpload(t *testing.T, database *store.Store, broker *events.Broker, memory *filestest.Memory,
 	issueKey, name, kind, contentType string, content []byte, inStore, recorded bool,
 ) string {
 	t.Helper()
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	sha := files.SHA256(content)
-	stored := content
 	if inStore {
-		if err := memory.Put(ctx, sha, contentType, content); err != nil {
+		if err := memory.Put(ctx, files.SHA256(content), contentType, content); err != nil {
 			t.Fatalf("put %s's bytes in the file store: %v", name, err)
 		}
-		stored = nil
 	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the upload of %s: %v", name, err)
 	}
 	defer tx.Rollback(ctx)
-	artifact := model.Artifact{IssueKey: &issueKey, Slug: model.ArtifactSlug(name), Name: name, Kind: kind, CreatedBy: alice}
-	if err := tx.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		select key, project_key, $2, $3, $4, '{"kind":"user","id":"alice"}' from issues where key = $1
-		returning id::text, project_key, ref_key, created_at`, issueKey, artifact.Slug, name, kind,
-	).Scan(&artifact.ID, &artifact.Project, &artifact.RefKey, &artifact.CreatedAt); err != nil {
-		t.Fatalf("store %s as a %s: %v", name, kind, err)
+	id := apitest.SeedRoleDocumentAsFile(t, tx, issueKey, name, kind, contentType, content)
+	if inStore {
+		if _, err := tx.Exec(ctx, `update artifact_versions set content = null where artifact_id = $1 and number = 1`, id); err != nil {
+			t.Fatalf("leave %s's bytes to the file store: %v", name, err)
+		}
 	}
-	size := len(content)
-	token := model.FileVersionToken(sha)
-	version := model.Version{Number: 1, Authors: []model.Actor{alice}, Size: &size, MIME: &contentType, SHA256: &sha, Token: &token}
-	if err := tx.QueryRow(ctx, `
-		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-		values ($1, 1, $2, $3, $4, $5, '[{"kind":"user","id":"alice"}]') returning created_at`,
-		artifact.ID, stored, contentType, size, sha,
-	).Scan(&version.CreatedAt); err != nil {
-		t.Fatalf("store %s's version 1: %v", name, err)
-	}
-	artifact.Versions = []model.Version{version}
 	if recorded {
+		artifact, err := loadArtifactRowByID(ctx, tx, id)
+		if err == nil {
+			err = loadArtifactDetails(ctx, tx, []*model.Artifact{&artifact})
+		}
+		if err != nil {
+			t.Fatalf("read %s back for its artifact.created: %v", name, err)
+		}
 		if _, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: &issueKey, Type: "artifact.created", Actor: alice,
+			IssueKey: &issueKey, Type: "artifact.created", Actor: artifact.CreatedBy,
 			Payload: docs.ArtifactCreatedEventPayload(artifact, model.ReferenceChanges{}),
 		}); err != nil {
 			t.Fatalf("append %s's artifact.created: %v", name, err)
@@ -327,5 +307,5 @@ func seedRoleFileAsAnEarlierUpload(t *testing.T, database *store.Store, broker *
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload of %s: %v", name, err)
 	}
-	return artifact.ID
+	return id
 }

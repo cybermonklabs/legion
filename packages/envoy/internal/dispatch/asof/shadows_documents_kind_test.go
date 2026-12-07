@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // A role-named Markdown upload makes an issue's file or image at the slug of a role document
@@ -100,10 +100,10 @@ func (w world) storeArtifact(issue model.Issue, name, kind string, first storedV
 	w.storeVersion(id, 1, first)
 	if created {
 		recorded := model.Version{Number: 1, Authors: []model.Actor{alice}, CreatedAt: first.at, MIME: first.mime, SHA256: first.sha256, Size: first.size}
-		w.event(issueOwned(issue.Key), "artifact.created", alice, map[string]any{"artifact": model.Artifact{
+		w.event(issueOwned(issue.Key), "artifact.created", alice, docs.ArtifactCreatedEventPayload(model.Artifact{
 			ID: id, IssueKey: &issue.Key, Project: issue.Project, RefKey: issue.Key + "/" + slug, Slug: slug, Name: name,
 			Kind: kind, CreatedBy: alice, CreatedAt: first.at, Versions: []model.Version{recorded},
-		}}, first.at)
+		}, model.ReferenceChanges{}), first.at)
 	}
 	return id
 }
@@ -451,42 +451,4 @@ func TestArtifactKindHistoryUsesRecordedVersionSource(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The kind at a cut of a document that an upload made of a file after the cut reads the
-// artifact.created event its creation appended on its issue, through an index of the issue's
-// events that leads with issue_key, whichever the planner costs lowest (events_issue_activity,
-// whose predicate the type implies, or events_issue_key_seq_key), and never through an index
-// that leads with another column, as events_created_at does, or a scan of every event. Its
-// versions are read through an index that leads with artifact_id, artifact_versions' unique
-// (artifact_id, number), the one such index of the table. The artifact is IDX-7's, among
-// seedIndexedReads's events, and made amid them.
-func TestArtifactKindAtCutReadsTheCreationThroughTheIssuesEvents(t *testing.T) {
-	w := newWorld(t)
-	seedIndexedReads(t, w)
-	cut := mustCut(t, "2026-11-01T01:40:00Z")
-	made := when(t, "2026-11-01T00:03:40.5Z")
-	issue := model.Issue{Key: "IDX-7", Project: "IDX"}
-	id := w.storeArtifact(issue, "plan.md", "file", byteVersion("text/plain", []byte("The plan.\n"), true, made), true)
-	w.convertToDocument(issue, id, "plan.md", model.ArtifactRolePlan, 2, when(t, "2026-11-01T02:00:00Z"))
-	w.exec(`analyze events, artifacts, artifact_versions`)
-
-	statement := `select a.kind from artifacts a where a.id = $1::uuid`
-	bound, err := asof.Bind(statement, cut)
-	if err != nil {
-		t.Fatalf("Bind(%q): %v", statement, err)
-	}
-	var kind string
-	if err := w.database.Pool.QueryRow(context.Background(), bound, id).Scan(&kind); err != nil {
-		t.Fatalf("read the kind at the cut: %v", err)
-	}
-	if kind != "file" {
-		t.Fatalf("the plan reads as a %s at the cut, want the file it was until the upload after the cut", kind)
-	}
-	const name = "the kind at the cut of a document converted after the cut"
-	keys := explaintest.NewIndexKeys(w.database.Pool)
-	plan := planWithoutSequentialScans(t, w, bound, id)
-	keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
-	requireReadKeyedBy(t, keys, plan, name, "events", "issue_key")
-	requireReadKeyedBy(t, keys, plan, name, "artifact_versions", "artifact_id")
 }

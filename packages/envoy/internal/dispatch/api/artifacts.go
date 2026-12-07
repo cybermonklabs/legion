@@ -1257,14 +1257,15 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	// (`GET /api/v1/references?to=`, and `GET /api/v1/artifacts/{id}/references` for agents),
 	// so this read does not pay for them.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read := artifactRead{Artifact: artifact}
-	read.shape(reader)
+	// One read in a list of its own, which documentsAtTheCut takes as every list's reads.
+	reads := []artifactRead{{Artifact: artifact}}
+	reads[0].shape(reader)
 	reader.resolve()
-	if err := s.documentsAtTheCut(r.Context(), []model.Artifact{artifact}, func(int) string { return "" }); err != nil {
+	if err := s.documentsAtTheCut(r.Context(), reads, func(int) string { return "" }); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, read)
+	WriteJSON(w, http.StatusOK, reads[0])
 }
 
 // artifactText is the body GET /api/v1/artifacts/{id}/text,
@@ -2244,17 +2245,14 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 
 // issueArtifactsStatement lists an issue's artifacts, $1 the issue key, in the order every
 // reader of the issue shows them; collectArtifacts reads its rows. The issue read queues it in
-// a batch with its other reads (getIssue), so the statement and the scan live apart from the
-// sequential loader that every other route calls. A retired document is in no list of its
-// issue's documents (docs.RetireDocument), and its own address and id still read it.
+// a batch with its other reads (getIssue), and the issue's list route sends it alone
+// (writeArtifactList), so the statement and the scan live apart from both. A retired document is
+// in no list of its issue's documents (docs.RetireDocument), and its own address and id still
+// read it.
 const issueArtifactsStatement = `
 		select ` + docs.ArtifactColumns + `
 		from artifacts where issue_key = $1 and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
 	`
-
-func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string) ([]model.Artifact, error) {
-	return listedArtifacts(ctx, q, issueArtifactsStatement, issueKey)
-}
 
 // listedArtifacts is the artifacts query names, as every list of them is read: the rows scanned
 // (collectArtifacts), then each given the versions and the rest of the detail a read carries
@@ -2290,7 +2288,7 @@ func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReads(artifacts, reader)
 	reader.resolve()
-	if err := s.documentsAtTheCut(r.Context(), artifacts, elementsOf("")); err != nil {
+	if err := s.documentsAtTheCut(r.Context(), reads, elementsOf("")); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -2355,10 +2353,10 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 }
 
 // loadArtifactDetails sends queueArtifactDetails's statements as a batch of their own on q, for a
-// read that queues nothing else: an issue's artifacts (loadArtifacts), a project's
-// (listProjectArtifacts), one artifact read by id (loadArtifact) and one read by ref_key or as
-// an issue's spec (loadArtifactRow). The batch holds q's connection until its results close, so
-// nothing else reads the database in between.
+// read that queues nothing else: every list of artifacts (listedArtifacts, which writeArtifactList
+// calls for an issue's, a project's and an agent conversation's), one artifact read by id
+// (loadArtifact) and one read by ref_key or as an issue's spec (loadArtifactRow). The batch holds
+// q's connection until its results close, so nothing else reads the database in between.
 func loadArtifactDetails(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
 	batch := &pgx.Batch{}
 	apply := queueArtifactDetails(ctx, batch, artifacts)

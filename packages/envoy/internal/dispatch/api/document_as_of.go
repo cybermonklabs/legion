@@ -236,8 +236,8 @@ func backfillPinned(approval *model.ArtifactApproval) bool {
 	return approval.ContentSHA256Source != nil && *approval.ContentSHA256Source == reviewPinBackfill
 }
 
-// documentsAtTheCut names what a past-time answer leaves out of each of artifacts, the document at
-// the place that at(index) names in the answer ("" for an answer that is one document):
+// documentsAtTheCut names what a past-time answer leaves out of each of reads, the document at the
+// place that at(index) names in the answer ("" for an answer that is one document):
 //   - its kind, where no record at the cut gives it (reason E,
 //     asof.ArtifactKindsNotGivenStatement), which only an issue's document that is not its spec
 //     can lack (mayHaveBeenFile). The artifacts shadow gives such a document the kind file where
@@ -249,15 +249,15 @@ func backfillPinned(approval *model.ArtifactApproval) bool {
 //   - what approvalAtTheCut leaves out of an approval the answer gives.
 //
 // A request at no cut leaves out nothing.
-func (s *server) documentsAtTheCut(ctx context.Context, artifacts []model.Artifact, at func(index int) string) error {
+func (s *server) documentsAtTheCut(ctx context.Context, reads []artifactRead, at func(index int) string) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
 	}
 	var maybeFiles []string
-	for index := range artifacts {
-		if mayHaveBeenFile(artifacts[index]) {
-			maybeFiles = append(maybeFiles, artifacts[index].ID)
+	for index := range reads {
+		if mayHaveBeenFile(&reads[index].Artifact) {
+			maybeFiles = append(maybeFiles, reads[index].ID)
 		}
 	}
 	var kindUnknown map[string]bool
@@ -267,8 +267,8 @@ func (s *server) documentsAtTheCut(ctx context.Context, artifacts []model.Artifa
 			return fmt.Errorf("read which documents' kind no record gives at the cut: %w", err)
 		}
 	}
-	for index := range artifacts {
-		artifact, place := &artifacts[index], at(index)
+	for index := range reads {
+		artifact, place := &reads[index].Artifact, at(index)
 		if !kindUnknown[artifact.ID] {
 			approvalAtTheCut(ctx, artifact.Approval, place)
 			continue
@@ -295,10 +295,8 @@ func (s *server) documentsAtTheCut(ctx context.Context, artifacts []model.Artifa
 }
 
 // mayHaveBeenFile reports whether artifact, read at a cut, can be a document whose kind then no
-// record gives: an issue's document that is not its spec, which the artifacts shadow gives the
-// kind file or doc where the records do not give its kind (asof's kindEvidence). Only an issue's
-// document plays a role (documentRole), so only it can have been made a document of a file, and
-// an issue's spec is a document from its creation.
-func mayHaveBeenFile(artifact model.Artifact) bool {
+// record gives: one of the documents whose evidence asof's kindEvidence reads (its first arm says
+// which), or a file the artifacts shadow gives in place of one.
+func mayHaveBeenFile(artifact *model.Artifact) bool {
 	return artifact.IssueKey != nil && !artifact.Primary && (artifact.Kind == "doc" || artifact.Kind == "file")
 }

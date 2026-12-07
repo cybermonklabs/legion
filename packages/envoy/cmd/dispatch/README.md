@@ -6760,8 +6760,9 @@ The reasons, which `asof.AbsentFields` gives for each member:
 - A Markdown upload under the name of an issue's plan or Verification document makes a file or an image stored at that slug that document, and the file's versions keep their rows (`asof.ArtifactKindsNotGivenStatement`).
   A version that stores bytes says that the artifact was a file or an image when it was written, and a version that stores markdown that it was a document; only the artifact's `artifact.created` event says whether it was a file or an image.
   So where no such event records the kind, an answer at a cut after the bytes and before the upload leaves out the document's `kind`.
-  Where a version at the cut that stores neither text nor bytes follows the newest version that shows a file, or where nothing at the cut shows a file, an image or a document, that version may be the upload's, and no record gives whether the artifact was a document then.
-  The answer then leaves out its `kind`, and its `role` and its `approval` where it has them, which a document can hold and a file cannot.
+  Where a version at the cut that stores neither text nor bytes follows the newest version that shows a file, that version may be the upload's, and no record gives whether the artifact was a document then.
+  Where nothing at the cut shows a file, an image or a document, no record gives that either.
+  In both cases the answer leaves out its `kind`, and its `role` and its `approval` where it has them, which a document can hold and a file cannot.
   It also names in `Dispatch-As-Of-Absent` the `token` of each version that stores a SHA256, which that version carries as a file's: the answer reads the artifact as the document its row is now, so it gives no version a token.
   An issue's spec, and a document whose version 1 stores markdown, read with their kind at every cut.
 

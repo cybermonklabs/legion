@@ -365,15 +365,25 @@ export async function docReadCommand(
           : { issue: resolved.issue?.key },
     };
   }
-  // A document made from a file (a plan first sent as a .txt, then as Markdown under its name,
-  // INFRA-4071 R15) keeps the file's versions, and Dispatch serves each of them as its bytes, as
-  // it serves a file's. Only a version stored as bytes carries sha256 in the artifact's list of
-  // versions (the contract model.Version.SHA256 states in packages/envoy), so such a version is
-  // read as a file is; every other version of a document is read as its text.
-  const storedAsBytes =
-    version !== undefined &&
-    resolved.artifact.versions?.find((entry) => entry.number === version)?.sha256 !== undefined;
-  if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image" || storedAsBytes) {
+  // A document made from a file (a plan first sent as a .txt, then as Markdown under its name)
+  // keeps the file's versions, and Dispatch serves each of them as its bytes, as it serves a
+  // file's. Only a version stored as bytes carries sha256 in the artifact's list of versions (the
+  // contract model.Version.SHA256 states in packages/envoy), so such a version is read as a file
+  // is; every other version of a document is read as its text. At a cut Dispatch leaves out the
+  // kind of a document whose kind no record then gives (`Dispatch-As-Of-Absent`); where its newest
+  // version at the cut, the one of the highest number, stores bytes, it held them then, and its
+  // text route refuses it, so a read that names no version reads that newest version as a file too.
+  const kind: Artifact["kind"] | undefined = resolved.artifact.kind;
+  const versions = resolved.artifact.versions ?? [];
+  let probed =
+    version === undefined ? undefined : versions.find((entry) => entry.number === version);
+  if (version === undefined && kind === undefined) {
+    for (const entry of versions) {
+      if (probed === undefined || entry.number > probed.number) probed = entry;
+    }
+  }
+  const storedAsBytes = probed?.sha256 !== undefined;
+  if (kind === "file" || kind === "image" || storedAsBytes) {
     const { artifact } = resolved;
     return readUploadedFile(
       client,

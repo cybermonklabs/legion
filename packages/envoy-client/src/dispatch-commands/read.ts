@@ -382,7 +382,7 @@ export async function readCommand(
       text: [
         `Project: ${projectOwner.project}`,
         "Documents:",
-        ...documentListLines(documents),
+        ...documentListLines(documents, cut?.asOf),
       ].join("\n"),
       details: { project: projectOwner.project },
     };

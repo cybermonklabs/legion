@@ -45,7 +45,7 @@ func artifactsShadow(cut string) string {
 				and r.created_at > ` + cut + `
 			order by r.id limit 1), a.name) as name,
 		case ` + kindEvidence(cut) + `
-			when 'doc' then 'doc' when 'file' then 'file' when 'image' then 'image' when 'bytes' then 'file'
+			when 'file' then 'file' when 'image' then 'image' when 'bytes' then 'file'
 			else a.kind end as kind,
 		a.is_primary as is_primary,
 		a.created_by as created_by,
@@ -68,9 +68,9 @@ func artifactsShadow(cut string) string {
 }
 
 // kindEvidence is what the records at the cut give of the kind of the artifact aliased `a`, a SQL
-// expression of text: null where the row's kind is its kind at every cut; 'doc', 'file' or
-// 'image', the kind they give it at the cut; 'bytes' where they give that it held bytes, a file or
-// an image, but not which; and 'unknown' where they do not give whether it was a document.
+// expression of text: null where they give the row's kind; 'file' or 'image', the kind they give
+// it at the cut in the row's place; 'bytes' where they give that it held bytes, a file or an
+// image, but not which; and 'unknown' where they do not give whether it was a document.
 //
 // One write alone changes a kind: a role-named Markdown upload makes an issue's file or image at
 // the slug of a role's document that document (storeArtifact, api/artifacts.go). One statement
@@ -85,14 +85,14 @@ func artifactsShadow(cut string) string {
 // artifact.created event that the upload appended records that (createdKind). A version that
 // stores no markdown, no content and no sha256 records nothing of the kind, and could be the
 // version of the upload that made the artifact a document, whose text no record holds.
-//   - The row's kind at every cut (null): a file or an image now, since only a document was ever
+//   - The row's kind (null): at every cut, a file or an image now, since only a document was ever
 //     another kind; an issue's spec (is_primary), which is a document from its creation
 //     (artifacts_primary_is_doc); a document that no issue owns, since only an issue's document
 //     plays a role (api's documentRole), so only an issue's file is ever made a document; and a
-//     document whose version 1 stores markdown, which it was written as.
-//   - 'doc' where a version at the cut stores markdown, since no write makes a document a file
-//     again, or where no version at the cut shows bytes and the artifact.created event records a
-//     document.
+//     document whose version 1 stores markdown, which it was written as. At this cut, the
+//     document the row is, where a version at the cut stores markdown, since no write makes a
+//     document a file again, or where no version at the cut shows bytes and the artifact.created
+//     event records a document.
 //   - The newest version shown to be written while the artifact was a file or an image is the
 //     newest version at the cut that stores bytes, or version 1 where the artifact.created event
 //     records a file or an image: the upload that made the artifact wrote its version 1. Where a
@@ -102,21 +102,21 @@ func artifactsShadow(cut string) string {
 //   - 'unknown' where nothing at the cut shows it a file, an image or a document.
 //
 // The scalar first-version lookup names artifact_id and number, whose unique key allows at most
-// one row. No row gives null, which falls through this CASE as a false predicate does.
-// TestTheShadowsUseTheirIndexes checks that every version scan is keyed by artifact_id.
+// one row. No row gives null, which falls through this CASE as a false predicate does. Every
+// read of the versions here is keyed by artifact_id.
 //
 // It reads createdKind once, and only where no version at the cut stores markdown: in a
-// subquery of its own under that test, which OFFSET 0 keeps the planner from pulling up into a
-// copy of the read for each use of the kind it answers.
+// subquery of its own under the markdown test, which OFFSET 0 keeps the planner from pulling up
+// into a copy of the read for each use of the kind it answers.
 func kindEvidence(cut string) string {
 	return `case
 			when a.kind <> 'doc' or a.is_primary or a.issue_key is null or (
 				select f.markdown is not null from public.artifact_versions f
 				where f.artifact_id = a.id and f.number = 1) then null
 			else (select case
-					when held.markdown then 'doc'
+					when held.markdown then null
 					else (select case
-							when held.bytes is null and created.kind = 'doc' then 'doc'
+							when held.bytes is null and created.kind = 'doc' then null
 							when greatest(held.bytes, created.proof) is null
 								or coalesce(held.nothing, 0) > greatest(held.bytes, created.proof) then 'unknown'
 							when created.kind in ('file', 'image') then created.kind
@@ -136,12 +136,15 @@ func kindEvidence(cut string) string {
 // appended that event on the issue, in the transaction that inserted the row: the event's
 // created_at is the transaction's start, and the row's is a moment later in the same transaction
 // (graphstore.StatementTime). So the event is the artifact's newest artifact.created on the issue
-// at or before the row's created_at. The read is keyed by the issue, through whichever index of
-// the issue's events the planner costs lowest: events_issue_activity (issue_key, created_at),
-// whose predicate the type implies and whose order a backward scan from that time reads, or
-// events_issue_key_seq_key. TestTheShadowsUseTheirIndexes holds it to an index that leads with
-// issue_key, under a condition on it, and fails a scan of events with no index or through one
-// that leads with another column, as events_created_at does (requireReadKeyedBy).
+// at or before the row's created_at. The read takes it by the artifact's id through
+// events_artifact_created (migration 20261207095716), ((payload->'artifact'->>'id'), created_at)
+// over that one type, which the read's own type test proves: a backward scan from the row's
+// created_at under the id reads the event and stops, and reads no entry where no event names the
+// artifact. No other index keys that event. It names the issue as its owner and not the artifact
+// (events_one_owner), so a read of the issue's events, where no artifact.created names the
+// artifact (bytes whose kind no record gives), reads every event of the issue made before the
+// row, and the shadow's kind, its role and ArtifactKindsNotGivenStatement each read it for one
+// artifact in one request.
 const createdKind = `(select c.payload->'artifact'->>'kind' from public.events c
 				where c.issue_key = a.issue_key and c.type = 'artifact.created'
 					and c.payload->'artifact'->>'id' = a.id::text and c.created_at <= a.created_at
@@ -151,10 +154,9 @@ const createdKind = `(select c.payload->'artifact'->>'kind' from public.events c
 // each whose kind at the cut $2 (timestamptz) no record gives (reason E, kindEvidence): one that
 // held bytes then with no record of whether they were a file or an image, to which the artifacts
 // shadow gives the kind file, and one that may have been a document then or not, to which it
-// gives the row's kind, a document. An answer leaves out the kind of each, and of the second its
-// role and its approval where it gives them, and the token of each version that stores a SHA256
-// (api's documentsAtTheCut). The statement names each table by its schema, so the store's binding
-// at a cut does not read a shadow in its place (Bind).
+// gives the row's kind, a document. What an answer leaves out of each is api's
+// documentsAtTheCut's to name. The statement names each table by its schema, so the store's
+// binding at a cut does not read a shadow in its place (Bind).
 var ArtifactKindsNotGivenStatement = `select a.id::text from public.artifacts a
 	where a.id = any($1::uuid[]) and ` + kindEvidence("$2::timestamptz") + ` in ('bytes', 'unknown')`
 
@@ -169,15 +171,14 @@ var ArtifactKindsNotGivenStatement = `select a.id::text from public.artifacts a
 // the project's arm needing it null, so the union holds at most one row. Each arm's order and
 // limit let it stop at its first match where its index scan supplies the order, as the role read's
 // seq does through events_issue_key_seq_key and events_artifact_id_seq_key. The caller still
-// orders the union by the same order and limits it to one row, because the plan depends on it:
-// TestTheShadowsUseTheirIndexes requires the role read of a document whose owner holds 500 events
-// after its retirement to read at most roleReadBound (2) rows of the owner's events. With the
-// outer order and limit, Postgres reads the role read's arms as a Merge Append of their ordered
-// index scans, and reads 2. Without them, it reads the issue's arm through a bitmap scan of
-// events_issue_activity (issue_key, created_at), which leaves out issue.created, so it fetches
-// the 501 other events of the owner, filters 500 of them out and sorts the one left, and the test
-// fails at 501. With an order and a limit above the union and none in the arms, it reads 501 and
-// 502 rows and fails too.
+// orders the union by the same order and limits it to one row, because the plan depends on it.
+// For a document whose owner holds 500 events after its retirement, with the outer order and
+// limit Postgres reads the role read's arms as a Merge Append of their ordered index scans, and
+// reads 2 rows of the owner's events: the owner's first event and the retirement. Without them,
+// it reads the issue's arm through a bitmap scan of events_issue_activity (issue_key, created_at),
+// which leaves out issue.created, so it fetches the 501 other events of the owner, filters 500 of
+// them out and sorts the one left: 501 rows. With an order and a limit above the union and none
+// in the arms, it reads 501 and 502 rows.
 func documentRetiredOnOwner(where, order string) string {
 	arm := func(owner string) string {
 		return `(select * from public.events
