@@ -20,37 +20,82 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
-// passRetry is the schedule of a repository's next pass after a pass that did not complete,
-// read by the failures before it (passRetryAfter): 5 s after the first, doubling to a minute.
+// passRetry is the schedule of a repository's next pass after a pass that did not complete, and
+// of its next check-token mint after a failed one, read by the failures before it
+// (passRetryAfter): 5 s after the first, doubling to a minute.
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
 
-// passRetryAfter is how long after a pass that did not complete, with failures failed passes of
-// the same input before it, the repository's next pass is due (finishPass).
+// passRetryAfter is how long a repository waits, failures being the failures before it: after a
+// pass that did not complete, with failures failed passes of the same input before it, until its
+// next pass is due (finishPass), and after a failed check-token mint or installation lookup that
+// GitHub named no wait for, until its next mint (boundMintFailure).
 func passRetryAfter(failures int) time.Duration {
 	return passRetry.Ceiling(failures + 1)
 }
 
+// passState is a repository's row of merge_window_passes as a pass reads it. watched is its
+// watched_at, or the pass's now where the repository has no row yet: whichever pass write first
+// inserts the row stores that time, and no later write moves it.
 type passState struct {
 	completed, pending string
 	retryAt            time.Time
+	mintRetryAt        time.Time
+	mintGiveWaySince   time.Time
 	failures           int
 	observe            bool
+	watched            time.Time
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
 	var s passState
-	var retry *time.Time
-	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures,
+	var retry, mintRetry, mintGiveWay *time.Time
+	// watched_at is when the window began reading repo. For a repository never read whole the
+	// window counts GitHubReadBound from this stored time, so every replica posts one verdict.
+	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures, watched_at,
+		mint_retry_at, mint_give_way_since,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3))
-		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.observe)
+		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
+		&mintRetry, &mintGiveWay, &s.observe)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return s, nil
+		return passState{watched: now}, nil
 	}
 	if retry != nil {
 		s.retryAt = *retry
 	}
+	if mintRetry != nil {
+		s.mintRetryAt = *mintRetry
+	}
+	if mintGiveWay != nil {
+		s.mintGiveWaySince = *mintGiveWay
+	}
 	return s, err
+}
+
+// recordMintRetry changes only the fresh mint's cooldown, never the publication retry.
+// A cached token's publication does not call it.
+func (e *Evaluator) recordMintRetry(lease *pgxpool.Conn, m *member, retry *time.Time) {
+	_, err := lease.Exec(m.ctx, `insert into merge_window_passes (repo, watched_at, mint_retry_at)
+		values ($1,$2,$3) on conflict (repo) do update set mint_retry_at=excluded.mint_retry_at`,
+		m.repo, m.state.watched, retry)
+	if err != nil {
+		m.log.Error("dispatch: merge window: record the check-token mint retry", "error", err)
+	}
+}
+
+// beginGiveWayMint spends the unread gap's one fresh mint before HTTP, under the pass's lease.
+// It stores the gap's original start, which keeps PostgreSQL's timestamp precision across replicas.
+func (e *Evaluator) beginGiveWayMint(lease *pgxpool.Conn, m *member) error {
+	if m.mintGiveWaySince.IsZero() {
+		return nil
+	}
+	_, err := lease.Exec(m.ctx, `insert into merge_window_passes (repo, watched_at, mint_give_way_since)
+		values ($1,$2,$3) on conflict (repo) do update set mint_give_way_since=excluded.mint_give_way_since`,
+		m.repo, m.state.watched, m.mintGiveWaySince)
+	if err != nil {
+		return fmt.Errorf("record the give-way mint attempt: %w", err)
+	}
+	return nil
 }
 
 func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int) time.Time {
@@ -130,12 +175,20 @@ type repositoryToken struct {
 	expires time.Time
 }
 
-func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cache *map[string]repositoryToken, mint func(context.Context, string, string) (string, time.Time, error)) (string, error) {
+// cachedRepoToken peeks at a repository's live token without minting one.
+func (e *Evaluator) cachedRepoToken(repo string, cache *map[string]repositoryToken) string {
 	e.mu.Lock()
 	cached := (*cache)[repo]
 	e.mu.Unlock()
 	if e.clock().Now().Before(cached.expires.Add(-time.Minute)) {
-		return cached.value, nil
+		return cached.value
+	}
+	return ""
+}
+
+func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cache *map[string]repositoryToken, mint func(context.Context, string, string) (string, time.Time, error)) (string, error) {
+	if cached := e.cachedRepoToken(repo, cache); cached != "" {
+		return cached, nil
 	}
 	value, expires, err := mint(ctx, owner, name)
 	if err != nil {
