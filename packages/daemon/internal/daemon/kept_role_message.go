@@ -42,8 +42,11 @@ type keptRoleMessage struct {
 	message string
 	// kept is the Info line logged, with fields, when a listener keeps the message for the role's
 	// next holder.
-	kept   string
-	fields []any
+	kept string
+	// streamRefused is the Error line logged, with fields and the stream's refusal, when the
+	// message bus stream refuses the message (notify.ErrStreamRefused).
+	streamRefused string
+	fields        []any
 }
 
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
@@ -151,6 +154,10 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
 //     one it is handed, and a retry of a publish whose answer was lost is stored once, under the
 //     row's own key (record.OutboxKey), which every attempt sends;
+//   - the message bus stream refused the message for a live holder (notify.ErrStreamRefused): the
+//     row ends undelivered, logging streamRefused at Error with fields and the stream's refusal,
+//     with no error, since the stream refuses it however often it is sent, until an operator
+//     changes the stream;
 //   - every other failure: the error is returned, wrapped with the message's subject, and the row
 //     keeps its retry.
 //
@@ -185,7 +192,10 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // kept copy beside it would be a second keeper of one message; roleMessage's message is stale by
 // the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
 // the role answers. So whoever changes the rule for a topic with no holder must read all nine
-// executors, the three of this flow among them, not this function alone.
+// executors, the three of this flow among them, not this function alone. All nine end the row on
+// the stream's refusal (notify.ErrStreamRefused) with one ERROR line: the stream refuses that
+// message however often it is sent, until an operator changes the stream, so a retry could only
+// repeat the refusal for ever.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	wake, err := r.claimWakeOf(ctx, token)
 	if err != nil {
@@ -203,6 +213,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
 	}
 	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+	var refused notify.ErrStreamRefused
 	switch {
 	case err == nil:
 		if keeps {
@@ -211,6 +222,9 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, nil
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return nil, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
+	case errors.As(err, &refused):
+		r.log.Error(m.streamRefused, append(m.fields, "refusal", refused.Message)...)
+		return nil, nil
 	}
 	return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)
 }

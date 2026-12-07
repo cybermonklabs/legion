@@ -174,8 +174,8 @@ var roleOutcomeLines = map[string]bool{
 	"listener skip role echo":                               true,
 }
 
-// eventLines returns the listener's JSON records that name eventID.
-func eventLines(listener *listenerProcess, eventID string) []map[string]any {
+// listenerEventRecords returns the listener's JSON records that name eventID.
+func listenerEventRecords(listener *listenerProcess, eventID string) []map[string]any {
 	var out []map[string]any
 	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
 		var record map[string]any
@@ -193,7 +193,7 @@ func awaitRoleOutcome(t *testing.T, listener *listenerProcess, eventID string) s
 	t.Helper()
 	outcome := ""
 	ended := testwait.Holds(time.Minute, 20*time.Millisecond, func() bool {
-		for _, record := range eventLines(listener, eventID) {
+		for _, record := range listenerEventRecords(listener, eventID) {
 			if msg, _ := record["msg"].(string); roleOutcomeLines[msg] {
 				outcome = msg
 				if errText, ok := record["error"].(string); ok {
@@ -205,7 +205,7 @@ func awaitRoleOutcome(t *testing.T, listener *listenerProcess, eventID string) s
 		return false
 	})
 	if !ended {
-		t.Fatalf("the listener logged no outcome for %s in a minute; its lines for it: %v", eventID, eventLines(listener, eventID))
+		t.Fatalf("the listener logged no outcome for %s in a minute; its lines for it: %v", eventID, listenerEventRecords(listener, eventID))
 	}
 	return outcome
 }
@@ -301,7 +301,7 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 	// listener holds can still bring it to the holder.
 	settle := func(eventID string) (settled, dropped bool) {
 		forwarded, kept, failed := false, false, false
-		for _, record := range eventLines(listener, eventID) {
+		for _, record := range listenerEventRecords(listener, eventID) {
 			switch record["msg"] {
 			case "listener role forwarded":
 				forwarded = true
@@ -314,7 +314,7 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 		if forwarded {
 			return true, false
 		}
-		given := failed && !kept && metricValue(t, listener, "envoy_role_forwards_outstanding") == 0
+		given := failed && !kept && metricValue(t.Context(), t, listener, "envoy_role_forwards_outstanding") == 0
 		return given, given
 	}
 	deadline := time.Now().Add(time.Minute)
@@ -324,7 +324,7 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 			settled, dropped = settle(eventID)
 			return settled
 		}) {
-			t.Fatalf("%s is not settled within a minute; the listener's lines for it: %v", eventID, eventLines(listener, eventID))
+			t.Fatalf("%s is not settled within a minute; the listener's lines for it: %v", eventID, listenerEventRecords(listener, eventID))
 		}
 		return dropped
 	}
@@ -415,13 +415,13 @@ collectLive:
 	failed := countRecords(listener, "listener role forward failed", onRole)
 	kept := countRecords(listener, "listener kept role message for the role's next holder", onRole)
 	t.Logf("mode %q, forced point reached %d time(s): published %d; listener received %d, forwarded %d, forward failed %d, kept %d; stream stores %d on the holder's agent subject and %d on the role's kept lane; relay delivered %d, live frames %d, delivery exceptions %d; envoy_role_forwards_outstanding %d",
-		mode, proxy.firedCount(), messages, received, forwarded, failed, kept, stored, keptLane, len(relayed), len(live), len(excepted), metricValue(t, listener, "envoy_role_forwards_outstanding"))
+		mode, proxy.firedCount(), messages, received, forwarded, failed, kept, stored, keptLane, len(relayed), len(live), len(excepted), metricValue(t.Context(), t, listener, "envoy_role_forwards_outstanding"))
 	for i, item := range published {
 		if relayed[item.EventID] == 1 && !excepted[item.EventID] {
 			continue
 		}
 		var lines []string
-		for _, record := range eventLines(listener, item.EventID) {
+		for _, record := range listenerEventRecords(listener, item.EventID) {
 			lines = append(lines, fmt.Sprint(record["msg"], " ", record["error"]))
 		}
 		t.Errorf("message %d %s: relayed %d time(s), live %d, delivery exception %v; the listener's lines for it: %q", i, item.EventID, relayed[item.EventID], live[item.EventID], excepted[item.EventID], lines)

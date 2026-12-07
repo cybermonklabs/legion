@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -83,7 +84,7 @@ func (r pinRig) storedFor(t *testing.T, sessionID string) uint64 {
 // forward is made with its window already spent, so it leaves nothing on the wire and fails with
 // the window error a forward the process stalled before its publish meets; before runs first.
 func forwardNotSentFirst(client *bus.Client, forwards *atomic.Int32, before func()) func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
-	real := startRoleForward(client)
+	real := startRoleForward(client, clock.Real())
 	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			before()

@@ -431,11 +431,15 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 // refusal. A holder that did not confirm the message in time is another failure, and keeps the
 // row's retry.
 func TestAMergeQueueRemovalTheStreamRefusesEndsTheRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to the merger's topic: listener returned 409 Conflict: %w",
 		notify.ErrStreamRefused{Message: streamRefusal})}
 	logs := &syncBuffer{}
-	runner, _, pool := runnerIn(t, phase.Merging, "in_progress", publisher, jsonLogger(logs))
+	runner, sup, pool := runnerIn(t, phase.Merging, "in_progress", publisher, jsonLogger(logs))
+	// A held message is published only once the merger's launch has registered its session
+	// (deliverHeld).
+	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
 			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},

@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
@@ -529,7 +530,7 @@ func TestARoleForwardOverTheBusEndsAtItsContextsCancel(t *testing.T) {
 	if err := silent.Flush(); err != nil {
 		t.Fatalf("flush the silent taker: %v", err)
 	}
-	forward := startRoleForward(harness.client)
+	forward := startRoleForward(harness.client, clock.Real())
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"cut-role-forward", "cut-role-forward")
 	const window = 30 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())

@@ -49,6 +49,7 @@ func streamRefusedLine(t *testing.T, logs string, fields map[string]any) map[str
 // the stream stands. The publisher is the daemon's own HTTPPublisher, against a listener answering
 // the body writeBusUnavailable writes, since the row's fate turns on how that body is read.
 func TestARoleMessageTheStreamRefusesEndsWithOneError(t *testing.T) {
+	t.Parallel()
 	var publishes atomic.Int32
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
@@ -64,7 +65,9 @@ func TestARoleMessageTheStreamRefusesEndsWithOneError(t *testing.T) {
 	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
 	row.ID = 63
 	logs := &syncBuffer{}
-	runner := &outbox{log: jsonLogger(logs), notices: notify.New(listener.URL, "")}
+	// The publisher sends on the server's own transport, whose connections no other test's server
+	// closes (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+	runner := &outbox{log: jsonLogger(logs), notices: notify.NewWithTransport(listener.URL, listener.Client().Transport)}
 
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("execute a role message the stream refused = %v, want the row ended: the stream refuses it however often it is sent", err)

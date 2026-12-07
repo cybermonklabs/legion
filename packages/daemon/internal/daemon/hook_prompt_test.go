@@ -103,12 +103,14 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 // stream's refusal. A holder that did not confirm the prompt in time is another failure, and is
 // retried.
 func TestAHookPromptTheStreamRefusesEndsTheRow(t *testing.T) {
+	t.Parallel()
 	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
-	row.ID = 64
+	// The row was made now, inside the hour the kept role message waits (keptRoleMessageEnded).
+	row.ID, row.CreatedAt = 64, time.Now()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to the implementer's topic: listener returned 409 Conflict: %w",
 		notify.ErrStreamRefused{Message: streamRefusal})}
 	logs := &syncBuffer{}
-	runner := &outbox{project: "legion", notices: publisher, log: jsonLogger(logs)}
+	runner := &outbox{project: "legion", notices: publisher, log: jsonLogger(logs), now: time.Now}
 
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("the hook prompt the stream refused = %v, want the row ended", err)

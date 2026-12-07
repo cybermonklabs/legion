@@ -49,7 +49,7 @@ func TestAFullRoleLaneLogsOneErrorWhenItFillsAndOneWhenItHasRoom(t *testing.T) {
 	for _, item := range items[:limit] {
 		handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 	}
-	waitFor(t, 20*time.Second, fmt.Sprintf("the %d messages held", limit), func() bool {
+	waitFor(t, fmt.Sprintf("the %d messages held", limit), func() bool {
 		return len(linesIn(harness.logs.String(), roleHeldLine, nil)) >= limit
 	})
 	if full := linesIn(harness.logs.String(), roleLaneFullLine, nil); len(full) != 0 {
@@ -60,7 +60,7 @@ func TestAFullRoleLaneLogsOneErrorWhenItFillsAndOneWhenItHasRoom(t *testing.T) {
 		defer close(fifth)
 		handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, items[limit])})
 	}()
-	waitFor(t, 20*time.Second, "the lane to say its slots are full", func() bool {
+	waitFor(t, "the lane to say its slots are full", func() bool {
 		return len(linesIn(harness.logs.String(), roleLaneFullLine, nil)) == 1
 	})
 

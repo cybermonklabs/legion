@@ -1,16 +1,16 @@
-import type { LegionIssue } from "@legion/contracts/legion-api";
+import type { LegionOwed } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   EnvoyApiError,
   type KeyTakenResult,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import type { OwedInput } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import {
-  architectLive,
   type EnvoyPublish,
-  RECORD_READ_BOUND_MS,
-  withBound,
+  OWED_READ_BOUND_MS,
+  readOwedWithin,
 } from "@legion/pi-shared/phase-reminder";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import type {
@@ -24,6 +24,7 @@ import type { LegionSessionKind } from "./classify";
 import {
   STALL_WATCH_ENTRY,
   type StallNotice,
+  type StallNoticeInput,
   type StallWatchRecord,
   stallEvidenceRecord,
   stallNoticeMessage,
@@ -167,6 +168,22 @@ interface NoticeSent {
 
 const NOTICE_UNTOLD: NoticeSent = { ownerTold: false, resend: undefined };
 
+/** Who a notice goes to, with the claim it was built from: a topic is built only from a claim. */
+type NoticeTarget =
+  | Extract<StallNotice, { kind: "none" }>
+  | (Extract<StallNotice, { kind: "topic" }> & { readonly claim: ClaimCapability });
+
+/** Whether two reads of the session's claim name the same claim, as a notice reads it: its
+ *  session, tree, issue and role. */
+function sameClaim(one: ClaimCapability, other: ClaimCapability): boolean {
+  return (
+    one.sessionID === other.sessionID &&
+    one.tree === other.tree &&
+    one.issue === other.issue &&
+    one.role === other.role
+  );
+}
+
 export interface StallTellerDeps {
   readonly now: () => number;
   /** This session's Legion identity (`classifySession`), which decides who is told. */
@@ -175,13 +192,13 @@ export interface StallTellerDeps {
   readonly claim: () => ClaimCapability | undefined;
   /** `LEGION_PROJECT`. */
   readonly project: string | undefined;
-  /** One issue's record, read as `read_record` reads it (`LegionDaemonClient.record`): the
-   * record, or `undefined` for an issue the daemon records nothing of. `signal` is aborted once
-   * the record check's bound passes without an answer. */
-  readonly readRecord: (issue: string, signal: AbortSignal) => Promise<LegionIssue | undefined>;
+  /** What this session's claim owes now (`LegionDaemonClient.owed`), asked for the one thing the
+   * notice needs of it, the architect the daemon names as the claim's owner. `signal` is aborted
+   * once the read's bound passes without an answer, and the request is to abort with it. */
+  readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
   /** The Envoy listener the notice goes to, or undefined when Envoy is off for this session.
    * Built lazily and once by the caller, as the phase reminder's is. */
-  readonly publisher: () => EnvoyPublish | undefined;
+  readonly publisher: () => Promise<EnvoyPublish | undefined>;
   /** Writes one record to the session's transcript (`pi.appendEntry`). */
   readonly appendEntry: (customType: string, data: unknown) => void;
   /** The calls the detector holds open now (`StallWatchdog.openCalls`), read before each re-send
@@ -190,8 +207,8 @@ export interface StallTellerDeps {
    * read it (`RESEND_CAP_MS`). */
   readonly openCalls: () => readonly StallCall[];
   readonly log: StallTellerLog;
-  /** The bound on one daemon read; `RECORD_READ_BOUND_MS` when it is left out. */
-  readonly recordBoundMs?: number;
+  /** The bound on the owed read; `OWED_READ_BOUND_MS` when it is left out. */
+  readonly owedBoundMs?: number;
   /** Waits `ms` before a notice whose publish failed is sent again; `unheldSleep` when it is left
    * out. A test hands a wait it ends itself, or one that ends at once, so it runs every re-send
    * without a clock. */
@@ -219,8 +236,10 @@ export interface StallTellerDeps {
  * second, then twice the last wait, up to a minute (`resendWaitMs`). Each failed attempt leaves one
  * warning that names the wait before the next. The one key keeps that one message however many
  * attempts reach the listener. The re-sends run detached: the detector awaits the teller before
- * the step that frees the worker, and runs every overdue call in turn, so a wait here would hold
- * that step, and every other stuck call's, for as long as the waits run. The ladder's answer is the
+ * the step that frees the worker, and runs every overdue call in turn, so a re-send's wait here
+ * would hold that step, and every other stuck call's, for as long as it ran. The one wait that does
+ * hold the step is the owed read a phase worker's notice names its owner from (`owningArchitect`),
+ * made before the first attempt and bounded at `OWED_READ_BOUND_MS`. The ladder's answer is the
  * first attempt's, `ownerTold` false. A re-send that tells the owner logs that it did — a warning
  * after a refusal for the send rate, as the refusals were, and `info` after any other failure — and
  * corrects the teller's record of the call, so a later telling of it answers `ownerTold` true: the
@@ -241,9 +260,10 @@ export interface StallTellerDeps {
  *
  * **What a rule decides is not sent again.** A publish the listener refuses (a 4xx, but for 408
  * and the refusal for the send rate), a publish it keeps for the owner's role while no live
- * session holds it — kept, so not lost — and a session with Envoy off or with nobody to tell, each
- * leave a line in the log and `ownerTold` false: the ladder goes on, because an owner that cannot
- * be reached is no reason to leave a worker stuck.
+ * session holds it — kept, so not lost — a session with Envoy off or with nobody to tell, and a
+ * notice whose claim ended or changed while the publisher was built, each leave a line in the log
+ * and `ownerTold` false: the ladder goes on, because an owner that cannot be reached is no reason
+ * to leave a worker stuck.
  *
  * **The ladder stopping short is a second thing, and it is told too.** `tellStopped` is the exit
  * cap, an unreadable counter file and unwritten evidence — the cases where the worker will not
@@ -279,23 +299,26 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
   };
 
   /**
-   * Whether the issue's own architect claim is live, as the phase reminder reads it. Everything
-   * fails open to the tree's architect and is logged at debug: an unreachable daemon is exactly
-   * when a stuck worker must still be reported.
+   * The architect the daemon names as the owner of this session's claim, asked of the owed route
+   * with the claim's own credential, as the phase reminder asks it, and bounded: the watchdog fires
+   * mid-turn, with no answer of the reminder's in hand. Everything fails open to the tree's
+   * architect and is logged at debug: an unreachable daemon is exactly when a stuck worker must
+   * still be reported.
    */
-  const liveArchitect = async (issue: string): Promise<boolean> => {
+  const owningArchitect = async (claim: ClaimCapability): Promise<string | undefined> => {
     try {
-      const record = await withBound(
-        (signal) => deps.readRecord(issue, signal),
-        deps.recordBoundMs ?? RECORD_READ_BOUND_MS
+      const answer = await readOwedWithin(
+        deps.readOwed,
+        claim,
+        deps.owedBoundMs ?? OWED_READ_BOUND_MS
       );
-      return architectLive(record);
+      return answer.architect;
     } catch (error) {
-      deps.log.debug("legion: the daemon did not answer the stall notice's record check", {
-        issue,
+      deps.log.debug("legion: the daemon did not name the architect that owns this claim", {
+        issue: claim.issue,
         error: messageFor(error),
       });
-      return false;
+      return undefined;
     }
   };
 
@@ -456,7 +479,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
    * gets, and the start of its re-sends when that attempt failed for a reason no rule decides.
    * Nothing here throws, and nothing here waits past that first attempt. */
   const publishNotice = async (
-    notice: StallNotice,
+    notice: NoticeTarget,
     input: {
       readonly message: string;
       readonly payload: string;
@@ -474,13 +497,26 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       });
       return NOTICE_UNTOLD;
     }
-    const claim = deps.claim();
-    const publish = deps.publisher();
-    if (publish === undefined || claim === undefined) {
+    // The publisher first: its first build can run Envoy's token command, and the session's claim
+    // can end or change meanwhile. The notice (its topic, and the message and payload read beside
+    // it) was built from `notice.claim`, so it goes out only while the session still holds that
+    // claim, under that claim's session.
+    const publish = await deps.publisher();
+    if (publish === undefined) {
       deps.log.warn("legion: Envoy is off for this session, so its owner was not told", {
         ...context,
         topic: notice.topic,
       });
+      return NOTICE_UNTOLD;
+    }
+    const claim = deps.claim();
+    if (claim === undefined || !sameClaim(claim, notice.claim)) {
+      deps.log.warn(
+        claim === undefined
+          ? "legion: this session's claim ended before its owner was told"
+          : "legion: this session's claim changed before its owner was told",
+        { ...context, topic: notice.topic }
+      );
       return NOTICE_UNTOLD;
     }
     const where = { ...context, topic: notice.topic };
@@ -493,7 +529,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         // The listener refuses an object here: the facts travel as a JSON string.
         payload: input.payload,
         idempotencyKey: input.key,
-        sourceSessionID: claim.sessionID,
+        sourceSessionID: notice.claim.sessionID,
       });
     const since = deps.now();
     const first = await attemptNotice(send, 1, where);
@@ -520,16 +556,24 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     };
   };
 
-  const noticeFor = async (): Promise<StallNotice> => {
+  const noticeFor = async (which: StallNoticeInput["notice"]): Promise<NoticeTarget> => {
     const session = deps.session();
     const claim = deps.claim();
-    // Only a phase worker's notice depends on the daemon's record, so only it pays the read.
-    const live =
+    // Only a phase worker's notice depends on the daemon's answer, so only it pays the read, and
+    // that read, bounded, is the one wait of the teller's that holds the ladder's step.
+    const owner =
       session.kind === "phase-worker" && claim !== undefined
-        ? await liveArchitect(claim.issue)
-        : false;
+        ? await owningArchitect(claim)
+        : undefined;
+    let notice: StallNotice;
     try {
-      return stallNoticeTopic({ session, claim, project: deps.project, liveArchitect: live });
+      notice = stallNoticeTopic({
+        session,
+        claim,
+        project: deps.project,
+        owner,
+        notice: which,
+      });
     } catch (error) {
       // An issue key of a shape `roleToken` refuses is one owner not told, never a ladder that
       // stops: the evidence is written and the steps run either way.
@@ -538,6 +582,10 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         why: `this session's role topic could not be built: ${messageFor(error)}`,
       };
     }
+    if (notice.kind === "none") return notice;
+    // `stallNoticeTopic` builds a topic only from a claim.
+    if (claim === undefined) return { kind: "none", why: "this session holds no claim yet" };
+    return { ...notice, claim };
   };
 
   return {
@@ -562,7 +610,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         tree: record.tree.read ? record.tree.processes.length : record.tree.reason,
       });
       const sent = await publishNotice(
-        await noticeFor(),
+        await noticeFor("overdue"),
         {
           message: stallNoticeMessage(record),
           payload: JSON.stringify(record),
@@ -621,7 +669,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       const claim = deps.claim();
       const who = claim === undefined ? "A session" : `The ${claim.role} of ${claim.issue}`;
       const sent = await publishNotice(
-        await noticeFor(),
+        await noticeFor("stopped"),
         {
           message:
             `${who} has a \`${call.toolName}\` call it cannot recover from on its own: ${reason}. ` +

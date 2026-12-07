@@ -1255,20 +1255,24 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 // A controller notice the message bus stream refuses (409 under the listener's
 // streamRefusedPrefix: a sealed stream, a notice past its maxima) is refused however often it is
 // sent, until an operator changes the stream, so the row ends with one ERROR line naming it, its
-// issue, its kind, the controller topic and the stream's refusal. Any other failure of the
+// issue, its kind, the controller's role topic and the stream's refusal. Any other failure of the
 // publish keeps the row's retry.
 func TestOutboxControllerNoticeTheStreamRefusesEndsTheRow(t *testing.T) {
+	t.Parallel()
 	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
 	row.ID = 58
-	publisher := &outboxPublisher{err: fmt.Errorf(`publish notice to notifications.legion.legion.controller: listener returned 409 Conflict: {"error":%q}: %w`,
-		streamRefusal, notify.ErrStreamRefused{Message: streamRefusal})}
+	pool := isolatedOutboxPool(t)
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	publisher := &outboxPublisher{err: fmt.Errorf(`publish notice to %s: listener returned 409 Conflict: {"error":%q}: %w`,
+		controllerRoleTopic, streamRefusal, notify.ErrStreamRefused{Message: streamRefusal})}
+	publisher.holds(legionController, "ses_controller")
 	logs := &syncBuffer{}
-	runner := &outbox{project: "legion", notices: publisher, log: jsonLogger(logs)}
+	runner := &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: record.NewStore(), notices: publisher, log: jsonLogger(logs)}
 
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("execute a controller notice the stream refused = %v, want the row ended", err)
 	}
-	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "kind": "held", "topic": "notifications.legion.legion.controller"})
+	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "kind": "held", "topic": controllerRoleTopic})
 	publisher.err = errors.New("listener unavailable")
 	if err := runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "listener unavailable") {
 		t.Fatalf("a controller notice the listener did not take = %v, want the failure, retried", err)

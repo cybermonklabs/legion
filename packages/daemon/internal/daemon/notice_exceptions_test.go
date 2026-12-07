@@ -630,6 +630,7 @@ func TestANoticeTheListenerIsDeniedToForwardFinishesUndelivered(t *testing.T) {
 // line naming the row, the notice, its architect and the stream's refusal, where the outbox would
 // otherwise log a failed row on every attempt.
 func TestANoticeTheStreamRefusesFinishesUndeliveredWithOneError(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)

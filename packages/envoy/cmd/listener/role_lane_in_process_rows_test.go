@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -18,7 +19,7 @@ import (
 // (publishPastInProcess: errEarlierAttemptInProcess wrapping bus.ErrNotSent). after runs between
 // the store and that report.
 func forwardEndingInProcessFirst(client *bus.Client, forwards *atomic.Int32, after func()) func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
-	real := startRoleForward(client)
+	real := startRoleForward(client, clock.Real())
 	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		wait, err := real(ctx, subject, item, msgID, timeout)
 		if err != nil {

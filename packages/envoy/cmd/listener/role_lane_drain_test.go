@@ -66,7 +66,7 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 	if err := publisher.Flush(); err != nil {
 		t.Fatalf("flush the role messages: %v", err)
 	}
-	waitFor(t, 20*time.Second, fmt.Sprintf("%d messages held and the handler waiting with the next", limit), func() bool {
+	waitFor(t, fmt.Sprintf("%d messages held and the handler waiting with the next", limit), func() bool {
 		logs := harness.logs.String()
 		return strings.Count(logs, `"msg":"`+roleHeldLine+`"`) >= limit &&
 			countLogged(logs, "listener received", published[limit].EventID) == 1
@@ -137,8 +137,8 @@ func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 	if err := publisher.Flush(); err != nil {
 		t.Fatalf("flush the role messages: %v", err)
 	}
-	waitFor(t, 20*time.Second, "the handler to block on the first message", func() bool { return taken.Load() == 1 })
-	waitFor(t, 20*time.Second, "the lane's subscription to hold the rest", func() bool {
+	waitFor(t, "the handler to block on the first message", func() bool { return taken.Load() == 1 })
+	waitFor(t, "the lane's subscription to hold the rest", func() bool {
 		return lane.client.Conn.Stats().InMsgs >= messages
 	})
 
@@ -174,14 +174,14 @@ func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
 	item.Payload = `{"type":"worker-queued"}`
 
 	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	waitFor(t, 20*time.Second, "the message to be held", func() bool {
+	waitFor(t, "the message to be held", func() bool {
 		return countLogged(harness.logs.String(), roleHeldLine, item.EventID) >= 1
 	})
 	forwarder.stopHolding()
 
 	// The stop alone keeps nothing: the message parks with its slot, and says so, and the kept lane
 	// stays empty while the lane's handler would be keeping what its subscription holds.
-	waitFor(t, 20*time.Second, "the held message to park", func() bool {
+	waitFor(t, "the held message to park", func() bool {
 		return countLogged(harness.logs.String(), roleParkedLine, item.EventID) == 1
 	})
 	for i := range 20 {

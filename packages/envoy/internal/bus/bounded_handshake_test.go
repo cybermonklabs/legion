@@ -200,7 +200,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 		if _, err := client.LastStoredMessage(ctx, subject); !errors.Is(err, nats.ErrMsgNotFound) {
 			t.Fatalf("control: the read of a subject the stream holds nothing on %s answered %v, want nats.ErrMsgNotFound", when, err)
 		}
-		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: "held-handshake.control", Data: []byte("{}")}, conn.PublishMsg); err != nil {
+		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: "held-handshake.control", Data: []byte("{}")}, conn.PublishMsg, false); err != nil {
 			t.Fatalf("control: a core publish %s answered %v, want nil", when, err)
 		}
 		if _, err := consumers.streamState(ctx); err != nil {
@@ -217,7 +217,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 			return err
 		}),
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
-			return client.publishConfirmed(ctx, conn, &nats.Msg{Subject: "held-handshake.held", Data: []byte("{}")}, publish)
+			return client.publishConfirmed(ctx, conn, &nats.Msg{Subject: "held-handshake.held", Data: []byte("{}")}, publish, false)
 		}),
 		atBound("SessionConsumers.streamState", "bus: "+ErrReconnecting.Error(), func(ctx context.Context) error {
 			_, err := consumers.streamState(ctx)
@@ -455,7 +455,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 		_, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", err: err, at: time.Now()}
 	}()
-	forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{EventID: "evt-held-handshake-forward", Topic: subject}, "held-handshake-forward", forwardWindow)
+	forward, err := client.StartRequestStoredTo(context.Background(), subject, contracts.Envelope{EventID: "evt-held-handshake-forward", Topic: subject}, "held-handshake-forward", forwardWindow)
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
@@ -503,8 +503,9 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	cancel()
 	// The forward's end is the deadline StartRequestStoredTo set its window to and Wait reads, not
 	// a clock read of the row's own beside the call.
-	ends := map[string]time.Time{"RequestCore": cancelled, "requestConfirmed": cancelled, "PendingForward.Wait": forward.deadline}
-	guard := time.NewTimer(time.Until(forward.deadline) + heldBound + heldMargin)
+	forwardEnd, _ := forward.window.Deadline()
+	ends := map[string]time.Time{"RequestCore": cancelled, "requestConfirmed": cancelled, "PendingForward.Wait": forwardEnd}
+	guard := time.NewTimer(time.Until(forwardEnd) + heldBound + heldMargin)
 	defer guard.Stop()
 	got := map[string]answer{}
 	for range 3 {
@@ -592,7 +593,7 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		was := published.Load()
-		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish); err != nil || published.Load() != was+1 {
+		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish, false); err != nil || published.Load() != was+1 {
 			t.Fatalf("control: a publish with a live ctx %s answered %v and published %d time(s), want nil and once", when, err, published.Load()-was)
 		}
 		published.Store(0)
@@ -605,7 +606,7 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 	watched := &doneWatch{Context: live, asked: make(chan struct{})}
 	answered := make(chan error, 1)
 	go func() {
-		answered <- client.publishConfirmed(watched, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish)
+		answered <- client.publishConfirmed(watched, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish, false)
 	}()
 	select {
 	case <-watched.asked:
@@ -831,7 +832,7 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 		t.Fatalf("flush the responder: %v", err)
 	}
 	item := contracts.Envelope{EventID: "evt-held-write-duplicate", Topic: subject}
-	forward, err := client.StartRequestStoredTo(subject, item, "held-write-duplicate", time.Minute)
+	forward, err := client.StartRequestStoredTo(context.Background(), subject, item, "held-write-duplicate", time.Minute)
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}

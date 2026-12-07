@@ -47,7 +47,7 @@ func TestRoleLaneHoldsAForwardAFullStreamRefusesUntilItHasRoom(t *testing.T) {
 	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
-	bustest.FillStream(t, harness.client, 1000)
+	bustest.FillStream(t, harness.client)
 	cfg := wireTestRoleForwarder(t, harness.config)
 	handler := coreNATSDeliveryHandler(cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "full-stream")
@@ -62,7 +62,7 @@ func TestRoleLaneHoldsAForwardAFullStreamRefusesUntilItHasRoom(t *testing.T) {
 	}
 
 	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	waitFor(t, 20*time.Second, "the forward a full stream refused to be held", func() bool {
+	waitFor(t, "the forward a full stream refused to be held", func() bool {
 		for _, record := range linesIn(harness.logs.String(), roleHeldLine, map[string]any{"event_id": item.EventID}) {
 			if strings.Contains(fmt.Sprint(record["error"]), bus.ErrStreamFull.Error()) {
 				return true
@@ -98,7 +98,7 @@ func TestAPublishWhoseKeepFailsOnNATSIsAnsweredUnavailable(t *testing.T) {
 	body := func(keep string) string {
 		return `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","message":"wait for the next holder"` + keep + `}`
 	}
-	bustest.FillStream(t, client, 1000)
+	bustest.FillStream(t, client)
 
 	recorder, _ := publishThrough(d, body(""))
 	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") == "" {
@@ -219,7 +219,7 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithStreamMaxBytes(fullStreamMaxBytes)))
 	const role = "kept-on-a-full-stream"
-	bustest.FillStream(t, harness.client, 1000)
+	bustest.FillStream(t, harness.client)
 	cfg := wireTestRoleForwarder(t, harness.config)
 	handler := coreNATSDeliveryHandler(cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-on-a-full-stream")
@@ -234,7 +234,7 @@ func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 	}
 
 	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	waitFor(t, 20*time.Second, "the message whose keep a full stream refused to be held", func() bool {
+	waitFor(t, "the message whose keep a full stream refused to be held", func() bool {
 		for _, record := range linesIn(harness.logs.String(), roleHeldLine, map[string]any{"event_id": item.EventID}) {
 			if strings.Contains(fmt.Sprint(record["error"]), bus.ErrStreamFull.Error()) {
 				return true
@@ -282,10 +282,10 @@ func TestARoleMessageHeldAtShutdownThatCannotBeKeptIsLoggedAtError(t *testing.T)
 	item.Payload = `{"type":"worker-queued"}`
 
 	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	waitFor(t, 20*time.Second, "the message to be held", func() bool {
+	waitFor(t, "the message to be held", func() bool {
 		return countLogged(harness.logs.String(), roleHeldLine, item.EventID) >= 1
 	})
-	bustest.FillStream(t, harness.client, 1000)
+	bustest.FillStream(t, harness.client)
 	cfg.roleForwards.stopHolding()
 	cfg.roleForwards.keepHeldNow()
 	cfg.roleForwards.settled(t)

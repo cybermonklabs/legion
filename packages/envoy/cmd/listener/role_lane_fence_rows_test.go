@@ -8,6 +8,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -42,10 +43,10 @@ func (c *fenceClock) advance(by time.Duration) { c.at.Add(int64(by)) }
 func TestAQueuedForwardPastTheFenceGoesToTheRolesHolderNow(t *testing.T) {
 	const second = "ses_fence_second"
 	r := newPinRig(t, "fence-stale", "ses_fence_first")
+	real := startRoleForward(r.harness.client, clock.Real())
 	clock := newFenceClock()
 	release := make(chan struct{})
 	var forwards atomic.Int32
-	real := startRoleForward(r.harness.client)
 	cfg := r.harness.config
 	cfg.now = clock.now
 	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {

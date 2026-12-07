@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -104,7 +105,7 @@ func TestForwardsQueuedBehindAHoldersWorkerAtShutdownAreKeptAfterTheDrain(t *tes
 // forward, then after runs, and the forward reports the error a forward whose acknowledgement never
 // came reports, which leaves the stream's copy unknown (roleForwardEnded holds it).
 func forwardLosingTheFirstAcknowledgement(client *bus.Client, forwards *atomic.Int32, after func()) func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
-	real := startRoleForward(client)
+	real := startRoleForward(client, clock.Real())
 	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		wait, err := real(ctx, subject, item, msgID, timeout)
 		if err != nil {
