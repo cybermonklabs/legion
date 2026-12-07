@@ -928,6 +928,7 @@ var traceRun = sim.Options{Admission: record.MainRule.Name, Merge: "recorded", P
 // starts the same issues and takes back the same slots as the daemon's own admission pass, save
 // for the differences traceAllows names, each of which rests on one assumption of R3.
 func TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace(t *testing.T) {
+	t.Parallel()
 	steps := traceSteps()
 	daemon := daemonHolders(t, steps)
 	simulated := simulatedHolders(t, steps, traceRun)
