@@ -24,7 +24,8 @@ module fixture {
   action step = nondet c = CLIENTS.oneOf() any { acquire(c), release(c) }
 
   invariant mutex = holders.size() <= 1
-  observation bothEntered = entered == CLIENTS
+  // Unreachable: both clients would hold the lock at once, which mutex forbids.
+  observation bothEntered = entered == CLIENTS and holders.size() == 2
 
-  run lockTest = init.then(acquire("a")).then(release("a")).then(acquire("b")).expect(mutex and bothEntered)
+  run lockTest = init.then(acquire("a")).then(release("a")).then(acquire("b")).expect(mutex and entered == CLIENTS)
 }
