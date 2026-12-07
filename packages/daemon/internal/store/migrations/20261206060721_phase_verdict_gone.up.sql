@@ -67,4 +67,3 @@
 -- commit;
 alter table phases alter column verdict set default '';
 alter table phases add column states_serial bigint default 0 check (states_serial >= 0);
-update outbox set payload = payload - 'verdict' where kind = 'notice' and payload ? 'verdict';
