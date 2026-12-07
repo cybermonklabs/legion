@@ -3842,12 +3842,13 @@ func TestFillMergeHeadGuardsTheMergeSnapshot(t *testing.T) {
 // CompleteMergeSnapshot fills the fields an incomplete merge snapshot lacks with one pull request's
 // merge, and no other: into a snapshot that names no pull request it writes the whole merge, into
 // one that names the merge's number it writes each field that names nothing and keeps each that
-// names something, and it answers whether it wrote, keeping the issue among the transaction's
-// writes (IssuesWritten) where it did. Where every field the merge would fill is named already,
-// where the snapshot names another pull request, and for an issue with no record, it writes
-// nothing, answers false and names no issue. A number below 1 is refused before anything is
-// written. A write takes a standing never-merged confirmation, as PutMergeSnapshot does, and a
-// call that writes nothing leaves it standing.
+// names something, and it answers the snapshot as the record holds it after the write and whether
+// it wrote, keeping the issue among the transaction's writes (IssuesWritten) where it did. Where
+// every field the merge would fill is named already, where the snapshot names another pull
+// request, and for an issue with no record, it writes nothing, answers the zero Merge and false and
+// names no issue. A number below 1 is refused before anything is written. A write takes a standing
+// never-merged confirmation, as PutMergeSnapshot does, and a call that writes nothing leaves it
+// standing.
 func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -3869,6 +3870,9 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 			t.Fatalf("seed the snapshot = %t, %v, want it written", written, err)
 		}
 	})
+	// complete runs CompleteMergeSnapshot of key with merge, and fails the test unless the snapshot
+	// it answers is the one the record holds after a write, and the zero Merge where nothing was
+	// written.
 	complete := func(t *testing.T, key string, merge Merge) (bool, []string, error) {
 		t.Helper()
 		var written bool
@@ -3876,8 +3880,19 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 		var err error
 		inTx(t, st, func(tx pgx.Tx) {
 			writes := WithIssueWrites(ctx)
-			written, err = records.CompleteMergeSnapshot(writes, tx, key, merge)
+			var answered Merge
+			answered, written, err = records.CompleteMergeSnapshot(writes, tx, key, merge)
 			kept = IssuesWritten(writes)
+			var want Merge
+			if written {
+				stored, readErr := records.Issue(ctx, tx, key)
+				must(t, readErr)
+				want = stored.Merge
+			}
+			if answered != want {
+				t.Fatalf("CompleteMergeSnapshot of %s with %+v answered the snapshot %+v, want %+v: the stored snapshot on a write, the zero Merge on none",
+					key, merge, answered, want)
+			}
 		})
 		return written, kept, err
 	}

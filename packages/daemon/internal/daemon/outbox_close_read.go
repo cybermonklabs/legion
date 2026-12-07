@@ -85,7 +85,7 @@ func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.Outb
 			"row", row.ID, "issue", row.Issue, "pullRequest", number, "error", err)
 		return false
 	}
-	fact := intake.MergeSnapshotRead{Issue: row.Issue, Generation: issue.Generation, Merged: pull.Merged || !pull.MergedAt.IsZero(), Branch: pull.Head.Ref,
+	fact := intake.MergeSnapshotRead{Issue: row.Issue, Generation: issue.Generation, Merged: pull.Merged, Branch: pull.Head.Ref,
 		Merge: record.Merge{Number: number, Head: pull.Head.SHA, SHA: pull.MergeCommitSHA, Base: pull.Base.Ref, Repo: repo.String(),
 			MergedAt: pull.MergedAt.UTC()}}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-snapshot-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...); err != nil {

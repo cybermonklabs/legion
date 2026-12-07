@@ -504,13 +504,8 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // completion has not landed, and with the check an earlier run of the issue left open closed,
 // replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
 // table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
-// (changeMerged), nil where the merge ended no open change. It first completes an incomplete merge
-// snapshot from pr (completeMergeSnapshot), so the change's end, the time since which the close
-// waits (enterWait) and the close's view (closeWaitFrom) all read the merge the close will read.
+// (changeMerged), nil where the merge ended no open change.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
-	if err := e.completeMergeSnapshot(ctx, tx, &s.issue, pr); err != nil {
-		return nil, err
-	}
 	issue := s.issue
 	at := issue.Merge.MergedAt
 	if at.IsZero() {

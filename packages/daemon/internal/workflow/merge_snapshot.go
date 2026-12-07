@@ -11,40 +11,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// completeMergeSnapshot fills the fields issue's merge snapshot lacks (record.Merge.Complete) from
-// pr, the merged row of its task that merges. A release before recorded a merge made outside
+// completeSnapshotFromRow fills the fields issue's merge snapshot lacks (record.Merge.Complete)
+// from pr, the merged row of its task that merges. A release before recorded a merge made outside
 // merging on the pull request's row alone and wrote no snapshot, so an entry into verifying on that
-// row (mergedEntry), or an issue such a release left in verifying (sweepMerged), would wait on a
-// close whose reads of the merge never count: the read at the merge head needs its head
-// (record.CloseFacts.checkAtMergeHead), and the basis on the merge's branch its commit, base and
-// repository (record.CloseFacts.mergeBranchBasis). It takes nothing from a row that is nil, not
-// merged, merged into another issue's branch (record.PullRequest.MergedIntoIssueBase) or of
-// another pull request than the snapshot names, and nothing where the snapshot is complete; the
-// store replaces no field the snapshot names (record.Store.CompleteMergeSnapshot). Where it wrote,
-// it reads the issue again and sets issue.Merge alone from that read: the caller's copy carries
-// changes of its own not written yet (enterVerifying's endSlotBinding among them), which a whole
-// copy read back would drop.
-func (e *Engine) completeMergeSnapshot(ctx context.Context, tx pgx.Tx, issue *record.Issue, pr *record.PullRequest) error {
-	if pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || issue.Merge.Complete() ||
-		(issue.Merge.Number != 0 && issue.Merge.Number != pr.Number) {
+// row (closeMerged, the door every entry into verifying from a merge takes), or an issue such a
+// release left in verifying (sweepMerged), would wait on a close whose reads of the merge never
+// count: the read at the merge head needs its head (record.CloseFacts.checkAtMergeHead), and the
+// basis on the merge's branch its commit, base and repository (record.CloseFacts.mergeBranchBasis).
+// It takes nothing from a row that records no merge of the issue (record.IssueMerged: nil, not
+// merged, or merged into another issue's branch) or that is of another pull request than the
+// snapshot names, and nothing where the snapshot is complete; the store replaces no field the
+// snapshot names (record.Store.CompleteMergeSnapshot). Where it wrote, it sets issue.Merge alone,
+// to the snapshot the store answers: the caller's copy carries changes of its own not written yet
+// (closeMerged's clear of a hold among them), which a whole copy read back would drop.
+func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *record.Issue, pr *record.PullRequest) error {
+	if !record.IssueMerged(pr) || issue.Merge.Complete() || (issue.Merge.Number != 0 && issue.Merge.Number != pr.Number) {
 		return nil
 	}
-	written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA,
-		Base: pr.Base, Repo: pr.Repo, MergedAt: pr.MergedAt})
+	merge, written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, pr.MergeSnapshot())
 	if err != nil || !written {
 		return err
 	}
-	fresh, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if fresh == nil {
-		return fmt.Errorf("complete the merge snapshot of %s from pull request #%d: the issue has no record", issue.Key, pr.Number)
-	}
-	issue.Merge = fresh.Merge
+	issue.Merge = merge
 	e.logOnCommit(ctx, "workflow: an incomplete merge snapshot is completed from its merged pull request's row", "issue", issue.Key,
-		"pullRequest", issue.Merge.Number, "head", issue.Merge.Head, "mergeCommit", issue.Merge.SHA, "base", issue.Merge.Base,
-		"repo", issue.Merge.Repo)
+		"pullRequest", merge.Number, "head", merge.Head, "mergeCommit", merge.SHA, "base", merge.Base, "repo", merge.Repo)
 	return nil
 }
 
@@ -82,11 +72,7 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 			"issue", issue.Key, "pullRequest", number, "reason", fmt.Sprintf("GitHub answers pull request #%d from branch %q, which is no branch of %s", number, fact.Branch, issue.Key))
 		return intake.Result{}, nil
 	}
-	repo := fact.Merge.Repo
-	if repo == "" {
-		repo = issue.GitHubRepo
-	}
-	base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, &record.PullRequest{Issue: issue.Key, Repo: repo, Base: fact.Merge.Base})
+	base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, &record.PullRequest{Issue: issue.Key, Repo: fact.Merge.Repo, Base: fact.Merge.Base})
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -96,11 +82,11 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 				number, fact.Merge.Base, base.Issue, base.Number))
 		return intake.Result{}, nil
 	}
-	written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, fact.Merge)
+	merge, written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, fact.Merge)
 	if err != nil || !written {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: an incomplete merge snapshot is completed from GitHub's answer for its pull request", "issue", issue.Key,
-		"pullRequest", number, "head", fact.Merge.Head, "mergeCommit", fact.Merge.SHA, "base", fact.Merge.Base, "repo", fact.Merge.Repo)
+		"pullRequest", merge.Number, "head", merge.Head, "mergeCommit", merge.SHA, "base", merge.Base, "repo", merge.Repo)
 	return intake.Result{}, nil
 }

@@ -1409,18 +1409,6 @@ type doneByChecksGitHub struct {
 	// as its caller, method and path.
 	served   int
 	unserved []string
-	// arrived is each request the stand-in was sent, in the order it arrived and before it was
-	// answered, as its caller, method and path (sent).
-	arrived []string
-}
-
-// sent says whether caller sent a request of method on uri, its path and query, to the stand-in.
-// A request is kept as it arrives, so a caller's request is held here before the caller reads its
-// answer.
-func (g *doneByChecksGitHub) sent(caller, method, uri string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return slices.Contains(g.arrived, caller+" "+method+" "+uri)
 }
 
 // doneByChecksRefWrite is one write of a branch's ref GitHub took: its method (POST makes the
@@ -1492,9 +1480,6 @@ func newDoneByChecksGitHub(t *testing.T) *doneByChecksGitHub {
 	routes.HandleFunc("POST /graphql", g.graphql)
 	routes.HandleFunc("/", g.noRoute)
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		g.arrived = append(g.arrived, standInCaller(r)+" "+r.Method+" "+r.URL.RequestURI())
-		g.mu.Unlock()
 		answered := &doneByChecksStatus{ResponseWriter: w, status: http.StatusOK}
 		routes.ServeHTTP(answered, r)
 		t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)

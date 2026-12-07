@@ -20,7 +20,7 @@ import (
 
 // The tests of an incomplete merge snapshot (record.Merge.Complete): a merge a release before
 // recorded on the pull request's row alone, which the entry into verifying and the boot complete
-// from that row (completeMergeSnapshot), and GitHub's answer for the pull request the snapshot
+// from that row (completeSnapshotFromRow), and GitHub's answer for the pull request the snapshot
 // names, which the close read carries (intake.MergeSnapshotRead, mergeSnapshotRead). Each drives
 // the waitRig of close_wait_test.go.
 
@@ -90,10 +90,9 @@ func (r *waitRig) githubAnswers(issue string, merged bool, branch string, merge 
 // snapshotIs fails the test unless key's merge snapshot is want, its time included.
 func (r *waitRig) snapshotIs(key string, want record.Merge, why string) {
 	r.t.Helper()
-	got := r.issue(key).Merge
-	if got.Number != want.Number || got.Head != want.Head || got.SHA != want.SHA || got.Base != want.Base || got.Repo != want.Repo ||
-		!got.MergedAt.Equal(want.MergedAt) {
-		r.t.Fatalf("%s's merge snapshot %s = %+v, want %+v", key, why, got, want)
+	got := r.issue(key)
+	if recordMergeOf(got) != recordMergeOf(record.Issue{Merge: want}) || !got.Merge.MergedAt.Equal(want.MergedAt) {
+		r.t.Fatalf("%s's merge snapshot %s = %+v, want %+v", key, why, got.Merge, want)
 	}
 }
 

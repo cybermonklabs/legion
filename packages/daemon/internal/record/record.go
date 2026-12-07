@@ -2273,6 +2273,13 @@ type PullRequest struct {
 	MergedIntoIssueBase bool
 }
 
+// MergeSnapshot is the merge p records as a merged row, in the merge snapshot's fields (Merge):
+// its number, its final head, its merge commit, its base, its repository and GitHub's merged_at,
+// each empty where the row names none.
+func (p PullRequest) MergeSnapshot() Merge {
+	return Merge{Number: p.Number, Head: p.HeadSHA, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
+}
+
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
 // the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
 type StackedCheckWait struct {
@@ -3997,14 +4004,15 @@ type Store interface {
 	// issue.
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
-	// is the one writer of a whole snapshot: FillMergeHead fills a missing head alone, and
-	// CompleteMergeSnapshot the missing fields of one pull request's snapshot alone. Where one
-	// stands, merge replaces it if its merged_at is known and later than the stored one, or the
-	// stored one is unknown, and also, whatever its time, where merge is of one of the issue's pull
-	// request rows, the one its number names, in state merged, and the stored snapshot is of another
-	// pull request (Postgres.PutMergeSnapshot says why). It answers whether the snapshot was
-	// written: false leaves the snapshot as it stands, while a standing never-merged confirmation is
-	// taken all the same. A merge that names no pull request is refused.
+	// is the one writer that replaces a snapshot: FillMergeHead fills a missing head alone, and
+	// CompleteMergeSnapshot only the fields that name nothing, the whole merge where no snapshot
+	// stands. Where one stands, merge replaces it if its merged_at is known and later than the
+	// stored one, or the stored one is unknown, and also, whatever its time, where merge is of one
+	// of the issue's pull request rows, the one its number names, in state merged, and the stored
+	// snapshot is of another pull request (Postgres.PutMergeSnapshot says why). It answers whether
+	// the snapshot was written: false leaves the snapshot as it stands, while a standing
+	// never-merged confirmation is taken all the same. A merge that names no pull request is
+	// refused.
 	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
 	// FillMergeHead writes head, the final head a read of pull request number answered, as the
 	// head of issue's merge snapshot (Issue.Merge.Head), in this transaction, and answers whether
@@ -4016,17 +4024,18 @@ type Store interface {
 	// (internal/daemon's startMergedHead), so the record names that head from then on.
 	FillMergeHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
 	// CompleteMergeSnapshot fills each field of issue's merge snapshot (Issue.Merge) that names
-	// nothing with merge's value of it, in this transaction, and answers whether it wrote. It
-	// never replaces a field the snapshot names, and writes only where the snapshot names no pull
-	// request or names merge's: merge is one pull request's merge, read from its merged row or
-	// from GitHub, so its fields are of that pull request alone (Postgres.CompleteMergeSnapshot).
-	// A write takes a standing never-merged confirmation, as PutMergeSnapshot does; false writes
-	// nothing, and is the answer for an issue with no record too. A merge whose number is below 1
-	// is refused, and nothing is written. The workflow completes a snapshot from its merged row at
-	// an entry into verifying and at the boot (workflow's completeMergeSnapshot), and from GitHub's
-	// answer that the close read carries (internal/daemon's closeRead, workflow's
+	// nothing with merge's value of it, in this transaction, and answers the snapshot as the record
+	// holds it after the write and whether it wrote. It never replaces a field the snapshot names,
+	// and writes only where the snapshot names no pull request or names merge's: merge is one pull
+	// request's merge, read from its merged row or from GitHub, so its fields are of that pull
+	// request alone (Postgres.CompleteMergeSnapshot). A write takes a standing never-merged
+	// confirmation, as PutMergeSnapshot does; false writes nothing and answers the zero Merge, and
+	// is the answer for an issue with no record too. A merge whose number is below 1 is refused,
+	// and nothing is written. The workflow completes a snapshot from its merged row at an entry
+	// into verifying from a merge and at the boot (workflow's completeSnapshotFromRow), and from
+	// GitHub's answer that the close read carries (internal/daemon's closeRead, workflow's
 	// mergeSnapshotRead), so the close's reads of the merge count (Merge.Complete).
-	CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
+	CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
 	// MergeHistoryOf is issue key's merge history as its rows show it now (MergeHistoryRow): its
 	// evidence and the class derived from it, read through the one evidence projection. It writes
 	// nothing, and refuses a key the record holds no issue of. The merge read reads it before it

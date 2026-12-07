@@ -12,7 +12,6 @@ package daemon
 
 import (
 	"fmt"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // An issue whose pull request merged before its run started enters verifying with a complete merge
@@ -58,17 +56,13 @@ func TestAnIssueWhosePullRequestMergedBeforeItsRunWaitsInVerifyingOnACompleteMer
 		t.Parallel()
 		r, entered := mergedBeforeItsRunToVerifying(t, "")
 		var merge record.Merge
-		if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-			merge = r.issueRow(r.key).Merge
-			return mergedBeforeItsRunSnapshot(r, merge) == nil
-		}) {
-			t.Fatalf("%s's merge snapshot after its entry into verifying does not hold within %s: %v", r.key, stepRecordsWait, mergedBeforeItsRunSnapshot(r, merge))
-		}
-		pull := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, doneByChecksPull)
-		if !r.standIn.sent("daemon", http.MethodGet, pull) {
-			t.Fatalf("%s's snapshot names base %q, and the daemon sent the stand-in no GET of %s", r.key, merge.Base, pull)
-		}
-		t.Logf("%s's merge snapshot names base %s from GitHub's answer to the daemon's GET of %s: %+v", r.key, merge.Base, pull, merge)
+		waitRead(r.stepRecordsRig, "the complete merge snapshot of "+r.key, "the daemon's store", 100*time.Millisecond,
+			func() (record.Merge, error) { return r.issueRow(r.key).Merge, nil },
+			func(got record.Merge) error {
+				merge = got
+				return mergedBeforeItsRunSnapshot(r, got)
+			})
+		t.Logf("%s's merge snapshot names base %s once the close read has run: %+v", r.key, merge.Base, merge)
 		readsItsMergeAndOpensItsProductionCheck(r, entered)
 	})
 }

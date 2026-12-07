@@ -131,8 +131,7 @@ func carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
 	if carrier.Issue == issue.Key {
 		return mergeOf(issue, carrier)
 	}
-	return record.Merge{Number: carrier.Number, Head: carrier.HeadSHA, SHA: carrier.MergeSHA, Base: carrier.Base, Repo: carrier.Repo,
-		MergedAt: carrier.MergedAt}
+	return carrier.MergeSnapshot()
 }
 
 // checksMerge says whether check is the check of merge: the same pull request of the same
