@@ -31,7 +31,7 @@ func TestLeaseWriteSurvivesPassCancellation(t *testing.T) {
 			}
 			defer lease.Release()
 			repo := "o/" + tc.name
-			if err := execLeaseWrite(ctx, lease, invalidateCompletedInput, repo, fingerprint); err != nil {
+			if err := execLeaseWrite(ctx, lease, invalidateCompletedInput, repo, fingerprint, retryAt); err != nil {
 				t.Fatalf("seed pass: %v", err)
 			}
 
