@@ -1,6 +1,6 @@
-# ci-ok's class of a router's jobs, read off each job's own `if:`, so that the only lists of jobs
-# written beside the jobs are ci-ok's needs: and CI_OK_EXEMPT, and two pull requests that each add
-# a job beside a different one edit no line in common.
+# ci-ok's class of a router's jobs, read off each job's own `if:`. Its only job lists beside the
+# jobs are ci-ok's needs: and CI_OK_EXEMPT, with blank lines between neighbouring entries.
+# Two pull requests that change different entries edit neither the same nor adjacent lines.
 #
 # Its input is ci.yaml as JSON (`yq -o=json`, or a loaded document dumped as JSON); its output one
 # object:

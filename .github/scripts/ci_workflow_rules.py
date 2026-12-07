@@ -1496,6 +1496,7 @@ REF_STEP_RUN = ('if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true;
 DISPATCH_OFF_MAIN = f"github.event_name == 'workflow_dispatch' && needs.changes.outputs.{REF_OUTPUT} != 'true'"
 DISPATCH_NAMES = {
     "ci-ok": f"${{{{ {DISPATCH_OFF_MAIN} && 'ci-ok (dispatch)' || 'ci-ok' }}}}",
+
     "pr-title": ("${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || "
                  "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"),
 }

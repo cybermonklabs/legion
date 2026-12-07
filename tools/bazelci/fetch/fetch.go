@@ -33,12 +33,19 @@ import (
 // excepted.
 var ApprovedExceptions = []string{
 	"//.github/ci/jobs:proof_sdk_offline_test",
+
 	"//.github/ci/jobs:tool_fallback_arm_test",
+
 	"//.github/ci/jobs:tool_fallback_test",
+
 	"//:browser_image",
+
 	"//packages/daemon:worker_image",
+
 	"//packages/envoy/infra/host/heldportwrapper:heldport_image",
+
 	"//packages/envoy:merge_window_image",
+
 	"//packages/envoy:smoke_image",
 }
 

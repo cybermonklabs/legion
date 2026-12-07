@@ -69,9 +69,13 @@ env:
   CI_OK_EXEMPT: |
     [
       "cancel-started",
+
       "changelog-fragments",
+
       "ci-ok",
+
       "pr-title",
+
       "private-names"
     ]
 
@@ -93,9 +97,12 @@ jobs:
     outputs:
       # why: .github/ci-notes/ci-job-changes.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
+
       # Each matrix's entries, as the plan writes them: {entry, architecture, runs_on, groups}.
       shard: ${{ steps.plan.outputs.shard }}
+
       browser: ${{ steps.plan.outputs.browser }}
+
       lint: ${{ steps.plan.outputs.lint }}
     steps:
       # why: .github/ci-notes/ci-job-changes.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -567,7 +574,12 @@ jobs:
   # why: .github/ci-notes/ci-job-browser-report.md#the-browser-report-job
   browser-report:
     name: browser-report
-    needs: [changes, shard, browser]
+    needs:
+      - changes
+
+      - shard
+
+      - browser
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
@@ -838,10 +850,15 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs:
       - changes
+
       - shard
+
       - browser
+
       - lint
+
       - browser-report
+
       - priority-conflicts
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
