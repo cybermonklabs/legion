@@ -2798,11 +2798,10 @@ export const SHARD_HOLDS = [
   "oneRetroPerMergeOnFixtures",
   "attestedMergeOnFixtures",
   "measureDecreases",
-  // Throwaway measurement of INFRA-6542: the five violate properties too.
+  // Throwaway measurement of INFRA-6542: the four violate properties that INFRA-1232 normal keeps at the family's bounds in the approved text.
   "attestedMerge",
   "onlyAllowedStarts",
   "oneRetroPerMerge",
-  "completion",
   "noSilentStuck",
 ];
 
