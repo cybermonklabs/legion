@@ -35,17 +35,35 @@ export type ReadOrigin = AdmissionOrigin;
 
 /**
  * The fetch of a query a read is made for, as `DispatchQueryClient` binds it to its query
- * function (`api/read-purpose.ts`): two signals of what becomes of that fetch while it waits to
- * send. `promoted` aborts once a person's own read meets this fetch while it is a background
- * read: from then on its attempts name `interactive` (`attemptReadKind`), and a wait for the
- * background budget ends at once. `released` aborts once the query leaves the cache - removed, or
- * every query removed at a sign-out - so a wait to send ends without sending. One request that
- * answers the fetches of several queries, the batched read of known sessions
+ * function (`api/read-purpose.ts`): four signals of what becomes of that fetch while it waits to
+ * send, and one call by which the read says that it has begun to compose its answer.
+ *
+ * - `promoted` aborts once a person's own read meets this fetch while it is a background read:
+ *   from then on its attempts name `interactive` (`attemptReadKind`), and a wait for the
+ *   background budget ends at once.
+ * - `released` aborts once the query leaves the cache - removed, or every query removed at a
+ *   sign-out - so a wait to send ends without sending.
+ * - `ended` aborts once this fetch is no longer its query's fetch out: it settled, TanStack gave
+ *   it up (a cancel, a reset), or a newer fetch took its place (a `refetch()` or a
+ *   `fetchNextPage()` that cancels the fetch out). A wait to send then ends without sending, and
+ *   an attempt admitted meanwhile is not sent: TanStack would drop its answer.
+ * - `targeted` aborts once a targeted refresh reaches this fetch while it is a recovery read
+ *   (`retargetFetchOut` in `api/read-purpose.ts`): from then on its attempts wait for the budget
+ *   as targeted ones (`attemptOrigin`).
+ * - `composing` says that part of the fetch's answer may be composed from now on. The client
+ *   calls it as it hands an attempt of the fetch to transport. `readingAs` calls it as the
+ *   fetch's read is given to fetches of other queries, whose answers the fetch may build on. A
+ *   recovery read answers a targeted refresh that reaches it only while this has not been called.
+ *
+ * One request that answers the fetches of several queries, the batched read of known sessions
  * (`features/refs/known-sessions.ts`), carries an owner of its own over theirs.
  */
 export interface ReadOwner {
   readonly promoted: AbortSignal;
   readonly released: AbortSignal;
+  readonly ended: AbortSignal;
+  readonly targeted: AbortSignal;
+  readonly composing: () => void;
 }
 
 /** The read context a client carries (`DispatchApiClient.reading`): the purpose each read made
@@ -63,6 +81,15 @@ export function attemptReadKind(context: ReadRequestContext): ReadPurpose {
   return context.purpose === "background" && context.query?.promoted.aborted === true
     ? "interactive"
     : context.purpose;
+}
+
+/** Where an attempt of a background read made under `context` comes from, as the budget of
+ *  background starts orders it: its origin, but `targeted` for a recovery read that a targeted
+ *  refresh has reached since (`ReadOwner.targeted`). */
+export function attemptOrigin(
+  context: Extract<ReadRequestContext, { readonly purpose: "background" }>
+): ReadOrigin {
+  return context.query?.targeted.aborted === true ? "targeted" : context.origin;
 }
 
 /** Where the page keeps its browser's identifier: the origin's `localStorage`, which every tab of

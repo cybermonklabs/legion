@@ -2206,3 +2206,94 @@ test("a background read's retry waits for the budget again", async () => {
     queryClient.clear();
   }
 });
+
+// A background read waiting for its start whose fetch TanStack gives up - a cancel, as
+// `replaceQueryData` and `askSignInAgain` make one before they read again - ends
+// (`ReadOwner.ended`): its request for a start leaves the queue at once, so it takes no start, and
+// it sends nothing, then or once a start comes.
+test("a background read waiting for its start whose fetch TanStack cancels leaves the queue and sends nothing, even once a start comes", async () => {
+  const server = admittedServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const unsubscribe = mounted(queryClient, ["issue", "CORE-1"]);
+  try {
+    await settle();
+    expect(server.held.waiting()).toBe(1);
+    void queryClient.cancelQueries({ exact: true, queryKey: ["issue", "CORE-1"] });
+    await settle();
+    expect(server.held.waiting()).toBe(0);
+    server.held.grant();
+    await settle();
+    expect({ sent: server.sent, starts: server.held.starts() }).toEqual({ sent: [], starts: 0 });
+  } finally {
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A `refetch()` with `cancelRefetch: true`, its default, ends the fetch out of a query that holds
+// an answer and starts one of its own. The fetch it ended, still waiting for its start, leaves the
+// queue at once (`ReadOwner.ended`): the one start that comes goes to the fetch that replaced it,
+// whose answer lands, and the ended one sends nothing.
+test("a background read waiting for its start whose fetch a refetch replaces leaves the queue, and the one start goes to the fetch that replaced it", async () => {
+  const server = admittedServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const queryKey = ["issue", "CORE-1"];
+  queryClient.setQueryData(queryKey, { login: "before" });
+  const observer = new QueryObserver(queryClient, { queryFn: readsWhoAmI, queryKey });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    expect(server.held.waiting()).toBe(1);
+    void observer.refetch();
+    await settle();
+    expect(server.held.waiting()).toBe(1);
+    server.held.grant();
+    await settle();
+    expect({
+      sent: server.sent.map(({ read }) => read),
+      starts: server.held.starts(),
+      waiting: server.held.waiting(),
+    }).toEqual({ sent: ["background"], starts: 1, waiting: 0 });
+    expect(queryClient.getQueryData(queryKey)).toMatchObject({ login: "alice-1" });
+  } finally {
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A fetch TanStack replaces after the budget handed its attempt a start, but before that attempt
+// reached transport, is ended by then (`ReadOwner.ended`): the attempt sends nothing and still
+// lets its start go, and the fetch that replaced it waits for a start of its own.
+test("a background read whose fetch a refetch replaces after its start came but before transport sends nothing and releases its start", async () => {
+  const server = admittedServer();
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const queryKey = ["issue", "CORE-1"];
+  queryClient.setQueryData(queryKey, { login: "before" });
+  const observer = new QueryObserver(queryClient, { queryFn: readsWhoAmI, queryKey });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    expect(server.held.waiting()).toBe(1);
+    server.held.grant();
+    // The admission's await resumes before this task; the send's continuation resumes after it.
+    queueMicrotask(() => void observer.refetch());
+    await settle();
+    expect({
+      sent: server.sent,
+      starts: server.held.starts(),
+      waiting: server.held.waiting(),
+    }).toEqual({ sent: [], starts: 1, waiting: 1 });
+  } finally {
+    unsubscribe();
+    queryClient.clear();
+  }
+});

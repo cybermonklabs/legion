@@ -8,7 +8,7 @@ import {
 
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
-import { readFetchMeta } from "./read-purpose";
+import { readFetchMeta, retargetFetchOut } from "./read-purpose";
 import type { ReadOrigin } from "./request-context";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
@@ -42,6 +42,8 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   asks for it again;
  * - a query already fetching is fetched again once that fetch settles, so the answer composed
  *   after the event is the one shown, and the response already on its way is never discarded;
+ *   but a recovery read out that has composed nothing of its answer yet answers a targeted
+ *   refresh itself (below);
  * - a query whose last fetch began less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that
  *   start plus the interval;
  * - while the page is hidden (TanStack's `focusManager`, which reads `visibilitychange`), no
@@ -58,8 +60,13 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * Every fetch it starts is a background read (`api/read-purpose.ts`), and says so in TanStack's
  * fetch metadata with where its debt came from: `recovery` for the whole-cache refresh after an
  * incomplete replay, `targeted` for every other refresh - an event's targets, an owner's read -
- * and for a query that owes both when its fetch starts, so a correction never waits behind the
- * replay's backlog for the background budget.
+ * and for a query that owes both when its fetch starts. A targeted refresh that finds a recovery
+ * read of the query out moves that read to `targeted` (`retargetFetchOut`), so what is left of it
+ * waits for the background budget before the replay's backlog. Where that read has composed
+ * nothing of its answer yet - it still waits for its start, say - its answer is composed after the
+ * refresh was asked, so it pays the refresh and no fetch follows it. A target that tests the
+ * answer (`RefreshTarget.when`) of a recovery read still waiting for its start waits for that
+ * answer, so it waits behind the replay's backlog with that read.
  */
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
@@ -273,8 +280,18 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     forgive(state, hash);
     return;
   }
-  if (query.state.fetchStatus !== "idle" || state.timers.has(hash)) {
-    // In flight: the cache subscription drives it again when it settles. Or already scheduled.
+  if (query.state.fetchStatus !== "idle") {
+    // In flight: the cache subscription drives it again when it settles. A targeted refresh moves
+    // a recovery read out to `targeted`, so what is left of it waits for the budget before the
+    // replay's backlog. Where that read has composed nothing of its answer yet, its answer is
+    // composed after the request and pays it (`retargetFetchOut`).
+    if (state.origins.get(hash) === "targeted" && retargetFetchOut(queryClient, query)) {
+      forgive(state, hash);
+    }
+    return;
+  }
+  if (state.timers.has(hash)) {
+    // Already scheduled.
     return;
   }
   if (

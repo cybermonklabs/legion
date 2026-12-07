@@ -79,6 +79,23 @@
  * person's does. A fetch whose query leaves the cache is released (`ReadOwner.released`), so a
  * wait to send it ends without sending.
  *
+ * A fetch that is no longer its query's fetch out ends (`ReadOwner.ended`). That is so once
+ * TanStack gave it up with a cancel (`cancelQueries`) or a reset, either of which leaves the query
+ * idle without it; once a newer fetch took its place, as a `refetch()` or a `fetchNextPage()` that
+ * cancels the fetch out does; and once it settled. The cache's notice of the change ends it at
+ * once, and so does the newer fetch's first call of its function. A wait to send an ended fetch
+ * ends without sending, and an attempt that the budget admitted meanwhile is not sent: TanStack
+ * would drop its answer.
+ *
+ * A targeted refresh of a query that finds the query's fetch out to be a background read of the
+ * whole-cache refresh after an incomplete replay (`recovery`), which no person's read has met,
+ * moves it to `targeted` (`retargetFetchOut`, `ReadOwner.targeted`): from then on its attempts
+ * wait for the budget as a targeted read's. Where that fetch has composed nothing of its answer
+ * yet, it also answers the refresh, since all of its answer is composed after the refresh was
+ * asked. A fetch has begun to compose its answer once an attempt of it was handed to transport,
+ * or once its read was given to fetches of other queries (`readingAs`), whose answers it may
+ * build on (`ReadOwner.composing`).
+ *
  * Each fetch's query function is handed a client bound to the fetch's read, which it reads through
  * `readerOf`: the wrapper adds it to the very context object TanStack made for the call, with
  * `Object.defineProperty`, and reads nothing else of it. TanStack makes the context's `signal` a
@@ -98,7 +115,13 @@ import { useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { type DispatchApiClient, MissingReadContextError, type WriteOnlyApiClient } from "./client";
-import type { ReadOrigin, ReadOwner, ReadPurpose, ReadRequestContext } from "./request-context";
+import {
+  attemptOrigin,
+  type ReadOrigin,
+  type ReadOwner,
+  type ReadPurpose,
+  type ReadRequestContext,
+} from "./request-context";
 
 /** How long a scope stays open with no read of its own out and none joining it before it closes:
  *  longer than the frames React takes to draw what a press, a navigation or an answer led to and
@@ -131,21 +154,34 @@ export interface ReadFetchMeta extends TanStackFetchMeta {
   readonly origin?: ReadOrigin;
 }
 
-/** The fetch metadata of a fetch that is a `read`. */
+/** The fetch metadata of a fetch that is a `read`: for a background read, where its next attempt
+ *  comes from (`attemptOrigin`). */
 export function readFetchMeta(read: ReadRequestContext): ReadFetchMeta {
   return read.purpose === "background"
-    ? { origin: read.origin, read: "background" }
+    ? { origin: attemptOrigin(read), read: "background" }
     : { read: read.purpose };
 }
 
 /** One fetch's read: the fetch (its promise; none for a query function called outside a query of
- *  the cache), its read context, the client bound to it, and what promotes and releases it. */
+ *  the cache), its read context, the client bound to it, and what promotes, releases and ends it
+ *  (`ReadOwner`). `retarget` moves it to `targeted` where it is a recovery read, and answers
+ *  whether it answers a targeted refresh asked now (`retargetFetchOut`). */
 interface FetchRead {
   readonly fetch: Promise<unknown> | undefined;
   readonly context: ReadRequestContext;
   readonly reader: DispatchApiClient;
   readonly promote: () => void;
   readonly release: () => void;
+  readonly end: () => void;
+  readonly retarget: () => boolean;
+}
+
+/** Whether `read`'s fetch is `query`'s fetch out now: the query's promise, with the query
+ *  fetching or paused by the network. */
+function isOut(query: Query, read: FetchRead): boolean {
+  return (
+    read.fetch !== undefined && read.fetch === query.promise && query.state.fetchStatus !== "idle"
+  );
 }
 
 /** Where the wrapper puts a fetch's read on the query function's context: a key no other code
@@ -271,10 +307,10 @@ export class ReadPurposes {
     this.#api = api;
     readPurposes.set(client, this);
     // One subscription for the client: a fetch that begins inside a declaring call is noted for
-    // it, a query that leaves the cache releases its fetch's read, and a mount while a scope is
-    // open - TanStack adds the observer to its query before it fetches, and joins a fetch already
-    // out - promotes that fetch, as a person's imperative read does (the module's comment says
-    // why).
+    // it, a query that leaves the cache releases its fetch's read, a change after which a fetch is
+    // no longer its query's fetch out ends that fetch's read, and a mount while a scope is open -
+    // TanStack adds the observer to its query before it fetches, and joins a fetch already out -
+    // promotes that fetch, as a person's imperative read does (the module's comment says why).
     client.getQueryCache().subscribe((event) => {
       if (event.type === "removed") {
         this.#reads.get(event.query)?.release();
@@ -286,9 +322,13 @@ export class ReadPurposes {
         }
         return;
       }
-      if (event.type === "updated" && event.action.type === "fetch") {
-        this.#started?.add(event.query);
-      }
+      if (event.type !== "updated") return;
+      // A cancel or a reset leaves the query idle without the fetch, a settled fetch leaves it
+      // idle, and a newer fetch the network paused as it started takes the query's promise. A
+      // newer fetch that calls its function at once ends the one before there (`#readOf`).
+      const read = this.#reads.get(event.query);
+      if (read !== undefined && !isOut(event.query, read)) read.end();
+      if (event.action.type === "fetch") this.#started?.add(event.query);
     });
   }
 
@@ -305,8 +345,11 @@ export class ReadPurposes {
     return this.#declared ?? INTERACTIVE_READ;
   }
 
-  /** Runs `call`, every fetch it starts taking `read` (`readingAs`), and answers what it answers. */
+  /** Runs `call`, every fetch it starts taking `read` (`readingAs`), and answers what it answers.
+   *  A fetch whose read `read` is may build its answer on theirs from now on: it is composing
+   *  (`ReadOwner.composing`). */
   declaring<T>(read: ReadRequestContext, call: () => T): T {
+    read.query?.composing();
     const declared = this.#declared;
     const started = this.#started;
     const ours = new Set<Query>();
@@ -331,14 +374,14 @@ export class ReadPurposes {
    *  it. A fetch that has settled is no longer out, and is left as it was. */
   promote(query: Query): void {
     const read = this.#reads.get(query);
-    if (
-      read !== undefined &&
-      read.fetch !== undefined &&
-      read.fetch === query.promise &&
-      query.state.fetchStatus !== "idle"
-    ) {
-      read.promote();
-    }
+    if (read !== undefined && isOut(query, read)) read.promote();
+  }
+
+  /** Moves the fetch of `query` out now to `targeted` for a targeted refresh, where it is a
+   *  recovery read, and answers whether it answers that refresh (`retargetFetchOut`). */
+  retarget(query: Query): boolean {
+    const read = this.#reads.get(query);
+    return read !== undefined && isOut(query, read) && read.retarget();
   }
 
   /** Opens the page-load scope, once for the client's life: asked again, even once it has closed,
@@ -373,7 +416,11 @@ export class ReadPurposes {
     const known = query === undefined ? undefined : this.#reads.get(query);
     if (known !== undefined && fetch !== undefined && known.fetch === fetch) return known;
     const read = this.#decide(query, fetch);
-    if (query !== undefined && fetch !== undefined) this.#reads.set(query, read);
+    if (query !== undefined && fetch !== undefined) {
+      // The fetch before, if it was still out, is no longer the query's: this one took its place.
+      known?.end();
+      this.#reads.set(query, read);
+    }
     return read;
   }
 
@@ -390,7 +437,7 @@ export class ReadPurposes {
       origin = meta.origin ?? "targeted";
     } else if (declared !== undefined) {
       purpose = declared.purpose;
-      if (declared.purpose === "background") origin = declared.origin;
+      if (declared.purpose === "background") origin = attemptOrigin(declared);
     } else if (meta?.fetchMore !== undefined) {
       purpose = "interactive";
     } else {
@@ -404,21 +451,43 @@ export class ReadPurposes {
     }
     const promotion = new AbortController();
     const release = new AbortController();
+    const ending = new AbortController();
+    const targeting = new AbortController();
+    let composing = false;
     const owner: ReadOwner | undefined =
       query === undefined
         ? undefined
-        : Object.freeze({ promoted: promotion.signal, released: release.signal });
+        : Object.freeze({
+            composing: () => {
+              composing = true;
+            },
+            ended: ending.signal,
+            promoted: promotion.signal,
+            released: release.signal,
+            targeted: targeting.signal,
+          });
     const context: ReadRequestContext = Object.freeze(
       purpose === "background" ? { origin, purpose, query: owner } : { purpose, query: owner }
     );
     const read: FetchRead = {
       context,
+      end: () => ending.abort(),
       fetch,
       promote: () => {
         if (purpose === "background") promotion.abort();
       },
       reader: this.#api.reading(context),
       release: () => release.abort(),
+      // A promoted read is a person's and waits for no budget. One that has composed part of its
+      // answer is moved all the same, so its next attempts wait as targeted ones, but its answer
+      // holds what it composed before the refresh, which it therefore does not answer.
+      retarget: () => {
+        if (purpose !== "background" || origin !== "recovery" || promotion.signal.aborted) {
+          return false;
+        }
+        targeting.abort();
+        return !composing;
+      },
     };
     if (fetch !== undefined) scope?.join(fetch);
     // A background fetch a person's call started in passing is theirs from its first attempt.
@@ -450,6 +519,19 @@ export function readingAs<T>(client: QueryClient, read: ReadRequestContext, call
  *  timer's, an event's, a write's that no press of this page made. */
 export function readInBackground<T>(client: QueryClient, call: () => T): T {
   return readingAs(client, BACKGROUND_READ, call);
+}
+
+/**
+ * Moves the fetch of `query` out on `client` to `targeted` for a targeted refresh asked now, where
+ * that fetch is a background read of the whole-cache refresh after an incomplete replay
+ * (`recovery`) that no person's read has met: it waits for the budget as a targeted read from then
+ * on (`ReadOwner.targeted`). Answers whether that fetch answers the refresh: true where it has
+ * composed nothing of its answer yet (`ReadOwner.composing`), since all of its answer is then
+ * composed after this call (`drive` in `query-refresh.ts`). A client that keeps no purposes moves
+ * nothing.
+ */
+export function retargetFetchOut(client: QueryClient, query: Query): boolean {
+  return readPurposes.get(client)?.retarget(query) ?? false;
 }
 
 /** Opens the page-load scope of `client`: `main.tsx` does as the page loads. Once for the client's

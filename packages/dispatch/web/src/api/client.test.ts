@@ -29,6 +29,7 @@ import {
   type UploadImplementation,
 } from "./client";
 import { DispatchQueryClient, queryRetry } from "./query-client";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "./query-refresh";
 import {
   BACKGROUND_READ,
   INTERACTIVE_READ,
@@ -898,7 +899,13 @@ test("a read released after admission but before transport sends nothing and rel
   ).reading({
     origin: "targeted",
     purpose: "background",
-    query: { promoted: new AbortController().signal, released: released.signal },
+    query: {
+      composing: () => {},
+      ended: new AbortController().signal,
+      promoted: new AbortController().signal,
+      released: released.signal,
+      targeted: new AbortController().signal,
+    },
   });
   const outcome = client.getIssue("CORE-1").catch((error: unknown) => error);
   held.grant();
@@ -924,4 +931,79 @@ test("a transport that throws as it is called still releases its admitted start"
   held.grant();
   expect(await outcome).toMatchObject({ cause: reason, name: "NetworkError" });
   expect(held.starts()).toBe(1);
+});
+
+// In the tab that replayed, the whole-cache refresh after an incomplete replay queues a recovery
+// read of every query the tab holds. An event that names one of those queries while its read
+// still waits for its start moves that very read to `targeted` (`retargetFetchOut`): the budget
+// admits it next, ahead of every recovery read asked before it. It had sent nothing, so its
+// answer is composed after the event and pays the event's refresh: no second fetch of that query
+// follows it.
+test("in one tab, a targeted refresh of a query whose recovery read waits for its start makes that read the next admitted, and no second fetch follows it", async () => {
+  await onFakeClock(async () => {
+    const shared = new IDBFactory();
+    const tab = openTab(shared);
+    const sent: string[] = [];
+    const api = createApiClient(
+      async (input) => {
+        sent.push(String(input));
+        return Response.json({ key: String(input) });
+      },
+      undefined,
+      sleep,
+      "initial",
+      tab.admission
+    );
+    const queryClient = new DispatchQueryClient({
+      api,
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    trackQueryFetches(queryClient);
+    const keys = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-5"];
+    const fetches: Record<string, number> = {};
+    // Each query holds an answer and is drawn, so the whole-cache refresh fetches each again.
+    const observers = keys.map((key) => {
+      queryClient.setQueryData(["issue", key], { key });
+      return new QueryObserver(queryClient, {
+        queryFn: (context: QueryFunctionContext) => {
+          fetches[key] = (fetches[key] ?? 0) + 1;
+          return readerOf(context).getIssue(key);
+        },
+        queryKey: ["issue", key],
+      }).subscribe(() => {});
+    });
+    try {
+      await budgetOf(shared, 0);
+      refreshQueries(queryClient);
+      await runUntil(
+        [tab],
+        [tab.waits],
+        () => tab.waits.ends.size > 0,
+        "the recovery reads waiting for a token"
+      );
+      expect({ sent, waiting: tab.waiting() }).toEqual({ sent: [], waiting: 5 });
+      jest.advanceTimersByTime(100);
+      refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-5"] }]);
+      await runUntil([tab], [tab.waits], () => sent.length === 1, "the first read sent");
+      expect(sent).toEqual(["/api/v1/issues/CORE-5"]);
+      await runUntil([tab], [tab.waits], () => sent.length === keys.length, "every read sent");
+      // Long past the second after CORE-5's fetch began, when a fetch it still owed would start.
+      jest.advanceTimersByTime(2 * MIN_REFETCH_INTERVAL_MS);
+      for (let round = 0; round < 20; round += 1) await turn();
+      expect({ fetches, sent, waiting: tab.waiting() }).toEqual({
+        fetches: { "CORE-1": 1, "CORE-2": 1, "CORE-3": 1, "CORE-4": 1, "CORE-5": 1 },
+        sent: [
+          "/api/v1/issues/CORE-5",
+          "/api/v1/issues/CORE-1",
+          "/api/v1/issues/CORE-2",
+          "/api/v1/issues/CORE-3",
+          "/api/v1/issues/CORE-4",
+        ],
+        waiting: 0,
+      });
+    } finally {
+      for (const unsubscribe of observers) unsubscribe();
+      queryClient.clear();
+    }
+  });
 });

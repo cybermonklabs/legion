@@ -5,6 +5,7 @@ import { type QueryFunctionContext, queryOptions } from "@tanstack/react-query";
 import type { DispatchApiClient } from "../../api/client";
 import { readContextOf, readerOf } from "../../api/read-purpose";
 import {
+  attemptOrigin,
   attemptReadKind,
   type ReadOwner,
   type ReadRequestContext,
@@ -32,19 +33,21 @@ let batch: Map<string, Waiting[]> | undefined;
 /** How much a read weighs against another's in a batch, by what its next attempt would name
  *  (`attemptReadKind`): a person's read first, a background read a person's read has met among
  *  them, then the page's first load - neither waits for the budget of background starts - then a
- *  targeted background read, which a recovery read is let start after. */
+ *  targeted background read, a recovery read that a targeted refresh reached among them
+ *  (`attemptOrigin`), which a recovery read is let start after. */
 function urgency(read: ReadRequestContext): number {
   const kind = attemptReadKind(read);
   if (kind === "interactive") return 3;
   if (kind === "initial") return 2;
-  return read.purpose === "background" && read.origin === "targeted" ? 1 : 0;
+  return read.purpose === "background" && attemptOrigin(read) === "targeted" ? 1 : 0;
 }
 
 /** Whether a read waiting on the batch still wants its answer: its query is still in the cache
- *  (`ReadOwner.released`), or it was read outside any query of the cache, which nothing
- *  releases. */
+ *  (`ReadOwner.released`) and its fetch is still the query's fetch out (`ReadOwner.ended`), or it
+ *  was read outside any query of the cache, which nothing releases or ends. */
 function held(waiting: Waiting): boolean {
-  return waiting.read.query?.released.aborted !== true;
+  const owner = waiting.read.query;
+  return owner === undefined || (!owner.released.aborted && !owner.ended.aborted);
 }
 
 /** The read one request of the batch makes (`sharedRead`): the context its client is bound to,
@@ -61,34 +64,57 @@ interface SharedRead {
  * `read`, the most urgent of them (`urgency`). One request answers every read of its ids, so it
  * goes for the one that is wanted most: a person waiting on one of the names, or the page's first
  * load, sends it at once, and only a request whose every held read is background waits for the
- * budget of background starts. A read whose query has left the cache lends it nothing.
+ * budget of background starts. A read whose query has left the cache, or whose fetch has ended,
+ * lends it nothing.
  *
  * A background request carries an owner of its own (`ReadOwner`) over the owners of the reads it
  * serves, which the client's wait for a start listens to as it would to one query's, and it is as
  * urgent as the most urgent read still held. It is promoted once a person's read has met any of
  * them still held, before the request was made or since: the wait ends at once and the request
- * names `interactive`. It is released, as a withdrawal, once no read as urgent as the request is
- * held any more: none at all - each query removed, or all at a sign-out - so the wait ends and
- * nothing is sent; or only less urgent ones - the read that promoted it gone, since a promotion
- * cannot be taken back, or its last targeted read gone while recovery ones stay - so an attempt
- * not yet handed to transport sends nothing, and `request` asks again for the reads still held,
- * by what they are now. One query leaving the cache while one as urgent stays never ends the
- * request the others wait on, and a read promoted after its query left promotes nothing. Its
- * listeners on those owners stay until the request settles (`end`).
+ * names `interactive`. It is targeted once a targeted refresh has reached any of them still held
+ * (`attemptOrigin`): its wait for a start goes on as a targeted one. It is released, as a
+ * withdrawal, once no read as urgent as the request is held any more: none at all - each query
+ * removed, all at a sign-out, or each fetch given up or replaced - so the wait ends and nothing is
+ * sent; or only less urgent ones - the read that promoted it gone, since a promotion cannot be
+ * taken back, or its last targeted read gone while recovery ones stay - so an attempt not yet
+ * handed to transport sends nothing, and `request` asks again for the reads still held, by what
+ * they are now. It ends once every read it serves has ended; none is held then, so it is released
+ * first. One read let go while one as urgent stays never ends the request the others wait on, and
+ * a read promoted after its query left promotes nothing. Its listeners on those owners stay until
+ * the request settles (`end`). As the client hands an attempt to transport, it tells each read it
+ * serves that its answer is composing (`ReadOwner.composing`); a request sent at once tells them
+ * as it is made.
  */
 function sharedRead(live: readonly Waiting[], read: ReadRequestContext): SharedRead {
   if (read.purpose !== "background") {
+    for (const each of live) each.read.query?.composing();
     return { context: { purpose: read.purpose }, end: () => {}, withdrawn: () => false };
   }
   const promotion = new AbortController();
   const release = new AbortController();
+  const ending = new AbortController();
+  const targeting = new AbortController();
   const listening = new AbortController();
-  const query: ReadOwner = Object.freeze({ promoted: promotion.signal, released: release.signal });
-  const context: ReadRequestContext = { origin: read.origin, purpose: "background", query };
+  const query: ReadOwner = Object.freeze({
+    composing: () => {
+      for (const each of live) each.read.query?.composing();
+    },
+    ended: ending.signal,
+    promoted: promotion.signal,
+    released: release.signal,
+    targeted: targeting.signal,
+  });
+  const context: ReadRequestContext = { origin: attemptOrigin(read), purpose: "background", query };
   if (attemptReadKind(read) === "interactive") promotion.abort();
   // The urgency of the most urgent read still held, -1 once none is.
   const heldUrgency = () =>
     live.reduce((most, each) => (held(each) ? Math.max(most, urgency(each.read)) : most), -1);
+  // A read let go: the request is released first where no read as urgent is held, so a wait or an
+  // attempt it ends fails with the release's reason (`withdrawn`), and it ends with its last read.
+  const letGoOf = () => {
+    if (heldUrgency() < urgency(context)) release.abort();
+    if (live.every((each) => each.read.query?.ended.aborted === true)) ending.abort();
+  };
   for (const each of live) {
     const owner = each.read.query;
     if (owner === undefined) continue;
@@ -99,13 +125,15 @@ function sharedRead(live: readonly Waiting[], read: ReadRequestContext): SharedR
       },
       { signal: listening.signal }
     );
-    owner.released.addEventListener(
+    owner.targeted.addEventListener(
       "abort",
       () => {
-        if (heldUrgency() < urgency(context)) release.abort();
+        if (held(each)) targeting.abort();
       },
       { signal: listening.signal }
     );
+    owner.released.addEventListener("abort", letGoOf, { signal: listening.signal });
+    owner.ended.addEventListener("abort", letGoOf, { signal: listening.signal });
   }
   return {
     context,
@@ -122,15 +150,19 @@ function sharedRead(live: readonly Waiting[], read: ReadRequestContext): SharedR
 /**
  * Asks Dispatch about the ids of `chunk` in one request, for every read `taken` holds waiting on
  * them, through the client of the most urgent read still held (`sharedRead`). Where every one of
- * those reads has left the cache, no request is made, and each fails with its own release. A
- * request withdrawn before transport (`SharedRead.withdrawn`) is asked again for the reads still
- * held; any other answer or refusal is every read's.
+ * those reads has been let go - its query left the cache or its fetch ended - no request is made,
+ * and each fails with the reason of its query's release, else of its fetch's end. A request
+ * withdrawn before transport (`SharedRead.withdrawn`) is asked again for the reads still held;
+ * any other answer or refusal is every read's.
  */
 function request(chunk: readonly string[], taken: ReadonlyMap<string, readonly Waiting[]>): void {
   const waiting = chunk.flatMap((id) => taken.get(id) ?? []);
   const live = waiting.filter(held);
   if (live.length === 0) {
-    for (const each of waiting) each.reject(each.read.query?.released.reason);
+    for (const each of waiting) {
+      const owner = each.read.query;
+      each.reject(owner?.released.aborted === true ? owner.released.reason : owner?.ended.reason);
+    }
     return;
   }
   const { read, reader } = live.reduce((most, each) =>

@@ -64,6 +64,7 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import {
+  attemptOrigin,
   attemptReadKind,
   type ReadRequestContext,
   type WebReadKind,
@@ -1068,10 +1069,13 @@ interface SilenceDeadline {
  * deadline stopped meanwhile. The attempt calls the returned start's `started` once it hands the
  * request to transport, even if it no longer needs to send.
  *
- * A caller's abort or a query removed from the cache ends the wait without sending. A person's
- * read that meets this fetch promotes it: the wait ends, and the attempt goes as `interactive`
- * without a start from the budget. This uses the read owner's signals, never TanStack's query
- * function signal, which the query function must opt in to consuming itself.
+ * A caller's abort, a query removed from the cache (`ReadOwner.released`), or a fetch TanStack
+ * gave up or replaced with a newer one (`ReadOwner.ended`) ends the wait without sending. A
+ * person's read that meets this fetch promotes it: the wait ends, and the attempt goes as
+ * `interactive` without a start from the budget. A recovery read that a targeted refresh reaches
+ * while it waits is a targeted request from then on (`ReadOwner.targeted`). This uses the
+ * read owner's signals, never TanStack's query function signal, which the query function must
+ * opt in to consuming itself.
  */
 async function admitted(
   admission: ReadAdmission,
@@ -1081,13 +1085,22 @@ async function admitted(
 ): Promise<Admission | undefined> {
   const owner = read.query;
   deadline?.held();
-  const ends = [signal, owner?.released, owner?.promoted].filter(
+  const ends = [signal, owner?.released, owner?.ended, owner?.promoted].filter(
     (end): end is AbortSignal => end != null
   );
   try {
-    return await admission.admit({ origin: read.origin, signal: AbortSignal.any(ends) });
+    return await admission.admit({
+      origin: attemptOrigin(read),
+      signal: AbortSignal.any(ends),
+      targeted: owner?.targeted,
+    });
   } catch (error) {
-    if (owner?.promoted.aborted === true && signal?.aborted !== true && !owner.released.aborted) {
+    if (
+      owner?.promoted.aborted === true &&
+      signal?.aborted !== true &&
+      !owner.released.aborted &&
+      !owner.ended.aborted
+    ) {
       return undefined;
     }
     throw error;
@@ -1250,10 +1263,12 @@ export class DispatchApiClient {
       let answering: Promise<Response>;
       try {
         // The query or its caller can let go after admission resolves but before this
-        // continuation runs. The unused start is still released by the finally below.
+        // continuation runs, and TanStack can give the fetch up or replace it then (`ended`):
+        // its answer would be dropped. The unused start is still released by the finally below.
         init.signal?.throwIfAborted();
         if (get && this.readContext?.purpose === "background") {
           this.readContext.query?.released.throwIfAborted();
+          this.readContext.query?.ended.throwIfAborted();
         }
         const kind: WebReadKind = !get
           ? "write"
@@ -1272,6 +1287,8 @@ export class DispatchApiClient {
             ...(timed === undefined ? [] : [timed]),
           ],
         } satisfies RequestInit;
+        // From here part of the fetch's answer is composed (`ReadOwner.composing`).
+        if (get) this.readContext?.query?.composing();
         arrived?.();
         try {
           answering =

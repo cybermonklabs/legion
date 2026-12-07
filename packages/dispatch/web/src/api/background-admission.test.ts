@@ -255,8 +255,12 @@ interface Tab {
   /** Shows the tab's page, or hides it. */
   show(shown: boolean): void;
   /** Asks for one start of `origin`. The start is handed to transport the moment it is admitted
-   *  (`Admission.started`), unless `hand` is false and the row hands it over itself. */
-  ask(origin: AdmissionOrigin, options?: { readonly hand?: boolean }): Asked;
+   *  (`Admission.started`), unless `hand` is false and the row hands it over itself. `targeted`
+   *  makes the request a targeted one once it aborts (`AdmissionRequest.targeted`). */
+  ask(
+    origin: AdmissionOrigin,
+    options?: { readonly hand?: boolean; readonly targeted?: AbortSignal }
+  ): Asked;
   /** The tab closes: its locks go back to the browser, and its page runs no timer again. */
   close(): void;
 }
@@ -325,7 +329,7 @@ function openTab(browser: Browser, { shown = true }: { readonly shown?: boolean 
   });
   const tab: Tab = {
     admission,
-    ask(origin, { hand = true } = {}) {
+    ask(origin, { hand = true, targeted } = {}) {
       const controller = new AbortController();
       const asked: Asked = {
         admission: undefined,
@@ -336,7 +340,7 @@ function openTab(browser: Browser, { shown = true }: { readonly shown?: boolean 
         startedAt: undefined,
       };
       tab.asked.push(asked);
-      void admission.admit({ origin, signal: controller.signal }).then(
+      void admission.admit({ origin, signal: controller.signal, targeted }).then(
         (granted) => {
           asked.startedAt = Date.now();
           asked.admission = granted;
@@ -670,6 +674,34 @@ test("a tab with 200 waiting requests holds at most one claim, and a targeted re
       expect(shared.starts[next]?.asked.origin).toBe("targeted");
       if (tab.locks !== undefined) expect(tab.locks.most()).toBe(1);
       expect(tab.storage.mostTransactions()).toBe(1);
+      await closeBrowser(shared);
+    });
+  }
+});
+
+// A recovery request whose read a targeted refresh reaches while it waits
+// (`AdmissionRequest.targeted`) is picked as a targeted one from then on: in both paths it is the
+// next to start, ahead of every recovery request asked before it.
+test("a waiting recovery request made targeted starts before the recovery requests asked before it", async () => {
+  for (const withLocks of [true, false]) {
+    await onFakeClock(async () => {
+      const shared = browser(withLocks);
+      const tab = openTab(shared);
+      for (let n = 0; n < ADMISSION_CAPACITY; n += 1) tab.ask("recovery");
+      await runUntil(shared, () => shared.starts.length === ADMISSION_CAPACITY, "the bucket spent");
+      const targeting = new AbortController();
+      const backlog = Array.from({ length: 5 }, (_, n) =>
+        tab.ask("recovery", n === 3 ? { targeted: targeting.signal } : {})
+      );
+      await settle(shared);
+      targeting.abort();
+      await runUntil(
+        shared,
+        () => shared.starts.length === ADMISSION_CAPACITY + 1,
+        "the next request started"
+      );
+      // Which of the backlog started: the fourth asked, the one made targeted.
+      expect(backlog.findIndex((asked) => asked === shared.starts.at(-1)?.asked)).toBe(3);
       await closeBrowser(shared);
     });
   }

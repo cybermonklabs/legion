@@ -34,8 +34,10 @@ import { focusManager } from "@tanstack/react-query";
  * request, waiting or held, and one transaction at once - however many requests wait: when that
  * claim is granted it starts the next waiting request, a `targeted` one (a read an event named)
  * before any `recovery` one (the whole-cache refresh after an incomplete replay), oldest first
- * within each. Then it claims again for the next. It never wakes every waiting request to poll
- * storage.
+ * within each. The claim reads each request's origin as it picks, so a `recovery` request whose
+ * read a targeted refresh reached while it waited (`AdmissionRequest.targeted`) is picked as a
+ * `targeted` one, in the place its age gives it. Then it claims again for the next. It never
+ * wakes every waiting request to poll storage.
  *
  * A hidden page (TanStack's `focusManager`, the refresh scheduler's own test of visibility,
  * `api/query-refresh.ts`) claims nothing: its claim out is called off, its requests keep waiting,
@@ -137,8 +139,11 @@ export type AdmissionOrigin = "targeted" | "recovery";
 
 export interface AdmissionRequest {
   readonly origin: AdmissionOrigin;
-  /** Calls the request off while it waits: its query removed, a sign-out, a promotion to a read a
-   *  person asked for. */
+  /** Makes the request a `targeted` one once it aborts, while it still waits: a targeted refresh
+   *  reached the read it starts. */
+  readonly targeted?: AbortSignal;
+  /** Calls the request off while it waits: its query removed, its fetch given up or replaced, a
+   *  sign-out, a promotion to a read a person asked for. */
   readonly signal?: AbortSignal;
 }
 
@@ -174,7 +179,8 @@ export interface AdmissionDependencies {
 
 /** One request waiting here for its start. */
 interface Waiting {
-  readonly origin: AdmissionOrigin;
+  /** Whether it is a `targeted` request now: asked as one, or made one since. */
+  readonly targeted: () => boolean;
   readonly admit: (admission: Admission) => void;
   /** Stops listening for the request being called off: it was admitted. */
   readonly forget: () => void;
@@ -237,7 +243,7 @@ export class BackgroundAdmission {
    *  signal's reason, at once, when `request.signal` aborts first, and then takes no token and
    *  leaves no claim behind. */
   admit(request: AdmissionRequest): Promise<Admission> {
-    const { origin, signal } = request;
+    const { origin, signal, targeted } = request;
     if (signal?.aborted === true) return Promise.reject(signal.reason);
     const { promise, resolve, reject } = Promise.withResolvers<Admission>();
     const calledOff = () => {
@@ -255,7 +261,7 @@ export class BackgroundAdmission {
     const waiting: Waiting = {
       admit: resolve,
       forget: () => signal?.removeEventListener("abort", calledOff),
-      origin,
+      targeted: () => origin === "targeted" || targeted?.aborted === true,
     };
     signal?.addEventListener("abort", calledOff, { once: true });
     this.#waiting.push(waiting);
@@ -410,11 +416,11 @@ export class BackgroundAdmission {
     return promise;
   }
 
-  /** Admits the next waiting request - the oldest `targeted` one, else the oldest - and answers
-   *  when it was handed to transport: with the lock, once its `started` is called; without, at
-   *  once. */
+  /** Admits the next waiting request - the oldest `targeted` one, by its origin now, else the
+   *  oldest - and answers when it was handed to transport: with the lock, once its `started` is
+   *  called; without, at once. */
   #admitNext(locked: boolean): Promise<void> {
-    const targeted = this.#waiting.findIndex((waiting) => waiting.origin === "targeted");
+    const targeted = this.#waiting.findIndex((waiting) => waiting.targeted());
     const [next] = this.#waiting.splice(targeted === -1 ? 0 : targeted, 1);
     if (this.#waiting.length === 0) this.#stopWatching();
     if (next === undefined) return Promise.resolve();
