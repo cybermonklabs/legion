@@ -156,6 +156,7 @@ on:
       - 'packages/envoy/cmd/dispatch/*'
       - 'packages/envoy/dispatchblocks/**'
       - 'packages/envoy/dispatchbody/**'
+      - 'packages/envoy/dispatchwire/**'
       - 'packages/envoy/fileerr/**'
       - 'packages/envoy/githubrate/**'
       - 'packages/envoy/going/*'
