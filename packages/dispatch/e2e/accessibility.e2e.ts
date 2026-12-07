@@ -1,6 +1,6 @@
 /** The accessibility layer: every route state of `e2e/review-routes.ts`'s `scannedRouteStates` -
  *  each scanned entry's settled page and each of its review states - in light and in dark, read
- *  by axe at WCAG 2.0, 2.1 and 2.2 level A and AA (R1 and R2 of dispatch://INFRA-7681/spec).
+ *  by axe at WCAG 2.0, 2.1 and 2.2 level A and AA.
  *  The rows are untagged, so they run in the full browser lane only (`chromium` project,
  *  `e2e/playwright.config.ts`) and never in the pull-request lane.
  *
@@ -29,7 +29,7 @@ import { holdRouteState, openRouteState } from "./review-state-open";
 import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
-/** WCAG 2.0, 2.1 and 2.2, levels A and AA (R1 of dispatch://INFRA-7681/spec#b-tags-impacts).
+/** WCAG 2.0, 2.1 and 2.2, levels A and AA.
  *  Axe's best-practice rules stay out of the gate, since a best practice is not a conformance
  *  failure and this gate refuses a pull request. */
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];

@@ -6,12 +6,11 @@
  *  `web/src/route-data.ts`, the redirect's included: a page the router adds is reviewed or
  *  excluded with a reason, never silently unreviewed.
  *
- *  Each reviewed entry also names its review states (R2 of dispatch://INFRA-7681/spec): each
- *  dialog, menu, drawer, picker or disclosure a person opens on the page, with the presses that
- *  open it, the element that shows it open and the openers it stands for, or the reason the page
- *  has none. `scannedRouteStates` lists the settled page and each state of every scanned entry,
- *  one row of the scan each (`e2e/accessibility.e2e.ts`), and `e2e/review-state-open.ts` opens
- *  them.
+ *  Each reviewed entry also names its review states: each dialog, menu, drawer, picker or
+ *  disclosure a person opens on the page, with the presses that open it, the element that shows it
+ *  open and the openers it stands for, or the reason the page has none. `scannedRouteStates` lists
+ *  the settled page and each state of every scanned entry, one row of the scan each
+ *  (`e2e/accessibility.e2e.ts`), and `e2e/review-state-open.ts` opens them.
  *
  *  This module holds data, locators, the states and the presses they make, the one wait built
  *  from the locators, and the two sources that wait reads requests in flight from:
@@ -5400,14 +5399,11 @@ export const notReviewedPopups: Readonly<Record<string, string>> = {
   "features/conversation/ConversationTab.tsx":
     "Its dialog is the phone's thread view (`phoneThread`), drawn only below 1280 px.",
   "features/issue-page/IssueAddMenu.tsx":
-    "It belongs to the opt-in new issue page (INFRA-1196), which no route of the review table " +
-    "draws.",
+    "It belongs to the opt-in new issue page, which no route of the review table draws.",
   "features/issue-page/contents-frame.tsx":
-    "It belongs to the opt-in new issue page (INFRA-1196), which no route of the review table " +
-    "draws.",
+    "It belongs to the opt-in new issue page, which no route of the review table draws.",
   "features/issue-page/threads/NewThread.tsx":
-    "It belongs to the opt-in new issue page (INFRA-1196), which no route of the review table " +
-    "draws.",
+    "It belongs to the opt-in new issue page, which no route of the review table draws.",
   "features/margin/Margin.tsx":
     "Its `aria-modal` holds only on the phone's Details sheet, drawn only below 1280 px.",
   "features/margin/MarginSheet.tsx":

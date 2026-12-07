@@ -12,11 +12,11 @@ import {
   staleExclusions,
 } from "../accessibility-gate";
 
-// R1 of dispatch://INFRA-7681/spec#b-tags-impacts: the scan fails on a violation of any impact
-// and on a node to which axe gives no impact, an exclusion is the only way to accept one, and an
-// exclusion whose route state a worker scanned and that matched nothing there is stale. Every row
-// reads the real axe result of the light scan of `issue-artifact` (the fixture's README says how
-// it was captured), varied here, never a result written by hand.
+// The scan's rule: the scan fails on a violation of any impact and on a node to which axe gives no
+// impact, an exclusion is the only way to accept one, and an exclusion whose route state a worker
+// scanned and that matched nothing there is stale. Every row reads the real axe result of the light
+// scan of `issue-artifact` (the fixture's README says how it was captured), varied here, never a
+// result written by hand.
 
 /** The kind of result `@axe-core/playwright`'s `analyze()` answers, with the lists the gate does
  *  not read beside its violations. */
@@ -61,7 +61,7 @@ function varied(nodeImpact: string | undefined, ruleImpact: string | undefined):
 function entryFor(route: string, state?: string): AccessibilityExclusion {
   return {
     conflictsWith: { assertion: "toBeVisible()", file: "e2e/artifacts.e2e.ts", title: "a row" },
-    owner: "dispatch://INFRA-7102",
+    owner: "dispatch://ACME-1",
     reason: "Planted by the gate's own test.",
     route,
     rule: rule.id,

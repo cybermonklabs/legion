@@ -1,8 +1,8 @@
 /** The focus-not-obscured and focus-visible layer: every route state of `e2e/review-routes.ts`'s
  *  `scannedRouteStates` - each scanned entry's settled page and each of its review states - walked
- *  with Tab to verify WCAG 2.2 SC 2.4.11 (Focus Not Obscured) and SC 2.4.7 (Focus Visible) (R3 of
- *  dispatch://INFRA-7681/spec). The rows are untagged, so they run in the full browser lane only
- *  (`chromium` project, `e2e/playwright.config.ts`) and never in the pull-request lane.
+ *  with Tab to verify WCAG 2.2 SC 2.4.11 (Focus Not Obscured) and SC 2.4.7 (Focus Visible).
+ *  The rows are untagged, so they run in the full browser lane only (`chromium` project,
+ *  `e2e/playwright.config.ts`) and never in the pull-request lane.
  *
  *  Each row prints one `FOCUS …` line to stdout and fails where `focused` is 0, where any element
  *  is persistently wholly covered by fixed or sticky parts painted above it, where any focused

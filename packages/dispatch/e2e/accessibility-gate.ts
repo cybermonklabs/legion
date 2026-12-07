@@ -1,7 +1,7 @@
 /** The scan's gate, as pure functions over what axe answered and what a worker scanned, so
- *  `e2e/__tests__/accessibility-gate.test.ts` holds it to a real axe result without a browser
- *  (R1 of dispatch://INFRA-7681/spec#b-tags-impacts). `e2e/accessibility.e2e.ts` calls both:
- *  `judgeAxe` after each scan, `staleExclusions` in its `afterAll`.
+ *  `e2e/__tests__/accessibility-gate.test.ts` holds it to a real axe result without a browser.
+ *  `e2e/accessibility.e2e.ts` calls both: `judgeAxe` after each scan, `staleExclusions` in its
+ *  `afterAll`.
  *
  *  It imports no module but the exclusions' type, so a bun unit test reads it as it stands. */
 import type { AccessibilityExclusion } from "./accessibility-exclusions";

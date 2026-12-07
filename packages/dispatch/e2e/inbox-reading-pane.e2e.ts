@@ -313,10 +313,10 @@ test("a withdrawn question the reader was answering keeps its text in the column
 
 // An ask answered and refused: the server's No keeps the question in the column with a Retry,
 // rather than losing the answer. No `@pr` tag: the pull-request lane's 350 rows are full, and the
-// architect moved this row to the full lane rather than raise INFRA-1407's budget
-// (dispatch://INFRA-7681/comment/3046fcc4-ad91-4205-bf95-8a91acd8498b). This row's refusal is a
-// `page.route` answer of 400, not the server's own, and the Inbox's unit rows hold the refusal and
-// its Retry, so the full lane at the merge queue and the nightly runs it.
+// architect moved this row to the full lane rather than raise the pull-request lane's row budget
+// (`e2e/__tests__/pull-request-lane.test.ts`). This row's refusal is a `page.route` answer of 400,
+// not the server's own, and the Inbox's unit rows hold the refusal and its Retry, so the full lane
+// at the merge queue and the nightly runs it.
 test("an options-only answer the server refuses keeps its question in the column, with a Retry", async ({
   browser,
 }) => {

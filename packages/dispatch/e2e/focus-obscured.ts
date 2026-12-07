@@ -1,4 +1,4 @@
-/** Focus-not-obscured and focus-visible walk instrument (R3 of dispatch://INFRA-7681/spec).
+/** Focus-not-obscured and focus-visible walk instrument.
  *
  *  Walks sequential keyboard focus (Tab) across a settled page or open review state and checks,
  *  at every focused element, that:

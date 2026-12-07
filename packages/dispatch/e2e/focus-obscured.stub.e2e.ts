@@ -5,10 +5,9 @@
  *  `test.step` inside one of three group steps (the cover read: what covers and the visible box;
  *  the walk; the timing) of one `@pr` test, and asserted with `expect.soft`, so a failing case
  *  names itself while the remaining cases still run. The instrument is one test and not three
- *  because the pull-request lane holds 350 rows (`e2e/__tests__/pull-request-lane.test.ts`,
- *  dispatch://INFRA-1407's R1) and a stubbed row always carries `@pr`, so a row of this file costs
- *  that lane one of its 350; the architect accepted the one test
- *  (dispatch://INFRA-7681/comment/3046fcc4-ad91-4205-bf95-8a91acd8498b).
+ *  because the pull-request lane holds 350 rows (the lane rule in
+ *  `e2e/__tests__/pull-request-lane.test.ts`) and a stubbed row always carries `@pr`, so a row of
+ *  this file costs that lane one of its 350; the architect accepted the one test.
  *
  *  @stack stub its rows read only pages the row itself writes with `page.setContent`, so they need
  *  no answer at all: no recording, no server and no seed */

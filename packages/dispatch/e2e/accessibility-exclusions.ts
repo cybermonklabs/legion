@@ -1,5 +1,5 @@
-/** The axe findings `e2e/accessibility.e2e.ts` accepts, one entry each, under R1 of
- *  dispatch://INFRA-7681/spec#b-tags-impacts.
+/** The axe findings `e2e/accessibility.e2e.ts` accepts, one entry each, under the scan's rule
+ *  (`e2e/accessibility-gate.ts`).
  *
  *  A violation the gate lets through is an entry here, never a disabled rule or a quiet filter:
  *  the gate fails on a finding of any impact that no entry covers, a node to which axe gives no
@@ -11,15 +11,16 @@
  *  for disagree. That row is the entry's `conflictsWith`: its e2e file, its test title, and a
  *  literal of the assertion in that test that the fix would break. Whoever asks for an entry runs
  *  that test with the proposed fix applied in a throwaway copy and puts the command and the
- *  failure line at that assertion in the request. An entry is written only after INFRA-7681's
- *  architect agrees in a comment, which the entry's `reason` links
- *  (`dispatch://INFRA-7681/comment/<uuid>`), and its owner is INFRA-7102 or a child of it. Every
- *  other finding is fixed in `web/src`, in the change that found it.
+ *  failure line at that assertion in the request. An entry is written only after the architect of
+ *  the issue that added this gate agrees in a comment, which the entry's `reason` links as
+ *  `e2e/__tests__/review-routes.test.ts` requires, and its owner is the issue that tracks the
+ *  remaining fixes, or a child of it. Every other finding is fixed in `web/src`, in the change that
+ *  found it.
  *
- *  After INFRA-7681 merges, an entry is only taken away and `ACCESSIBILITY_EXCLUSIONS_CEILING`
- *  only goes down, and INFRA-7102 brings the count to 0 before it closes: no pull request adds an
- *  entry or raises the ceiling. `e2e/__tests__/review-routes.test.ts` holds the count to the
- *  ceiling within one revision; a pull request that adds an entry shows the entry and the
+ *  After this gate merges, an entry is only taken away and `ACCESSIBILITY_EXCLUSIONS_CEILING`
+ *  only goes down, and the owning issue brings the count to 0 before it closes: no pull request
+ *  adds an entry or raises the ceiling. `e2e/__tests__/review-routes.test.ts` holds the count to
+ *  the ceiling within one revision; a pull request that adds an entry shows the entry and the
  *  ceiling in its diff, and its review refuses it. */
 export interface AccessibilityExclusion {
   /** The axe rule id, for example "list". */
@@ -33,7 +34,8 @@ export interface AccessibilityExclusion {
   /** Why this violation is accepted, in a sentence a reviewer can judge, with the link of the
    *  architect's agreeing comment. */
   readonly reason: string;
-  /** The Dispatch issue that owns it, `dispatch://KEY`: INFRA-7102 or a child of it. */
+  /** The Dispatch issue that owns it, `dispatch://KEY`: the issue that tracks the remaining fixes,
+   *  or a child of it. */
   readonly owner: string;
   /** The row of the suite whose claim the fix would change: its e2e file under `e2e/`, its test
    *  title, and a literal of the assertion inside that test that the fix would break. */
@@ -44,7 +46,7 @@ export interface AccessibilityExclusion {
   };
 }
 
-/** The most entries the list may hold: the count INFRA-7681 merged with. It only goes down. */
+/** The most entries the list may hold: the count this gate merged with. It only goes down. */
 export const ACCESSIBILITY_EXCLUSIONS_CEILING = 0;
 
 export const accessibilityExclusions: readonly AccessibilityExclusion[] = [];

@@ -3,7 +3,7 @@
 Each file here is the output of a real run, cut by the procedure its section gives.
 They are for the tests of the scan's gate (`e2e/__tests__/accessibility-gate.test.ts`) and of the evidence reader (`e2e/__tests__/accessibility-evidence.test.ts`), which read these files and never a result written by hand.
 
-Captures 1 and 2 were captured for INFRA-7681 on 2026-12-04, at main `6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1`.
+Captures 1 and 2 were captured for this change on 2026-12-04, at main `6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1`.
 In their sections, `D` is a scratch directory made with `mktemp -d "$TMPDIR/infra7681-w0-d.XXXXXX"`, and `M` is a copy of that main made with `mktemp -d "$TMPDIR/infra7681-w0-main.XXXXXX"`.
 Each cut ran in this directory.
 In the shell that ran them, `jq` was a built-in jaq 3.1.1; `/usr/bin/jq` (jq-1.7) gives the same bytes for the cut of capture 1, and every check below ran with `/usr/bin/jq`.
