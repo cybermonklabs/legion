@@ -244,8 +244,15 @@ type jetStreamPlaceAnswer struct {
 // receipt proves the frozen proxy allowed the send through; no sleep guesses when to cut it.
 func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Proxy, <-chan struct{}) {
 	t.Helper()
-	url := testnats.URL(t)
-	proxy := testnats.StartProxy(t, url)
+	client, proxy := jetStreamPlaceProxied(t)
+	return client, proxy, jetStreamPlaceArrivals(t, subject)
+}
+
+// jetStreamPlaceProxied is a client owning the stream through a proxy of its own to the test's
+// server, the proxy restored as the test ends.
+func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
+	t.Helper()
+	proxy := testnats.StartProxy(t, testnats.URL(t))
 	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
 		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
 	if err != nil {
@@ -253,7 +260,14 @@ func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Prox
 	}
 	t.Cleanup(client.Close)
 	t.Cleanup(proxy.Restore)
-	observer := testnats.Connect(t, url)
+	return client, proxy
+}
+
+// jetStreamPlaceArrivals reports each request on subject that reaches the test's server from the
+// moment it returns, as a second connection directly to the server receives it.
+func jetStreamPlaceArrivals(t *testing.T, subject string) <-chan struct{} {
+	t.Helper()
+	observer := testnats.Connect(t, testnats.URL(t))
 	arrived := make(chan struct{}, 1)
 	if _, err := observer.Subscribe(subject, func(*nats.Msg) {
 		select {
@@ -266,7 +280,7 @@ func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Prox
 	if err := observer.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	return client, proxy, arrived
+	return arrived
 }
 
 func awaitJetStreamPlaceSend(t *testing.T, answers <-chan jetStreamPlaceAnswer, arrived <-chan struct{}, what string) {

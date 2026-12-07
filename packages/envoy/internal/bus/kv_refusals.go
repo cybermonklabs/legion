@@ -29,13 +29,21 @@ func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T
 // the watch before its construction returns leaves that construction running to its own end, and
 // a watcher it then builds is stopped and read until it closes, since no caller holds it (a grant
 // that refuses a consumer by name is the one way to get there: watchCreate.matches). A handle on a
-// connection no client owns watches as watch does.
-func (kv KeyValue) watchRefused(create watchCreate, watch func() (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
+// connection no client owns watches as watch does. The watcher is the bus's own (KeyWatcher), on
+// kv's connection, so its stop, that release's among them, ends at that connection's loss.
+func (kv KeyValue) watchRefused(create watchCreate, watch func() (jetstream.KeyWatcher, error)) (*KeyWatcher, error) {
+	keyWatcher := func() (*KeyWatcher, error) {
+		watcher, err := watch()
+		if err != nil {
+			return nil, err
+		}
+		return &KeyWatcher{KeyWatcher: watcher, owner: kv.owner, conn: kv.Conn()}, nil
+	}
 	if kv.owner == nil {
-		return watch()
+		return keyWatcher()
 	}
 	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
-	return refusedByRecord(kv.owner, denied, watch, func(watcher jetstream.KeyWatcher) {
+	return refusedByRecord(kv.owner, denied, keyWatcher, func(watcher *KeyWatcher) {
 		_ = watcher.Stop()
 		DrainWatcher(watcher)
 	})
@@ -43,10 +51,12 @@ func (kv KeyValue) watchRefused(create watchCreate, watch func() (jetstream.KeyW
 
 // refusedAfterOn is call, a read or a write of one key, which the bus makes on every request it
 // serves, made on the caller's goroutine and read for the server's refusal of subjects only when
-// the server left it unanswered (refusedAfter): a call the server answers costs exactly what it
-// cost before, and a refused one names the refusal after its own wait, where it named only the
-// silence. Only the subjects the call sends are listed: a call takes the refusal of any subject it
-// lists, and one it does not send is another call's to answer.
+// the server left it unanswered (refusedAfter): the refusal reads cost a call the server answers
+// nothing, and a refused one names the refusal after its own wait, where it named only the
+// silence. A call the loss of its connection cut off is unanswered too (watched, which every
+// KeyValue call hands its call through), so it names a refusal the record holds as well. Only the
+// subjects the call sends are listed: a call takes the refusal of any subject it lists, and one it
+// does not send is another call's to answer.
 func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T, error)) (T, error) {
 	return refusedAfter(kv.owner, subjects, call)
 }

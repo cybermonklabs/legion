@@ -25,9 +25,16 @@ import (
 // is back, rather than after a backoff: the failure says nothing about the request itself.
 // Client.requestConfirmed returns it (every session consumer call, the stream read behind them
 // and the stored-message reads), and so do Client.RequestCore (the send route's connection probe),
-// a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets' reads) and a
+// a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets' reads), a
 // JetStream request RequestOnConnection makes (the STREAM.INFO of Client.TakeoverRecords and
-// Client.HandoverSuccessors).
+// Client.HandoverSuccessors), and every request the bus's own places wait for beside the watch of
+// a client's connection: each method of a legacy JetStream context the bus builds (namedRequests,
+// refusalReads) but the durable bind's Subscribe, on every context but the stream ensure's, whose
+// requests keep their own bounds (unwatchedJetStream), the role lane's forward
+// (Client.StartRequestStoredTo, PendingForward.Wait), each KeyValue call that waits on the server
+// (Get, GetRevision, Put, PutString, Create, Update, Delete, Purge, Status, ReadStreamState and
+// tooLarge's read of the stream), the open of a KeyValue's jetstream handle (wrapKeyValue) and a
+// watcher's stop (KeyWatcher.Stop).
 //
 // Each of them answers it as a connectionLost, which names the client whose reconnect a retry
 // waits for (Reconnected), whether the request was sent (requestUnsent), and nats.go's own answer

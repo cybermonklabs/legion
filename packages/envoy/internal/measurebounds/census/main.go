@@ -155,7 +155,8 @@ var requestHelpers = []helper{
 	{pkg: busPackage, recv: "KeyValue", name: "ReadStreamState", label: "KeyValue.ReadStreamState", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "tooLarge", label: "KeyValue.tooLarge", place: true},
 	// The Stop of the bus's own watcher type, which KeyValue.WatchKeys, WatchFilteredKeys and
-	// watchRefused return in place of jetstream.KeyWatcher, goes here once the type is written.
+	// watchRefused return in place of jetstream.KeyWatcher.
+	{pkg: busPackage, recv: "KeyWatcher", name: "Stop", label: "KeyWatcher.Stop", place: true},
 	// The role lane's forward: its publish and its reply wait.
 	{pkg: busPackage, recv: "Client", name: "StartRequestStoredTo", label: "Client.StartRequestStoredTo", place: true},
 	{pkg: busPackage, recv: "PendingForward", name: "Wait", label: "PendingForward.Wait", place: true},

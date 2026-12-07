@@ -420,11 +420,22 @@ func (s *Store) nextRewatch() <-chan struct{} {
 // payload limit); or the handle refuses the key (bus.ErrRefused, bus.EnsureKeyValue: one whose
 // subject NATS would refuse, or one outside nats.go's key alphabet). Anything else is transient,
 // and what the retry actually rescues is a NATS reconnect (ErrReconnectBufExceeded, a request
-// refused while the connection reconnects, and errKVRewatched, a request given up on at the
-// rewatch that follows it), a JetStream 503 while a server restarts, and no responders, which a
-// request gets whenever no server answers for the stream it names. A timeout is transient too,
-// though one at the JetStream MaxWait never comes: the caller's wait (update, two budgets) ends
-// first, and the call is given up on then (errKVUnanswered, which write fails on first).
+// refused while the connection reconnects, errKVRewatched, a request given up on at the rewatch
+// that follows it, and bus.ErrRequestLostWithConnection, a request the connection's drop or
+// close cut off), a JetStream 503 while a server restarts, and no responders, which a request
+// gets whenever no server answers for the stream it names. A timeout is transient too, though one
+// at the JetStream MaxWait never comes: the caller's wait (update, two budgets) ends first, and
+// the call is given up on then (errKVUnanswered, which write fails on first).
+//
+// A closed connection lasts only for a client that was stopped. The store's KV calls go through
+// the bus's handle, which waits for each beside its client's watch of the connection
+// (bus.KeyValue): the close of a running client's connection under a call is that loss,
+// bus.ErrRequestLostWithConnection, which matches nothing here, so the write arms its backoff and
+// tries again within its budget, as it does after any request that drew no answer. Each attempt
+// takes the store's handle afresh (Store.kv), which the listener's Rewatch moves to the client's
+// new connection. A stopped client's close (Close, Drain) still answers nats.ErrConnectionClosed,
+// and so does a call on a handle of a connection the client has replaced, an attempt made before
+// that Rewatch among them: no retry within the budget changes either, and the write fails at once.
 //
 // No responders is transient because it cannot be told apart from a restart: a restarting server
 // answers it for as long as it is away, and a batch that should have been retried failed instead.

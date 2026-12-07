@@ -508,9 +508,20 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 				} else {
 					client = sharedServerClient(t, options...)
 				}
+				// Every request the client watches starts its connection's life check (lifeOf),
+				// whose ticker runs every lifeCheckEvery on the client's clock, the fake: its first
+				// tick is due at start+lifeCheckEvery, the moment RequestTimeout's deadline would be
+				// due at, so a wait for a timer due then could take the tick for the call's own and
+				// move the fake before the call armed it. The row starts the check itself, waits for
+				// that tick, and moves the fake on a second before the call, so the call's deadline
+				// is armed at now+bound.ends, apart from every tick.
+				lifeOf(client.Connection())
+				fake.AwaitArmedAt(t, "the connection's life check", start.Add(lifeCheckEvery))
+				now := start.Add(time.Second)
+				fake.Set(now)
 				call := row.call(t, client.Connection(), server)
 				ended := runCall(func() (struct{}, error) { return struct{}{}, call() })
-				endsOnlyAt(t, fake, start.Add(bound.ends), "the call's "+bound.name, ended.done)
+				endsOnlyAt(t, fake, now.Add(bound.ends), "the call's "+bound.name, ended.done)
 				_, err := ended.await(t, "the call that its "+bound.name+" ended")
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("the call ended with %v, want its deadline passed", err)
