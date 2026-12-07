@@ -51,9 +51,9 @@ func changesAtBothAPIs(artifactID string, from, to int) []apiRead {
 	}
 }
 
-// versionReads is GET of version number of artifactID at both APIs: /api/v1's without and with
-// ?blocks=true, then /api/v2's.
-func versionReads(artifactID string, number int) []apiRead {
+// versionReadsAtBothAPIs is GET of version number of artifactID at both APIs: /api/v1's without
+// and with ?blocks=true, then /api/v2's.
+func versionReadsAtBothAPIs(artifactID string, number int) []apiRead {
 	path := fmt.Sprintf("/artifacts/%s/versions/%d", artifactID, number)
 	return []apiRead{
 		{api: "/api/v1", path: "/api/v1" + path},
@@ -123,7 +123,7 @@ func requireChangesAnswered(t *testing.T, handler http.Handler, artifactID strin
 // without ?blocks=true, and to v2 on /api/v2.
 func requireVersionRefused(t *testing.T, handler http.Handler, artifactID string, number int, v1, v2 apicode.Code) {
 	t.Helper()
-	for _, read := range versionReads(artifactID, number) {
+	for _, read := range versionReadsAtBothAPIs(artifactID, number) {
 		code := v1
 		if read.api == "/api/v2" {
 			code = v2
@@ -136,7 +136,7 @@ func requireVersionRefused(t *testing.T, handler http.Handler, artifactID string
 // on /api/v1, to the file it stores: 200, its bytes under its own type.
 func requireVersionBytes(t *testing.T, handler http.Handler, artifactID string, number int, contentType string, content []byte) {
 	t.Helper()
-	for _, read := range versionReads(artifactID, number) {
+	for _, read := range versionReadsAtBothAPIs(artifactID, number) {
 		response := dispatchRequest(t, handler, http.MethodGet, read.path, nil, "alice")
 		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != contentType || !bytes.Equal(response.Body.Bytes(), content) {
 			t.Errorf("GET %s: status=%d Content-Type=%q body=%q; want 200 and the %q bytes %q",
@@ -149,7 +149,7 @@ func requireVersionBytes(t *testing.T, handler http.Handler, artifactID string, 
 // on /api/v1's ?blocks=true read.
 func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID string, number int, markdown string) {
 	t.Helper()
-	for _, read := range versionReads(artifactID, number) {
+	for _, read := range versionReadsAtBothAPIs(artifactID, number) {
 		response := dispatchRequest(t, handler, http.MethodGet, read.path, nil, "alice")
 		if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
 			t.Errorf("GET %s: status=%d Content-Type=%q body=%s; want 200 JSON", read.path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
