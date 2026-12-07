@@ -2196,7 +2196,7 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 
 // A soft claim that states no client instance is weighed against its named predecessor with the
 // instance the claimant's registration carries, read from the record the refresh of that
-// registration read from the stream leader (session.SessionRegistry.PutClearingGap), not from the
+// registration read from the stream leader (session.SessionRegistry.PutClaimRefresh), not from the
 // entry a trailing cache still holds. The observer cached the claimant registered under one
 // instance; the claimant then registered again, through the other listener, under the instance its
 // live predecessor runs in, which the observer's cache has not followed. The predecessor gives the

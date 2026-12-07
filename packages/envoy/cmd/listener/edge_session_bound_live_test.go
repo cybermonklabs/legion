@@ -78,11 +78,9 @@ func TestEdgeSessionBoundRefusesAnotherTokensSession(t *testing.T) {
 // binding, one row each (task a-shared, "The binding"), on one shared listener:
 //
 //   - the bound token's second registration, its heartbeat, its role claim and its renewal (a later
-//     answer of Dispatch naming other projects, which its edge check writes), a gap mark set and
-//     cleared (session.SessionRegistry.SetRepositoryGap and ClearRepositoryGap, as a relay writes
-//     them), and a write by a build that knows none of the three fields and so writes them back as
-//     keys it does not know: after each the record still names the token and its next request is
-//     served;
+//     answer of Dispatch naming other projects, which its edge check writes), and a write by a
+//     build that knows none of the three fields and so writes them back as keys it does not know:
+//     after each the record still names the token and its next request is served;
 //   - an in-house registration, heartbeat and role claim of the session: after each the three
 //     fields are gone, the token's connection receives none of the session's frames, a frame of a
 //     project the token does not see among them, while the in-house client on the plain subject
@@ -125,11 +123,6 @@ func TestEdgeSessionBoundSurvivesEveryWrite(t *testing.T) {
 		item := rig.storeComment(t, boundSeen, issue)
 		tap.await(t, after+": the next frame of "+sessionID+" on its token's connection", item.EventID)
 	}
-	registry, err := session.OpenSessionRegistry(t.Context(), rig.hub.admin, session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the session registry as the hub's admin: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
 
 	for _, row := range []struct {
 		name  string
@@ -157,16 +150,6 @@ func TestEdgeSessionBoundSurvivesEveryWrite(t *testing.T) {
 				t.Errorf("the renewal wrote projects %v on %s's record, want %v", entry.Projects, sessionID, []string{boundSeen})
 			}
 			rig.dispatch.live(t, token)
-		}},
-		{"a gap mark set and cleared", func(t *testing.T, sessionID, _ string) {
-			ctx := testwait.Context(t)
-			if err := registry.SetRepositoryGap(ctx, sessionID, "mark-"+sessionID); err != nil {
-				t.Fatalf("set the gap mark of %s: %v", sessionID, err)
-			}
-			rig.requireBoundTo(t, sessionID, token, "after its gap mark was set")
-			if err := registry.ClearRepositoryGap(ctx, sessionID, "mark-"+sessionID); err != nil {
-				t.Fatalf("clear the gap mark of %s: %v", sessionID, err)
-			}
 		}},
 		{"a write by a build that knows none of the three fields", func(t *testing.T, sessionID, _ string) {
 			kv, err := rig.hub.js.KeyValue(bus.SessionBucket)
@@ -314,9 +297,20 @@ func TestEdgeSessionBoundSurvivesEveryWrite(t *testing.T) {
 // TestEdgeSessionBoundRelaysOnTheRegisteringTokensSubject holds the one source of an edge-bound
 // session's relay subject: each writer of it spells it from the session's record
 // (deliverySubjectOf), notifications.envoy.deliver.<token id>.<session>. The registration's answer
-// names it; a frame of the session's consumer, a task frame of a role the session claims, and the
-// connection probe of a send to the session each arrive on it at the token's edge connection, and
-// none of them on the session's plain subject (bus.DeliverSubject).
+// names it; a frame of the session's consumer and the connection probe of a send to the session
+// each arrive on it at the token's edge connection, and none of them on the session's plain subject
+// (bus.DeliverSubject).
+//
+// A task frame goes to neither subject. The session claims a role of P while its token sees P and
+// Q, P is then taken off the token and the session's edge check writes that answer on its record,
+// and the role's task value is stored: the task relay withholds it from the session, whose record
+// binds it to the token, whatever this replica's admission of the session still lists, since the
+// edge's relay socket hands its client no frame without the session's receipt subject
+// (sessionRelays.taskVerdict, relaySocket.forward). The relay's line for the value is the event the
+// row reads the absence after, and the connection probe of a later send arriving on the token's
+// subject shows that connection was subscribed. Control: taskVerdict judging an edge-bound session
+// by this replica's admission alone; the value of P goes out on the token's subject and the row
+// fails naming it.
 func TestEdgeSessionBoundRelaysOnTheRegisteringTokensSubject(t *testing.T) {
 	t.Parallel()
 	const (
@@ -330,7 +324,7 @@ func TestEdgeSessionBoundRelaysOnTheRegisteringTokensSubject(t *testing.T) {
 		t.Fatalf("create the task bucket: %v", err)
 	}
 	shared := rig.startShared(t, edgeAgentShared, rig.hub.url)
-	token := newEdgeAgentCredential(t, "ada", "tok-relays", boundSeen)
+	token := newEdgeAgentCredential(t, "ada", "tok-relays", boundSeen, boundAlsoSeen)
 	rig.dispatch.live(t, token)
 	want := bus.EdgeDeliverSubject(token.id, sessionID)
 	plain := rig.tapPlain(t, sessionID)
@@ -351,6 +345,13 @@ func TestEdgeSessionBoundRelaysOnTheRegisteringTokensSubject(t *testing.T) {
 	if status, body := rig.edge(t, shared, token, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, claim)); status != http.StatusOK {
 		t.Fatalf("the role claim of %s was answered %d %s", claim, status, body)
 	}
+	rig.dispatch.sees(t, token, boundAlsoSeen)
+	if status, body := rig.check(t, shared, token, sessionID); status != http.StatusOK {
+		t.Fatalf("the edge check of %s after %s was taken off token %s was answered %d %s", sessionID, boundSeen, token.id, status, body)
+	}
+	if entry, _ := rig.record(t, sessionID); !slices.Equal(entry.Projects, []string{boundAlsoSeen}) {
+		t.Fatalf("the edge check wrote projects %v on %s's record, want %v", entry.Projects, sessionID, []string{boundAlsoSeen})
+	}
 	value, err := legiontasks.Value{Task: 7}.Encode()
 	if err != nil {
 		t.Fatalf("encode a task value: %v", err)
@@ -358,29 +359,35 @@ func TestEdgeSessionBoundRelaysOnTheRegisteringTokensSubject(t *testing.T) {
 	if _, err := tasks.Put(claim, value); err != nil {
 		t.Fatalf("store the task of %s: %v", claim, err)
 	}
+	ofTheClaim := func(record map[string]any) bool { return record["claim"] == claim && record["session_id"] == sessionID }
+	testwait.Until(t, "the task relay to weigh the value of "+claim+" for "+sessionID, func() ([]string, bool) {
+		withheld := countRecords(shared, taskRelayEdgeBoundLine, ofTheClaim)
+		relayed := countRecords(shared, taskRelayRelayedLine, ofTheClaim)
+		return []string{fmt.Sprintf("%d withheld, %d relayed", withheld, relayed)}, withheld+relayed > 0
+	})
+	if relayed := countRecords(shared, taskRelayRelayedLine, ofTheClaim); relayed > 0 {
+		t.Errorf("the task relay relayed the value of %s, a role of %s, to %s %d times after %s was taken off token %s, want it withheld from the edge-bound session",
+			claim, boundSeen, sessionID, relayed, boundSeen, token.id)
+	}
 
 	if status, body := rig.inHouse(t, shared, http.MethodPost, "/v1/messages/send",
 		fmt.Sprintf(`{"target_session":%q,"source_session":"ses_bound_relays_sender","message":"a message that probes first","source":"agent"}`, sessionID)); status/100 != 2 {
 		t.Fatalf("the in-house send to %s was answered %d %s", sessionID, status, body)
 	}
-	testwait.Until(t, "a task frame and a connection probe on "+want, func() ([]string, bool) {
-		var missing []string
-		task, probe := false, false
+	testwait.Until(t, "a connection probe on "+want, func() ([]string, bool) {
 		for _, frame := range edge.received() {
-			task = task || (!frame.probe && frame.eventID == "" && frame.subject == want)
-			probe = probe || (frame.probe && frame.subject == want)
+			if frame.probe && frame.subject == want {
+				return nil, true
+			}
 		}
-		if !task {
-			missing = append(missing, "task frame")
-		}
-		if !probe {
-			missing = append(missing, "connection probe")
-		}
-		return missing, len(missing) == 0
+		return []string{"connection probe"}, false
 	})
 	for _, frame := range edge.received() {
 		if frame.subject != want {
 			t.Errorf("the token's connection received a message on %q, want every one on %q", frame.subject, want)
+		}
+		if !frame.probe && frame.eventID == "" {
+			t.Errorf("the token's connection received a task frame on %q after %s was taken off token %s, want none", frame.subject, boundSeen, token.id)
 		}
 	}
 	if got := plain.received(); len(got) > 0 {

@@ -904,13 +904,14 @@ func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T
 }
 
 // A client that reads promptly keeps its socket however large the session's backlog: the shared
-// listener's relay holds at most bus.SessionConsumerMaxAckPending of a session's frames in flight
-// (its consumer's MaxAckPending), within the socket's own limit of frames
-// (relaySocketPendingMsgs), so a restart at the ack floor with a backlog past that limit waiting
-// sends it as fast as the client answers it. The backlog is stored while no socket subscribes, and
-// the session's next registration restarts the relay at the floor. Control: the socket's limit of
-// frames under the consumer's MaxAckPending; the restart sends more at once than the socket holds,
-// and it closes 1013 slow_consumer.
+// listener's relay holds at most relayEdgeInFlight of an edge-bound session's frames in flight
+// (its consumer's MaxAckPending, sessionDelivery.maxAckPendingOf), within the socket's own limit
+// of frames (relaySocketPendingMsgs), so a restart at the ack floor with a backlog past that limit
+// waiting sends it as fast as the client answers it. The backlog is stored while no socket
+// subscribes, and the session's next registration restarts the relay at the floor. Control: the
+// edge-bound session's consumer given bus.SessionConsumerMaxAckPending (maxAckPendingOf answering
+// 0); the row's wait for the window in flight finds the whole backlog there, and the restart sends
+// more at once than the socket holds, which closes it 1013 slow_consumer.
 func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
@@ -925,11 +926,11 @@ func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing
 	}
 	client := rig.openWith(t, session, credential)
 	client.subscribeOwn(session)
-	// The relay sent the first bus.SessionConsumerMaxAckPending frames to no socket, and the
-	// registration below restarts it at the floor, which deletes the consumer holding them and
-	// creates it again, so the row waits for that many in flight and then for the consumer's
-	// stored state (awaitSessionConsumerStored).
-	awaitAckState(t, rig.owner.consumers, session, bus.SessionConsumerMaxAckPending, 0)
+	// The relay sent the first relayEdgeInFlight frames to no socket, and the registration below
+	// restarts it at the floor, which deletes the consumer holding them and creates it again, so
+	// the row waits for that many in flight and then for the consumer's stored state
+	// (awaitSessionConsumerStored).
+	awaitAckState(t, rig.owner.consumers, session, relayEdgeInFlight, 0)
 	awaitSessionConsumerStored(t, rig.owner.harness.client.Conn, session)
 	rig.register(t, credential, session, "epoch-2")
 	seen := map[string]bool{}

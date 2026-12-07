@@ -18,7 +18,6 @@
   - TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes  # 20.3 s
   - TestACleanStopDeletesTheConsumerOfACallerThatHungUpOnceItsRecordWasGone  # 0.3 s
   - TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen  # 0.4 s
-  - TestAClearAfterAHandoverLeavesTheMarkOfALaterWithheldEvent  # 0.4 s
   - TestAConditionalRoleClaimNamingAnotherRevisionIsRefusedAndWritesNothing  # 0.3 s
   - TestAConditionalRoleClaimNamingTheCurrentRevisionTakesTheRole  # 0.3 s
   - TestAConditionalStopDeletesTheConsumerOnlyWhenItDeletesTheRecord  # 0.4 s
@@ -80,8 +79,6 @@
   - TestAListenerWithNoKnownSessionStoreCarriesNeitherCount  # 0.4 s
   - TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass  # 0.7 s
   - TestALookupOfALapsedHolderReportsItsStandingClaimRevisionWhichThenClaims  # 0.3 s
-  - TestANakGapReMarkRunsOffTheReceiptCallback  # 0.1 s
-  - TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice  # 0.3 s
   - TestANameThatIsNoRoleIsNotCountedAsAnOldForm  # 0.6 s
   - TestANewKeyIDDuringASlowReadIsAnswered503  # 9.2 s
   - TestANonEdgeListenerServesNoRelaySocket  # 0.3 s
@@ -132,7 +129,6 @@
   - TestARegistrationEveryPlanOfWhichIsOutrunLeavesTheConsumerFilteredOnTheStoredRow  # 0.4 s
   - TestARegistrationFromAnotherProcessRenewsNothing  # 0.3 s
   - TestARegistrationInTheNewFormIsNamedInNoWarning  # 0.3 s
-  - TestARegistrationKeepsAGapMarkAnotherListenerSetSinceItsRead  # 0.4 s
   - TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim  # 1.8 s
   - TestARegistrationRacedByAnotherListenersDeleteKeepsItsConsumer  # 0.8 s
   - TestARegistrationRenewsTheRoleItHoldsWhateverTopicsItCarries  # 1.0 s
@@ -164,7 +160,6 @@
   - TestARelaySocketWhoseSubscriptionFallsBehindClosesSlowConsumer  # 0.6 s
   - TestARelaySocketWhoseWriteFailsIsDroppedAtOnce  # 10.7 s
   - TestARelaySocketsCloseGoesBetweenTheFragmentsOfAFrame  # 0.4 s
-  - TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer  # 8.8 s
   - TestARepairWhoseConsumerCallAnsweredNothingTriesAgainOverTheRowThatMoved  # 0.4 s
   - TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy  # 3.4 s
   - TestARepeatAnswersTheStoredCopysExpectsReply  # 0.3 s
@@ -530,7 +525,6 @@
   - TestThermoOpsListenerConfigAllowsExplicitWidening  # 0.0 s
   - TestThermoOpsListenerConfigDefaultsToLoopback  # 0.0 s
   - TestTopicPrefix  # 0.0 s
-  - TestTwoReMarksOfOneSessionDoNotRunAtOnce  # 0.0 s
   - TestUnplaceableDeferralsStopAtTheirCap  # 1.3 s
   - TestUnplaceableRetryWindowFitsTheBoundsItDependsOn  # 0.0 s
   - TestUnsubscribeAnswersTheTopicsItRemoved  # 1.3 s
@@ -600,8 +594,6 @@
   - TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503  # 1.6 s
   - TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer  # 0.5 s
   - TestALostRoleClaimIsNotPutBackByARecordTheWatcherStillHeld  # 0.5 s
-  - TestAMarkAnotherRelayWritesDuringARunReachesTheRunsNextFrame  # 0.4 s
-  - TestANakReMarkWhoseWriteFailsStillOwesAFreshMark  # 0.1 s
   - TestANarrowingFilterNamesTheMessagesItPassesOver  # 0.7 s
   - TestANewListenerDurableDoesNotReplayTheStream  # 15.0 s
   - TestANewOldPluginSessionRegistersAfterAFailedFirstPass  # 5.4 s
@@ -647,7 +639,6 @@
   - TestARegistrationWithAPortIsAnswered400NamingThePortField  # 0.3 s
   - TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames  # 0.4 s
   - TestARelayRestartKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther  # 0.7 s
-  - TestARelayRunCarriesAMarkOnceWhileItsCopyTrailsTheClear  # 0.4 s
   - TestARelaySocketClosesOnABinaryFrame  # 0.3 s
   - TestARelaySocketClosesOnAFrameItCannotRead  # 0.4 s
   - TestARelaySocketClosesOnAFrameOverItsReadLimit  # 0.4 s
@@ -665,7 +656,6 @@
   - TestARepeatWhoseCopyReadDoesNotAnswerAnswers503  # 0.2 s
   - TestARepeatedKeepIsOneCopyUntilItEnds  # 7.0 s
   - TestAReplicaServesOnePersonNoMoreSocketsThanTheirCap  # 0.4 s
-  - TestARepositoryGapSentForgetsOnlyTheMarkTheFrameCarried  # 0.1 s
   - TestARequestBodyOverTheLimitIsRefused  # 11.2 s
   - TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored  # 8.1 s
   - TestARestoreKeepsTheTopicARegistrationAddedUnderItsRead  # 0.7 s

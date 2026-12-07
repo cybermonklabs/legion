@@ -23,8 +23,7 @@
 // revision a conditional write that lost to another writes at next (session.SessionRegistry's
 // registration writes), for the record each pass of a rewrite of a session's entry decides from
 // and the revision it writes at, its first pass included, before any write was lost
-// (SessionRegistry.PutClearingGap, SetRepositoryGap, ClearRepositoryGap, RecheckEdgeWithin and
-// BindEdgeWithin), and for
+// (SessionRegistry.PutClaimRefresh, RecheckEdgeWithin and BindEdgeWithin), and for
 // SessionRegistry.StoredByWriter, whose callers decide whether a held session's scope shows a
 // session, sends to it or names it as a role's holder (cmd/listener's project_scope.go), and
 // whether an edge-forwarded request's session is bound to its token (cmd/listener's

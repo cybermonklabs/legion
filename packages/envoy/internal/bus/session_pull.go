@@ -46,8 +46,9 @@ type SessionMessage struct {
 
 // The pull requests of a SessionPull.
 const (
-	// sessionPullBatch is how many messages one pull request asks for: the consumer's
-	// MaxAckPending, the most it delivers before an ack anyway.
+	// sessionPullBatch is how many messages one pull request asks for: SessionConsumerMaxAckPending,
+	// the largest window a consumer carries (SetMaxAckPending), and so the most any consumer
+	// delivers before an ack anyway; one with a smaller window delivers no more than it.
 	sessionPullBatch = SessionConsumerMaxAckPending
 	// sessionPullExpires is how long a pull request waits at the server; the pull sends the next
 	// once it expires.

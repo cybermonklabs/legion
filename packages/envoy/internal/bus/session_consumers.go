@@ -28,7 +28,8 @@ const (
 	// InProgress, before it delivers the message again.
 	SessionConsumerAckWait = 60 * time.Second
 	// SessionConsumerMaxAckPending is how many of a session's messages can be delivered and not yet
-	// acked at once; the server delivers no more until one is.
+	// acked at once; the server delivers no more until one is. It is every consumer's window but
+	// the smaller one a listener gives the consumer of a session it names (SetMaxAckPending).
 	SessionConsumerMaxAckPending = 1024
 	// SessionConsumerInactiveThreshold is how long a session consumer outlives its last pull
 	// before the server removes it: the backstop for a consumer no listener deletes, not the
@@ -223,6 +224,10 @@ type SessionConsumers struct {
 	// time the consumer must be restarted from (SetRewind). It is set before the handle is used,
 	// and read without a lock.
 	rewind func(sessionID string, current, next []string) (SessionRewind, bool)
+	// maxAckPending, when not nil, answers the in-flight window each write of a session's
+	// consumer gives it (SetMaxAckPending). It is set before the handle is used, and read without
+	// a lock.
+	maxAckPending func(sessionID string) int
 
 	// streamMu guards streamNext and streamReading (streamState).
 	streamMu sync.Mutex
@@ -1364,7 +1369,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if info == nil || info.Name != name || info.NumAckPending != 0 {
 		return SessionConsumerStart{}, false, nil
 	}
-	if _, changed := s.updated(info.Config, filters); changed {
+	if _, changed := s.updated(sessionID, info.Config, filters); changed {
 		return SessionConsumerStart{}, false, nil
 	}
 	if _, pending := s.pendingStart(name); pending {
@@ -1480,12 +1485,13 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 	return forms, fedBy
 }
 
-// applySettings sets the session consumer settings and filters on config, leaving what an update
-// may not change (its name, deliver policy and start sequence, ack policy) as it is.
-func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filters []string) {
+// applySettings sets the session consumer settings and filters on config, sessionID's consumer,
+// leaving what an update may not change (its name, deliver policy and start sequence, ack policy)
+// as it is.
+func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, sessionID string, filters []string) {
 	config.AckPolicy = jetstream.AckExplicitPolicy
 	config.AckWait = s.ackWait
-	config.MaxAckPending = SessionConsumerMaxAckPending
+	config.MaxAckPending = s.maxAckPendingOf(sessionID)
 	// No limit: the server delivers a message until the session acks it, and what bounds how
 	// often a message the session refuses comes back is the relay's nak ladder (cmd/listener
 	// relayNakDelayFor, up to relayNakDelayMax). A limit would stop delivering a message the
@@ -1500,7 +1506,7 @@ func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filte
 // and filters applied, when that changes anything, and reports whether it sent it. An update that
 // drops a subject with messages waiting on it is reported to the narrowed hook (passedOverBy).
 func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (bool, error) {
-	next, changed := s.updated(info.Config, filters)
+	next, changed := s.updated(sessionID, info.Config, filters)
 	if !changed {
 		return false, nil
 	}
@@ -1537,6 +1543,28 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 // the restart's own count read.
 func (s *SessionConsumers) SetNarrowed(narrowed func(sessionID string, passedOver map[string]uint64, confirmed bool)) {
 	s.narrowed = narrowed
+}
+
+// SetMaxAckPending sets the in-flight window of each consumer this handle creates or updates:
+// maxAckPending(sessionID) of the session's messages delivered and not yet acked at once, where it
+// answers above zero, and SessionConsumerMaxAckPending where it answers zero or less, as for every
+// session while none is set. A consumer is written with its session's window as answered at that
+// write: a create, an update of its filters, a restart at its floor, and an Ensure that finds it
+// carrying another window and updates it; KeepListed keeps no consumer whose window is not its
+// session's now. cmd/listener holds an edge-bound session's consumer to what the edge's relay
+// socket holds for its client (relayEdgeInFlight). Call it before the handle is used.
+func (s *SessionConsumers) SetMaxAckPending(maxAckPending func(sessionID string) int) {
+	s.maxAckPending = maxAckPending
+}
+
+// maxAckPendingOf is the in-flight window of sessionID's consumer (SetMaxAckPending).
+func (s *SessionConsumers) maxAckPendingOf(sessionID string) int {
+	if s.maxAckPending != nil {
+		if n := s.maxAckPending(sessionID); n > 0 {
+			return n
+		}
+	}
+	return SessionConsumerMaxAckPending
 }
 
 // reportNarrowed calls the narrowed hook with passedOver, confirmed, when it holds any subject.
@@ -1638,11 +1666,11 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, 
 	return info.NumPending
 }
 
-// updated is current with the session consumer settings and filters applied, and whether that
-// changes anything an update sends.
-func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []string) (jetstream.ConsumerConfig, bool) {
+// updated is current, sessionID's consumer, with the session consumer settings and filters
+// applied, and whether that changes anything an update sends.
+func (s *SessionConsumers) updated(sessionID string, current jetstream.ConsumerConfig, filters []string) (jetstream.ConsumerConfig, bool) {
 	next := current
-	s.applySettings(&next, filters)
+	s.applySettings(&next, sessionID, filters)
 	same := next.AckWait == current.AckWait &&
 		next.MaxAckPending == current.MaxAckPending &&
 		next.MaxDeliver == current.MaxDeliver &&
@@ -1778,7 +1806,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq:   startSeq,
 	}
-	s.applySettings(&config, filters)
+	s.applySettings(&config, sessionID, filters)
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()

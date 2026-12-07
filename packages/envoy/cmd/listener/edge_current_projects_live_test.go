@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/agenttoken"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,7 +57,12 @@ type stateRow struct {
 // edgeAgentUserLife after its decision. They are processes, which a test's fake clock cannot
 // reach, so the timing rows (6 to 10) watch R2's bound in real time and run in parallel. T is the
 // moment the row changes Dispatch's answer, and "last delivery" the time the client's socket
-// received its last frame of the project.
+// received its last frame of the project. Rows 6 and 9 also hold the relay's own hold of a record
+// whose answer aged past agenttoken.AnswerLife, apart from the hub's: the hub decides the edge's
+// connection again every edgeAgentUserLife and refuses it, after which no edge connection would
+// receive a frame the relay sent, so each row keeps a subscriber of the session's relay subject on
+// the hub's admin connection, which no user life ends, through the row (edgeAgentHub.listen), and
+// requires that no frame stored after the answer aged reaches it.
 func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 	t.Parallel()
 	stack := startEdgeAgentStack(t, edgeAgentStackOptions{edges: []string{edgeAgentMachineA, edgeAgentMachineB}})
@@ -123,6 +129,20 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		if info.AckFloor.Stream >= held[0].seq || info.NumAckPending+int(info.NumPending) < len(held) {
 			t.Errorf("%s: session %s's consumer has its ack floor at stream sequence %d with %d pending and %d unacknowledged, want the %d frames of %s stored from sequence %d on held unacknowledged once the record's answer aged past %s",
 				change, row.session, info.AckFloor.Stream, info.NumPending, info.NumAckPending, len(held), project, held[0].seq, agenttoken.AnswerLife)
+		}
+	}
+	// requireUnsent fails the row unless tap, the subscriber of the session's relay subject that
+	// stayed connected through the row, heard no frame of project stored after from: the relay sent
+	// none once the record's answer aged past agenttoken.AnswerLife, whether or not an edge
+	// connection was there to receive it. A relay that ignored the record's age sends them, and
+	// the row fails naming each.
+	requireUnsent := func(t *testing.T, tap *frameTap, flow *edgeAgentFlow, project string, from time.Time, change string) {
+		t.Helper()
+		for _, published := range flow.storedAfter(project, from) {
+			if n := tap.count(published.eventID); n > 0 {
+				t.Errorf("%s: the relay sent the frame of %s stored at sequence %d, after the record's answer aged past %s, %d times on the session's relay subject, want none",
+					change, project, published.seq, agenttoken.AnswerLife, n)
+			}
 		}
 	}
 
@@ -194,6 +214,7 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 	t.Run("row 6: a revoked token's open stream closes 4403 and its frames stop before T+60s", func(t *testing.T) {
 		t.Parallel()
 		row := start(t, 6, true, stateSeen)
+		tap := stack.hub.listen(t, bus.EdgeDeliverSubject(row.credential.id, row.session))
 		flow := flowing(t, row, stateSeen)
 		at := stack.dispatch.revoke(row.credential)
 		code, text, closedAt := row.socket.awaitClose(t, relaySocketCheckDefault+10*time.Second, "token "+row.credential.id+" revoked")
@@ -212,6 +233,7 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 			t.Errorf("the edge forwarded %s %s with token %s %s after Dispatch revoked it", forward.method, forward.path, row.credential.id, forward.at.Sub(at).Round(time.Millisecond))
 		}
 		requireHeld(t, row, flow, stateSeen, at.Add(agenttoken.AnswerLife+stateRecordRead), "token "+row.credential.id+" revoked")
+		requireUnsent(t, tap, flow, stateSeen, at.Add(agenttoken.AnswerLife+stateRecordRead), "token "+row.credential.id+" revoked")
 	})
 
 	for _, change := range []struct {
@@ -245,6 +267,7 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 	t.Run("rows 9 and 10: while Dispatch does not answer the frames stop and are held, and once it answers each held frame reaches the host", func(t *testing.T) {
 		t.Parallel()
 		row := start(t, 9, true, stateSeen)
+		tap := stack.hub.listen(t, bus.EdgeDeliverSubject(row.credential.id, row.session))
 		flow := flowing(t, row, stateSeen)
 		refusedBefore := stack.hub.refused(t, "edge_dispatch_unavailable")
 		at := stack.dispatch.stopAnswering(row.credential)
@@ -253,6 +276,7 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		change := "Dispatch stopped answering about token " + row.credential.id
 		requireStoppedWithin(t, row.socket, stateSeen, at, change)
 		requireHeld(t, row, flow, stateSeen, at.Add(agenttoken.AnswerLife+stateRecordRead), change)
+		requireUnsent(t, tap, flow, stateSeen, at.Add(agenttoken.AnswerLife+stateRecordRead), change)
 		if !row.socket.isClosed() {
 			t.Errorf("%s at T: session %s's socket was still open at T+%s, want it closed 1013 once its answer aged past %s", change, row.session, stateWatch, agenttoken.AnswerLife)
 		} else if code, text := row.socket.closedWith(); code != 1013 {

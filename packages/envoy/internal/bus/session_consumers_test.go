@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -490,6 +491,67 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	if err != nil || again != (SessionConsumerStart{StartSeq: config.OptStartSeq}) {
 		t.Fatalf("Ensure of a consumer as it stands = %+v, %v; want nothing done and its start %d", again, err, config.OptStartSeq)
 	}
+}
+
+// A session the handle's window names (SetMaxAckPending) has its consumer carry that window,
+// from its create and through each later write: an Ensure that finds the consumer carrying
+// another window updates it to the session's now, KeepListed keeps none whose window is not its
+// session's, and RestartAtFloor writes it. Every other session's consumer keeps
+// SessionConsumerMaxAckPending. Control: applySettings writing SessionConsumerMaxAckPending
+// whatever the window answers; the named session's consumer carries 1024 and the row fails.
+func TestASessionsWindowIsItsConsumersMaxAckPendingAtEveryWrite(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	const held, plain, window = "ses_window_held", "ses_window_plain", 16
+	var narrowed atomic.Bool
+	narrowed.Store(true)
+	consumers.SetMaxAckPending(func(sessionID string) int {
+		if sessionID == held && narrowed.Load() {
+			return window
+		}
+		return 0
+	})
+	ctx := context.Background()
+	requireWindow := func(t *testing.T, sessionID string, want int, after string) {
+		t.Helper()
+		info, err := consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("%s: info of %s: %v", after, sessionID, err)
+		}
+		if info.Config.MaxAckPending != want {
+			t.Errorf("%s: the consumer of %s carries max ack pending %d, want %d", after, sessionID, info.Config.MaxAckPending, want)
+		}
+	}
+	for _, sessionID := range []string{held, plain} {
+		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
+			t.Fatalf("ensure %s: %v", sessionID, err)
+		}
+	}
+	requireWindow(t, held, window, "the create")
+	requireWindow(t, plain, SessionConsumerMaxAckPending, "the create")
+
+	// The window changes: the session's next write carries the new one, and a listed consumer
+	// carrying the old one is not kept.
+	narrowed.Store(false)
+	listed, err := consumers.ListSessionConsumers(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if _, kept, err := consumers.KeepListed(ctx, held, []string{contracts.LegacyAgentSubject(held)}, listed[held]); err != nil || kept {
+		t.Fatalf("KeepListed of a consumer carrying another window than its session's = %t, %v; want it left to RestartAtFloor", kept, err)
+	}
+	start, err := consumers.Ensure(ctx, held, []string{contracts.LegacyAgentSubject(held)}, 0)
+	if err != nil || !start.Updated {
+		t.Fatalf("Ensure of a consumer carrying another window than its session's = %+v, %v; want it updated", start, err)
+	}
+	requireWindow(t, held, SessionConsumerMaxAckPending, "the update after the window was taken away")
+
+	narrowed.Store(true)
+	if _, err := consumers.RestartAtFloor(ctx, held, []string{contracts.LegacyAgentSubject(held)}); err != nil {
+		t.Fatalf("restart %s at its floor: %v", held, err)
+	}
+	requireWindow(t, held, window, "the restart after the window was given back")
+	requireWindow(t, plain, SessionConsumerMaxAckPending, "the other session's writes")
 }
 
 // A new consumer delivers what the stream stores from its creation on, and a restart at its floor
@@ -1833,7 +1895,7 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 			t.Fatalf("the consumer of %s: %v", id, err)
 		}
 		config := jetstream.ConsumerConfig{Durable: name, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: 1}
-		consumers.applySettings(&config, filters)
+		consumers.applySettings(&config, id, filters)
 		config.MemoryStorage = true
 		turns <- struct{}{}
 		wg.Go(func() {

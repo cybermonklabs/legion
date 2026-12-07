@@ -204,12 +204,12 @@ func TestAWriteOfAnEarlierAnswerPutsBackNoProjectALaterAnswerTookAway(t *testing
 		t.Fatalf("write the heartbeat of the earlier ask on %s: %v", sessionID, err)
 	}
 	requireAnswer(t, "a heartbeat's write of an answer asked before the record's", 3_000, "PSEEN")
-	if _, own, err := r.PutClearingGap(ctx, sessionID, "example-shared", true, []string{"PSEEN", "PTAKEN"}, "", early); err != nil || !own {
+	if _, own, err := r.PutClaimRefresh(ctx, sessionID, "example-shared", true, []string{"PSEEN", "PTAKEN"}, "", early); err != nil || !own {
 		t.Fatalf("write the role claim of the earlier ask on %s: own %v, %v", sessionID, own, err)
 	}
 	requireAnswer(t, "a role claim's write of an answer asked before the record's", 3_000, "PSEEN")
 
-	if _, _, err := r.PutClearingGap(ctx, sessionID, "example-shared", true, []string{"PSEEN", "PTAKEN"}, "", NewEdgeBinding(token, owner, 4_000)); err != nil {
+	if _, _, err := r.PutClaimRefresh(ctx, sessionID, "example-shared", true, []string{"PSEEN", "PTAKEN"}, "", NewEdgeBinding(token, owner, 4_000)); err != nil {
 		t.Fatalf("write the role claim of a later ask on %s: %v", sessionID, err)
 	}
 	requireAnswer(t, "a role claim's write of an answer asked after the record's", 4_000, "PSEEN", "PTAKEN")

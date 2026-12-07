@@ -2804,7 +2804,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		_, before := d.sessions.Lookup(body.SessionID)
 		// The registration is rewritten as self-subscribed through this listener from one read of
 		// the stream leader's record, written at that read's revision
-		// (session.SessionRegistry.PutClearingGap), so a write the server or another writer lands
+		// (session.SessionRegistry.PutClaimRefresh), so a write the server or another writer lands
 		// in between is no write this one overwrites: it loses, and the next pass reads and decides
 		// again. That read decides what is written. The session's own writer's record is written
 		// back with only the machine, the self-subscription and the port changed and its UpdatedAt
@@ -2817,8 +2817,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// Any other - a record the server wrote, a copy of another key's, a marker or none - is
 		// cleared to the machine, the self-subscription and the claim token's projects and person,
 		// with its UpdatedAt stamped: a RePublish could set its own session's title, a non-consumer
-		// delivery that pauses its relay until the next registration, a display field or a gap
-		// mark, and none of them is written back as the session's own registration. The port is
+		// delivery that pauses its relay until the next registration, or a display field, and none
+		// of them is written back as the session's own registration. The port is
 		// written out because no registration this build stores carries one (subscribeHandler
 		// refuses a registration that names a serving port) and no delivery opens a connection to
 		// a session, so a renewed entry still carrying the port an earlier build's listener stored
@@ -2828,10 +2828,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// /v1/sessions/subscribe). A leader read that did not answer is the bus-unavailable 503, so
 		// a hiccup never wipes a session's projects. An edge-forwarded claim lands only over the
 		// record bound to its agent token, keeping the binding, and any other credential's ends a
-		// binding the record holds (session.SessionRegistry.PutClearingGap): a record another
+		// binding the record holds (session.SessionRegistry.PutClaimRefresh): a record another
 		// credential took since the claim's binding was read refuses it session_not_bound.
 		caller, _ := brokerCaller(r)
-		prior, own, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r), caller.Person, requestEdgeBinding(r))
+		prior, own, err := d.sessions.PutClaimRefresh(ctx, body.SessionID, machineID, true, registeringProjects(r), caller.Person, requestEdgeBinding(r))
 		if errors.Is(err, session.ErrEdgeNotBound) {
 			notBoundRefusal(body.SessionID).write(w, "session_id")
 			return
@@ -2843,11 +2843,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// At the edge the claim just recorded the session's admission, which resumes its relay there (resumeHeld).
 		d.consumers.resumeHeld(r, body.SessionID)
 		// The claimant's registered client instance id, which the predecessor rule falls back to, is
-		// the one PutClearingGap's leader read found, as the record stood before the refresh, where
+		// the one PutClaimRefresh's leader read found, as the record stood before the refresh, where
 		// that record is the session's own registration naming its key; any other record keeps the
 		// id of entry, the claimant read above: this listener's cached entry (Get), or else the
 		// leader's record (RefreshFromLeader), either of which a RePublish can have written, since
-		// neither judges the headers that tell one from a registration. PutClearingGap says what
+		// neither judges the headers that tell one from a registration. PutClaimRefresh says what
 		// each record answers.
 		registeredInstanceID := entry.ClientInstanceID
 		if own {
@@ -3851,10 +3851,6 @@ func (d *listenerDeps) registerPass(
 		previous, err := d.sessions.Get(body.SessionID)
 		registered.epochChanged = err != nil || previous.Delivery != session.DeliveryConsumer || previous.Epoch != outcome.epoch
 	}
-	// The gap mark the session is owed (session.SessionEntry.RepositoryGap) is the write's own to
-	// carry over from the entry it replaces, read at the revision it writes over
-	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
-	// carried, also one another listener set after this listener's copy last read the entry.
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, person)
 	entry.Edge = hold.binding()
 	if err := d.sessions.PutWithin(ctx, body.SessionID, entry); err != nil {

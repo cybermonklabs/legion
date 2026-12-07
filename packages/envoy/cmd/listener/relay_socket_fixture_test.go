@@ -397,7 +397,16 @@ type relaySocketClient struct {
 
 func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClient {
 	t.Helper()
-	client := &relaySocketClient{t: t, conn: conn, frames: make(chan relayFrameRead, 64), pongs: make(chan time.Time, 8), closed: make(chan error, 1)}
+	return startRelaySocketClientAhead(t, conn, 64)
+}
+
+// startRelaySocketClientAhead is startRelaySocketClient whose reader reads at most ahead frames
+// past the one the row last took (relaySocketClient.frames), so a row that takes its frames slowly
+// reads the socket slowly: with none ahead, the reader holds one frame and the connection's own
+// buffers hold the rest of what the socket wrote.
+func startRelaySocketClientAhead(t *testing.T, conn *websocket.Conn, ahead int) *relaySocketClient {
+	t.Helper()
+	client := &relaySocketClient{t: t, conn: conn, frames: make(chan relayFrameRead, ahead), pongs: make(chan time.Time, 8), closed: make(chan error, 1)}
 	conn.SetPongHandler(func(string) error {
 		client.pongs <- time.Now()
 		return nil

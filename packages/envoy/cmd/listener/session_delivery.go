@@ -706,12 +706,32 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// than that project's key time (rewind): a registration's, a repair's, a stored row's and the
 	// relay restart's alike, through the one rule the handle applies to each of them.
 	consumers.SetRewind(delivery.rewind)
+	// Each write of a consumer gives it its session's window (bus.SessionConsumers.SetMaxAckPending):
+	// an edge-bound session's is what the edge's relay socket holds for its client.
+	consumers.SetMaxAckPending(delivery.maxAckPendingOf)
 	// Logged here rather than where it was derived: this is where the first consumer that
 	// carries it becomes possible, so a listener that reaches this line has consumers to carry
 	// it and one whose connection failed logs no threshold at all.
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
 	return delivery, nil
+}
+
+// maxAckPendingOf is the in-flight window of sessionID's consumer (bus.SessionConsumers.SetMaxAckPending):
+// relayEdgeInFlight for a session this listener's copy of the session bucket holds bound to an
+// agent token (session.SessionRegistry.EdgeBound), and 0, the bus's own window
+// (bus.SessionConsumerMaxAckPending), for every other. An edge-bound session's frames go to the
+// edge's relay socket, which holds relayEdgeInFlight of the largest frames for its client, so the
+// relay never sends it more at once than the socket holds (relaySocketPendingMsgs,
+// relaySocketPendingBytes). The copy can trail the bucket: a binding another listener ended, or
+// a first registration another listener wrote, reaches the consumer at its next write here, and
+// the registration that changes a binding repairs the consumer after its own entry write
+// (confirmRegistered), which the copy holds at once.
+func (m *sessionDelivery) maxAckPendingOf(sessionID string) int {
+	if m.sessions.EdgeBound(sessionID) {
+		return relayEdgeInFlight
+	}
+	return 0
 }
 
 // close closes the session-consumer connection, if one is open.

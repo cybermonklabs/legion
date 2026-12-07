@@ -5,7 +5,7 @@ package session
 // place that says which token's session it is (SessionEntry.Edge). The first edge-forwarded
 // registration creates the record bound to its token before it changes anything else of the
 // session (BindEdgeWithin), and every later write of the record either keeps the binding, for
-// that token's own request, or ends it, for any other credential's (write, PutClearingGap,
+// that token's own request, or ends it, for any other credential's (write, PutClaimRefresh,
 // RecheckEdgeWithin). The deletes remove the record and the binding with it (Delete, DeleteIf,
 // ReapSessions), and a delete of the token's own removes only a record bound to that token
 // (DeleteConditions.EdgeToken).
@@ -119,7 +119,7 @@ func (k edgeKeys) binding(key string) (*EdgeBinding, error) {
 // leaves, since an edge registration is refused where it can give no consumer. It holds the
 // binding and nothing else, so no reader of a session takes it for one: Get, Refresh and
 // RefreshFromLeader answer it as no record, Lookup as gone, and List and LiveCount leave it out.
-// The writes of the record read it as the bucket holds it (write, PutClearingGap,
+// The writes of the record read it as the bucket holds it (write, PutClaimRefresh,
 // rewriteStoredEntry, StoredByWriter), so the registration's own write lands over it, another
 // credential's write ends the binding, and the token's next request reads its binding. A recheck
 // writes nothing over it (RecheckEdgeWithin), and a second registration of its id by its token is
@@ -127,6 +127,20 @@ func (k edgeKeys) binding(key string) (*EdgeBinding, error) {
 // was created at, which the count of the person's sessions is fenced on (EdgeSessionsAheadOf).
 func (e SessionEntry) EdgePlaceholder() bool {
 	return e.Edge != nil && e.Delivery != DeliveryConsumer
+}
+
+// EdgeBound reports whether this registry's copy holds sessionID's record bound to an agent
+// token, the placeholder of a first registration in flight included (EdgePlaceholder): the one
+// read of a binding every writer of the session's consumer makes (cmd/listener's
+// sessionDelivery.maxAckPendingOf), so an edge-bound session's consumer is created with its
+// window from the first registration's own call, which follows its placeholder's write. A record
+// past its deadline is no record, as Get reads it. It takes only the shared lock.
+func (r *SessionRegistry) EdgeBound(sessionID string) bool {
+	now := r.now()
+	r.mu.RLock()
+	cs, ok := r.cache.Get(sessionID)
+	r.mu.RUnlock()
+	return ok && !cs.expired(now) && cs.entry.Edge != nil
 }
 
 // edgePlaceholderAbandoned is how old a placeholder (SessionEntry.EdgePlaceholder) grows before
@@ -185,7 +199,6 @@ func (r *SessionRegistry) BindEdgeWithin(ctx context.Context, sessionID string, 
 		}
 		entry.SessionID = sessionID
 		entry.UpdatedAt = now.UnixMilli()
-		entry.RepositoryGap = ""
 		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
 		if err != nil {
 			return SessionEntry{}, 0, fmt.Errorf("bind session %s to an agent token: %w", sessionID, err)

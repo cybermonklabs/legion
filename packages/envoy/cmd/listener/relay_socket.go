@@ -120,18 +120,28 @@ const (
 	// relaySocketMaxSubscriptions is how many subscriptions one socket may hold. A socket has one
 	// subject to subscribe, so a client needs one; a second would multiply every frame.
 	relaySocketMaxSubscriptions = 1
+	// relayEdgeInFlight is how many of an edge-bound session's frames the shared listener's relay
+	// holds in flight, sent and not yet answered done or nak: its consumer's MaxAckPending
+	// (sessionDelivery.maxAckPendingOf, bus.SessionConsumers.SetMaxAckPending), where every other
+	// session's consumer holds bus.SessionConsumerMaxAckPending. It is what the session's socket at
+	// the edge holds whole, in count and in bytes (relaySocketPendingMsgs, relaySocketPendingBytes),
+	// so a client that reads its frames as they come is never sent more at once than its socket
+	// holds, however large the session's backlog and its frames.
+	relayEdgeInFlight = 16
 	// relaySocketPendingMsgs and relaySocketPendingBytes bound what one socket holds for its
 	// client: the frames it took from its subscription and has not yet written, the one being
 	// written included. The frame that would pass either closes the socket 1013 slow_consumer,
 	// and each frame it held is sent again by the shared listener's relay, which hears no receipt
-	// for it. That relay holds at most bus.SessionConsumerMaxAckPending of a session's frames in
-	// flight, so a client that reads promptly never comes near the count: twice that many frames
-	// (a redelivery beside the frames it replaces). The bytes are sixteen frames of
-	// relayFrameMaxBytes, so a backlog of frames near that size closes the socket while a backlog
-	// of small ones does not. What all of a replica's sockets hold together is bounded by
-	// relaySocketReplicaPendingBytes, not by their number.
-	relaySocketPendingMsgs  = 2 * bus.SessionConsumerMaxAckPending
-	relaySocketPendingBytes = 16 * relayFrameMaxBytes
+	// for it. That relay holds at most relayEdgeInFlight (16) of a session's frames in flight, so
+	// the count is 2 × 16 = 32 frames, the window and a redelivery beside the frames it replaces,
+	// and the bytes are 16 × relayFrameMaxBytes = 16 × (1 MiB + 4 KiB) = 16 MiB + 64 KiB, the whole
+	// window at the largest frame the relay sends. A client that reads promptly never comes near
+	// either, and a socket opened again after a close holds nothing until the relay, starting
+	// again at the ack floor, sends it at most the window, so a backlog of the largest frames never
+	// closes it again on the same frames. What all of a replica's sockets hold together is bounded
+	// by relaySocketReplicaPendingBytes, not by their number.
+	relaySocketPendingMsgs  = 2 * relayEdgeInFlight
+	relaySocketPendingBytes = relayEdgeInFlight * relayFrameMaxBytes
 	// relaySocketReplicaPendingBytes bounds what all of one replica's sockets hold for their
 	// clients together, the replica's count (relaySockets.buffered) of the bytes each socket took
 	// and has not yet written: 256 MiB, whoever opened the sockets. The frame that would take the
@@ -145,9 +155,11 @@ const (
 	// other people's sockets by filling it. The frame that would take a person past it closes its
 	// socket 1013 slow_consumer.
 	relaySocketCallerPendingBytes = relaySocketReplicaPendingBytes / 4
-	// relayFrameMaxBytes is the largest message the hub carries (nats-server's max_payload, 1 MiB),
-	// and so the largest relay frame.
-	relayFrameMaxBytes = 1 << 20
+	// relayFrameMaxBytes is the most one relay frame weighs in a socket's queue, as nats.go sizes
+	// a message (nats.Msg.Size: its subject, its reply, its headers and its data): the hub carries
+	// at most its max_payload of headers and data, nats-server's 1 MiB, and a message's subject and
+	// reply share its one protocol line, which nats-server's max_control_line, 4 KiB, bounds.
+	relayFrameMaxBytes = 1<<20 + 4<<10
 	// relaySocketReplyWindow is how long a forwarded frame's receipt subject may be published on.
 	relaySocketReplyWindow = 10 * time.Minute
 	// relaySocketMaxReplies bounds the receipt subjects one socket remembers; past it the oldest

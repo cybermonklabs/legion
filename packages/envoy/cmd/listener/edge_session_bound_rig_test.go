@@ -301,14 +301,7 @@ type frameTap struct {
 
 func (f *frameTap) take(conn *natsgo.Conn) natsgo.MsgHandler {
 	return func(msg *natsgo.Msg) {
-		frame := boundFrame{subject: msg.Subject, probe: msg.Header.Get(bus.ConnectionProbeHeader) != ""}
-		var item contracts.Envelope
-		if !frame.probe && json.Unmarshal(msg.Data, &item) == nil {
-			frame.eventID = item.EventID
-		}
-		f.mu.Lock()
-		f.frames = append(f.frames, frame)
-		f.mu.Unlock()
+		frame := f.record(msg)
 		if msg.Reply == "" {
 			return
 		}
@@ -317,6 +310,23 @@ func (f *frameTap) take(conn *natsgo.Conn) natsgo.MsgHandler {
 		}
 		_ = conn.Publish(msg.Reply, []byte(relayReplyDone))
 	}
+}
+
+// hear is take that answers nothing: a subscriber beside the session's own client, which moves no
+// frame of the relay's.
+func (f *frameTap) hear(msg *natsgo.Msg) { f.record(msg) }
+
+// record keeps msg among the frames the tap took.
+func (f *frameTap) record(msg *natsgo.Msg) boundFrame {
+	frame := boundFrame{subject: msg.Subject, probe: msg.Header.Get(bus.ConnectionProbeHeader) != ""}
+	var item contracts.Envelope
+	if !frame.probe && json.Unmarshal(msg.Data, &item) == nil {
+		frame.eventID = item.EventID
+	}
+	f.mu.Lock()
+	f.frames = append(f.frames, frame)
+	f.mu.Unlock()
+	return frame
 }
 
 // received is every message the tap took.
@@ -404,6 +414,23 @@ func (r *boundRig) tapPlain(t *testing.T, session string) *frameTap {
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	if err := r.hub.admin.Flush(); err != nil {
 		t.Fatalf("flush the admin's subscription: %v", err)
+	}
+	return tap
+}
+
+// listen subscribes subject on the hub's admin connection, a static user's that no auth service
+// decides again and no user life ends, and takes each message without answering it (frameTap.hear),
+// so it hears what the relay sends a session's relay subject for as long as the test runs.
+func (h *edgeAgentHub) listen(t *testing.T, subject string) *frameTap {
+	t.Helper()
+	tap := &frameTap{}
+	sub, err := h.admin.Subscribe(subject, tap.hear)
+	if err != nil {
+		t.Fatalf("subscribe %s on the hub's admin connection: %v", subject, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := h.admin.Flush(); err != nil {
+		t.Fatalf("flush the admin's subscription to %s: %v", subject, err)
 	}
 	return tap
 }
