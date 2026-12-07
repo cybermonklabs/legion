@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -487,10 +486,11 @@ func requireDocumentOwedWindows(t *testing.T, tx pgx.Tx, artifactID string, owed
 
 // The documents owed their windows, held to the partial index on windows_owed_at, over the
 // states and documentWindowFillers more documents whose windows stand. The listing probes each
-// marked row's retirement as it probes its blocks: through artifact_retirements_pkey's key on
-// artifact_id, as documentRetired probes it, and at most once for each marked row
-// (requireRetirementProbedPerMarkedRow). Its control is the listing with that probe compared as
-// text, which no index of artifact_retirements keys, and the check must fail it.
+// marked row's retirement as it probes its blocks, at most once for each marked row
+// (requireOwedWindowsReadsThePartialIndex), and through artifact_retirements_pkey's key on
+// artifact_id, as documentRetired probes it (requireRetirementsReadThroughKey, over the same
+// plan). Its control is the listing with that probe compared as text, which no index of
+// artifact_retirements keys, and the check must fail it.
 func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedDocumentFixture(t, documentWindowStates)
@@ -507,18 +507,16 @@ func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	defer connection.Release()
 	keys := explaintest.NewIndexKeys(fixture.database.Pool)
 
-	requireOwedWindowsReadsThePartialIndex(t, connection, keys, owedWindowsRead{
+	plan := requireOwedWindowsReadsThePartialIndex(t, connection, keys, owedWindowsRead{
 		subject:      "the documents owed windows",
 		statement:    documentsOwedWindowsQuery,
 		control:      documentsOwedWindowsFromState,
 		driving:      "document_block_versions",
-		blocks:       "document_blocks",
+		probed:       []string{"document_blocks", "artifact_retirements"},
 		owedIndex:    "document_block_versions_windows_owed",
 		otherIndexes: []string{"document_block_versions_pkey"},
 	})
-
-	plan := analyzedPlan(t, connection, documentsOwedWindowsQuery, uuidAfter(""), blockIndexWindowBatch)
-	requireRetirementProbedPerMarkedRow(t, "the documents owed windows", plan)
+	requireRetirementsReadThroughKey(t, "the documents owed windows", plan)
 	const probe = `r.artifact_id = v.artifact_id`
 	if !strings.Contains(documentsOwedWindowsQuery, probe) {
 		t.Fatalf("the documents owed windows hold no probe of a retirement as %q, so the control cannot replace it:\n%s", probe, documentsOwedWindowsQuery)
@@ -527,27 +525,5 @@ func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 		uuidAfter(""), blockIndexWindowBatch)
 	explaintest.RequireControlFails(t, "the documents owed windows whose probe of a retirement reads by no key", "the control",
 		"a probe of artifact_retirements_pkey for each marked row from a read of artifact_retirements with no index condition", control,
-		func(tb testing.TB) { requireRetirementProbedPerMarkedRow(tb, "the control", control) })
-}
-
-// requireRetirementProbedPerMarkedRow fails the test for each read of plan, subject's listing of
-// the documents owed windows, of artifact_retirements that is not a probe of its primary key on
-// artifact_id (requireRetirementsReadThroughKey), and for a probe that runs more times than the
-// listing's read of document_block_versions answered marked rows.
-func requireRetirementProbedPerMarkedRow(t testing.TB, subject string, plan json.RawMessage) {
-	t.Helper()
-	requireRetirementsReadThroughKey(t, subject, plan)
-	scans := explaintest.Scans(t, plan)
-	marked := 0.0
-	for _, scan := range scans {
-		if scan.Relation == "document_block_versions" {
-			marked += scan.Loops * scan.Rows
-		}
-	}
-	for _, scan := range scans {
-		if scan.Relation == "artifact_retirements" && scan.Loops > marked {
-			t.Errorf("%s probe artifact_retirements %.0f times for %.0f marked rows of document_block_versions, want at most one probe per marked row:\n%s",
-				subject, scan.Loops, marked, plan)
-		}
-	}
+		func(tb testing.TB) { requireRetirementsReadThroughKey(tb, "the control", control) })
 }

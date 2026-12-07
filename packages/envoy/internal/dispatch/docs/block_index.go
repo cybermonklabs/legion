@@ -604,14 +604,17 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 	return windowed, tx.Commit(ctx)
 }
 
-// windowDocument writes the windows of one document whose windows do not stand for its blocks,
-// in a transaction of its own: it reads the document the server serves (textWithBlocksAndState)
-// with no transaction held, then, under the document owner's advisory lock, which every version
-// write takes first, writes the windows of the stored latest version's blocks (lockArtifactOwner,
-// refs.WriteDocumentWindows). It writes no block row and no reference: the index of this
-// document's blocks stands, and only its windows are missing. Since a version write records its
-// blocks and leaves their windows here (refs.BlockIndexing.Queue, INFRA-988), this is where
-// every window a document holds is written, a tick behind the write.
+// windowDocument writes the windows of one document whose windows do not stand for its blocks. It
+// first reads, with no lock, whether the document is retired (documentRetired), and for a retired
+// one settles under the owner's lock the window marker of one that owes no windows
+// (settleRetiredUnindexedWindows). Otherwise it reads the document the server serves
+// (textWithBlocksAndState) with no transaction held, then, in a transaction of its own and under
+// the document owner's advisory lock, which every version write takes first, writes the windows
+// of the stored latest version's blocks (lockArtifactOwner, refs.WriteDocumentWindows). It writes
+// no block row and no reference: the index of this document's blocks stands, and only its windows
+// are missing. Since a version write records its blocks and leaves their windows here
+// (refs.BlockIndexing.Queue), this is where every window a document holds is written, a tick
+// behind the write.
 //
 // What is windowed is the text the version write indexed: the stored markdown of the latest
 // version, whatever the document's settlement state and whatever its issue's status. Where the
@@ -634,11 +637,29 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // This arm windows a retired document (artifactOwner.Retired, read beside the owner's lock) that
 // holds block rows or an indexed version as it windows any, from its latest version. A retired
 // document that holds neither, which the listing lists for this (refs.DocumentsOwedWindows),
-// owes no windows, since a retired document takes no new text and no pass indexes it: under the
-// owner's lock, before the latest version is read, its marker is settled and nothing else is
-// written for it, no window row and no stamp (refs.SettleUnindexedDocumentWindows), and the pass
-// answers that it windowed nothing.
+// owes no windows, since a retired document takes no new text and no pass indexes it. The pass
+// settles it before any read of its text, so no outcome of that read can keep its marker: under
+// the owner's lock its marker is settled and nothing else is written for it, no window row and no
+// stamp (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed nothing. The
+// unlocked read of the retirement only chooses whether that settle is tried: the settle and the
+// write's transaction each read the retirement and both conditions again under the lock, and the
+// write's transaction settles the marker alone where the document is retired and holds neither
+// by then. A retirement the unlocked read missed is settled so, or, where the text read fails
+// first, by a later pass before its read.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
+	switch retired, err := documentRetired(ctx, s.store.Pool, artifactID); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	case retired:
+		switch settled, err := s.settleRetiredUnindexedWindows(ctx, artifactID); {
+		case err != nil:
+			return false, err
+		case settled:
+			return false, nil
+		}
+	}
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
 	unreadable := false
 	switch {
@@ -692,6 +713,35 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		}
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, artifactID, markdown, blocks); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+// settleRetiredUnindexedWindows is the window pass's transaction over a document its unlocked read
+// found retired (windowDocument), which reads none of its text: under the document owner's lock
+// (lockArtifactOwner), where it reads the document retired still, it settles the window marker of
+// one that holds no block row and no indexed version, writing nothing else for it
+// (refs.SettleUnindexedDocumentWindows), and commits. It answers whether the pass is done with the
+// document: settled so, or gone. For any other document it writes nothing, and the lock ends with
+// the transaction as it returns, before the pass reads the text.
+func (s *Service) settleRetiredUnindexedWindows(ctx context.Context, artifactID string) (bool, error) {
+	tx, err := s.store.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return true, nil
+	case err != nil:
+		return false, err
+	case !owner.Retired:
+		return false, nil
+	}
+	unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID)
+	if err != nil || !unindexed {
 		return false, err
 	}
 	return true, tx.Commit(ctx)

@@ -1320,7 +1320,7 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // before meaning search moved to windows has blocks and no window; one whose version write
 // failed after its blocks were written has the same; and every document written since this arm
 // last windowed it is one too, because a version write records the blocks and leaves the
-// windows here (BlockIndexing.Queue, INFRA-988).
+// windows here (BlockIndexing.Queue).
 //
 // The read is of the marker, windows_owed_at (migration 20261108070000), which is the
 // question written down rather than asked of state, as the items' is (ItemsOwedWindows): the
@@ -1393,10 +1393,10 @@ func DocumentsOwedWindows(ctx context.Context, q Queryer, after string, limit in
 //
 // The blocks and the retirement are each read through a lateral join rather than as
 // `v.version is not null or exists (…)`: an EXISTS under an OR is a correlated subplan the
-// planner runs per marked row, which the plan test refuses, while each join is one probe for
-// each marked row read, as the semi-join before it was - of document_blocks, and of
-// artifact_retirements_pkey by the document's id, as documentRetired probes it - and each inner
-// limit stops it at the first row.
+// planner runs per marked row, which the plan test refuses. Each lateral join makes one keyed
+// probe for each marked row read - of document_blocks by the document's id, and of
+// artifact_retirements_pkey by the document's id, as documentRetired probes it - and its inner
+// limit stops that probe at its first row.
 const documentsOwedWindowsQuery = `
 	select v.artifact_id::text from document_block_versions v
 	left join lateral (
