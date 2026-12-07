@@ -58,11 +58,16 @@ An issue create whose spec renders and holds `blockIndexBound` blocks or fewer (
 Past the bound the version's blocks are left to the reconciliation, as every version write leaves them, and the create's typed-node pass writes the requirement, check and plan task nodes that index would have written (`indexBeside`), so a write against one of them finds it right after the create.
 
 The reconciliation's first index of a version whose write left its block index to it (a version of more than `blockIndexBound` blocks, or one whose tree does not render as its markdown, an issue's first spec among them), and of a version an older build wrote, appends one `artifact.references_indexed` about the document on the version's own stream: its issue's for an issue document, the document's own for a project document.
-Its `references_changed` names the edges the pass moved, and in the same transaction the pass stamps the `refs` and `block_refs` rows it inserted with the event's id, so a mention feed whose cursor passed the version's own event still reads them.
+Its `references_changed` names the edges the pass moved.
+The pass appends the event in its write phase right after its revision fence, which stays its first write, and before any row it writes (`refs.BlockIndexing.QueueAnnounced`).
+Each `refs` and `block_refs` row the pass inserts takes the event's id as its `source_seq` in that insert, and each `block_refs` row of the version it updates that holds none takes it in that same update, so no later statement stamps those rows and a mention feed whose cursor passed the version's own event still reads them.
+A row of the version that an earlier write left unstamped takes the stamp after the pass's writes (`stampVersionEvent`): a `block_refs` row the pass does not update, and a `refs` row, after the pass records its excerpt.
 The graph facts keep the version's own event as their cause.
 
 A rebuild or re-index of a version already indexed appends no event.
-It preserves existing stamps and fills missing stamps on newly indexed mentions from the version's original event.
+Each mention it inserts takes the version's original event as its `source_seq` in that insert, and a row an earlier write stamped keeps its stamp.
+On the document's first block index a new block mention takes its target's `refs` row's source event instead, where that row holds one (`refs.VersionBlocks.Stamp`).
+The re-index also stamps with the version's original event a row of the version an earlier write left unstamped (`stampVersionEvent`).
 A conversation document has no event stream, so its pass appends no event, and with no version event those stamps stay empty.
 
 The Info record `dispatch: created spec typed-node pass` reports `issue`, `artifact`, `version` and `status` for each create whose prepared tree holds a decision, reading or ask, or a requirement, check or plan task.

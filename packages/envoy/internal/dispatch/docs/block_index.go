@@ -1101,14 +1101,25 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // indexed: it appends one ReferencesIndexedEvent about the document, on the version's own stream
 // (its issue's for an issue's document, the document's own for a project's), with the document's
 // id in its payload as artifact.version has it, whose references_changed names the targets the
-// pass moved. In the same transaction it stamps the source_seq of the refs and block_refs rows
-// the pass inserted, and the legacy_source_seq of the block-link tuples it asserted, with that
-// event's id (stampVersionEvent), so a reader of the mention feeds whose cursor passed the
-// version's own event before this pass reads them on its next read. Graph facts keep the event
-// that recorded the version as their cause. A re-index of a version a pass indexed before (a
-// rebuild's mark, a mark of this build's rule) appends no event and fills only the stamps the
-// pass left empty, from the event that recorded the version. A conversation's document has no
-// project and no event stream: its pass appends no event and stamps nothing.
+// pass moved. It appends the event in its write phase right after the revision fence, the pass's
+// first write, and before any row it writes (refs.BlockIndexing.QueueAnnounced), so each refs and
+// block_refs row the pass inserts takes that event's id as its source_seq in its insert, each
+// block_refs row of the version it updates that holds none takes it in that same update, and
+// each new block-link tuple takes it as its legacy_source_seq (indexStamp). A reader of the
+// mention feeds whose cursor passed the version's own event before this pass so reads the rows on
+// its next read. The block_refs rows the pass inserts or updates and the refs rows it inserts take
+// their stamp in their own statement, so the two updates of stampVersionEvent, after the pass's
+// writes, match none of them; a row of the version that an earlier write left unstamped takes the
+// stamp there, and for such a refs row whose excerpt the pass records (refs.QueueRecordExcerpts)
+// that is after that record, so the row is written twice. Graph facts keep the event that
+// recorded the version as their cause. A re-index of a version a pass indexed before (a rebuild's
+// mark, a mark of this build's rule) appends no event: each row it inserts takes the event that
+// recorded the version in its insert, but on the document's first block index a new block
+// mention takes its target's refs row's source event where that row holds one
+// (refs.VersionBlocks' Stamp); stampVersionEvent gives that event to a row of the version an
+// earlier write left unstamped, and a row a write already stamped keeps its stamp. A
+// conversation's document has no project and no event stream: its pass appends no event and
+// stamps nothing.
 //
 // The transaction reads, extracts and plans the whole index before its first write (queueWrites),
 // so it holds a transaction id only for the index's statements and the commit. Its re-read of the
@@ -1222,11 +1233,23 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	// Only a version's first index announces what it indexed; a conversation's document has no
 	// project and no event stream.
 	announce := firstIndex && owner.Project != ""
-	changes, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, renderedTree{}, nil, announce)
+	// The pass stamps each row it inserts, and each row of the version it updates that holds no
+	// stamp, in that statement (indexStamp): with the event that recorded the version, or, where
+	// the pass announces, with its own event, which the block index appends right after its
+	// revision fence, before any row names it (graphstore.LatestEvent). That append reads the
+	// event as it stands when the write phase runs, once the pass has planned what it moved.
+	stamp := indexStamp{event: eventID}
+	var settlement model.Event
+	if announce {
+		stamp.event = graphstore.LatestEvent
+		stamp.announce = func(b *store.WriteBatch) error {
+			return s.events.QueueAppend(b, settlement, func(written model.Event) { settlement = written })
+		}
+	}
+	changes, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, renderedTree{}, nil, stamp)
 	if err != nil {
 		return false, false, err
 	}
-	var settlement model.Event
 	if announce {
 		payload := map[string]any{"artifact_id": document.id}
 		model.NameReferenceChanges(payload, changes)
@@ -1235,22 +1258,17 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			settlement.ArtifactID = &document.id
 		}
 	}
-	// The stamp goes in the step that appends the pass's facts under the version's event: a
-	// block_refs row's source_seq is the legacy_source_seq of the tuple it projects
-	// (graphstore.UncausedTuple's LegacyFromCause), so the row learns it beside the store write
-	// that states it. A first index appends its event first in this step, and its new rows and
-	// block-link tuples read that event's id (graphstore.LatestEvent) from the append before them,
-	// while their cause stays the version's event.
+	// The pass's facts go last, under the version's own event, their cause: a new block-link
+	// tuple's legacy_source_seq is the source_seq its row took in its insert (refs.VersionBlocks'
+	// Stamp), the id of the event appended after the fence where the pass announces
+	// (graphstore.LatestEvent), since no statement between that append and this one appends
+	// another event. stampVersionEvent then stamps, with the pass's own stamp, the rows of the
+	// version an earlier write left unstamped, so a refs row among them whose excerpt the pass
+	// recorded is written twice; it matches none of the block_refs rows the pass inserted or
+	// updated and none of the refs rows it inserted, which took their stamp in their own statement.
 	if err := write(queued, tx, func(b *store.WriteBatch) error {
-		stamp := eventID
-		if announce {
-			if err := s.events.QueueAppend(b, settlement, func(written model.Event) { settlement = written }); err != nil {
-				return err
-			}
-			stamp = graphstore.LatestEvent
-		}
 		graphstore.QueueCaused(b, stated, eventID)
-		stampVersionEvent(b, document.id, version, versionAt, stamp)
+		stampVersionEvent(b, document.id, version, versionAt, stamp.event)
 		return nil
 	}); err != nil {
 		return false, false, err
@@ -1279,8 +1297,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 //
 // It is read before the index pass rather than after it, because what that pass states in the
 // node and tuple store carries this event as its cause and no tuple may be updated once it is
-// appended. The stamp it feeds still runs after the pass: it fills the source_seq of the rows
-// the pass writes, unless the pass is the version's first index, whose own event stamps them.
+// appended, and because the rows the pass inserts take it as their source_seq in their inserts,
+// unless the pass is the version's first index, whose own event, appended before them, stamps
+// them.
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
 	var eventID int64
 	err := tx.QueryRow(ctx, `
@@ -1302,15 +1321,18 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 	return eventID, nil
 }
 
-// stampVersionEvent queues on b the stamp that gives the edges a re-index of version inserted the
-// source_seq of eventID: the event that recorded that version (versionEventID), or, where the
-// pass is the version's first index, graphstore.LatestEvent, the ReferencesIndexedEvent appended
-// in b just before (indexOwedDocument). A version write stamps its own edges once it appends its
-// event (refs.QueueStamp); this is that stamp for a version whose index its write left to the
-// reconciliation. It stamps only what the re-index inserted and left unstamped - the block pairs
-// it created at this version, and the document's references it dated versionAt - so an edge a
-// write or rebuild-refs stamped keeps its source_seq. With no such event the edges keep none and
-// nothing is queued.
+// stampVersionEvent queues on b, after the pass's writes, the stamp that gives the version's
+// edges that hold no source_seq the source_seq of eventID: the event that recorded that version
+// (versionEventID), or, where the pass is the version's first index, graphstore.LatestEvent, the
+// ReferencesIndexedEvent the pass appended right after its revision fence, after which no
+// statement of the write phase appends another event (indexOwedDocument). Its filter is the block
+// pairs created at this version and the document's references dated versionAt, each with a null
+// source_seq. The block_refs rows the pass inserts or updates and the refs rows it inserts take
+// their stamp in their own statement (indexStamp), so the two updates match none of them. A row
+// of the version that an earlier write left unstamped takes the stamp here, and for such a refs
+// row whose excerpt the pass records (refs.QueueRecordExcerpts) that is after that record, so the
+// row is written twice. An edge a write or rebuild-refs stamped keeps its source_seq. With no
+// such event the edges keep none and nothing is queued.
 func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, versionAt time.Time, eventID int64) {
 	if eventID == graphstore.NoEvent {
 		return

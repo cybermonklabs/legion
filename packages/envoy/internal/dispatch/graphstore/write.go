@@ -55,9 +55,10 @@ func queueRefusal(b *store.WriteBatch, err error) {
 // SourceEvent, or as its LegacySourceSeq, is written with that id.
 const LatestEvent int64 = -1
 
-// causeOf is the SQL a source_event or legacy_source_seq column is written through: the column's
-// own value, or the latest event's id for LatestEvent.
-func causeOf(column string) string {
+// CauseOf is the SQL a source_event, legacy_source_seq or source_seq column is written through:
+// the column's own value, or the latest event's id for LatestEvent. column is a column, or a
+// parameter cast to bigint, as refs writes a row's own stamp ("$N::bigint").
+func CauseOf(column string) string {
 	return `(case when ` + column + ` = ` + strconv.FormatInt(LatestEvent, 10) + ` then ` + store.LatestEventID + ` else ` + column + ` end)`
 }
 
@@ -222,11 +223,12 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 }
 
 // UncausedTuple is one fact an Uncaused write holds for its cause. LegacyFromCause marks a fact
-// whose projection row takes the cause's own id as its source_seq: a block_refs row the block
-// index inserts outside a first indexing is written with none, and refs.QueueStamp or docs'
-// stampVersionEvent fills it with that event in the same transaction, so the tuple's
-// legacy_source_seq is that event's id, which the writer cannot read back once the tuple is
-// appended. A fact no row dates that way keeps the legacy_source_seq its writer gave it.
+// whose projection row takes the cause's own id as its source_seq: a block_refs row a version
+// write's block index inserts outside a first indexing is written with none, and refs.QueueStamp
+// fills it with that event in the same transaction, and a row the late index of a version inserts
+// takes the event that recorded the version in its insert (refs.VersionBlocks' Stamp), so the
+// tuple's legacy_source_seq is that event's id, which the writer cannot read back once the tuple
+// is appended. A fact no row dates that way keeps the legacy_source_seq its writer gave it.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
@@ -779,7 +781,7 @@ var nodeMove, keptCauseNodeMove = func() (string, string) {
 		)
 		insert into graph_tuples (` + tupleWriteColumns + `)
 		select moved.kind, moved.id, attribute.kind, '` + KindValue + `', attribute.value, moved.made_at, moved.made_by,
-		       ` + causeOf("moved.cause") + `, null::bigint, true
+		       ` + CauseOf("moved.cause") + `, null::bigint, true
 		from moved
 		cross join lateral (values
 			` + BaseAttributeValues(
@@ -866,7 +868,7 @@ func encodeAttributes(attributes map[string]any) ([]byte, error) {
 }
 
 // tupleSelect is the select list of an unnest of tuples as tupleWriteColumns names them, each
-// cause column read through causeOf, so a tuple whose cause is the latest event is written with
+// cause column read through CauseOf, so a tuple whose cause is the latest event is written with
 // that event's id.
 var tupleSelect = `from_kind, from_id, kind, to_kind, to_id, at, who, ` +
-	causeOf("source_event") + ` as source_event, ` + causeOf("legacy_source_seq") + ` as legacy_source_seq, asserted`
+	CauseOf("source_event") + ` as source_event, ` + CauseOf("legacy_source_seq") + ` as legacy_source_seq, asserted`

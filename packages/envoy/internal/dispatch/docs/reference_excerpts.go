@@ -481,7 +481,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, versionMentions(reader, markdown, preparedReferences(rendered, markdown, s.origins)), decisions.Moved(), nil, false)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, versionMentions(reader, markdown, preparedReferences(rendered, markdown, s.origins)), decisions.Moved(), nil, false, graphstore.NoEvent)
 	return changes, decisions.Stated(), err
 }
 
@@ -517,7 +517,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered, settled, false)
+	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered, settled, indexStamp{})
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
@@ -546,9 +546,10 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // targets the document's references and their excerpts, its blocks and its blocks' links moved
 // (replaceVersionRefs), since a node is counted once for each block citing it. The reading, the
 // index's plans and the counted targets are worked out where it is called; its writes go through
-// write, in the order the index makes them. deferredLinkStamp dates the feed position of each
-// link the pass inserts to the event the caller appends after it (refs.VersionBlocks'
-// DeferredLinkStamp), as the settlement of a document's owed index does (indexOwedDocument).
+// write, in the order the index makes them. stamp is the pass's own stamp (indexStamp): the zero
+// one for a version write, whose route stamps the rows the pass inserts once it appends the
+// version's event, and the late index's of a version whose write left the index to it
+// (indexOwedDocument), with which each row the pass inserts is written once, stamped in its insert.
 //
 // The typed-node pass runs beside the block index, over the facts both take (refs.DecisionFacts),
 // in the one plan (refs.PlanBlocks): the index writes every block's node, part_of and block_refs
@@ -570,7 +571,7 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // blocksIndexed). A pass that lost - a newer version's
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, rendered renderedTree, settled *askBlockSources, deferredLinkStamp bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, rendered renderedTree, settled *askBlockSources, stamp indexStamp) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -594,9 +595,9 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
-		Origins: s.origins, DeferredLinkStamp: deferredLinkStamp, Typed: facts, Beside: removalsOf(ctx, artifactID),
+		Origins: s.origins, Stamp: stamp.event, Typed: facts, Beside: removalsOf(ctx, artifactID),
 		Texts: texts,
-	})
+	}, stamp.announce)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -604,8 +605,24 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	excerpts := refs.MentionExcerpts(markdown, blocks, located, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won, stamp.event)
 	return changes, stated, err
+}
+
+// indexStamp is what a version's index pass stamps the rows it writes with, where it has a stamp
+// of its own: the late index of a version whose write left its index to the reconciliation
+// (indexOwedDocument). event is the source event each refs and block_refs row the pass inserts
+// takes as its source_seq in that insert, and each of the version's block_refs rows it updates
+// that holds none takes in that same update (refs.Replacement.Stamped, refs.VersionBlocks.Stamp):
+// the event that recorded the version, or graphstore.LatestEvent for the event announce appends.
+// The block index queues announce right after its revision fence, its first write
+// (refs.BlockIndexing.QueueAnnounced), so that event comes before every row that names it. The
+// zero indexStamp, graphstore.NoEvent and no announce, is a pass with none: a version write's,
+// whose route stamps the rows the pass inserts once it appends the version's event
+// (refs.QueueStamp), and a conversation's late index, which no event records.
+type indexStamp struct {
+	event    int64
+	announce WriteStep
 }
 
 // versionMentions resolves a prepared seed's scan of markdown under this transaction's existing
@@ -687,7 +704,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 		return model.ReferenceChanges{}, err
 	}
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false, graphstore.NoEvent)
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
@@ -700,7 +717,10 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // the caller queued the version's block index in tx first and that index won the revision fence,
 // which is what lets the reconciliation, queued after it, settle the document's row of the forms
 // queue in the statement that settles the whole grammar's (refs.Replacement.SettlingForms);
-// whether excerpts is nil decides only whether the excerpts are recorded or owed.
+// whether excerpts is nil decides only whether the excerpts are recorded or owed. stamp is the
+// pass's own stamp (indexStamp.event), which each reference it inserts takes in that insert
+// (refs.Replacement.Stamped): graphstore.NoEvent for a version write, whose route stamps them
+// once it appends the version's event (refs.QueueStamp).
 //
 // A nil excerpts is a version whose excerpts the write cannot cut: it owes the document's excerpts
 // whole, in one row (refs.OweExcerpts), writes none of its mention rows, and moves no freshness,
@@ -709,11 +729,12 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // read here in tx before the write), it also sets each mention row null (refs.ClearExcerpts), as
 // that build's own version write does, so that build serves no excerpt of an older version and its
 // reconciliation finds the document.
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool, stamp int64) (model.ReferenceChanges, error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
+	replacement = replacement.Stamped(stamp)
 	if blocksIndexed {
 		replacement = replacement.SettlingForms()
 	}
@@ -793,8 +814,10 @@ func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, er
 // fence (refs.BlockIndexing.Won): the step of a pass that lost writes nothing. It plans against
 // what the index holds (heldBlockIndex), and records what this one leaves for a later indexing of
 // the same document (recordBlockIndex). Each block's excerpt is cut in the plan, around the
-// dashboard URLs of the server's origins, version.Origins.
-func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
+// dashboard URLs of the server's origins, version.Origins. announce, nil for any pass but a late
+// index that appends its own event (indexStamp), goes in the step right after the revision fence
+// (refs.BlockIndexing.QueueAnnounced).
+func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks, announce WriteStep) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
@@ -823,8 +846,7 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	}
 	recordBlockIndex(ctx, tx, version.ArtifactID, indexing.Held())
 	indexBlocks := func(b *store.WriteBatch) error {
-		indexing.Queue(b)
-		return nil
+		return indexing.QueueAnnounced(b, announce)
 	}
 	return slices.Concat(indexing.Moved(), cited), indexBlocks, indexing.Stated(), indexing.Won(), nil
 }

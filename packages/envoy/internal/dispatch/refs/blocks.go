@@ -292,11 +292,20 @@ type VersionBlocks struct {
 	// Texts is the text-only block work PrepareBlockTexts prepared from this same markdown,
 	// blocks and origins; nil makes PlanBlocks compute it.
 	Texts *PreparedBlockTexts
-	// DeferredLinkStamp dates new links' feed position to the settlement event, not the
-	// version event or a document mention they inherit their time from.
-	DeferredLinkStamp bool
-	Typed             TypedFacts
-	Beside            graphstore.Uncaused
+	// Stamp is the source event the pass writes into its rows where it has a stamp of its own (a
+	// late index of a version whose write left its blocks to it, docs' indexOwedDocument): each
+	// block_refs row it inserts takes Stamp as its source_seq in that insert, and each row of this
+	// version it updates that holds none takes it in that same update (queueBlockRefs), so no
+	// statement after them stamps a row again. It is an event's id, or graphstore.LatestEvent for
+	// an event the caller appends right after the revision fence (BlockIndexing.QueueAnnounced),
+	// which each new link's tuple then takes as its legacy_source_seq too. graphstore.NoEvent, the
+	// zero value, is a pass with none: a version write, whose rows its route stamps once it appends
+	// the version's event (QueueStamp). On the document's first indexing a new pair takes the source
+	// event of the document's own refs row for its target where that row holds one, unless Stamp is
+	// graphstore.LatestEvent, and Stamp where it holds none.
+	Stamp  int64
+	Typed  TypedFacts
+	Beside graphstore.Uncaused
 }
 
 // PreparedBlockTexts holds a render's indexable blocks, hashes and excerpt cuts. It depends on
@@ -332,13 +341,17 @@ func PrepareBlockTexts(markdown string, blocks []model.ArtifactBlock, origins te
 // nothing at all - no projection row and no tuple - since what it would state is what the winning
 // version already stated.
 type BlockIndexing struct {
-	artifactID        string
-	refKey            string
-	version           int
-	versionAt         time.Time
-	firstIndexing     bool
-	deferredLinkStamp bool
-	won               bool
+	artifactID    string
+	refKey        string
+	version       int
+	versionAt     time.Time
+	firstIndexing bool
+	// stamp is the pass's own stamp (VersionBlocks.Stamp).
+	stamp int64
+	won   bool
+	// fenced says the caller has queued the revision fence already (QueueAnnounced), so Queue
+	// does not queue it again.
+	fenced bool
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand
 	// clears the document's mark (queueStand).
@@ -534,7 +547,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 		return indexing, nil
 	}
 	stale := index.stand.stale()
-	indexing.deferredLinkStamp = version.DeferredLinkStamp
+	indexing.stamp = version.Stamp
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version)
@@ -911,17 +924,22 @@ func (b BlockIndexing) Held() BlockIndex {
 // after it reads the mark, so a pass whose stand leaves a mark of a higher rule writes what it
 // writes otherwise and no statement of it assumes the mark gone.
 //
-// A pair (block, target) that survives keeps its created version, time and source event. A new
-// pair takes this version and versionAt, and the source event QueueStamp gives it. On the
-// document's first indexing (no block rows yet), a new pair dates instead from the document's own
-// refs row for that target, when one exists.
+// A pair (block, target) that survives keeps its created version, time and source event, but a
+// row of this version holding no source event, which takes the pass's own stamp in the update the
+// pass makes of it where it makes one (VersionBlocks.Stamp). A new pair takes this version and
+// versionAt, and the pass's own stamp in its insert, or where the pass has none, the source event
+// QueueStamp gives it after the version's event. On the document's first indexing (no block rows
+// yet), a new pair dates instead from the document's own refs row for that target, when one
+// exists.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
 		return
 	}
 	artifactID, version := b.artifactID, b.version
-	b.queueStand(batch)
+	if !b.fenced {
+		b.queueStand(batch)
+	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
@@ -966,6 +984,29 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
 		on conflict (artifact_id, version) do nothing
 	`, artifactID, version)
+}
+
+// QueueAnnounced is Queue for a pass whose rows take the id of an event the pass appends itself
+// (VersionBlocks.Stamp's graphstore.LatestEvent): announce queues that event's append right after
+// the revision fence, so the fence stays the pass's first write and the event comes before every
+// row the pass writes, each of which names it as store.LatestEventID in its own statement. A pass
+// that lost the fence queues announce before the node write of what it states beside it. Where
+// announce fails, nothing after it is queued and QueueAnnounced answers its error. A nil announce
+// is Queue.
+func (b BlockIndexing) QueueAnnounced(batch *store.WriteBatch, announce func(*store.WriteBatch) error) error {
+	if announce == nil {
+		b.Queue(batch)
+		return nil
+	}
+	if b.won {
+		b.queueStand(batch)
+		b.fenced = true
+	}
+	if err := announce(batch); err != nil {
+		return err
+	}
+	b.Queue(batch)
+	return nil
 }
 
 // IndexBlocks indexes version's blocks of artifactID in tx at once: the document's index read

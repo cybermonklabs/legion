@@ -36,12 +36,15 @@ Each mentioned target's excerpt is still cut under the lock (`refs.MentionExcerp
 Every other version keeps that plan's existing text work.
 An ask repair that changes the seed refreshes the prepared products before they are consumed.
 
-When the reconciliation first indexes a version whose write left its block index to it, or one an older build wrote, the version's rows in `refs` and `block_refs` take the id of the `artifact.references_indexed` event it appends as their `source_seq`.
+When the reconciliation first indexes a version whose write left its block index to it, or one an older build wrote, it appends an `artifact.references_indexed` event right after the block index's revision fence and before any row it writes (`BlockIndexing.QueueAnnounced`).
+Each row the pass inserts in `refs` and `block_refs` takes that event's id as its `source_seq` in its insert (`Replacement.Stamped`, `VersionBlocks.Stamp`), and each `block_refs` row of the version the pass updates that holds none takes it in that same update.
 New block-link tuples take the same id as their `legacy_source_seq`.
 The graph facts keep the version's own event as their cause.
 
 A rebuild or re-index of a version already indexed appends no settlement event.
-It preserves existing provenance and fills missing stamps on newly indexed mentions from the original version event, or leaves them empty without one.
+It preserves existing provenance, and each mention it inserts takes the original version event in its insert, or no stamp without one.
+On the document's first block index a new block mention takes its target's `refs` row's source event instead, where that row holds one (`VersionBlocks.Stamp`).
+The re-index also stamps with the original version event, where there is one, a row of the version an earlier write left unstamped (`docs.stampVersionEvent`).
 
 A comment's scope is one recursive statement at any reply depth (`commentScope`, `scope.go`): from the comment it walks the chain of `reply_to` up, each hop under the reader's visibility predicate and a cycle check over the path it walked, to the first comment that names a document itself (`commentOwnScope`: the document its anchor names, read through `store.CastableUUID`, else the one that owns it, else the scope of the ask it replies to) or to the thread's root, whose issue's spec it then is, in `scopeStep`'s order. A document the reader may not see ends the walk as none, never at a visible ancestor, and a comment the reader may not see ends it as a comment no row holds does. The same statement answers the source's owner (the comment's `issue_key`, else its `artifact_id`), that owner's revision in `question_owner_revisions`, and whether any comment or ask the walk read has another owner than the source's (`ScopeMeta.CrossedOwner`), which leaves the question map with no `ETag` (`dispatch-api`). `ScopeOf` (`scopeOf`) returns `ScopeMeta`; its statements for an ask and an issue message answer the same owner and revision in the statement that reads their scope (`ownerRevisionSQL`), and the index-time resolver (`Reader.scope`) reads `Document` alone from `scopeOf`.
 

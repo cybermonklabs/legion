@@ -62,7 +62,7 @@ type Claim struct {
 // not hold.
 //
 // A node's or a tuple's SourceEvent may be LatestEvent, for a record whose event its write phase
-// appends right before this statement: every cause column is read through causeOf.
+// appends right before this statement: every cause column is read through CauseOf.
 func WriteArms(first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, error) {
 	sql, params, _, err := writeArms(first, nodes, tuples, claims, true)
 	return sql, params, err
@@ -187,7 +187,7 @@ const nodesWrittenFirst = `(select count(*) from graph_nodes_written) >= 0`
 // nodes it makes carry the mark bound after the node arrays instead of a cause (nodeMarks), as
 // made, so the append that cause comes with states those same attributes for that event.
 func nodeArm(first int, states bool) string {
-	source := causeOf("source_event")
+	source := CauseOf("source_event")
 	if !states {
 		source = markSQL("$"+strconv.Itoa(first+len(nodeArrayTypes)), markMade)
 	}
@@ -293,7 +293,7 @@ func claimArms(first int, where string) string {
 	}
 	return `graph_claims as (
 	select claim.from_kind, claim.from_id, claim.kind, claim.to_kind, claim.to_id, claim.at, claim.who,
-	       ` + causeOf("claim.source_event") + ` as source_event, claim.position
+	       ` + CauseOf("claim.source_event") + ` as source_event, claim.position
 	from unnest(` + claimArrays(first) + `)
 		with ordinality as claim(from_kind, from_id, kind, to_kind, to_id, at, who, source_event, position)
 ),
