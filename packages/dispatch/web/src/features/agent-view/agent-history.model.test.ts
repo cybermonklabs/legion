@@ -1451,7 +1451,7 @@ const witnesses = [
   },
   {
     events: "connect none,write,restart empty,write,write,answer tail",
-    name: "a bounded retry accounts for live turns shown after the first replay timed out",
+    name: "a replay accounts for live turns received before it",
     outcome: "replay covered queued notice",
     pageSize: 1,
     finalTurns: ["t3", "t5"],
@@ -1543,7 +1543,7 @@ const witnesses = [
   },
   {
     events: "connect ring,drop +1,connect none,write,answer tail,auto t4",
-    name: "a live turn after a replay timeout marks the retained gap and later fills it",
+    name: "a live turn before a replay marks the retained gap and later fills it",
     outcome: "auto inline page",
     pageSize: MAX_TURNS,
     waitingBefore: "t4",

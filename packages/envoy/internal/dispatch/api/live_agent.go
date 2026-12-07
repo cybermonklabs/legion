@@ -31,10 +31,10 @@ import (
 // never waits on a re-arm's request.
 //
 // A session that answers no replay request in time gets none of its frames to the page until it
-// answers a re-arm's request: the page rebuilds its transcript only from a replay, and a view it
-// opens again after a gap would otherwise lay the session's new frames on the transcript it kept.
-// Should such a session stop listening instead, the view ends (behind), and the one the page opens
-// again is told that nobody answers.
+// answers a re-arm's request: the page marks a gap before a frame that comes ahead of any replay,
+// but can load that gap only from the cursor a replay gives, so the replay goes first. Should such
+// a session stop listening instead, the view ends (behind), and the one the page opens again is
+// told that nobody answers.
 //
 // A viewer that cannot keep up ends its subscription (behind) rather than losing a frame. The relay
 // reads only the timing fields and kind, so it cannot tell a superseded snapshot from the settled
@@ -92,11 +92,11 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // startAgentSubscription starts sub's view of sessionID's conversation on a goroutine of its own and
 // returns at once. The goroutine writes the subscription's frames through stream until ctx ends or
 // the subscription is stopped: the responder verdict first, then any initial replay, then the
-// session's live frames, the verdict again should it change, and any later replay; a view whose
-// session answered no replay request in time sends no live frame before a later replay. It ends
-// the view with an ended frame should the view fall behind, Dispatch's connection to the sessions
-// be lost, or the session stop listening while the view holds its frames for a replay (behind), or
-// should the relay drop the viewer or fail it (dropped).
+// session's live frames, the verdict again should nobody answering turn to somebody, and any later
+// replay; a view whose session answered no replay request in time sends no live frame before a
+// later replay. It ends the view with an ended frame should the view fall behind, Dispatch's
+// connection to the sessions be lost, or the session stop listening while the view holds its
+// frames for a replay (behind), or should the relay drop the viewer or fail it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
 	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
 	running.agentExit = &s.natsExit
@@ -170,15 +170,15 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	//
 	// state is the best answer the session has given a replay request, and the one fact the view
 	// keeps of it. The page's verdict is whether anyone answers (state above replayNoResponder): the
-	// view reports its first verdict and any change. A view whose session has answered no request in
+	// view reports its first verdict and a change from nobody answering to somebody, and ends a held
+	// view whose session stops listening (answer). A view whose session has answered no request in
 	// time (replayUnanswered) holds the session's frames back from the page until it does: such a
 	// session may have published frames this view never got - the page opened it again after a drop
-	// of the connection, or after the view before it fell behind - and the page rebuilds its
-	// transcript only from a replay, so a frame sent before one would land on the transcript the page
-	// kept, with the missing ones neither shown nor marked. The view cannot tell such an open from a
-	// first one, so it holds the frames of each. A session nobody answers for holds nothing back:
-	// what it publishes reaches the page as it comes, and its first answer at a re-arm replays its
-	// history all the same.
+	// of the connection, or after the view before it fell behind - and the page marks a gap before a
+	// frame that comes ahead of any replay, but can load the turns missing there only from the
+	// cursor a replay gives. The view cannot tell such an open from a first one, so it holds the
+	// frames of each. A session nobody answers for holds nothing back: what it publishes reaches the
+	// page as it comes, and its first answer at a re-arm replays its history all the same.
 	replay := s.replayAgentStream(ctx, source, sessionID)
 	state := replay.state
 	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
@@ -251,6 +251,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	for {
 		var frames []agentstream.Frame
 		var size int
+		var reply agentStreamReplay
 		var gotReply bool
 		// A held view takes no frame from its queue until the session answers: the push that queued
 		// one left the wake set, so the first loop after the answer sends them, behind the replay.
@@ -266,7 +267,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		case <-dropped:
 		case <-wake:
 			frames, size = queue.take()
-		case replay = <-replies:
+		case reply = <-replies:
 			gotReply = true
 		case <-rearm.C():
 			rearm.Took()
@@ -280,7 +281,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 				s.endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
 				return
 			}
-			if replies == nil {
+			if state == replayAnswered {
 				rearm.Next()
 			} else {
 				go func(out chan<- agentStreamReplay) {
@@ -297,11 +298,8 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return
 		}
 		if gotReply {
-			if !answer(replay) {
+			if !answer(reply) {
 				return
-			}
-			if state == replayAnswered {
-				replies = nil
 			}
 			rearm.Next()
 			continue

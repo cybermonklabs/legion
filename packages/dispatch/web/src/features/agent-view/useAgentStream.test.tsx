@@ -247,7 +247,7 @@ test.each([true, false])(
       liveFrame(socket, PLANNER, notice);
       expect(socket.subscribes()).toHaveLength(2);
 
-      // The new reply can time out while live turns continue. The gap still starts after t2.
+      // Live turns can arrive before the new subscription's replay. The gap still starts after t2.
       responder(socket, PLANNER, false);
       liveFrame(socket, PLANNER, turn("t6", 6, 104));
       expect(result.current.history.gaps).toEqual([{ beforeMessageId: "t6", kind: "waiting" }]);
@@ -379,7 +379,7 @@ test("a publisher's first watch asks a mounted view to recover turns missed acro
 });
 
 test.each([true, false])(
-  "a bounded retry leaves a gap after the first replay times out (watermark: %s)",
+  "a live turn before the first replay leaves a loadable gap between them (watermark: %s)",
   async (hasWatermark) => {
     const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
       frames: [turn("t1", 1, 1), turn("t2", 2, 1), turn("t3", 3, 1), turn("t4", 4, 1)],
@@ -391,7 +391,7 @@ test.each([true, false])(
       const { result } = renderStream(PLANNER);
       const socket = sockets.latest();
       act(() => socket.open());
-      // The timeout and successful retry have the same verdict, so the relay reports it only once.
+      // One responder verdict comes before both the live turn and the replay.
       responder(socket, PLANNER, true);
       liveFrame(socket, PLANNER, turn("t3", 3, 103));
       expect(result.current.replays).toBe(0);

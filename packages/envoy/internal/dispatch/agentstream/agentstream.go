@@ -193,19 +193,7 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 	return func() { _ = subscription.Unsubscribe() }, nil
 }
 
-// Replay asks the session for its live transcript on a reply subject that names the session
-// (bus.SessionReplySubject under a new inbox). A session's own grant (natsgrant.Session) publishes
-// bus.SessionReplies, its replies under its own id alone, in place of every _INBOX. subject, so a
-// session on that grant cannot answer nats.go's own request inbox, and no other session on such a
-// grant can answer this one. A holder of the shared session user or of a host user subscribes every
-// session's control subject and may publish to every _INBOX. subject, so it still can, and Replay
-// returns whatever history it sends. requestControl takes the answer over this request's own
-// channel subscription, as bus.Client.RequestCore takes the connection probe's.
-//
-// The connection lock can delay subscription, publication or cleanup. controlReply lets the
-// viewer wait on its own context, not on those calls. A session that does not answer before that
-// context ends, a slow one or one cut off from Dispatch, gives no history and no empty one: Replay
-// returns an error wrapping the context's, so the viewer cannot read the silence as empty history.
+// Replay asks the session for its live transcript.
 func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
 	frame, err := n.controlReply(ctx, sessionID, []byte(controlReplay), false)
 	if err != nil {

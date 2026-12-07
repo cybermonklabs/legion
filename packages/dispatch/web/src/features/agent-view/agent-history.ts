@@ -478,7 +478,7 @@ export function anchorPendingGap(
       (message) => compareMessages(message, older) > 0 && Object.hasOwn(applied, `m:${message.id}`)
     );
     if (newer === undefined) return history;
-    // A live frame after a replay timeout does not prove continuity with the retained turns.
+    // A live frame before the replay does not prove continuity with the retained turns.
     return { ...history, gaps: [...history.gaps, { kind: "waiting", newer, older }] };
   }
   const { error, keptIds, older, replayBefore, walkedBeforeEnd } = pendingGap;
@@ -596,8 +596,8 @@ export function acceptHistoryReplay(
   // retained turns again.
   if (history.pendingGap?.walkedBeforeEnd) history = { ...history, pendingGap: undefined };
   const records = recordCoverage(frames, history.predecessors);
-  // The first request can time out before any turns arrived. A bounded retry must account
-  // for turns the view received live in the meantime, even without a new responder event.
+  // Turns can arrive live before a replay the view asked for while it held none. Accepting the
+  // replay must account for them, even without a new responder event.
   const retained = history.beforeReplay;
   const kept =
     boundary !== undefined ? [] : retained?.length ? retained : previous.conversation.messages;

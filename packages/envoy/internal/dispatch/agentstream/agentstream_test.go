@@ -117,10 +117,8 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 }
 
 // No subscriber, a subscriber that stays silent, and a subscriber that sends an empty reply have
-// distinct answers on Replay's own reply subject: nobody on the control subject is ErrNoResponder,
-// the server's no-responders status, and not the deadline; a session that keeps silent is the
-// deadline's error once it passes, neither ErrNoResponder nor a history; an empty reply is an empty
-// history and no error. The relay retries the first two and accepts the last as empty history.
+// distinct answers on Replay's own reply subject. The relay retries the first two and accepts the
+// last as empty history.
 func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
 	uri, dispatch, seeds := agentstreamtest.Hub(t, "ses_silent", "ses_empty")
 	silent, err := testnats.ConnectSeed(t, uri, seeds["ses_silent"])

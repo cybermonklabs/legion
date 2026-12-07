@@ -223,11 +223,10 @@ func (r *replayRig) endByOverflow(t *testing.T) {
 	}
 }
 
-// A page rebuilds a view's transcript only from the session's replay, so a frame of the session
-// sent before a replay lands on the transcript the page kept. When the page opens the view again -
-// after a drop of Dispatch's own NATS connection, or after the view before it fell behind - the
-// frames the session published in the gap are in no transcript, and a frame sent before the replay
-// would lay new turns after old ones with nothing between them. The relay cannot tell such an open
+// When the page opens a view again - after a drop of Dispatch's own NATS connection, or after the
+// view before it fell behind - the session may have published frames the view never got. The page
+// would mark a gap before a frame sent ahead of the replay, but could load that gap only from the
+// cursor a replay gives, so the relay sends the replay first. The relay cannot tell such an open
 // from a first one. So in each, a session that answers on its control subject but holds back its
 // replay past agentStreamReplayTimeout gets no frame to the page before its replay, or the relay
 // ends the view; once the session answers, the view gets the replay and then the frame within
@@ -361,10 +360,11 @@ func emptyHistory(t *testing.T, rig *replayRig) {
 // opens again hears that nobody answers. A view that went on after a responder answer of false
 // could still send the held frame once that answer had gone, so the row takes only the end.
 //
-// The re-arm's work ends in one of two ways on the view's goroutine: it sends the end before it
-// returns, or it arms the view's next re-arm, agentStreamWatchInterval later, only once it has
-// returned. So once the next re-arm is armed, an end the re-arm sent is already on the stream, and
-// none there is a view left held and silent.
+// The re-arm's replay request runs on a goroutine of its own, and the view's loop takes its reply:
+// for a reply that finds nobody listening it sends the end and returns, and for any other it arms
+// the view's next re-arm, agentStreamWatchInterval later. So the loop sends the end before it
+// could arm the next re-arm, and a next re-arm armed with no end on the stream is a view left held
+// and silent.
 // The wait counts the armed timers due then before the re-arm runs, as another timer of the
 // server's could be due at the same moment.
 func sessionLeaves(t *testing.T, rig *replayRig) {
@@ -374,16 +374,7 @@ func sessionLeaves(t *testing.T, rig *replayRig) {
 	rig.session.leave(t)
 	rig.fake.AwaitArmedAt(t, "the view's next re-arm of the session", rearm)
 	next := rearm.Add(agentStreamWatchInterval)
-	armedAtNext := func() int {
-		count := 0
-		for _, at := range rig.fake.Armed() {
-			if at.Equal(next) {
-				count++
-			}
-		}
-		return count
-	}
-	before := armedAtNext()
+	before := armedCountAt(rig.fake, next)
 	rig.fake.Set(rearm)
 	first := testwait.Until(t, "the view's frame after the re-arm that found nobody listening, or its next re-arm armed",
 		func() (any, bool) {
@@ -392,7 +383,7 @@ func sessionLeaves(t *testing.T, rig *replayRig) {
 				return frame, true
 			default:
 			}
-			return nil, armedAtNext() > before
+			return nil, armedCountAt(rig.fake, next) > before
 		})
 	if first == nil {
 		select {

@@ -796,6 +796,18 @@ func (r *heldReplay) endedWith() error {
 	return r.ended
 }
 
+// armedCountAt counts the timers due at at that are pending on fake now, so a row that waits for
+// one more there counts past any timer of the server's own already due at the same moment.
+func armedCountAt(fake *clocktest.Fake, at time.Time) int {
+	count := 0
+	for _, armed := range fake.Armed() {
+		if armed.Equal(at) {
+			count++
+		}
+	}
+	return count
+}
+
 // A view whose first replay request timed out holds the session's frames and asks again at each
 // re-arm, on a goroutine of its own, until the session answers. While a retry waits, the view sends
 // the page no frame of the session, and its loop still serves it: a drop of the viewer ends the view
@@ -804,10 +816,10 @@ func (r *heldReplay) endedWith() error {
 // is in flight beside it. Once the session answers, the page gets the replay with no second
 // responder verdict, since the verdict has not changed, and then the frame the view held.
 //
-// The relay's hold sends no frame of the session before its replay: such a frame would land on the
-// transcript the page kept, with the turns the view missed neither shown nor marked. So here the
-// frame waits behind the replay, and the drop, which the loop takes while the retry waits, is what
-// shows the retry leaves the loop free.
+// The relay's hold sends no frame of the session before its replay: the page would mark a gap
+// before such a frame, but could load that gap only from the cursor a replay gives
+// (relayAgentConversation). So here the frame waits behind the replay, and the drop, which the loop
+// takes while the retry waits, is what shows the retry leaves the loop free.
 //
 // The server's clock is a fake only the test moves, so each request ends by its deadline when the
 // test moves the clock there, by its view's end, or by the release.
@@ -844,15 +856,6 @@ func TestAgentStreamHoldsLiveFramesWhileATimedOutReplayIsRetriedOffItsLoop(t *te
 		memory.Publish(plannerSessionID, agentstream.Frame(liveFrame))
 		return retry, retryAt
 	}
-	armedAt := func(at time.Time) int {
-		count := 0
-		for _, armed := range fake.Armed() {
-			if armed.Equal(at) {
-				count++
-			}
-		}
-		return count
-	}
 
 	// The clock stays at the re-arm, so the retry can end only by the view's end. The page reads
 	// the end next: no frame of the session went before it.
@@ -869,7 +872,7 @@ func TestAgentStreamHoldsLiveFramesWhileATimedOutReplayIsRetriedOffItsLoop(t *te
 
 	retry, retryAt := retrying("agent")
 	nextWatch := retryAt.Add(agentStreamWatchInterval)
-	early := armedAt(nextWatch)
+	early := armedCountAt(fake, nextWatch)
 	fake.Set(retryAt.Add(agentStreamReplayTimeout))
 	fake.AwaitArmedCountAt(t, "the next re-arm, once the loop has the timed-out retry's reply", nextWatch, early+1)
 	if err := retry.endedWith(); !errors.Is(err, context.DeadlineExceeded) {
@@ -978,12 +981,7 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 			retry := fake.Now().Add(agentStreamRetry)
 			// A timer of the server's own due at the same moment would answer a wait for one armed
 			// there, so the wait counts the view's retry past those armed before the view started.
-			before := 0
-			for _, at := range fake.Armed() {
-				if at.Equal(retry) {
-					before++
-				}
-			}
+			before := armedCountAt(fake, retry)
 			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
 			t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			fake.AwaitArmedCountAt(t, "the failed view's retry", retry, before+1)

@@ -147,12 +147,12 @@ export const NOT_ANSWERING_EMPTY_TEXT = `${NOT_ANSWERING_WHY} Nothing appears he
  *  them the session's own: above the session's own it says `NOT_ANSWERING_GAP_NOTICE`. */
 export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive until it answers.`;
 
-/** The line above a transcript that holds turns of the session's own that reached this view -
- *  replayed, streamed or loaded from its history - once the relay says nobody answers: turns the
- *  session took after the last that reached the view may be in no transcript at all - Dispatch ends
- *  a view whose session stops answering while the view waits for its replay, and the view opened
- *  again hears that nobody answers - and nothing streams in until it answers. Alone, or before the
- *  registry's sentence (`silenceTexts`). */
+/** The line above a transcript that holds turns of the session's own - replayed, streamed, kept
+ *  through a rebuild or loaded from its history - once the relay says nobody answers: turns the
+ *  session took after the last that reached the view may be missing from this view - Dispatch
+ *  ends a view whose session stops answering while the view waits for its replay, and the view
+ *  opened again hears that nobody answers - and nothing streams in until it answers. Alone, or
+ *  before the registry's sentence (`silenceTexts`). */
 export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
 
 /** What the transcript says, in its empty slot and above its turns alike, while the registry's
