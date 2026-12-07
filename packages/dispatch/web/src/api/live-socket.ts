@@ -631,7 +631,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         return;
       default:
         console.error(
-          `live socket: a ${frame.type} frame for a ${sub.kind} subscription`,
+          "live socket: a frame for a subscription of another kind",
+          frame.type,
+          sub.kind,
           frame.sub
         );
     }
