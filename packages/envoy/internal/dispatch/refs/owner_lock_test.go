@@ -49,7 +49,10 @@ func commentRows(t *testing.T, database *store.Store, what, query, comment strin
 // be whichever of the two wrote last, and the comment would cite what neither body cites.
 //
 // Both drainers run the one edit below, so each of its assertions holds for both, and each case is
-// named for the drainer a failure came from.
+// named for the drainer a failure came from. Each drain runs on a pool of its own, whose tracer
+// names the backend of each statement it runs while it runs (storetest.RunningStatements): the
+// wait is for the drain's own backend to queue behind the edit, and that backend is the one read
+// for a transaction id (storetest.HoldsTransactionID).
 func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 	t.Parallel()
 	for _, drainer := range []struct {
@@ -183,18 +186,24 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 				t.Fatalf("plan the edited comment's references: %v", err)
 			}
 
-			// The drainer draining the comment, on a connection of its own.
+			// The drainer draining the comment, on a pool of its own.
+			drain := storetest.NewRunningStatements("")
+			drainStore := storetest.TracedStore(t, database, drain)
 			drained := make(chan drainAnswer, 1)
 			go func() {
-				drained <- drainer.drain(ctx, database, comment, enqueuedAt)
+				drained <- drainer.drain(ctx, drainStore, comment, enqueuedAt)
 			}()
-			answer, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the drain", drained)
+			drainPID, answer, early := storetest.WaitForRunningQueuedBehind(t, editor, drain, drained)
 			if early {
 				t.Fatalf("the drain answered (indexed %v, error %v) without waiting for the comment's owner lock, which the edit holds through its read phase",
 					answer.indexed, answer.err)
 			}
-			if holdingXid != 0 {
-				t.Fatalf("%d backends hold a transaction id while they wait on the owner lock, want none: the drain reads and plans before its first write", holdingXid)
+			holdingXid, err := storetest.HoldsTransactionID(ctx, database, drainPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdingXid {
+				t.Fatalf("the drain's backend %d holds a transaction id while it waits on the owner lock, want none: the drain reads and plans before its first write", drainPID)
 			}
 			var revision int
 			var owedAt *time.Time

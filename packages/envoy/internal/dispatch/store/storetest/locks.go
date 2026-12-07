@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -125,8 +126,9 @@ var waitingBehindHolder = waitingBehind("pg_backend_pid()")
 // exhausted. It reads pg_locks, not pg_stat_activity, whose view is frozen for the rest of a
 // transaction once read. It counts every backend behind the holder, a background document
 // settlement's among them; a test that must know the call under test is the one waiting watches
-// that call's backend instead (QueuedBehind, WaitForEachQueuedBehind), or counts the backends of
-// the pools it named alone (LockWaitersFrom).
+// that call's backend instead (QueuedBehind, WaitForEachQueuedBehind, or WaitForRunningQueuedBehind
+// for a backend only a statement of the call names), or counts the backends of the pools it named
+// alone (LockWaitersFrom).
 func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d backends to queue behind the held lock (the count last read)", want), func() (int, bool) {
@@ -295,6 +297,71 @@ func WaitForQueuedBehindBackend[T any](t testing.TB, database *store.Store, hold
 		return fmt.Sprintf("not queued behind backend %d and not answered; backend %d waits for: %s", holderPID, pid, waits), false
 	})
 	return answer, early
+}
+
+// RunningQueuedBehind reports a backend that runs one of running's statements now
+// (RunningStatements) and waits on a lock holder's transaction owns, directly or behind an earlier
+// waiter (QueuedBehind), reading through holder's own connection for the reason WaitForLockWaiters
+// gives: the backend of the call under test that sent the statement, named by that statement while
+// it runs, so no other backend queued behind the same lock answers for the call. It answers false
+// while none has queued. It fails no test, so a wait of the test's own can read it beside what
+// else it checks.
+func RunningQueuedBehind(ctx context.Context, holder pgx.Tx, running *RunningStatements) (uint32, bool, error) {
+	for _, pid := range running.Backends() {
+		queued, err := QueuedBehind(ctx, holder, pid)
+		if err != nil {
+			return 0, false, err
+		}
+		if queued {
+			return pid, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+// WaitForRunningQueuedBehind waits until a backend that runs one of running's statements queues
+// behind a lock holder's transaction owns (RunningQueuedBehind), polling through holder's own
+// connection, and returns that backend's pid. It returns the call's answer and true if the call
+// answers on answered before such a backend has queued: such a call never waited on the lock, and
+// the caller fails with what it answered. It fails the test if neither ever happens, naming each
+// backend that ran one of the statements at the last try and the locks it waited for
+// (LockWaitsOf).
+func WaitForRunningQueuedBehind[T any](t testing.TB, holder pgx.Tx, running *RunningStatements, answered <-chan T) (uint32, T, bool) {
+	t.Helper()
+	var answer T
+	var early bool
+	var pid uint32
+	ctx := context.Background()
+	testwait.Until(t, "a backend running the call's statement to queue behind the lock, or the call to answer", func() (string, bool) {
+		select {
+		case answer = <-answered:
+			early = true
+			return "answered", true
+		default:
+		}
+		queuedPID, queued, err := RunningQueuedBehind(ctx, holder, running)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if queued {
+			pid = queuedPID
+			return fmt.Sprintf("backend %d queued", pid), true
+		}
+		backends := running.Backends()
+		if len(backends) == 0 {
+			return "no backend runs the call's statement, and the call has not answered", false
+		}
+		waits := make([]string, 0, len(backends))
+		for _, backend := range backends {
+			lock, err := LockWaitsOf(ctx, holder, backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waits = append(waits, fmt.Sprintf("backend %d waits for: %s", backend, lock))
+		}
+		return "none queued behind the holder, and the call has not answered; " + strings.Join(waits, "; "), false
+	})
+	return pid, answer, early
 }
 
 // lockWaitsOf is the read LockWaitsOf makes, with the backend's pid as $1.

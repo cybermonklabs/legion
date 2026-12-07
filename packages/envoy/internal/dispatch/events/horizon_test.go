@@ -655,11 +655,12 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	defer cancel()
 	before := commitHorizonEvent(ctx, t, database)
 	gate := holdObservationGate(ctx, t, database)
-	db := &pausedHorizonDB{HorizonDB: database.Pool}
+	observation := storetest.NewRunningStatements(pausedObservationStatement)
+	db := &pausedHorizonDB{HorizonDB: storetest.Traced(t, database.Pool, observation, nil)}
 	db.armed.Store(true)
 	horizon := NewHorizon(db)
 	answered := safeInBackground(ctx, horizon)
-	awaitObservationAtGate(ctx, t, database, "between its two reads")
+	awaitObservationAtGate(t, gate, observation, answered, "between its two reads")
 	writer, _ := openEventWriter(ctx, t, database)
 	open := insertHorizonEvent(ctx, t, writer)
 	committed := commitHorizonEvent(ctx, t, database)
@@ -729,11 +730,12 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	open := insertHorizonEvent(ctx, t, writer)
 	committed := commitHorizonEvent(ctx, t, database)
 	gate := holdObservationGate(ctx, t, database)
-	db := &pausedHorizonDB{HorizonDB: database.Pool, withinWriters: true}
+	observation := storetest.NewRunningStatements(pausedXactIDFunction)
+	db := &pausedHorizonDB{HorizonDB: storetest.Traced(t, database.Pool, observation, nil), withinWriters: true}
 	db.armed.Store(true)
 	horizon := NewHorizon(db)
 	answered := safeInBackground(ctx, horizon)
-	awaitObservationAtGate(ctx, t, database, "inside its read of the event writers")
+	awaitObservationAtGate(t, gate, observation, answered, "inside its read of the event writers")
 	// A prepared transaction's name is the server's, not the database's, and so is a transaction
 	// id: a name made from the writer's id is one no other test's prepared transaction has.
 	gid := fmt.Sprintf("horizon-test-%d", writerXid)
@@ -790,31 +792,26 @@ func holdObservationGate(ctx context.Context, t *testing.T, database *store.Stor
 	return gate
 }
 
-// awaitObservationAtGate waits until a backend of this database waits on the gate's lock
-// (holdObservationGate): the paused observation has reached the gate. where names the place the
-// observation waits at, for the failure.
-//
-// The wait is for this database's waiter on the gate's own key: a waiter on an advisory lock in
-// another database of the shared server would end it before the observation reached the gate, and
-// the test would then pass with the order it checks broken.
-func awaitObservationAtGate(ctx context.Context, t *testing.T, database *store.Store, where string) {
+// awaitObservationAtGate waits until the paused observation's backend queues behind the gate's
+// lock (holdObservationGate): the observation has reached the gate. observation is the tracer of
+// the pool the observation runs on (storetest.RunningStatements), which names the backend running
+// the paused batch, by the statement the pause put in it, while it runs, so no other backend
+// queued behind the gate ends the wait. It fails the test if the observation answers on answered
+// first: it never reached the gate. where names the place the observation waits at, for the
+// failure.
+func awaitObservationAtGate(t *testing.T, gate pgx.Tx, observation *storetest.RunningStatements, answered <-chan observationAnswer, where string) {
 	t.Helper()
-	testwait.Until(t, "the observation to reach the gate "+where, func() (bool, bool) {
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_locks
-				where locktype = 'advisory' and not granted
-					and database = (select oid from pg_database where datname = current_database())
-					and classid = 0 and objid = $1 and objsubid = 1)
-		`, pausedObservationLock).Scan(&waiting); err != nil {
-			t.Fatalf("read whether the observation waits on the gate: %v", err)
-		}
-		return waiting, waiting
-	})
+	if _, got, early := storetest.WaitForRunningQueuedBehind(t, gate, observation, answered); early {
+		t.Fatalf("the observation answered %d, %v before it reached the gate %s", got.safe, got.err, where)
+	}
 }
 
 // pausedObservationLock is the advisory lock key a pausedHorizonDB's observation waits on.
 const pausedObservationLock = 4913
+
+// pausedObservationStatement is the statement a pausedHorizonDB adds between the observation's two
+// reads, which waits on pausedObservationLock.
+const pausedObservationStatement = `select pg_advisory_xact_lock($1)`
 
 // observerXactIDCall is the call oldestEventWriterSQL makes between its two steps, for the
 // observer's own transaction id.
@@ -848,7 +845,7 @@ func (db *pausedHorizonDB) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 		case index == 3 && db.withinWriters:
 			sql = strings.Replace(sql, observerXactIDCall, pausedXactIDFunction+"()", 1)
 		case index == 3:
-			paused.Queue(`select pg_advisory_xact_lock($1)`, pausedObservationLock)
+			paused.Queue(pausedObservationStatement, pausedObservationLock)
 		}
 		paused.Queue(sql, query.Arguments...)
 	}

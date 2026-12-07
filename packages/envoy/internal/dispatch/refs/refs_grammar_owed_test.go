@@ -227,13 +227,16 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 		t.Fatalf("hold the comment's owner lock as an edit does: %v", err)
 	}
 
-	// The drain runs off the test's goroutine, so the test sees whether it waits on the owner lock
-	// the edit holds: a drain that reads the text before it locks the source answers before any
-	// backend waits on that lock, and one that locks first is seen waiting, and fails then.
-	drained := scopeDrainInBackground(ctx, database, quiet)
-	answer, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain of a comment an edit holds", drained)
+	// The drain runs off the test's goroutine, on a pool of its own whose tracer names the backend
+	// of each statement it runs while it runs (storetest.RunningStatements), so the test sees
+	// whether that backend waits on the owner lock the edit holds: a drain that reads the text
+	// before it locks the source answers before its backend waits on that lock, and one that locks
+	// first is seen waiting, and fails then.
+	drain := storetest.NewRunningStatements("")
+	drained := scopeDrainInBackground(ctx, storetest.TracedStore(t, database, drain), quiet)
+	pid, answer, early := storetest.WaitForRunningQueuedBehind(t, edit, drain, drained)
 	if !early {
-		t.Fatalf("the scope drain of a comment an edit holds waited on the comment's owner lock, want it passed over without waiting: it locks a source before it reads it")
+		t.Fatalf("the scope drain of a comment an edit holds waited on the comment's owner lock on backend %d, want it passed over without waiting: it locks a source before it reads it", pid)
 	}
 	if answer.err != nil || answer.indexed {
 		t.Fatalf("the scope drain of a comment an edit holds = %v (%v), want it passed over without waiting", answer.indexed, answer.err)
@@ -252,9 +255,10 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 // A text worth a re-index is read again under its source's owner lock, the lock an edit of that
 // text holds from before its first read to its commit (readSourceUnderOwner), so the scope drain
 // re-indexes the text the edit wrote rather than the one it read before the lock. The test holds
-// the owner lock as the edit does, lets the drain queue behind it, and commits an edit that drops
-// the comment's `#id`: under the lock the drain reads the edited text, finds nothing to move and
-// writes nothing; read before the lock it would index the text the edit replaced.
+// the owner lock as the edit does, lets the drain queue behind it - the drain's own backend, on a
+// pool of its own whose tracer names it (storetest.RunningStatements) - and commits an edit that
+// drops the comment's `#id`: under the lock the drain reads the edited text, finds nothing to move
+// and writes nothing; read before the lock it would index the text the edit replaced.
 func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -277,12 +281,19 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 		t.Fatalf("take the comment's owner lock as an edit does: %v", err)
 	}
 
-	drained := scopeDrainInBackground(ctx, database, comment)
-	if answer, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain", drained); early {
+	drain := storetest.NewRunningStatements("")
+	drained := scopeDrainInBackground(ctx, storetest.TracedStore(t, database, drain), comment)
+	pid, answer, early := storetest.WaitForRunningQueuedBehind(t, edit, drain, drained)
+	if early {
 		t.Fatalf("the scope drain answered (indexed %v, error %v) without waiting for the comment's owner lock, which the edit holds",
 			answer.indexed, answer.err)
-	} else if holdingXid != 0 {
-		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none: the drain reads and plans before its first write", holdingXid)
+	}
+	holdingXid, err := storetest.HoldsTransactionID(ctx, database, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holdingXid {
+		t.Fatalf("the scope drain's backend %d waits on the owner lock holding a transaction id, want none: the drain reads and plans before its first write", pid)
 	}
 	if _, err := edit.Exec(ctx, `update comments set body = 'No question cited.' where id = $1`, comment); err != nil {
 		t.Fatalf("edit the comment: %v", err)

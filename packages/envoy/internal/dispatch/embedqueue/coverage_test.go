@@ -620,7 +620,10 @@ func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 
 // The repair is a compare-and-swap: a trigger write that commits after the pass read the row and
 // before it updated it wins, keeping the trigger's text, hash, claim and counters. The trigger's
-// transaction holds the row while the pass's update waits on it, so the interleaving is exact.
+// transaction holds the row while the pass's update waits on it, so the interleaving is exact. The
+// pass runs on a pool of its own, as a second process's is, whose tracer names the backend of each
+// statement it runs while it runs (storetest.RunningStatements): the wait is for the pass's own
+// statement to queue behind the writer.
 func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -644,12 +647,15 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 		t.Fatalf("claim the live row: %v", err)
 	}
 
-	second := storetest.SecondProcess(t, database)
+	pass := storetest.NewRunningStatements("")
+	second := storetest.TracedStore(t, database, pass)
 	passDone := make(chan error, 1)
 	go func() {
 		passDone <- Cover(ctx, Deps{Store: second, Embedder: newPlaceEmbedder(configuredIdentity)})
 	}()
-	storetest.WaitForLockWaiters(t, writer, 1)
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, writer, pass, passDone); early {
+		t.Fatalf("Cover returned (%v) before it queued behind the live write", err)
+	}
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the live write: %v", err)
 	}
@@ -1567,8 +1573,13 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 	fillCounts(t, database)
 
 	// Run reaches the database through the proxy, which holds the scan loop's claim open once
-	// the claim's row, the only message longer than the long title, reaches the client.
+	// the claim's row, the only message longer than the long title, reaches the client. The pool's
+	// tracer names the backend running the pass's insert of the issue kind's missing rows
+	// (insertMissingIssues) while it runs (storetest.RunningStatements), the statement the test
+	// waits for behind its uncommitted insert.
 	config := database.Pool.Config().Copy()
+	inserts := storetest.NewRunningStatements(insertMissingIssues)
+	config.ConnConfig.Tracer = inserts
 	proxy := startPausingProxy(t, net.JoinHostPort(config.ConnConfig.Host, strconv.Itoa(int(config.ConnConfig.Port))), len(longTitle))
 	released := false
 	releaseProxy := func() {
@@ -1612,7 +1623,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 
 	testwait.Receive(t, "the scan loop's claim of SIDE-2 to reach the client", proxy.paused)
 	// The pass's insert of the issue kind's missing rows queues behind the test's uncommitted one.
-	storetest.WaitForLockWaiters(t, insert, 1)
+	storetest.WaitForRunningQueuedBehind[struct{}](t, insert, inserts, nil)
 	if err := insert.Commit(ctx); err != nil {
 		t.Fatalf("commit SIDE-1's row: %v", err)
 	}

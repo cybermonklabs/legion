@@ -84,7 +84,9 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 // lock before it writes (lockObjectOwners), so it waits for the removal, reads under that lock that
 // the document is gone, and writes no node for it: the removal's gone statement stands, and the
 // census names nothing. Here the removal holds the issue's owner lock, with its node stated gone
-// and its row deleted, while the batch is shown queued behind it; then the removal commits.
+// and its row deleted, while the batch is shown queued behind it - the batch runs on a pool of its
+// own, whose tracer names the backend of each statement it runs while it runs
+// (storetest.RunningStatements), so that backend is the one watched - and then the removal commits.
 //
 // Its control is the batch's owner lock taken out: the batch then reads the row the removal has not
 // committed yet, waits only on the node, and moves it live after the removal commits, which the
@@ -123,12 +125,14 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 		err     error
 	}
 	answered := make(chan answer, 1)
+	batch := storetest.NewRunningStatements("")
+	batchStore := storetest.TracedStore(t, database, batch)
 	go func() {
-		written, err := writeObjectBatch(ctx, database, kind, nodes)
+		written, err := writeObjectBatch(ctx, batchStore, kind, nodes)
 		answered <- answer{written, err}
 	}()
-	if queued := storetest.WaitForLockWaiters(t, removal, 1); queued < 1 {
-		t.Fatal("the batch never queued behind the removal, so this test proves nothing")
+	if _, got, early := storetest.WaitForRunningQueuedBehind(t, removal, batch, answered); early {
+		t.Fatalf("the batch answered %+v, %v and never queued behind the removal, so this test proves nothing", got.written, got.err)
 	}
 	if err := removal.Commit(ctx); err != nil {
 		t.Fatalf("commit the removal: %v", err)

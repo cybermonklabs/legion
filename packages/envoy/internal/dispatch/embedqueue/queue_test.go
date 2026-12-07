@@ -840,15 +840,22 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	// computed, and the reservation returns only once the test moves the clock there. A
 	// reservation that armed that deadline and returned without waiting it out (its wait left to
 	// a goroutine of its own) would arm the same deadline and write the same balance: the read of
-	// reserved before the clock moves is what tells it from one that waits.
+	// reserved before the clock moves is what tells it from one that waits. It reserves on a pool
+	// of its own, whose tracer names the backend of each statement it runs while it runs
+	// (storetest.RunningStatements): the wait is for the reservation's own statement to queue
+	// behind the seed.
 	fake := newQueueClock(t, database)
 	start := fake.Now()
+	reservation := storetest.NewRunningStatements("")
+	reserving := storetest.TracedStore(t, database, reservation)
 	reserved := make(chan struct{})
 	go func() {
 		defer close(reserved)
-		reserveTokens(ctx, Deps{Store: database, Clock: fake}, 2, ceiling, nil)
+		reserveTokens(ctx, Deps{Store: reserving, Clock: fake}, 2, ceiling, nil)
 	}()
-	storetest.WaitForLockWaiters(t, seed, 1)
+	if _, _, early := storetest.WaitForRunningQueuedBehind(t, seed, reservation, reserved); early {
+		t.Fatal("the reservation returned before it queued behind the seeded deficit's lock")
+	}
 	var seeded time.Time
 	if err := seed.QueryRow(ctx, `update embeddings_rate_limit set last_refill_at = clock_timestamp() returning last_refill_at`).Scan(&seeded); err != nil {
 		t.Fatalf("stamp the deficit's refill time: %v", err)
@@ -2055,7 +2062,9 @@ func TestRunReturnsWithinItsBoundWhenItsContextEndsDuringAnEmbed(t *testing.T) {
 // Run returns once its context ends while a scan pass waits inside a statement: the scan's claim
 // queues behind a lock on embeddings that the test holds, and Run returns while the test still
 // holds it, so the cancel is what ended the statement. A statement on a context of its own, or one
-// the cancel does not reach, waits for the lock, and Run does not return.
+// the cancel does not reach, waits for the lock, and Run does not return. Run's pool names the
+// backend running the scan's claim (scanPending) while it runs (storetest.RunningStatements), and
+// the wait is for that backend, read before the cancel.
 func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2064,8 +2073,9 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	fake := newQueueClock(t, database)
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
+	claims := storetest.NewRunningStatements("claimed as (")
 	stop := loop.start(t, ctx, Deps{
-		Store:          database,
+		Store:          storetest.TracedStore(t, database, claims),
 		Embedder:       newSyncEmbedder(configuredIdentity),
 		coverageParked: closeOnceSettled(parked),
 	})
@@ -2089,7 +2099,7 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 		t.Fatalf("the scan loop rests after the test's signal, want the scan the signal earns armed")
 	}
 	loop.fire(wait)
-	storetest.WaitForLockWaiters(t, hold, 1)
+	storetest.WaitForRunningQueuedBehind[struct{}](t, hold, claims, nil)
 
 	stop()
 	requireNoTimer(t, fake)

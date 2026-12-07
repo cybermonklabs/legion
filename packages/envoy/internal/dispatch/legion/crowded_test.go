@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -519,19 +520,14 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 	}
 }
 
-// readsLockWaiters counts the statements of the rig's database that wait for a lock on
-// legion_reads.
-func readsLockWaiters(t *testing.T, rig *intakeRig) int {
-	t.Helper()
-	var waiters int
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select count(*) from pg_locks
-		where not granted and relation = 'legion_reads'::regclass
-			and database = (select oid from pg_database where datname = current_database())
-	`).Scan(&waiters); err != nil {
-		t.Fatalf("count the waits for a lock on legion_reads: %v", err)
-	}
-	return waiters
+// wholeReadRecords is a tracer for the intake's pool (storetest.Traced) that names the backend
+// running a whole read's insert of project's legion_reads row (recordRead's insertRead, of kind
+// read) while it runs (storetest.RunningStatements): the insert a batch of state events makes,
+// of kind events, is another statement's.
+func wholeReadRecords(project string) *storetest.RunningStatements {
+	return storetest.NewRunningStatementsWhere(func(sql string, args []any) bool {
+		return sql == insertRead && len(args) == 7 && args[0] == project && args[5] == readKindRead
+	})
 }
 
 // cursorWaitersBehindARecord counts the statements of the rig's database that wait for a lock
@@ -539,7 +535,7 @@ func readsLockWaiters(t *testing.T, rig *intakeRig) int {
 // (lockedCursorQuery), each blocked (pg_blocking_pids) by a statement that waits for a lock on
 // legion_reads: a message past the cap whose judgeCrowded waits on its project's cursor row behind
 // a whole read's record, which holds that row (recordWhole, lockCursor) while its insert of the
-// read's row waits (readsLockWaiters).
+// read's row waits (wholeReadRecords).
 func cursorWaitersBehindARecord(t *testing.T, rig *intakeRig) int {
 	t.Helper()
 	var waiters int
@@ -588,7 +584,8 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	// left is what is left of the starting read's minute when the messages past the cap arrive.
 	const left = 5 * time.Second
 	rig := newIntakeRig(t)
-	rig.start()
+	records := wholeReadRecords("INFRA")
+	rig.startWith(func(in *Intake) { in.pool = storetest.Traced(t, rig.database.Pool, records, nil) })
 	daemon := newFakeDaemon(t, daemonState("INFRA", 30, inPhase("implementing")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	var cursors int
@@ -605,8 +602,18 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	}
 
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 1 && readsLockWaiters(t, rig) > 0 }, func() string {
-		return fmt.Sprintf("control: the starting read's record does not wait on legion_reads: INFRA's daemon served %d reads", daemon.served())
+	rig.waitFor(20*time.Second, func() bool {
+		if daemon.served() < 1 {
+			return false
+		}
+		_, queued, err := storetest.RunningQueuedBehind(t.Context(), lock, records)
+		if err != nil {
+			t.Fatalf("read whether the starting read's record waits on legion_reads: %v", err)
+		}
+		return queued
+	}, func() string {
+		return fmt.Sprintf("control: the starting read's record (backends %v) does not wait on legion_reads: INFRA's daemon served %d reads",
+			records.Backends(), daemon.served())
 	})
 	// The starting read began as the daemon was called: the read after it is due a minute on, on the
 	// intake's clock.

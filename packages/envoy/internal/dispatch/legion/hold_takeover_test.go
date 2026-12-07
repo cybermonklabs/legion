@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/multitracer"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -452,12 +455,15 @@ func TestASettingWrittenWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutEleve
 // test holds legion_settings locked (access exclusive) while the second intake takes the durable
 // over. The redelivery waits for that lock on the project's runner (lockPosition), and the
 // take-over's settings read (ListSettings) waits for it before it queues the starting point. Once
-// both wait, the test lets the lock go, and the starting point queues behind the redelivery. And
+// both wait, the test lets the lock go, and the starting point queues behind the redelivery. The
+// second intake runs on a pool whose tracer names the backend running each of those two
+// statements while it runs (storetest.RunningStatements), and the test waits for those two
+// backends to queue behind the lock, so no other backend waiting there stands for either. And
 // the second intake's clock stands still clamp before the read is due until the redelivery has
 // gone back (heldLine), as it would where the redelivery came a moment before the minute ended: the
 // redelivery finds the read not due and goes back for clamp, and the starting point, which runs
 // right after it, finds the read due while the holder waits out its hand-back. The second intake
-// starts with startOn, which waits for the take-over's callback to have run its body and not for
+// starts as startOn starts one, on that pool: once the take-over's callback has run its body, not
 // the settings read it queued, which waits for the lock. The rig withholds the redelivery's
 // hand-back (withholdOf) until the test has seen the settings read run and then the starting
 // point it queued (barriers on settingsKey and on INFRA's runner), so no move of the clock brings
@@ -493,7 +499,12 @@ func TestATakeOverWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinut
 	away := len(rig.logRecords(heldLine))
 	clamped := rig.withholdOf(holder)
 	var back atomic.Bool
-	rig.startOn(func() time.Time {
+	// The redelivery reads INFRA's setting for share (lockPosition), and the take-over's settings
+	// read lists every setting (ListSettings).
+	redelivery := storetest.NewRunningStatements(`from legion_settings where project = $1 for share`)
+	lister := storetest.NewRunningStatements(`from legion_settings order by project`)
+	pool := storetest.Traced(t, rig.database.Pool, multitracer.New(redelivery, lister), nil)
+	rig.begin(clocktest.WithNow(rig.clock, func() time.Time {
 		now := rig.clock.Now()
 		if !back.Load() && len(rig.logRecords(heldLine)) == away {
 			if still := due.Add(-clamp); now.After(still) {
@@ -503,20 +514,20 @@ func TestATakeOverWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinut
 		}
 		back.Store(true)
 		return now
-	})
-	var readers, lister int
-	rig.waitFor(10*time.Second, func() bool {
-		if err := rig.database.Pool.QueryRow(t.Context(), `
-			select count(*) filter (where mode = 'RowShareLock'), count(*) filter (where mode = 'AccessShareLock')
-			from pg_locks
-			where relation = 'legion_settings'::regclass and not granted
-				and database = (select oid from pg_database where datname = current_database())
-		`).Scan(&readers, &lister); err != nil {
+	}), func(in *Intake) { in.pool = pool })
+	rig.awaitTakeOver()
+	queued := func(statement *storetest.RunningStatements) bool {
+		_, queued, err := storetest.RunningQueuedBehind(t.Context(), lock, statement)
+		if err != nil {
 			t.Fatalf("read the waits on legion_settings: %v", err)
 		}
-		return readers >= 1 && lister >= 1
+		return queued
+	}
+	rig.waitFor(10*time.Second, func() bool {
+		return queued(redelivery) && queued(lister)
 	}, func() string {
-		return fmt.Sprintf("%d statements wait for legion_settings for share and %d to read it, want the redelivery's and the take-over's settings read", readers, lister)
+		return fmt.Sprintf("the redelivery's read of INFRA's setting for share runs on backends %v and the take-over's settings read on %v, want each queued behind the lock of legion_settings",
+			redelivery.Backends(), lister.Backends())
 	})
 	before := daemon.served()
 	if err := lock.Commit(t.Context()); err != nil {

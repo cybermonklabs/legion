@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -1439,7 +1440,9 @@ var countsHolds = []struct{ group, kind string }{
 // (countsHolds), which a third transaction holds - locked for update, or for the fill, which finds
 // no base row, inserted and not committed - and which no writer's commit needs, since a write
 // inserts delta rows and never touches the base. The second writer commits while the statement
-// waits, then the hold ends. After the next fold, the counts equal main's statement's.
+// waits, then the hold ends. After the next fold, the counts equal main's statement's. run runs on
+// a pool of its own, whose tracer names the backend of each statement it runs while it runs
+// (storetest.RunningStatements), so the wait is for run's own statement to queue behind the hold.
 func requireCountsBesideLiveWrites(t *testing.T, fill bool, run func(CountsDeps, context.Context) error) {
 	t.Helper()
 	for _, held := range countsHolds {
@@ -1500,8 +1503,12 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsD
 	}
 
 	ran := make(chan error, 1)
-	go func() { ran <- run(CountsDeps{Store: database}, ctx) }()
-	storetest.WaitForLockWaiters(t, hold, 1)
+	statements := storetest.NewRunningStatements("")
+	runStore := storetest.TracedStore(t, database, statements)
+	go func() { ran <- run(CountsDeps{Store: runStore}, ctx) }()
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, hold, statements, ran); early {
+		t.Fatalf("the statement ended (%v) before it queued behind the hold", err)
+	}
 	committed := make(chan error, 1)
 	go func() { committed <- open.Commit(ctx) }()
 	// A commit that waited on the statement or the hold would never return: the hold ends only
@@ -1567,7 +1574,9 @@ const countsLockWaits = `
 // waits for the lock, and pg_locks names the first's backend as what it waits on. Once the hold
 // ends both end, the counts equal main's statement's, and pg_locks holds the counts lock for no
 // session, the two pooled connections that ran them still open: the lock ended with each
-// transaction.
+// transaction. The first runs on a pool of its own, whose tracer names the backend of each
+// statement it runs while it runs (storetest.RunningStatements): the wait is for that backend to
+// queue behind the hold, and it is the backend the second must wait on.
 func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 	t.Parallel()
 	ops := map[string]func(CountsDeps, context.Context) error{"fold": CountsDeps.fold, "recount": CountsDeps.recount}
@@ -1588,18 +1597,18 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			mustExec(t, hold, `select 1 from search_coverage_counts where kind = 'component' for update`)
 
 			ended := make(chan error, 2)
-			go func() { ended <- ops[order[0]](CountsDeps{Store: database}, ctx) }()
-			storetest.WaitForLockWaiters(t, hold, 1)
+			first := storetest.NewRunningStatements("")
+			firstStore := storetest.TracedStore(t, database, first)
+			go func() { ended <- ops[order[0]](CountsDeps{Store: firstStore}, ctx) }()
+			firstPID, err, early := storetest.WaitForRunningQueuedBehind(t, hold, first, ended)
+			if early {
+				t.Fatalf("the %s ended (%v) before it queued behind the hold", order[0], err)
+			}
 			var waiting, blockers []int32
 			var holders int
 			if err := database.Pool.QueryRow(ctx, countsLockWaits).Scan(&waiting, &blockers, &holders); err != nil || holders != 1 || len(waiting) != 0 {
 				t.Fatalf("while the %s is held, the counts lock is held by %d sessions and waited for by %v (%v), want held by it alone",
 					order[0], holders, waiting, err)
-			}
-			var holderPID int32
-			if err := database.Pool.QueryRow(ctx, `select pid from pg_locks where locktype = 'advisory' and granted
-				and database = (select oid from pg_database where datname = current_database())`).Scan(&holderPID); err != nil {
-				t.Fatalf("read the counts lock's holder: %v", err)
 			}
 			go func() { ended <- ops[order[1]](CountsDeps{Store: database}, ctx) }()
 			testwait.Until(t, "the "+order[1]+" waiting for the counts lock (the waiting backends last read)", func() ([]int32, bool) {
@@ -1608,8 +1617,8 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 				}
 				return waiting, len(waiting) == 1
 			})
-			if blockers[0] != holderPID {
-				t.Errorf("the %s waits for the counts lock on backend %d, want the %s's backend %d", order[1], blockers[0], order[0], holderPID)
+			if uint32(blockers[0]) != firstPID {
+				t.Errorf("the %s waits for the counts lock on backend %d, want the %s's backend %d", order[1], blockers[0], order[0], firstPID)
 			}
 			if err := hold.Rollback(ctx); err != nil {
 				t.Fatalf("end the hold: %v", err)
@@ -1765,7 +1774,11 @@ func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
 // ends at its own bound, T (coverageRecountTimeout) on the loop's clock, in the middle of its first
 // statement: the test holds search_coverage_issues, which that statement (staleIssueKeys) reads
 // and no fold does, and once the statement waits on the hold it moves the loop's clock to the
-// recount's deadline. It ends the hold after the third failure.
+// recount's deadline. It ends the hold after the third failure. The statement the wait watches is
+// the one each recount runs now, named on the loop's pool by the backend running it
+// (storetest.RunningStatements): an earlier recount's find has returned its error to the loop by
+// the time the next recount starts, so its backend, which may wait on the hold yet, never stands
+// for the next one's.
 func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1775,7 +1788,8 @@ func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 	drawn := []float64{0.5, 0.25, 0.75}
 	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
 	statements := &clockedStatements{clock: fake}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	finds := storetest.NewRunningStatements(staleIssueKeys)
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, multitracer.New(statements, finds), nil)}
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the hold: %v", err)
@@ -1789,7 +1803,7 @@ func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 		event := loop.next(t)
 		if event.recount {
 			if held {
-				storetest.WaitForLockWaiters(t, hold, 1)
+				storetest.WaitForRunningQueuedBehind[struct{}](t, hold, finds, nil)
 				deadline := event.at.Add(coverageRecountTimeout)
 				fake.AwaitArmedAt(t, "the recount's bound", deadline)
 				fake.Set(deadline)

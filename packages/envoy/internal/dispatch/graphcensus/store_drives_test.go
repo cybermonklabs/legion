@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // StoredKind is one kind of tuple a writer of the store appends: the kind of the node the tuple is
@@ -448,6 +448,26 @@ const seedScale = "0.0002"
 // seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.
 var seedStatementSpace = regexp.MustCompile(`\s+`)
 
+// seedApplication is the application_name of every connection the seed's run opens on its
+// database URL (seedDatabaseURL), by which the test tells the seed's backends from every other
+// backend of the database. It holds no character a URL's query escapes: pgconn reads a `+` there
+// as itself, not as a space, so an escaped name would not be the one pg_stat_activity shows.
+const seedApplication = "graphcensus-seed-run"
+
+// seedDatabaseURL is database's URL with every connection opened on it named seedApplication. Its
+// failure names nothing of the URL, which holds the database's password.
+func seedDatabaseURL(t *testing.T, database *store.Store) string {
+	t.Helper()
+	named, err := url.Parse(database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal("the test database's connection string does not parse as a URL")
+	}
+	query := named.Query()
+	query.Set("application_name", seedApplication)
+	named.RawQuery = query.Encode()
+	return named.String()
+}
+
 // seedRunDrives are the seed's three sites, each a drive of its own over one run of the seed on
 // an empty database of its own. The seed is package main, which no package can import, so the
 // test builds its binary (cmdtest.BuildCommand) and runs it as `go run ./cmd/dispatch-seed` would,
@@ -485,28 +505,42 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		}
 		return tx
 	}
-	// queuedAt waits for the seed to queue behind holder, and fails if it exits first or waits at
-	// any statement but one that starts as statement does.
+	// queuedAt waits for a backend of the seed (seedApplication) to queue behind holder, and fails
+	// if the seed exits first or waits at any statement but one that starts as statement does.
 	queuedAt := func(t *testing.T, holder pgx.Tx, table, statement string) {
 		t.Helper()
-		testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {
+		queue := testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {
 			select {
 			case <-process.Exited:
 				t.Fatalf("the seed exited before it queued behind the hold on %s; it wrote:\n%s", table, process.Output.String())
 			default:
 			}
-			waiters, err := storetest.LockWaiters(ctx, holder)
+			rows, err := database.Pool.Query(ctx, `
+				select pid from pg_stat_activity where datname = current_database() and application_name = $1
+			`, seedApplication)
 			if err != nil {
-				t.Fatalf("count the backends queued behind the hold on %s: %v", table, err)
+				t.Fatalf("read the seed's backends: %v", err)
 			}
-			queue := seedQueue{waiters: waiters, output: process.Output}
-			return queue, queue.waiters >= 1
+			backends, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+			if err != nil {
+				t.Fatalf("read the seed's backends: %v", err)
+			}
+			queue := seedQueue{backends: backends, output: process.Output}
+			for _, pid := range backends {
+				queued, err := storetest.QueuedBehind(ctx, holder, pid)
+				if err != nil {
+					t.Fatalf("read whether the seed's backend %d queued behind the hold on %s: %v", pid, table, err)
+				}
+				if queued {
+					queue.queued = pid
+					return queue, true
+				}
+			}
+			return queue, false
 		})
 		var waited string
-		if err := database.Pool.QueryRow(ctx, `
-			select query from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting+`
-		`).Scan(&waited); err != nil {
-			t.Fatalf("read the statement the seed waits at behind the hold on %s: %v", table, err)
+		if err := database.Pool.QueryRow(ctx, `select query from pg_stat_activity where pid = $1`, queue.queued).Scan(&waited); err != nil {
+			t.Fatalf("read the statement the seed's backend %d waits at behind the hold on %s: %v", queue.queued, table, err)
 		}
 		if folded := strings.TrimSpace(seedStatementSpace.ReplaceAllString(strings.ToLower(waited), " ")); !strings.HasPrefix(folded, statement) {
 			t.Fatalf("the seed waits behind the hold on %s at %q, not at its first %s: what it appended so far is not the sites before it alone",
@@ -525,7 +559,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		Drive: func(t *testing.T) {
 			t.Helper()
 			process = cmdtest.Start(t, "dispatch-seed", exec.Command(binary,
-				"--database-url", database.Pool.Config().ConnString(), "--scale", seedScale, "--no-migrate"))
+				"--database-url", seedDatabaseURL(t, database), "--scale", seedScale, "--no-migrate"))
 			queuedAt(t, asks, "asks", "insert into asks")
 		},
 		// The issues' nodes, which the seed writes before their documents, each document's node,
@@ -623,13 +657,14 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 }
 
 // seedQueue is one read of the wait for the seed to queue behind a hold (seedRunDrives' queuedAt):
-// how many backends wait behind the hold, and the seed's output, the buffer itself, which only the
-// wait's give-up copies.
+// the seed's backends, the one of them queued behind the hold (0 for none), and the seed's output,
+// the buffer itself, which only the wait's give-up copies.
 type seedQueue struct {
-	waiters int
-	output  *cmdtest.LockedBuffer
+	backends []uint32
+	queued   uint32
+	output   *cmdtest.LockedBuffer
 }
 
 func (q seedQueue) String() string {
-	return fmt.Sprintf("%d backends queued behind the hold; the seed wrote:\n%s", q.waiters, q.output)
+	return fmt.Sprintf("the seed's backends %v, none queued behind the hold; the seed wrote:\n%s", q.backends, q.output)
 }

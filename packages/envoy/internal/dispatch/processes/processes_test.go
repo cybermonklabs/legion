@@ -549,7 +549,10 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 // first's row and is refused, so exactly one of them registers; the first's heartbeat keeps it
 // live through the second's wait. Both are held at their first read of the registry by a lock
 // this test takes on the table, and released together, which is the moment two reads without the
-// registry's own lock would both find the registry empty.
+// registry's own lock would both find the registry empty. Each registers on a store of its own,
+// whose tracer the registry's pool Register opens from its configuration carries
+// (storetest.RunningStatements): the wait is for each registration's own backend to queue behind
+// the test's lock, directly or behind the other's registry lock.
 func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -564,10 +567,17 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 
 	fake := clocktest.New(time.Now())
 	pending := make(chan registered, 2)
+	var registrations []*storetest.RunningStatements
 	for _, setting := range []string{"K0", "K1"} {
-		startRegister(t, database, fake, "c1", setting, pending)
+		registration := storetest.NewRunningStatements("")
+		registrations = append(registrations, registration)
+		startRegister(t, storetest.TracedStore(t, database, registration), fake, "c1", setting, pending)
 	}
-	storetest.WaitForLockWaiters(t, gate, 2)
+	for _, registration := range registrations {
+		if _, got, early := storetest.WaitForRunningQueuedBehind(t, gate, registration, pending); early {
+			t.Fatalf("a registration returned (%v) before both queued behind the held registry", got.err)
+		}
+	}
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the registry: %v", err)
 	}

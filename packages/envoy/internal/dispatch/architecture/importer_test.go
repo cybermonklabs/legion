@@ -887,9 +887,11 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 //
 // The meeting is forced rather than left to chance. Process A's projection is held at the point
 // right after it took the lock (afterSourcesLocked), and process B's sync starts only then, so
-// B's projection comes to the lock while A holds it. The test waits for B to queue behind A's
-// lock (storetest.LockWaiters), and only then lets A go. With the lock, queueing is all B can do
-// there: it cannot reach afterSourcesLocked until A's transaction ends. Without it, B's projection
+// B's projection comes to the lock while A holds it. The test waits for B's projection to queue
+// behind A's lock - the backend running B's lock of the source rows (lockProjectSources), named by
+// that statement on B's pool (storetest.RunningStatements), so no other backend queued behind A
+// ends the wait - and only then lets A go. With the lock, queueing is all B can do there: it
+// cannot reach afterSourcesLocked until A's transaction ends. Without it, B's projection
 // has nothing to queue behind: it passes the lock and reaches afterSourcesLocked while A is held,
 // and the wait fails the test there, in every run and before either projection writes, so the
 // result does not depend on which of the two would have committed first.
@@ -925,9 +927,12 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
-	// Cleanups run last registered first, and the pool's is storetest.Open's above, so these end
-	// the flights before the pool closes under them.
+	// B's pool is a pool of its own, as a second server process's is, whose tracer names the
+	// backend running B's lock of the source rows while it runs.
+	projectionB := storetest.NewRunningStatements(`from architecture_sources where project_key = $1 order by id for update`)
+	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(storetest.TracedStore(t, database, projectionB), client, events.NewBroker())
+	// Cleanups run last registered first, and the pools' are storetest.Open's and
+	// storetest.TracedStore's above, so these end the flights before the pools close under them.
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
 	held := make(chan pgx.Tx, 1)
@@ -967,11 +972,14 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 		if locks.Load() >= 2 {
 			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
 		}
-		waiters, err := storetest.LockWaiters(ctx, holder)
+		pid, queued, err := storetest.RunningQueuedBehind(ctx, holder, projectionB)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return fmt.Sprintf("%d backends queued behind A's lock", waiters), waiters >= 1
+		if queued {
+			return fmt.Sprintf("B's projection's backend %d queued behind A's lock", pid), true
+		}
+		return fmt.Sprintf("B's projection runs its lock of the source rows on backends %v, none queued behind A's lock", projectionB.Backends()), false
 	})
 	t.Logf("as A held the lock of the source rows: %s", met)
 	letGo()

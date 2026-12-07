@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -236,4 +237,92 @@ func (c *CommitBetweenReads) Fired() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fired
+}
+
+// RunningStatements is a tracer (Traced, TracedStore) that names the backends of the pool it
+// traces that run, at this moment, a statement it matches: from the start pgx reports of that
+// statement, sent on its own or in a batch (it is a pgx.BatchTracer too), to the end of that
+// statement or that batch. It is how a test names the backend of a call under test that runs on a
+// connection the product picks - a transaction it begins on its pool, a statement it sends on
+// whichever connection is free, a pool it opens from the pool's configuration, which carries the
+// tracer - and whose pid the test cannot read before the call sends it: the statement, while it
+// runs, names the call's backend. A backend that ran the statement once and runs another now - an
+// earlier attempt's, its connection back in the pool - is named no more, so no pid outlives the
+// attempt that sent the statement. A test waits for such a backend to queue behind a lock it
+// holds with WaitForRunningQueuedBehind.
+type RunningStatements struct {
+	matches func(sql string, args []any) bool
+	mu      sync.Mutex
+	running map[uint32]int
+}
+
+// NewRunningStatements is a RunningStatements on the statements whose SQL holds fragment. The
+// empty fragment matches every statement, for a pool the test opened for the call under test
+// alone: any backend of it running a statement is that call's.
+func NewRunningStatements(fragment string) *RunningStatements {
+	return NewRunningStatementsWhere(func(sql string, _ []any) bool { return strings.Contains(sql, fragment) })
+}
+
+// NewRunningStatementsWhere is a RunningStatements on the statements matches answers true for,
+// given each one's SQL and arguments: for a statement that other calls on the same pool send too,
+// told apart by the arguments the call under test sends it with.
+func NewRunningStatementsWhere(matches func(sql string, args []any) bool) *RunningStatements {
+	return &RunningStatements{matches: matches, running: map[uint32]int{}}
+}
+
+// runningOn marks the context of a statement or a batch that r counts as running, with the pid of
+// the backend that runs it.
+type runningOn struct{ r *RunningStatements }
+
+func (r *RunningStatements) start(ctx context.Context, conn *pgx.Conn) context.Context {
+	pid := conn.PgConn().PID()
+	r.mu.Lock()
+	r.running[pid]++
+	r.mu.Unlock()
+	return context.WithValue(ctx, runningOn{r}, pid)
+}
+
+func (r *RunningStatements) end(ctx context.Context) {
+	pid, ok := ctx.Value(runningOn{r}).(uint32)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running[pid]--; r.running[pid] <= 0 {
+		delete(r.running, pid)
+	}
+}
+
+func (r *RunningStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !r.matches(data.SQL, data.Args) {
+		return ctx
+	}
+	return r.start(ctx, conn)
+}
+
+func (r *RunningStatements) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	r.end(ctx)
+}
+
+func (r *RunningStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil || !slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool {
+		return r.matches(queued.SQL, queued.Arguments)
+	}) {
+		return ctx
+	}
+	return r.start(ctx, conn)
+}
+
+func (r *RunningStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *RunningStatements) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	r.end(ctx)
+}
+
+// Backends is every backend that runs a statement r matches now, in pid order.
+func (r *RunningStatements) Backends() []uint32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(maps.Keys(r.running))
 }

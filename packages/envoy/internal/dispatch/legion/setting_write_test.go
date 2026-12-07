@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -946,6 +947,9 @@ func TestTheReleasedHoldersKeepTheNewestEight(t *testing.T) {
 // At 3ff616dd PutSettings read the URL before its write with `for update`, which locks no row of a
 // project that has no setting, so the second write read none, wrote behind the first, and reset
 // the cursor as a write of another URL would: it recorded 42 as released and dropped its count.
+// The second write runs on a pool of its own, whose tracer names the backend of each statement it
+// runs while it runs (storetest.RunningStatements), and the wait is for that backend to queue
+// behind the first write.
 func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	const settingURL = "http://127.0.0.1:1"
@@ -968,22 +972,17 @@ func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 	}
 
 	second := make(chan error, 1)
+	writing := storetest.NewRunningStatements("")
+	secondPool := storetest.Traced(t, database.Pool, writing, nil)
 	go func() {
-		_, err := PutSettings(context.Background(), database.Pool, "LINUX", settingURL, model.Actor{Kind: "user", ID: "bob@example.com"})
+		_, err := PutSettings(context.Background(), secondPool, "LINUX", settingURL, model.Actor{Kind: "user", ID: "bob@example.com"})
 		second <- err
 	}()
-	// A wait on another transaction's insert is a wait on its transaction id, a lock pg_locks names
-	// no database for, so the wait is found by the waiting backend's database.
-	testwait.Eventually(t, "the second write waits for the first", func() bool {
-		var waits int
-		if err := database.Pool.QueryRow(t.Context(), `
-			select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where not l.granted and a.datname = current_database()
-		`).Scan(&waits); err != nil {
-			t.Fatalf("read the waits on the database: %v", err)
-		}
-		return waits > 0
-	})
+	// A wait on another transaction's insert is a wait on its transaction id, which the first
+	// write's backend holds: pg_blocking_pids names it.
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, first, writing, second); early {
+		t.Fatalf("the second write of LINUX's setting ended (%v) while the first was open; want it to wait for the first", err)
+	}
 	if err := first.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the first write: %v", err)
 	}
