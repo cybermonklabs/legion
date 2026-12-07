@@ -5536,8 +5536,10 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 			return
 		}
 		markErr = pmdoc.MarkRange(txn, fragment, quoted, pmdoc.Mark{
-			Type:  string(docs.MarkComment),
-			Attrs: pmdoc.Attrs{"id": id, "by": "user:" + login},
+			Type: string(docs.MarkComment),
+			Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{
+				ID: pmdoc.Some(id), By: pmdoc.Some("user:" + login),
+			}},
 		})
 	}); err != nil || markErr != nil {
 		t.Fatalf("mark %q in the editor: %v %v", quote, err, markErr)

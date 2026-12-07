@@ -233,8 +233,10 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 			heldWithNoSlot(t, pool, work)
 			holders := slots(t, pool)
 
+			// The completion comes from the claim that runs the step, the only one the step-worker
+			// fence takes (intake.StepWorkerFence).
 			accepted(t, pool, "implementation-complete", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
-				Generation: 1, Claim: "claim-" + work, Commit: "head-42", Summary: "implemented",
+				Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42", Summary: "implemented",
 				HandoffRecord: "implement-1", HandoffVersion: 1}, admission.engine, admission)
 			standsIn(t, pool, work, phase.Accepting, "the implementer handed work to its owner, not a reviewer")
 			heldWithNoSlot(t, pool, work)
