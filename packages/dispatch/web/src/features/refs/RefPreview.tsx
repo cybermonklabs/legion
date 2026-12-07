@@ -303,17 +303,23 @@ function attachTriggers(): () => void {
   };
   const onFocusIn = (event: FocusEvent) => {
     const trigger = triggerOf(event.target);
-    // A hover card must not outlive a keyboard move elsewhere, including a control that is
-    // not a reference. Focus inside the card still lets its real link take a pointer click.
+    // `:focus-visible` is the browser's own keyboard-versus-pointer verdict: a mouse click or a
+    // tap focuses a link or a button without matching it. A hover card must not outlive a
+    // keyboard move elsewhere, including one to a control that is not a reference, so a focus
+    // that matches it outside the card's anchor and the card closes the card. A mouse press
+    // beside the reference focuses the button under it without matching it, so a held-button
+    // drag that starts there is left to the pointer rules above. Focus inside the card still
+    // lets its real link take a pointer click.
     if (
       state !== undefined &&
       trigger !== state.target.anchor &&
-      !refPreviewCardContains(event.target)
+      !refPreviewCardContains(event.target) &&
+      event.target instanceof Element &&
+      event.target.matches(":focus-visible")
     ) {
       closeRefPreview();
     }
-    // `:focus-visible` is the browser's own keyboard-versus-pointer verdict: a mouse click or a
-    // tap focuses a link without matching it, so only keyboard navigation opens the card.
+    // By the same verdict, only keyboard navigation opens the card.
     if (trigger === null || !trigger.matches(":focus-visible")) {
       return;
     }

@@ -1024,8 +1024,13 @@ export function AgentThread({
               onKeyDownCapture={(event) => {
                 referenceKeys.current?.(event);
                 if (event.key !== "Tab" && !armsListTabExit(event)) return;
-                // assistant-ui takes Tab in an open reference or command list on its bubble handler.
-                if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                // assistant-ui takes Tab in an open reference grid or command list on its bubble
+                // handler: a reference door draws a grid (`ReferenceTriggers`), the `/` a listbox.
+                if (
+                  !event.currentTarget
+                    .closest("form")
+                    ?.querySelector('[role="grid"], [role="listbox"]')
+                ) {
                   textareaListKey(event, event.currentTarget);
                 }
               }}

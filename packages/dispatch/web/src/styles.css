@@ -986,11 +986,11 @@ html:has([data-agents-list]:focus-within) {
    line, its form at most 40 px tall, its line 26 px, the height its own classes give it. There
    each button also takes back the display its own classes give it, which the floor's
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
-   the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
-   reference picker's list, keep the floor, as every box's do. */
+   the box holds the caret (`pageComposer.chip`). A menu, a dialog or a list the box opens, and
+   the reference picker's grid (`PickerGrid`), keep the floor, as every box's do. */
 html:has([data-issue-page])
   [data-issue-composer]
-  button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+  button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *):not([role="grid"] *) {
   min-width: 24px;
   min-height: 24px;
 }
@@ -998,7 +998,7 @@ html:has([data-issue-page])
 @media (width < 80rem) and (any-pointer: coarse) {
   html:has([data-issue-page])
     [data-issue-composer]
-    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *):not([role="grid"] *) {
     display: revert-layer;
   }
 
