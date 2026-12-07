@@ -205,11 +205,13 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			stored := opening
 			stored.State, stored.Answer = ask.State, row.answer
 			// The parts are written as the server's ask create writes them (writeAskParts), with
-			// the ask's citations planned under the node this batch wrote (refs.WrittenItem), so a
+			// the ask's citations planned under the ask's node, as this batch wrote it: an AskNode
+			// of the id, project, author and time askStoreWrite gave it (refs.WrittenItem). So a
 			// row they insert has its row of ref_tuples_stored beside the tuple it says the store
 			// holds, against the rows the ask holds: none, its row having just been inserted. Those
 			// citations are stated with the mention rows' at the end of the batch.
-			scope := refs.WrittenItem(graphstore.AskNode(ask.ID, r.itemProject(ask.Issue, ask.Document), nil, seedAuthor, ask.CreatedAt))
+			project := r.itemProject(ask.Issue, ask.Document)
+			scope := refs.WrittenItem(graphstore.AskNode(ask.ID, project, nil, seedAuthor, ask.CreatedAt))
 			cited, err := writeAskParts(ctx, tx, stored, ask.CreatedAt, &scope)
 			if err != nil {
 				return err
@@ -219,7 +221,6 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			// replies in it, as the server's create and answer record them (inboxwrite.Record):
 			// the row holds its marker from the insert, at the moment its answer is dated, so the
 			// trigger user_threads_ask passes both by. The seed appends no event of its own.
-			project := r.itemProject(ask.Issue, ask.Document)
 			if err := inboxwrite.Record(ctx, tx, inboxwrite.Opened(ask.ID, seedAuthor, ask.CreatedAt, issueKey, artifactID, project), graphstore.NoEvent); err != nil {
 				return fmt.Errorf("record ask %s in its thread: %w", ask.ID, err)
 			}

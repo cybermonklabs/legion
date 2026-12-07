@@ -1092,9 +1092,7 @@ export class DispatchApiClient {
           };
     if (limit === null) {
       try {
-        return await readAnswer(
-          await this.answered(path, init, undefined, timing, uploaded, once)
-        );
+        return await readAnswer(await this.answered(path, init, undefined, timing, uploaded, once));
       } catch (error) {
         timing?.failed();
         throw error;

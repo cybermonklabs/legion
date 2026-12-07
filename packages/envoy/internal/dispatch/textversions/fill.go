@@ -446,7 +446,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 		return batchResult{}, fmt.Errorf("keyword fill: begin a batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	locked, err := f.lockBatch(ctx, tx, "batch")
+	locked, err := f.lockBatch(ctx, tx, "batch", "keyword fill")
 	if err != nil {
 		return batchResult{}, err
 	}
@@ -543,9 +543,10 @@ type batchLocks struct {
 // (batchBoundsQuery), the cursor row `for update`, creating it at no event where none is
 // (lockCursor), and the checks of the hold and of the event log against the cursor
 // (checkHoldAndLog): under a hold, duty.ErrHoldLost where the hold is no longer this holder's. The
-// fill's batch and the first-body repair's (repairBatch) both take them so; what names the batch
-// in the error of its bounds.
-func (f *filler) lockBatch(ctx context.Context, tx pgx.Tx, what string) (batchLocks, error) {
+// fill's batch and the first-body repair's (repairBatch) both take them so. what names the batch
+// in the error of its bounds, and label is what the errors of the checks start with: "keyword
+// fill" for the fill's batch, "keyword fill's first-body repair" for the repair's.
+func (f *filler) lockBatch(ctx context.Context, tx pgx.Tx, what, label string) (batchLocks, error) {
 	if _, err := tx.Exec(ctx, batchBoundsQuery, statementTimeout(0)); err != nil {
 		return batchLocks{}, fmt.Errorf("keyword fill: bound the %s: %w", what, err)
 	}
@@ -553,7 +554,7 @@ func (f *filler) lockBatch(ctx context.Context, tx pgx.Tx, what string) (batchLo
 	if err != nil {
 		return batchLocks{}, err
 	}
-	newest, reset, err := f.checkHoldAndLog(ctx, tx, row, "keyword fill")
+	newest, reset, err := f.checkHoldAndLog(ctx, tx, row, label)
 	if err != nil {
 		return batchLocks{}, err
 	}

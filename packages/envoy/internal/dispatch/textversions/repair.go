@@ -169,7 +169,7 @@ func (f *filler) repairBatch(ctx context.Context, after repairKey) (repairResult
 		return repairResult{}, fmt.Errorf("keyword fill: begin a first-body repair batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	locked, err := f.lockBatch(ctx, tx, "first-body repair batch")
+	locked, err := f.lockBatch(ctx, tx, "first-body repair batch", "keyword fill's first-body repair")
 	if err != nil {
 		return repairResult{}, err
 	}

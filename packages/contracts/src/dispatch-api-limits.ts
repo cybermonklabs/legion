@@ -28,7 +28,10 @@ export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
  * on the browser's cached response. */
 export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
 
-/** GET route patterns the dashboard can time when an Inbox press starts a read. */
+/** GET route patterns the dashboard can time when an Inbox press starts a read. `live` stays in
+ * this set for one release, because during the rolling release the dashboard of the release before
+ * still times the GET of a session's messages, and the expert-path reading of those marks
+ * (`packages/dispatch/scripts/expert-path/expert-path-inputs.ts`) classifies them by this set. */
 export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
   issueComments: "/api/v1/issues/{key}/comments",

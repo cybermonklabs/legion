@@ -490,6 +490,15 @@ readonly caller_trees=(packages/dispatch/web/src packages/envoy-client/src packa
 # no-legacy-read assertion name the old read as test data, not production calls. Spare this exact
 # file too; delete only these two cases and their fixtures, and this exclusion, with the CLI
 # fallback, not the rest of the file.
+#
+# The timing tests and fixtures main's expert-path measure brought (#6905) name two of the paths as
+# data, and call nothing. web/src/features/conversation/held-sends.test.ts,
+# web/src/lib/browser-timings.test.ts and web/src/lib/timing-bound.test.ts assert the
+# request_route of the agent-live send's mark, the route pattern that POST
+# /api/v1/agents/{session_id}/messages shares with the kept GET; the send stays. The four
+# e2e/__tests__/expert-path-timing-*-cases.ts fixtures are request logs and report rows of
+# production, as a build of the release before logs them, which the expert-path reading must still
+# classify. Each is spared by its exact path.
 readonly callers_spared=(
   'packages/dispatch/e2e/inbox-unchanged.e2e.ts'
   "$self"
@@ -504,6 +513,13 @@ readonly callers_spared=(
   'packages/envoy-client/src/dispatch-commands/session.ts inboxReadOfTheReleaseBefore'
   'packages/envoy-client/src/__tests__/dispatch-inbox-release-before.test.ts'
   'packages/envoy-client/src/__tests__/dispatch-bin.test.ts'
+  'packages/dispatch/web/src/features/conversation/held-sends.test.ts'
+  'packages/dispatch/web/src/lib/browser-timings.test.ts'
+  'packages/dispatch/web/src/lib/timing-bound.test.ts'
+  'packages/dispatch/e2e/__tests__/expert-path-timing-bound-cases.ts'
+  'packages/dispatch/e2e/__tests__/expert-path-timing-delivery-cases.ts'
+  'packages/dispatch/e2e/__tests__/expert-path-timing-press-cases.ts'
+  'packages/dispatch/e2e/__tests__/expert-path-timing-source-cases.ts'
 )
 # callers_spared parted: the files spared whole, as the pathspecs that leave them out of the
 # search, and the functions spared, each `<path> <function>`.
