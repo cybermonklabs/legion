@@ -186,7 +186,7 @@ func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, erro
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// goneSourceOwed is the condition of the orphan sweep's delete from each forms queue (sweepOrphans),
+// goneSourceOwed is the condition of the orphan sweep's delete from each owed queue (sweepOrphans),
 // written after the delete's own `delete from <queue> o where`: the row's source, by its kind and
 // id, is no artifact, ask, comment or issue message that stands. The `where` stays in each
 // statement's own text, so api's TestNoProjectionRowIsWrittenWithoutTheStore reads the loop's

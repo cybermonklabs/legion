@@ -242,11 +242,18 @@ func markdownHeading(line string) (int, string) {
 func parsePremortem(markdown string) (premortem, error) {
 	markdown = strings.ReplaceAll(markdown, "\r\n", "\n")
 	lines := strings.Split(markdown, "\n")
+	// code is in order and its ranges never overlap, so one cursor that moves forward as start
+	// grows finds the one range that can hold a line's start: next is the first range that does
+	// not end at or before it.
 	code := text.CodeRanges(markdown)
+	next := 0
 	var headings []documentHeading
 	start := 0
 	for index, line := range lines {
-		inBlock := slices.ContainsFunc(code, func(r text.CodeRange) bool { return r.Block && r.Start <= start && start < r.End })
+		for next < len(code) && code[next].End <= start {
+			next++
+		}
+		inBlock := next < len(code) && code[next].Block && code[next].Start <= start
 		start += len(line) + 1
 		if inBlock {
 			continue

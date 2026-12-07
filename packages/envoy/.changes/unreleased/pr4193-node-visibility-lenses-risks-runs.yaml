@@ -43,13 +43,7 @@ body: |-
   references until this release indexes it again, which its reference forms drain does from a
   queue of its own (`refs_store_forms_owed`), so no such reference is lost once the roll ends.
 
-  That drain runs in the loop of the reference drains, under its lease `refs-drains`. The release
-  before's forms drain takes `refs-forms-decisions`, and an older build's takes `refs-forms`.
-  Neither drains that queue. Under a shared name, a period that a process of an earlier build
-  served would make this release's
-  process skip its pass. With its own lease, the queue keeps draining while a roll runs the two
-  builds side by side. It also keeps draining when this release rolls out again after a rollback
-  to the release before.
+  That drain runs in the loop of the reference drains.
 
   `POST /api/v1/issues/{key}/nodes/{id}/state` moves a node's state, `GET
   /api/v1/issues/{key}/proposed` lists the proposed nodes of an issue, and

@@ -13,11 +13,11 @@ import type {
  */
 
 /** An edge's excerpt without the tree a dashboard read carries: the excerpt the route table holds
- *  (`GraphExcerptWithTrees`) less its `text_tree`. It is written here because the route table no
- *  longer names the plain excerpt: the server's edge read declares the edge's own fields rather
- *  than embedding model.GraphEdge, and the proposed read answers its excerpts through the same
- *  tree shape, so the document's reflector never reaches model.GraphExcerpt, and main exports
- *  this name. A `GraphExcerptWithTrees` is a `GraphExcerpt` wherever one is wanted. */
+ *  (`GraphExcerptWithTrees`) less its `text_tree`. It is declared here because the route table names
+ *  no plain excerpt: the server's edge read declares the edge's own fields rather than embedding
+ *  model.GraphEdge, and the proposed read answers its excerpts in the same tree shape, so the
+ *  document's reflector never reaches model.GraphExcerpt. A `GraphExcerptWithTrees` is a
+ *  `GraphExcerpt` wherever one is wanted. */
 export type GraphExcerpt = Omit<GraphExcerptWithTrees, "text_tree">;
 
 /** One edge of the reference graph without the tree a dashboard read carries: the edge the route

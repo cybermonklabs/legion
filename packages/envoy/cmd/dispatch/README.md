@@ -4382,18 +4382,13 @@ Only the row of a source that still exists is relayed, by `20261126040100`'s pre
 Every way the release before indexes a text ends in a delete from `refs_forms_owed`, and that release knows nothing of this queue, so it never clears the row the relay writes: the source stays owed until this release indexes the text with its own grammar.
 This release clears the row in the statement that follows its delete from `refs_forms_owed` in every transaction that indexes a source's whole text, the one that clears the Decisions page's queues, as one more delete of that statement (`refs.queueSettleSourceOwed`, `ItemIndexing.queueRecordIndexed` and `refs.ForgetDocument`), so a write of this release costs no statement more, only the insert and the delete of one row; `rebuild-refs`' orphan sweep clears the rows of every gone source.
 The reference drains' loop drains this queue too, one pass in each round after the live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it indexes each document with this build's own pass (`docs.drainFormsDocument`).
-The loop's lease, `refs-drains` (above), differs from the release before's, `refs-forms-decisions`, and from an older build's, `refs-forms`.
-A process of either build serves a period of its own forms duty without draining this queue.
-Under a shared name, this build's process would find that period served and skip its pass.
-So in a roll forward or back, the queue would wait while such a process kept serving each period first.
-
-Under its own name, each build's loop serves its own periods.
-It runs on the one connection the lease pool reserves for the reference drains.
-Both builds can then take one source in one period, which costs work and loses nothing.
+The loop runs under `refs-drains`, named apart from every earlier build's forms drain for the reason the one-source queue's paragraph above gives, on the one connection the lease pool reserves for the reference drains.
+A process of each build can take one source in one period, which costs work and loses nothing.
 This build re-indexes a row only under the source's owner lock, and only while the row holds the `enqueued_at` it was listed with (`refs.StillOwed`).
 After a rollback to the release before the relay keeps writing a row for each source that release settles, which the next release drains.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, which both builds' writes of a text insert into, so the migration waits for each writer of the table, within the runner's lock timeout, and is tried again;
 it holds that table's lock alone, for milliseconds, and touches no row; its census answers `0`.
+
 Migration `20261102110000_artifact_document_roles` gives `artifacts` a nullable `role`, `verification` for the document an issue holds as `verification.md` and `plan` for its `plan.md`, null for every other document.
 The upload route sets it from the slug when it creates the row and never changes it, as `is_primary` never changes, and the Verification and Plan tabs find their document by it rather than by reading names back.
 Two checks hold it to those two values and to a markdown document of an issue, and the partial unique index `artifacts_issue_role` holds an issue to one document per role.
