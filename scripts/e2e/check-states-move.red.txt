@@ -31,7 +31,6 @@ bun packages/claude-envoy ^a\stester's\scompletion\ssends\sreturn_to\sas\sreturn
 bun packages/contracts ^a\stest\scompletion\scan\sname\sa\sreturn\sstep\sbut\sa\sproduction\scheck\sreport\scannot$ packages/contracts/src/legion-api.test.ts
 go packages/daemon/internal/admit ^TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts$ packages/daemon/internal/admit/admit_test.go
 go packages/daemon/internal/admit ^TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree$ packages/daemon/internal/admit/admit_test.go
-go packages/daemon/internal/admit ^TestTheRecordKeepsWhenAnIssueLastMoved$ packages/daemon/internal/admit/issue_moved_test.go
 go packages/daemon/internal/admit ^TestParentWaitsHoldsEveryPhaseStart$ packages/daemon/internal/admit/parent_waits_every_start_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/admit ^TestParentWaitsHoldsNoSlotAndComesBack$ packages/daemon/internal/admit/parent_waits_no_slot_test.go
 go packages/daemon/internal/admit ^TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore$ packages/daemon/internal/admit/parent_waits_retry_entry_test.go
@@ -66,12 +65,10 @@ go packages/daemon/internal/api ^TestALateFailNamingAStepOffItsTasksLineIsRefuse
 go packages/daemon/internal/api ^TestATesterNamesTheStepItReturnsToIfChecksFail$ packages/daemon/internal/api/handoff_return_test.go
 go packages/daemon/internal/api ^TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows$ packages/daemon/internal/api/handoff_task_key_test.go
 go packages/daemon/internal/api ^TestACompletionsKeyNamesItsTasksPhase$ packages/daemon/internal/api/handoff_tasks_test.go
-go packages/daemon/internal/api ^TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing$ packages/daemon/internal/api/handoff_tasks_test.go
 go packages/daemon/internal/api ^TestTheCompletionHookIsToldTheCompletingTask$ packages/daemon/internal/api/handoff_tasks_test.go
 go packages/daemon/internal/api ^TestACompletionOfAPlanOfOneTaskNamesItsTask$ packages/daemon/internal/api/handoff_tasks_test.go
 go packages/daemon/internal/api ^TestALateCompletionIsOfTheTaskItsPhasesRowNames$ packages/daemon/internal/api/handoff_tasks_test.go
 go packages/daemon/internal/api ^TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands$ packages/daemon/internal/api/handoff_tasks_test.go
-go packages/daemon/internal/api ^TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask$ packages/daemon/internal/api/handoff_tasks_test.go
 go packages/daemon/internal/api ^TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands$ packages/daemon/internal/api/handoff_tasks_test.go
 go packages/daemon/internal/api ^TestACompletionSentAgainIsRefusedNamingItsTask$ packages/daemon/internal/api/handoff_tasks_test.go
 go packages/daemon/internal/api ^TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecorded$ packages/daemon/internal/api/handoff_tasks_test.go
@@ -91,7 +88,6 @@ go packages/daemon/internal/api ^TestHandoffCompleteAdoptsTheRunOfTheTaskTheClai
 go packages/daemon/internal/api ^TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks$ packages/daemon/internal/api/handoff_test.go
 go packages/daemon/internal/api ^TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry$ packages/daemon/internal/api/handoff_test.go
 go packages/daemon/internal/api ^TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked$ packages/daemon/internal/api/handoff_test.go
-go packages/daemon/internal/api ^TestHandoffCompleteRefusesASummaryWithNULAndRecordsNothing$ packages/daemon/internal/api/nul_test.go
 go packages/daemon/internal/api ^TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharacter$ packages/daemon/internal/api/nul_test.go
 go packages/daemon/internal/api ^TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld$ packages/daemon/internal/api/stale_plugin_test.go
 go packages/daemon/internal/api ^TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls$ packages/daemon/internal/api/waiting_step_test.go
@@ -109,7 +105,6 @@ go packages/daemon/internal/daemon ^TestATesterThatCompletesInTheTurnItsNewsWait
 e2e scripts/e2e/look-names-its-check.sh proof packages/daemon/internal/daemon/look_names_its_check_live_test.go
 go packages/daemon/internal/daemon ^TestAFailedForwardOfANoticeThatNamesAVerdictIsQueuedAgainWithoutIt$ packages/daemon/internal/daemon/notice_exceptions_verdict_test.go
 go packages/daemon/internal/daemon ^TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired$ packages/daemon/internal/daemon/outbox_entry_test.go
-go packages/daemon/internal/daemon ^TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus$ packages/daemon/internal/daemon/outbox_lifecycle_test.go
 go packages/daemon/internal/daemon ^TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast$ packages/daemon/internal/daemon/outbox_test.go
 e2e scripts/e2e/owner-steps-client.sh proof packages/daemon/internal/daemon/owner_steps_client_live_test.go
 go packages/daemon/internal/daemon ^TestAPlanInAnyOrderRunsToDone$ packages/daemon/internal/daemon/plan_any_order_test.go
@@ -177,8 +172,6 @@ go packages/daemon/internal/workflow ^TestAPhaseFinishedNoticeCarriesTheWorkersS
 go packages/daemon/internal/workflow ^TestRemainingForwardRowsApplyThroughIntake$ packages/daemon/internal/workflow/engine_test.go
 go packages/daemon/internal/workflow ^TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask$ packages/daemon/internal/workflow/entry_test.go
 go packages/daemon/internal/workflow ^TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack$ packages/daemon/internal/workflow/entry_test.go
-go packages/daemon/internal/workflow ^TestOnlyAStartedStepOfThisRunCanReportALeftPhase$ packages/daemon/internal/workflow/handoff_started_step_test.go
-go packages/daemon/internal/workflow ^TestAStoppedStepsLateReportNeedsItsStartedRun$ packages/daemon/internal/workflow/handoff_started_step_test.go
 go packages/daemon/internal/workflow ^TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks$ packages/daemon/internal/workflow/handoff_tasks_test.go
 go packages/daemon/internal/workflow ^TestIgnoredCompletionsAreRefused$ packages/daemon/internal/workflow/handoff_test.go
 go packages/daemon/internal/workflow ^TestAHandoffMustBeNewSinceTheRolesPreviousPhase$ packages/daemon/internal/workflow/handoff_test.go
@@ -189,7 +182,6 @@ go packages/daemon/internal/workflow ^TestATesterStartedAfterTheReviewWithdrawsT
 go packages/daemon/internal/workflow ^TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound$ packages/daemon/internal/workflow/merge_forward_hold_test.go
 go packages/daemon/internal/workflow ^TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward$ packages/daemon/internal/workflow/merge_forward_owed_test.go
 go packages/daemon/internal/workflow ^TestMainConflictsDoNotInterruptTesting$ packages/daemon/internal/workflow/merge_forward_plan_test.go
-go packages/daemon/internal/workflow ^TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole$ packages/daemon/internal/workflow/merge_forward_step_test.go
 go packages/daemon/internal/workflow ^TestAFailedStepReturnsToThePlaceItNames$ packages/daemon/internal/workflow/place_return_test.go
 go packages/daemon/internal/workflow ^TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError$ packages/daemon/internal/workflow/place_return_test.go
 go packages/daemon/internal/workflow ^TestAReviewStepOfAnOwnersPlanIsToldTheCommitTheReviewBeforeItRead$ packages/daemon/internal/workflow/review_range_plan_test.go
@@ -219,7 +211,6 @@ go packages/daemon/internal/workflow ^TestTheStepATestersCompletionNamesIsTakenO
 go packages/daemon/internal/workflow ^TestAPassThatMovesNothingSaysNothingOfTheStepNamed$ packages/daemon/internal/workflow/steps_return_test.go
 go packages/daemon/internal/workflow ^TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused$ packages/daemon/internal/workflow/steps_return_test.go
 go packages/daemon/internal/workflow ^TestATestingStepStartedAgainNamesNoStepAnEarlierCompletionNamed$ packages/daemon/internal/workflow/steps_return_test.go
-go packages/daemon/internal/workflow ^TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase$ packages/daemon/internal/workflow/stop_for_wait_test.go
 go packages/daemon/internal/workflow ^TestStrandedLeavesOutATesterWhoseCompletionTheStatesDecide$ packages/daemon/internal/workflow/stranded_test.go
 go packages/daemon/internal/workflow ^TestATaskNamesTheNewReportOfAStepThatRanAgain$ packages/daemon/internal/workflow/task_text_test.go
 go packages/daemon/internal/workflow ^TestEachTaskLabelIsALineTheTaskWrites$ packages/daemon/internal/workflow/task_text_test.go

@@ -932,11 +932,37 @@ test("read_release_records reads the window with this session's claim, and repor
 
 // Every phase worker receives the same tool description. Role-specific request rules are enforced
 // when the tool runs.
-test("every phase worker is given the same description of the legion tool", () => {
+test("every phase worker is given the same description of the legion tool", async () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
   );
   expect(new Set(described).size).toBe(1);
+  // Each worker's tool, built as toolFor builds it, refuses a step's completion carrying a
+  // verdict before it asks the daemon anything.
+  for (const role of ["planner", "implementer", "tester", "reviewer", "merger"] as const) {
+    const { calls, daemon } = recordingDaemon({});
+    const result = await createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => claimSession(role),
+    }).execute(
+      "",
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    });
+    expect(calls).toEqual([]);
+  }
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -2050,6 +2076,20 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   );
   expect(calls.at(-1)?.[1]).not.toHaveProperty("checkOpenedAt");
   expect(calls.at(-1)?.[1]).not.toHaveProperty("lookId");
+  // A step's completion carrying a verdict is refused before any daemon call.
+  const sent = calls.length;
+  const refused = await tool.execute(
+    "",
+    { op: "handoff_complete", summary: "tested", verdict: "pass" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(refused).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+  });
+  expect(calls).toHaveLength(sent);
 });
 
 /** A report_defect call whose every field holds, at the head `TIP`. */
@@ -2437,7 +2477,7 @@ test("the planner, the tester and the reviewer post their phase's handoff record
   ] as const) {
     const reads: string[] = [];
     const { calls, daemon } = recordingDaemon({ state: stateAt(phase) });
-    const result = await createLegionTool({
+    const tool = createLegionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -2455,7 +2495,8 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role),
-    }).execute(
+    });
+    const result = await tool.execute(
       "",
       {
         op: "handoff_complete",
@@ -2478,6 +2519,21 @@ test("the planner, the tester and the reviewer post their phase's handoff record
         handoffVersion: RECORD.version,
       },
     ]);
+    // The same completion carrying a verdict is refused before any read or daemon call.
+    const sent = calls.length;
+    const refused = await tool.execute(
+      "",
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(refused).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    });
+    expect(calls).toHaveLength(sent);
+    expect(reads).toEqual([`LEGION-208 ${word}`]);
   }
 });
 
@@ -2544,7 +2600,7 @@ test("a completion once the issue moved on posts the role's own newest record of
     const { calls, daemon } = recordingDaemon({
       state: { issues: { [issue]: { key: issue, phase } } },
     });
-    const result = await createLegionTool({
+    const tool = createLegionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -2560,7 +2616,8 @@ test("a completion once the issue moved on posts the role's own newest record of
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role, issue),
-    }).execute(
+    });
+    const result = await tool.execute(
       "",
       {
         op: "handoff_complete",
@@ -2581,6 +2638,21 @@ test("a completion once the issue moved on posts the role's own newest record of
         ...report,
       },
     ]);
+    // The same completion carrying a verdict is refused before any read or daemon call.
+    const sent = calls.length;
+    const refused = await tool.execute(
+      "",
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(refused).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    });
+    expect(calls).toHaveLength(sent);
+    expect(reads).toEqual([...read]);
   }
 });
 
@@ -2646,7 +2718,7 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     state: stateAt("held"),
     answers: { handoffComplete: refusal },
   });
-  const result = await createLegionTool({
+  const tool = createLegionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -2664,7 +2736,8 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
-  }).execute(
+  });
+  const result = await tool.execute(
     "",
     { op: "handoff_complete", summary: "Tests finished." },
     undefined,
@@ -2680,6 +2753,22 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     isError: true,
     content: [{ type: "text", text: expect.stringContaining("409 HANDOFF_NOT_CURRENT_PHASE") }],
   });
+  // The same completion carrying a verdict is refused before any read or daemon call: the agent
+  // is told VERDICT_NOT_TAKEN, not the daemon's answer.
+  const sent = calls.length;
+  const refused = await tool.execute(
+    "",
+    { op: "handoff_complete", summary: "Tests finished.", verdict: "pass" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(refused).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+  });
+  expect(calls).toHaveLength(sent);
+  expect(reads).toEqual(["LEGION-208 test"]);
 });
 
 /** LEGION-208, which an earlier release closed at its merge, with its production check open on its

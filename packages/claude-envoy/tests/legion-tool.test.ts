@@ -176,7 +176,7 @@ const grantRequest = {
 }
 
 test("answerLegionTool tells the host an update answered and nothing of a completion or a look", async () => {
-  const { client } = await daemon({ state: stateAtPhase("testing") })
+  const { client, requests } = await daemon({ state: stateAtPhase("testing") })
   const calls: string[] = []
   const runtime = {
     daemon: client,
@@ -201,6 +201,13 @@ test("answerLegionTool tells the host an update answered and nothing of a comple
     hook,
   )
   await answerLegionTool(runtime, { op: "handoff_complete", summary: "tested" }, hook)
+  // A step's completion carrying a verdict is refused before it reaches the daemon, and tells the
+  // host nothing.
+  const sent = requests.length
+  await expect(
+    answerLegionTool(runtime, { op: "handoff_complete", summary: "tested", verdict: "pass" }, hook),
+  ).rejects.toThrow("VERDICT_NOT_TAKEN")
+  expect(requests).toHaveLength(sent)
   expect(calls).toEqual([])
   await answerLegionTool(runtime, { op: "ready_for_update", round: "update-1" }, hook)
   expect(calls).toEqual(["update"])
@@ -339,22 +346,23 @@ test("declares the seven phase-worker operations under one op, and names the Env
 test("handoff_complete finds the record and commit for the issue's phase and the claim's role, then mints its grant and posts them", async () => {
   const { client, requests } = await daemon()
   const lookups: string[] = []
-  const answer = await executeLegionTool(
-    {
-      daemon: client,
-      claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
-        lookups.push(`${phase} ${role}`)
-        return {
-          commit: "a".repeat(40),
-          handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-          handoffVersion: 2,
-        }
-      },
-      branchHead: noBranchHead,
+  const runtime = {
+    daemon: client,
+    claim: () => implementer,
+    handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
+      lookups.push(`${phase} ${role}`)
+      return {
+        commit: "a".repeat(40),
+        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
+        handoffVersion: 2,
+      }
     },
-    { op: "handoff_complete", summary: "Implemented it." },
-  )
+    branchHead: noBranchHead,
+  }
+  const answer = await executeLegionTool(runtime, {
+    op: "handoff_complete",
+    summary: "Implemented it.",
+  })
   expect(lookups).toEqual(["implementing implementer"])
   expect(answer).toEqual(await daemonFixture("handoff-complete.json"))
   expect(requests).toEqual([
@@ -373,6 +381,16 @@ test("handoff_complete finds the record and commit for the issue's phase and the
       },
     },
   ])
+  // The same completion carrying a verdict is refused before any lookup or request.
+  await expect(
+    executeLegionTool(runtime, {
+      op: "handoff_complete",
+      summary: "Implemented it.",
+      verdict: "pass",
+    }),
+  ).rejects.toThrow("VERDICT_NOT_TAKEN")
+  expect(lookups).toEqual(["implementing implementer"])
+  expect(requests).toHaveLength(3)
 })
 
 // The agent that does the retro rates the plan in the completion that ends it, through this tool

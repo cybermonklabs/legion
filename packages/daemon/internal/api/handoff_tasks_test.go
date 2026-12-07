@@ -139,7 +139,7 @@ func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
 	}
 
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
-	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass",
+	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE",
 		"the tester's agent runs no step of any task of the plan of "+key+", so the completion completes no phase; this completion changed nothing")
 	if got := facts.recorded(); len(got) != 0 {
@@ -394,7 +394,7 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 		t.Fatalf("seed the tester's row of %s: %v", key, err)
 	}
 
-	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass",
+	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE",
 		"task a of "+key+" is done, so the tester runs no phase of it; this completion changed nothing")
 	if got := facts.recorded(); len(got) != 0 {

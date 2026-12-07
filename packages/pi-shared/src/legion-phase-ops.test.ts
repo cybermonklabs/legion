@@ -184,6 +184,7 @@ test("a call without check_opened_at is a step's completion on every phase", asy
     ...REPORT,
   });
   for (const [input, code] of [
+    [{ verdict: "pass" }, "VERDICT_NOT_TAKEN"],
     [{ verdict: "pending" }, "Send check_opened_at and look_id from the task of the look."],
     [{ wake_at: NEXT_LOOK }, "check_opened_at"],
     [{ verdict: "pass", look_id: LOOK_ID }, "check_opened_at"],
@@ -499,6 +500,12 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
     verdict: "",
     ...REPORT,
   });
+  // The same completion carrying a verdict is refused before any lookup or request.
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
+  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  expect(lookups).toEqual(["implementing implementer"]);
+  expect(routes).toHaveLength(3);
 });
 
 // GitHub deletes a merged pull request's branch, so an implementer standing on the merged head is
@@ -872,6 +879,17 @@ test("read_record with no issue answers the claim's own record; handoff_complete
     ).resolves.toEqual(daemonFixture("handoff-complete.json"));
     expect(posted.at(-1)).toEqual(unnamed);
   }
+  // A completion naming its own issue and carrying a verdict is refused before any request.
+  const sent = routes.length;
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Done.",
+      verdict: "pass",
+      issue: "LEGION-208",
+    })
+  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  expect(routes).toHaveLength(sent);
 });
 
 /** `state.json` with a key no schema names at four depths: the top level, one issue, one worker's
@@ -926,6 +944,11 @@ test("a record carrying keys no schema names at three depths is read, and read_r
     "/legion/v1/grants",
     "/legion/v1/handoff/complete",
   ]);
+  // The same completion carrying a verdict is refused before any request.
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
+  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  expect(routes).toHaveLength(4);
 });
 
 test("a root architect's handoff_complete is refused as unavailable before its own fields are checked, after any field it never takes", async () => {
@@ -1459,6 +1482,17 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
   );
   expect(routes).toEqual([]);
   expect(lookups).toEqual([]);
+  // A wake beside a verdict is refused for the verdict, which the tool checks first.
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Green.",
+      verdict: "pass",
+      wake_at: NEXT_LOOK,
+    })
+  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  expect(routes).toEqual([]);
+  expect(lookups).toEqual([]);
 });
 
 // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED), so the
@@ -1785,6 +1819,12 @@ test("read_record and handoff_complete ask for their own issue's record and neve
 
   await executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" });
   await executePhaseOp(ops, { op: "handoff_complete", summary: "Done." });
+  // The same completion carrying a verdict is refused before it asks for any record.
+  const sent = routes.length;
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
+  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  expect(routes).toHaveLength(sent);
 
   expect(routes).not.toContain("/legion/v1/state");
   const records = bytes.filter(({ route }) => route.endsWith("/record"));

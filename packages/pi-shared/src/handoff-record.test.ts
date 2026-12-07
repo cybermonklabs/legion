@@ -141,6 +141,19 @@ test("an unreadable head leaves the planner, reviewer and tester of a left phase
       });
       expect(calls).toEqual([]);
     }
+    // A tester whose issue still stands in testing, the phase it works, is refused instead: the
+    // daemon decides that move by the states at the head its record names.
+    const tester = fakeJj();
+    await expect(
+      findHandoffReport({
+        phase: "testing",
+        role: "tester",
+        env,
+        jj: tester.jj,
+        latestHandoff: recordingDispatch({ ...RECORD, body: text }).latestHandoff,
+      })
+    ).rejects.toThrow("TESTED_HEAD_REQUIRED");
+    expect(tester.calls).toEqual([]);
   }
 });
 

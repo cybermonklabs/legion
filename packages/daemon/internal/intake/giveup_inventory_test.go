@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,5 +167,13 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	}
 	if len(types) != 21 {
 		t.Fatalf("the inventory holds %d fact types, want the 21 decodeMessage returns", len(types))
+	}
+	// The table's check.state_changed carries a serial because the decoder takes none without one:
+	// an event with no serial from 1 up counts toward no tester's fence, so it decodes to no fact.
+	unserialed := dispatchEventEnvelope(t, 11, "check.state_changed", map[string]any{"issue": "CAPTURE-3",
+		"repo": "sjawhar/legion", "head": "1111111111111111111111111111111111111111", "checks": []string{"k1"}, "check": "k1",
+		"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""})
+	if decoded, err := decodeMessage(issue+"check.state_changed", spec.Project, spec.Repositories, unserialed, nil); err == nil || decoded.Fact != nil || !strings.Contains(err.Error(), "serial") {
+		t.Fatalf("a check.state_changed with no serial decoded to %#v (%v), want no fact and an error naming its serial", decoded.Fact, err)
 	}
 }
