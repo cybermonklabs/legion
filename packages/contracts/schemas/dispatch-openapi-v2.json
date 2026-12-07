@@ -8422,7 +8422,7 @@
     },
     "/api/v2/delivery/timeline": {
       "get": {
-        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __no_priority__, __no_component__ and __no_session__ select by cause): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys with every window PR they shipped first, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts; facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets); 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __no_priority__, __no_component__ and __no_session__ select by cause): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys, each with every window PR attributed to its deploy, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts and lead_timed (whether the measures count its lead times to production: false for a PR merged before its repository's first recorded deploy, which reads deployed all the same, and for one with no deploy; a Dispatch of the release before sends none, which a reader takes as true); facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets); 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
         "operationId": "getApiV2DeliveryTimeline",
         "parameters": [
           {
@@ -8655,7 +8655,7 @@
     },
     "/api/v2/deploys": {
       "get": {
-        "description": "The programs' current deploys in the repository repo= names (owner/repo; any other value, none among them, is 400 DEPLOY_INPUT), ordered by program, each with its source, its writer and its workflow run attempt, known or unknown. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
+        "description": "The programs' current deploys in the repository repo= names (owner/repo; any other value, none among them, is 400 DEPLOY_INPUT), ordered by program, each with its source, its writer, its workflow run attempt, known or unknown, and the generation, image_digest and config_fingerprint its sender gave, each absent where it gave none. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
         "operationId": "getApiV2Deploys",
         "parameters": [
           {
@@ -8769,7 +8769,7 @@
         }
       },
       "post": {
-        "description": "Record a program's deployed build: repo is the owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the 40 lowercase hexadecimal characters of the build, and deployed_at no more than five minutes ahead (the time of the request where the body names none). Answers 201 the new deploy, its writer the credential's own identity, and 200 the program's current deploy where the body names that build again. 400 DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's current one. A deploy is a deployment-wide fact, so a credential scoped to one project is refused it.",
+        "description": "Record a program's deployed build: repo is the owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the 40 lowercase hexadecimal characters of the build, and deployed_at no more than five minutes ahead (the time of the request where the body names none). generation, image_digest and config_fingerprint are optional: generation an integer of 1 or more, image_digest sha256: and 64 lowercase hexadecimal characters, config_fingerprint 1 to 128 characters. A deploy that names a generation is keyed by its program and its generation: a new generation is a new deploy whatever its commit, so a roll of one build with a new config opens a new observation window, and the same generation again answers 200 the stored deploy. Answers 201 the new deploy, its writer the credential's own identity, and 200 the program's current deploy where a body with no generation names that build again. 400 DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's current one, a new generation among them, or a generation below the program's newest. A deploy is a deployment-wide fact, so a credential scoped to one project is refused it.",
         "operationId": "postApiV2Deploys",
         "parameters": [
           {
@@ -31772,6 +31772,9 @@
               "string"
             ]
           },
+          "lead_timed": {
+            "type": "boolean"
+          },
           "merged_at": {
             "format": "date-time",
             "type": [
@@ -32886,13 +32889,22 @@
           "commit": {
             "type": "string"
           },
+          "config_fingerprint": {
+            "type": "string"
+          },
           "deployed_at": {
             "format": "date-time",
             "type": "string"
           },
+          "generation": {
+            "type": "integer"
+          },
           "id": {
             "format": "int64",
             "type": "integer"
+          },
+          "image_digest": {
+            "type": "string"
           },
           "program": {
             "type": "string"
@@ -32972,8 +32984,26 @@
           "commit": {
             "type": "string"
           },
+          "config_fingerprint": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "deployed_at": {
             "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "generation": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "image_digest": {
             "type": [
               "null",
               "string"

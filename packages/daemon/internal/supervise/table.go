@@ -647,6 +647,15 @@ type RequestReady struct {
 // decision once that pause has ended (dropEndedPauseHold), the resume's event (ResumePause) among
 // them. A request of the operator or the controller that takes a pause's hold over clears its
 // Pause (holdSuspension).
+//
+// Asked means a person's or the controller's route originated this suspension: directly, or as
+// part of a request they made. It is set by the operator's suspendEvent and the controller's
+// suspendAgent. A suspension the daemon decides is not asked, whatever source it names: a boot's
+// session-conflict suspension sends SuspendedByOperator and is the daemon's own. An asked
+// suspension's claim write is the one the window after a refused write does not hold back
+// (withheld): the asker is told the end was made or why it was not, and no answer of theirs
+// waits on a probe interval. False, the default, is the safe side: a caller that never set it is
+// paced as every decision of the daemon's own is.
 type RequestSuspend struct {
 	Claim     claim.Token
 	Reason    string
@@ -654,6 +663,7 @@ type RequestSuspend struct {
 	Deadline  time.Time
 	NeverHold bool
 	Pause     int64
+	Asked     bool
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
@@ -737,6 +747,15 @@ type MessageMarked struct {
 // agent the operator's suspension holds, held or landed (Claim.HeldAgainst), since a stop retires
 // the agent and a retry then relaunches it, which would get past that hold.
 //
+// Asked means a person's or the controller's route originated this stop: directly, or as part of
+// a request they made. It is set by the operator's stopEvent and the controller's stopAgent, and
+// by the operator's close for its stops of the tree's other claims (api's closeTree), which are
+// part of the close the operator asked for. A stop the daemon decides is not asked: the boot's
+// stop of a controller an earlier boot launched (stopLaunchedController) is the daemon's own, and
+// nothing asks a boot's decision again. Of the stops, only an asked one makes a claim write the
+// window after a refused write does not hold back (withheld); the operator's close, its own
+// event, is asked the same way. False, the default, is the safe side, as RequestSuspend's is.
+//
 // A close is its own event rather than a flag here, and there are two of them, because who decided
 // the close is what says whether TreeClosable is asked. A flag has an unsafe default, and the
 // caller that never thought about it gets that default; these two make a new caller name which
@@ -744,6 +763,7 @@ type MessageMarked struct {
 type RequestStop struct {
 	Claim claim.Token
 	By    SuspendSource
+	Asked bool
 }
 
 // RequestTreeClose is the workflow closing a tree: every claim of a tree whose linger expired,
@@ -1349,9 +1369,12 @@ var table map[key]rule
 func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
-	// What the runtime says about the process.
+	// What the runtime says about the process. A verdict that finds running a process a gone
+	// verdict took for dead during a compaction gives the claim back as that compaction's end does
+	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
+	// (compacting.back).
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateIdle}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	// The shim.
@@ -1364,7 +1387,9 @@ func fillTable(t *builder) {
 	t.ignore(onHello, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onHello, noProcess, gone...)
 
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed}, live...)
+	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
+	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
+	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
 	// The prompt's own outcome, from the send's goroutine.
@@ -1464,7 +1489,9 @@ func fillTable(t *builder) {
 	t.ignore(onAdoptionRetryTimer, noSend, unready...)
 	t.ignore(onAdoptionRetryTimer, noSend, gone...)
 
-	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed}, live...)
+	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
+	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
+	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	t.row(onSuspendTimer, "the held suspension's deadline stops the turn, or its stop is tried again", suspendAtTimeout,
@@ -2470,7 +2497,12 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 //
 // The decision and its bookkeeping are beginTurn's, which the agent_start of a turn recorded from
 // the agent's word makes too (turnStartedWhileBusy).
+//
+// The start first clears the compaction a gone verdict dropped (Machine.lostCompaction): the
+// claim now works for a turn, so an end that cuts that working off records a turn cut off
+// (endState).
 func turnStarted(m *Machine, ctx context.Context, ev Event) error {
+	m.lostCompaction = nil
 	m.claim.State = StateWorking
 	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
 }
@@ -2623,7 +2655,12 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 //
 // A turn recorded from the agent's word and a compaction never meet: a compaction is taken only
 // from a ready or idle claim (compactStart), and recordAgentTurn records only a ready or idle one.
+//
+// Every start here first clears the compaction a gone verdict dropped (Machine.lostCompaction):
+// the working that compaction explained is a turn's now, so an end that cuts it off records a
+// turn cut off (endState).
 func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
+	m.lostCompaction = nil
 	if m.busyTurn {
 		m.busyTurn = false
 		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
@@ -2717,7 +2754,10 @@ func (m *Machine) busyTurnBegun(delivery string) {
 //
 // The question a restart armed goes with the turn (askFirst), and so does the record a busy
 // answer made of the turn (busyTurn): the turn it stood for is over, however its end came — its
-// agent_end, or the agent's answer to the sweep that it is in no prompt (askTurnOver).
+// agent_end, or the agent's answer to the sweep that it is in no prompt (askTurnOver). So does
+// the compaction a gone verdict dropped (Machine.lostCompaction), where no compaction is in
+// flight: this end takes the claim out of working, which leaves that compaction no working to
+// explain (endState).
 //
 // A suspension held for the turn runs here, now that the turn is over (holdSuspension). Its stop
 // cuts off no turn, so what the let-go records reads the claim as idle, the state this end gives
@@ -2756,6 +2796,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 		return nil
 	}
 	m.askFirst, m.busyTurn = false, false
+	m.lostCompaction = nil
 	if m.held != nil && !m.stopWaitsForResult() {
 		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
 			if m.held == nil {

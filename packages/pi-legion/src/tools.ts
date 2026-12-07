@@ -1159,10 +1159,11 @@ export function createLegionTool(deps: {
         "It reaches an agent whose claim is stored working and that no process stands behind: the daemon reads that agent's " +
         "process when the request arrives, suspends the agent where it stands, and starts it again with the task its dead turn held. " +
         "The daemon refuses it for an agent whose claim's process that read finds running " +
-        "(CLAIM_IN_A_TURN), for an agent whose session is being compacted, whose process is not read at " +
+        "(CLAIM_IN_A_TURN; where the claim is no longer working after that read, the sentence says " +
+        "so and names its state), for an agent whose session is being compacted, whose process is not read at " +
         "all (CLAIM_IN_A_TURN), for an agent whose process the runtime would not answer for, for " +
-        "one whose claim records no process to read, and for one whose claim moved under the request and that a second read " +
-        "finds no longer working or gone once more, each left exactly as the request found it " +
+        "one whose claim records no process to read, and for one whose claim moved under the request and that a later view " +
+        "finds no longer working before a second read or that a second read finds gone once more, each left exactly as the request found it " +
         "(CLAIM_UNSETTLED; an agent whose claim moved is otherwise answered as that second read finds it), for an agent a " +
         "suspension that does not outrank yours is held over, in whatever state the hold found it (CLAIM_IN_A_TURN where " +
         "its claim is working, CLAIM_UNSETTLED where it is not), for an agent whose claim is between states — " +
@@ -1181,10 +1182,11 @@ export function createLegionTool(deps: {
         "says whether the session was compacted and, when it was not, why; the agent is back either way. The daemon " +
         "refuses it for an agent whose claim is suspended, failed or retired, and for one whose claim is stored working " +
         "and that no process stands behind (CLAIM_NOT_RUNNING: fresh_session reaches both), for an " +
-        "agent whose process the daemon reads as running (CLAIM_IN_A_TURN), for an agent whose " +
+        "agent whose process the daemon reads as running (CLAIM_IN_A_TURN; where the claim is no " +
+        "longer working after that read, the sentence says so and names its state), for an agent whose " +
         "session is being compacted already (CLAIM_IN_A_TURN), for an agent whose process the " +
         "runtime would not answer for, for one whose claim records no process to read, and for one " +
-        "whose claim moved out of working while the request was made " +
+        "whose claim moved out of working before that read " +
         "(CLAIM_UNSETTLED), for an agent a " +
         "suspension is held over (CLAIM_IN_A_TURN where its claim is working, CLAIM_UNSETTLED " +
         "where it is not), for an agent whose claim is between states — queued, with its launch in " +

@@ -1314,6 +1314,9 @@ func main() {
 		// board rank or issue link changes.
 		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
+	// The deploy fan-out's wake: a deploy write that owes deploy.recorded events signals it at
+	// its commit, and each process's worker takes the deploys that owe them (delivery.RunDeployFanOut).
+	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
@@ -1652,6 +1655,9 @@ func main() {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 	}
 	go reconcile.Run(ctx, deliveryReconcileLeases)
+	// Every process announces the recorded deploys on their open issues, in batches after each
+	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
+	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
 	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
 	// stop as a function a second call of which returns once the first has, so a second call of

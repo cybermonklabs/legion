@@ -8,14 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// verifyingOutboxKinds are the outbox kinds the done-by-checks migration (close_read and
-// close_wait_publish) and the merged-new-work migration (merge_read) add. They are on no lane of
-// record.OutboxLanes, so TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan, which
-// reads its kinds from the lanes, leaves them out.
-var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish", "merge_read"}
-
+// The done-by-checks migration adds close_read and close_wait_publish, and the merged-new-work
+// migration adds merge_read. close_read and merge_read run on record.LaneDocuments, and
+// close_wait_publish runs on record.LaneBoard. This test and
+// TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan read these kinds from the lanes,
+// seed whichever the starting schema admits, and queue each after the upgrade.
+//
 // The outbox admits every kind of a lane, project_controller_publish and task_branch among them,
-// and the three of verifyingOutboxKinds, and refuses merge_holds_changed, on each database shape
+// and refuses merge_holds_changed on each database shape
 // that TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and
 // upgraded as it does them, and on one more: a database of every migration below
 // 20261201223437_done_by_checks. It lacks that one and the eighteen above it,
@@ -57,7 +57,6 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 	for _, lane := range record.OutboxLanes() {
 		kinds = append(kinds, record.LaneKinds(lane)...)
 	}
-	kinds = append(kinds, verifyingOutboxKinds...)
 	insert := "insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')"
 	for _, tc := range []struct {
 		name  string

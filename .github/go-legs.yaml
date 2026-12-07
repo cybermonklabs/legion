@@ -429,6 +429,7 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - envoybus
       - awsbody
       - internal/oauthrefusal
       - internal/pgmigrate/pgmigratetest
@@ -544,6 +545,7 @@ packages/envoy:
       - internal/dispatch/delivery/citebody     # 1 s
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
+      - internal/dispatch/delivery/linearhistory
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep

@@ -2102,13 +2102,16 @@ ENV_ALLOWED = frozenset({
     # that script would count as unreduced and go_notices would have to match every Go file of the
     # repository again. go reads it nowhere.
     "CI_FILTERS_FILE",
-    # The env of the lint job's later steps: BASE, the commit the ShellCheck gate diffs the change
-    # with, and IMAGE and CHECK, the ShellCheck image it runs and the loop each container runs; and
-    # the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and
-    # EXTERNAL_ID, which .github/scripts/post-check-run.sh reads to post its check run. around_job
-    # reads the env of every step of the job that runs go-release-notices.sh, as for
-    # CI_FILTERS_FILE above, so without these names every go command of that script would count
-    # as unreduced, and go_notices would match every Go file again. go reads none of them.
+    # BASE: the commit lint's base-fetch step and its combined daemon API contract and ShellCheck
+    # step read for ShellCheck, and the base commit envoy-go-build's edited-migrations check and
+    # pmdoc differential read from its migration-base step's output. IMAGE and CHECK: the
+    # ShellCheck image lint's combined step runs and the loop each container runs. GH_TOKEN,
+    # HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and EXTERNAL_ID: lint's quality report
+    # (GH_TOKEN for the queue read) and .github/scripts/post-check-run.sh (which posts its check
+    # run). around_job reads the env of every step of the job that runs go-release-notices.sh, as
+    # for CI_FILTERS_FILE above, and envoy-go-build's pinned steps read their own env:, so without
+    # these names those go commands would count as unreduced or refuse the pin. go reads none of
+    # them.
     "BASE", "CHECK", "CHECK_NAME", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "IMAGE",
     "SUMMARY_FILE",
     "DATABASE_URL",
@@ -2126,9 +2129,11 @@ ENV_ALLOWED = frozenset({
     # land in a directory of their own, which the go-envoy-darwin-vet cache family holds.
     "GOCACHE",
     "GOPROXY",
-    # The job's state, success, failure or cancelled, which the step "Wait for the script
-    # harnesses and judge them" of envoy-go-checks and envoy-session-stall hands
-    # .github/scripts/harness-pool.sh to choose --allow-none. go reads it nowhere.
+    # The job's state, success, failure or cancelled: the step "Wait for the script harnesses and
+    # judge them" of envoy-go-checks, envoy-session-stall, text-checks, envoy-go-build and lint
+    # reads it to choose --allow-none for .github/scripts/harness-pool.sh, and lint's combined
+    # daemon API contract and ShellCheck step reads it to run the contract check only when the job
+    # is still in success. go reads it nowhere.
     "JOB_STATUS",
     # The job's timeout-minutes, which .github/scripts/gh-read.sh's wait for a spent API budget
     # stays within. Every job whose steps call GitHub's API sets it in its own env, the jobs that
@@ -2147,9 +2152,11 @@ ENV_ALLOWED = frozenset({
     "LEGION_ENVOY_STACK_BIN",
     "LEGION_KEPT_PROPERTY_RUNS",
     "LEGION_RUN_FUZZ_ITERS", "LEGION_TEST_NATS_URL", "LEGION_TEST_PG_DSN",
-    # The commit envoy-go-build's edited-migrations step compares a bypass run's tree with:
-    # .github/scripts/edited-migrations-base.sh, which that step runs, reads it and hands the base
-    # it picks to the command as an argument, and go reads it nowhere.
+    # The commit a bypass run's tree is compared with on a workflow_dispatch of main:
+    # envoy-go-build's migration-base step (for its edited-migrations check and pmdoc differential)
+    # and text-checks' origin/main step (for TestRegistryMoves) each set it for
+    # .github/scripts/edited-migrations-base.sh, which reads it to pick the base commit. go reads
+    # it nowhere.
     "MIGRATION_BASE",
     # Select uses this prefix to name the fuzz cache, not to configure Go.
     "FUZZ_KEY_PREFIX",
@@ -2160,10 +2167,10 @@ ENV_ALLOWED = frozenset({
     "ROUND_TRIPS_EVERY",
     "ROUND_TRIPS_MODE",
     "TESTCONTAINERS_RYUK_DISABLED",
-    # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of
-    # ci-job-lint.yaml and docs-site.yaml set it, since a pull request's own workflow files run them
+    # .github/scripts/check-private-names.sh's public-only switch. ci-job-lint.yaml's private-names
+    # job and docs-site.yaml's build job set it, since a pull request's own workflow files run them
     # and they hold no secret, and this check reads every step of a called file beside the go
-    # commands its other job runs. go reads it nowhere.
+    # commands the file runs. go reads it nowhere.
     "PRIVATE_NAME_PUBLIC_ONLY",
     # The workflow revision every step "Read the service's settings back" sets in its own env:,
     # which .github/scripts/postgres-service-settings.sh reads at run time to choose the settings

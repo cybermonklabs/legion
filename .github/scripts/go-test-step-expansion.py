@@ -115,9 +115,12 @@ How it reads a step:
   * the CI gotestsum form, `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl"
     --format standard-quiet|standard-verbose --raw-command -- go test -json …`, is read as
     `go test …` by `ci_filter_coverage.as_go_test`, also after assignments or in an xargs tail;
-  * envoy-go-race-impossible's step queues its tests with `harness-pool.sh start`. Read the
-    command after the name and optional `--minutes <n>`, and pass over the pool's `wait`, with
-    or without `exec`, since it runs no test;
+  * a line that queues its command through the harness pool, `<path>harness-pool.sh start
+    [--minutes <n>] <name> <command>` (text-checks', envoy-go-build's and
+    envoy-go-race-impossible's steps write it), is the command it queues, read as any other line
+    is: the pool runs it in the step's own directory and environment, and neither the entry's
+    name nor its bound changes which test functions run. The pool's `wait`, with or without
+    `exec` and with its `--` options alone, is passed over, since it runs no test;
   * a step of a matrix job that writes `${{ matrix.<key> }}` in its run: is one step per row of
     the job's matrix, each with the row's value written in, since each row is a job of its own:
     a legs job's go test step (`go_legs.py … ${{ matrix.leg }} ${{ strategy.job-total }} |
@@ -512,16 +515,17 @@ def read_block(step: Step, lines: list[str], variables: dict[str, str],
 
 
 def go_command(line: str) -> tuple[list[str], str]:
-    """The command a line runs, with the variables it sets before it and the wrapper it runs it
-    under dropped: its words, and its text with those words removed.
+    """The command a line runs, with the variables it sets before it, the pool it queues it through
+    and the wrapper it runs it under dropped: its words, and its text with those words removed.
 
-    A step writes `GODEBUG=checkfinalizers=1 go test …` and
-    `RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test …`. Neither the
-    variables nor the wrapper changes which test functions the command runs, which is all this
-    script reads, so both are dropped. The CI gotestsum form likewise reads as its go test.
-    A pool `start` reads as the command it queues, after its optional timeout and harness name.
-    A value holding `$` and an unknown wrapper are left for the caller to refuse. The text is
-    cut word by word off the line itself, so the quoting of the arguments is the line's own.
+    A step writes `GODEBUG=checkfinalizers=1 go test …`,
+    `RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test …` and
+    `../../.github/scripts/harness-pool.sh start [--minutes <n>] <name> go test …`. None of the
+    variables, the pool and the wrapper changes which test functions the command runs, which is
+    all this script reads, so all three are dropped. The CI gotestsum form likewise reads as its go
+    test. A value holding `$`, an unknown wrapper and a pool line that queues nothing (a `wait`)
+    are left for the caller, which passes over the wait and refuses the rest. The text is cut word
+    by word off the line itself, so the quoting of the arguments is the line's own.
     """
     rest = line.strip()
     # `xargs env NAME=value … <command>`: xargs runs a program, not a shell, so a step that must
@@ -535,6 +539,8 @@ def go_command(line: str) -> tuple[list[str], str]:
             rest = head[1]
             continue
         break
+    # `<path>harness-pool.sh start [--minutes <n>] <name> <command>`: the pool runs the command
+    # in the step's own directory and environment, so the command it queues is read in its place.
     head = rest.split(None, 2)
     if len(head) == 3 and head[0].endswith(".github/scripts/harness-pool.sh") and head[1] == "start":
         args = head[2]

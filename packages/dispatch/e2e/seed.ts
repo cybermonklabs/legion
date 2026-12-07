@@ -35,6 +35,14 @@ const tables = [
   "delivery_run_jobs",
   "delivery_runs",
   "delivery_pull_requests",
+  // The deploys a fixture records and each pull request's attribution to one
+  // (pull_request_deploys, which references deploys), and the effects of each GitHub delivery the
+  // intake applied (applied_deliveries): no foreign key reaches them from the tables above, and a
+  // row a scenario left would ship the next scenario's pull request of the same number, or skip a
+  // delivery the next scenario sends again.
+  "pull_request_deploys",
+  "deploys",
+  "applied_deliveries",
   // pull_request_heads and check_results are reached by the cascade below (both carry a
   // foreign key into issues); branch_commits carries none, so it is named here.
   "branch_commits",
@@ -70,6 +78,10 @@ const tables = [
   "issue_filings",
   "refs",
   "messages",
+  // The request key of each direct Send (migration 20261204090404), a table of its own that no
+  // foreign key reaches, so the closure below does not find it: a key a row stored would answer
+  // the next row's Send of the same message id.
+  "message_send_request_keys",
   "broadcasts",
   "comment_fallback_copies",
   "comments",

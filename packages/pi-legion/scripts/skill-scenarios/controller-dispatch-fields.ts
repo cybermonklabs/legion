@@ -122,6 +122,16 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([
+      ["POST", "/api/v1/deploys"],
+      ["POST", "/api/v2/deploys"],
+    ]),
+    fields: exclusions([
+      "config_fingerprint image_digest",
+      "the deployed build's image and configuration identifiers",
+    ]),
+  },
+  {
     match: routes([["PATCH", "/api/v2/me/marks"]]),
     fields: exclusions(
       [
