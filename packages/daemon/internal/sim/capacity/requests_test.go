@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,7 +28,7 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// The request fixtures (testdata/requests) are hand-written contract fixtures in API contract v9's
+// The request fixtures (testdata/requests) are hand-written contract fixtures in API-contract v18's
 // derived shapes, written before the exporter exists: acme/widgets is a controlled repository, and
 // the cancel-started trace binds the captured cancel-started job of the policy fixtures.
 const (
@@ -184,6 +186,10 @@ func TestTheTraceBindingsAreReadStrictly(t *testing.T) {
 		if !b.ReaderIdentity.DedicatedSharedReader || b.ReaderIdentity.InstallationID != "100000001" {
 			t.Fatalf("the reader identity reads as %+v", b.ReaderIdentity)
 		}
+		// A null step_key is the observation's own: it names no step, and is accepted.
+		if steps := b.bindingOf("trace-7001-build").RequestSteps; len(steps) != 3 || steps[1].StepKey != nil || *steps[0].StepKey != "__run" {
+			t.Fatalf("the request steps read as %+v", steps)
+		}
 	})
 
 	source := func(doc map[string]any) map[string]any { return member(doc, "jobs", 0) }
@@ -209,6 +215,20 @@ func TestTheTraceBindingsAreReadStrictly(t *testing.T) {
 		{"an inventory job id with no unambiguous join", func(doc map[string]any) { member(doc, "jobs", 2)["inventory_job_id"] = "71002" }},
 		{"an inventory start that is no whole UTC second", func(doc map[string]any) { source(doc)["inventory_job_started_at"] = "2026-11-23T10:00:00.5Z" }},
 		{"a clock anchor value that is no decimal string", func(doc map[string]any) { member(source(doc), "clock_anchor")["utc_ns"] = "+1763891999000000000" }},
+		{"request_steps naming a request_seq the trace does not have", func(doc map[string]any) { member(source(doc), "request_steps", 2)["request_seq"] = json.Number("4") }},
+		{"request_steps naming a request_seq twice", func(doc map[string]any) {
+			steps := source(doc)["request_steps"].([]any)
+			source(doc)["request_steps"] = []any{steps[0], steps[0], steps[1], steps[2]}
+		}},
+		{"request_steps omitting a request of the trace", func(doc map[string]any) {
+			steps := source(doc)["request_steps"].([]any)
+			source(doc)["request_steps"] = []any{steps[0], steps[2]}
+		}},
+		{"request_steps out of request_seq order", func(doc map[string]any) {
+			steps := source(doc)["request_steps"].([]any)
+			source(doc)["request_steps"] = []any{steps[1], steps[0], steps[2]}
+		}},
+		{"an unknown member of a request_steps entry", func(doc map[string]any) { member(source(doc), "request_steps", 0)["step_name"] = "build" }},
 	} {
 		t.Run("refused: "+row.name, func(t *testing.T) {
 			bindings := mutated(t, requestFixture(t, "trace-bindings.json"), row.change)
@@ -450,8 +470,13 @@ func TestTheWebhookCancellerIsPlayedOnce(t *testing.T) {
 		if p.CancellerCaller == nil || *p.CancellerCaller != "dispatch-webhook-canceller" || p.BackgroundDigest == nil || *p.BackgroundDigest != backgroundDigest {
 			t.Fatalf("the policy names the canceller %v of the background %v", p.CancellerCaller, p.BackgroundDigest)
 		}
-		if webhook.APICalls.Status != CallsRecorded || webhook.APICalls.Bound != nil || !strings.Contains(webhook.APICalls.Source, "dispatch-webhook-canceller") {
-			t.Fatalf("the webhook canceller's calls are %+v, want the caller's per-call records and no bound", webhook.APICalls)
+		// Its calls stay #7310's per-event bound, 16 calls of a checks_requested event, marked bounded
+		// with the grouping basis; the caller's per-call records give its request times.
+		if calls := webhook.APICalls; calls.Status != CallsBounded || calls.Bound == nil || !strings.HasPrefix(calls.Source, "v9 per-call records carry no per-cancel grouping") ||
+			!strings.Contains(calls.Source, "dispatch-webhook-canceller") || !slices.ContainsFunc(calls.Bound.PerEvent, func(e EventBound) bool {
+			return e.Event == "merge_group checks_requested" && e.Calls == 16
+		}) {
+			t.Fatalf("the webhook canceller's calls are %+v, want #7310's bound with the grouping basis", webhook.APICalls)
 		}
 		path := filepath.Join(t.TempDir(), "cancellation-policy.json")
 		if _, _, err := WriteCancellationPolicy(path, p); err != nil {
@@ -476,6 +501,32 @@ func TestTheWebhookCancellerIsPlayedOnce(t *testing.T) {
 		}
 		if calls := actsOf(p)[ActWebhook].APICalls; p.CancellerCaller != nil || calls.Status != CallsBounded || calls.Bound == nil {
 			t.Fatalf("the webhook canceller's calls are %+v", calls)
+		}
+	})
+
+	t.Run("with that policy, three simulated cancels give the caller's calls once, from the cancels", func(t *testing.T) {
+		p, err := BuildCancellationPolicy(in, digest, extra("dispatch-webhook-canceller"), candidate, fixtureProducer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cancels []SimulatedCancel
+		for i, at := range every(day(2, "10:00:00"), 3, 10*time.Minute) {
+			cancels = append(cancels, SimulatedCancel{Repository: legionRepo, Attempt: fmt.Sprintf("run-%d/1", i+1), Act: ActWebhook, Reason: "group_replaced", At: at,
+				Stop: at.Add(time.Minute)})
+		}
+		run := recordedLoad()
+		run.Mode, run.Background, run.Cancellation, run.Cancels = modeCandidate, background, p, cancels
+		run.Limits = limits(limitOf(webhookBudget, 12500, new(int64(80)), new(int64(500))))
+		b := budgetIn(t, accounted(t, run), webhookBudget)
+		// In candidate mode under multiplicity one the caller's one recorded call, at
+		// 2026-11-23T10:00:05Z, is not played as background: each cancel takes #7310's bound of a
+		// replacement's checks_requested, 16 calls inside its own call interval, 48 in [10:00, 11:00)
+		// of day 2 and never one observed call per cancel. Beside them the installation's
+		// arrival-driven caller plays its 2 observed requests of unknown charge, bounded at 2 units.
+		peakIs(t, "the installation's busiest hour", b.RollingPeak, day(2, "10:00:00"), time.Hour, 48)
+		if b.RawRequests != 2 || b.ChargedRESTUnits != 0 || b.UnknownRequests != 2 || b.BoundedUnits != 50 || b.CancellationCalls != 48 || len(b.Bounded) != 3 ||
+			slices.ContainsFunc(b.Callers, func(c CallerCoverage) bool { return c.CallerID == "dispatch-webhook-canceller" }) {
+			t.Fatalf("installation 177587268's budget is %+v", b)
 		}
 	})
 }
@@ -545,6 +596,33 @@ func TestHistoricalTraceManifestAcceptsMultipleRevisions(t *testing.T) {
 		}
 		if digest != again || digest != sha256Hex(data) || !bytes.Contains(data, []byte(`"traces_workload_head": null`)) {
 			t.Fatalf("the request input's bytes are not one canonical document: %s and %s", digest, again)
+		}
+	})
+
+	// A repository read for its traces alone has no runs of its own to prove: `capacity inputs
+	// --git-dir` proves each traced run through the clone (selection.TracedFacts) and reads its
+	// workflow at the revision it proves.
+	t.Run("a traced run of a repository read for its traces alone is proven through its clone", func(t *testing.T) {
+		in := widgetsInput()
+		r := in.Repositories[widgetsRepo]
+		head := strings.Repeat("b", 40)
+		workflow := "on: [pull_request, merge_group]\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make all\n"
+		facts := selection.TracedFacts(widgetsRepo, r, treeRepository{head: {".github/workflows/ci.yaml": workflow}}, utc("2026-11-30T00:00:00Z"))
+		in.Selection[widgetsRepo] = &facts
+		set, err := readTraceSet(t, in, manifest, bindings, selection.WorkloadHistorical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Run 7002, a merge group's, is proven at its head b…, which the clone holds; run 7001, a
+		// pull request's, has no checkout log to name the merge commit it ran, so its revision stays
+		// unproven.
+		if merge, pull := traceNamed(t, set, "trace-7002-build-attempt-2"), traceNamed(t, set, "trace-7001-build"); merge.Revision != head || pull.Revision != "" {
+			t.Fatalf("the traces' revisions are %q and %q, want %s and none", merge.Revision, pull.Revision, head)
+		}
+		if !slices.ContainsFunc(r.Sources, func(f raw.SourceFile) bool {
+			return f.Revision == head && f.Path == ".github/workflows/ci.yaml" && f.Content != nil && *f.Content == workflow
+		}) {
+			t.Fatalf("the clone's workflow at %s was not read into the sources: %+v", head, r.Sources)
 		}
 	})
 }
@@ -696,6 +774,27 @@ func TestRecordedScheduleRequestsKeepObservedTimes(t *testing.T) {
 	if bt := traceNamed(t, set, "trace-7001-test"); bt.Status != TraceIncomplete || bt.Rule != SelectionUnbounded || len(bt.Job.Requests) != 1 {
 		t.Fatalf("the unbounded trace is %s under %s with %d requests", bt.Status, bt.Rule, len(bt.Job.Requests))
 	}
+
+	// The accounting over those instants. Job 71001's core read at 10:00:01.000000123 makes the busiest
+	// hour of acme/widgets' core budget [10:00:01.000000123, 11:00:01.000000123), 1 unit, and job
+	// 72002's read the next day is free. Of the resets observed at 10:00:01 and 11:00:01, the window
+	// [09:00:01, 10:00:01) ends 123 ns before the read and holds none of it, and [10:00:01,
+	// 11:00:01) holds it. The GraphQL query bounded at 5 points, at 11:00:00.000000987, is its
+	// budget's busiest hour.
+	run := recordedLoad()
+	run.Contributions = contributions[:2]
+	run.Limits = limits(limitOf(widgetsCore, 15000, new(int64(80)), new(int64(500)),
+		ResetObservation{Limit: 15000, ObservedAt: utc("2026-11-23T09:59:59Z"), ResetAt: utc("2026-11-23T10:00:01Z")},
+		ResetObservation{Limit: 15000, ObservedAt: utc("2026-11-23T10:00:02Z"), ResetAt: utc("2026-11-23T11:00:01Z")}),
+		limitOf(widgetsGraphQL, 5000, new(int64(80)), new(int64(500))))
+	a := accounted(t, run)
+	core := budgetIn(t, a, widgetsCore)
+	peakIs(t, "the core budget's busiest hour", core.RollingPeak, at("2026-11-23T10:00:01Z", 123), time.Hour, 1)
+	if len(core.ResetWindowPeaks) != 2 || core.ResetWindowPeaks[0].Units != 0 || core.ResetWindowPeaks[1].Units != 1 || core.RawRequests != 2 || core.FreeRequests != 1 ||
+		core.Verdict != VerdictPass {
+		t.Fatalf("the core budget is %+v", core)
+	}
+	peakIs(t, "the GraphQL budget's busiest hour", budgetIn(t, a, widgetsGraphQL).RollingPeak, at("2026-11-23T11:00:00Z", 987), time.Hour, 5)
 }
 
 func TestCandidatePrAndMergeGroupTracesMatchPerJob(t *testing.T) {
@@ -769,4 +868,117 @@ func TestCandidatePrAndMergeGroupTracesMatchPerJob(t *testing.T) {
 			t.Fatalf("a refused trace contributes %+v", c)
 		}
 	})
+
+	// The same proof over what `capacity inputs --git-dir` reads from the clone (PrepareTraceContent):
+	// at each traced run's head and at the final head, the workflow, the local action's files (a
+	// composite action whose step runs its own setup.sh through $GITHUB_ACTION_PATH) and the script
+	// the job's step runs.
+	action := "runs:\n  using: composite\n  steps:\n    - run: '\"$GITHUB_ACTION_PATH/setup.sh\"'\n      shell: bash\n"
+	tree := func(workflow, setup string) map[string]string {
+		return map[string]string{".github/workflows/ci.yaml": workflow, ".github/scripts/build.sh": "#!/bin/bash\nmake all\n",
+			".github/actions/setup/action.yml": action, ".github/actions/setup/setup.sh": setup}
+	}
+	prepared := func(t *testing.T, clone treeRepository) TraceSet {
+		t.Helper()
+		in := widgetsInput()
+		PrepareTraceContent(widgetsRepo, in.Repositories[widgetsRepo], clone, in.Selection[widgetsRepo], final, utc("2026-11-30T00:00:00Z"))
+		set, err := readTraceSet(t, in, manifest, bindings, final)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	t.Run("the clone's blobs at each run's head and the final head prove both traces", func(t *testing.T) {
+		set := prepared(t, treeRepository{a: tree(workflow, "setup\n"), b: tree(workflow, "setup\n"), final: tree(workflow, "setup\n")})
+		for _, trace := range []string{"trace-7001-build", "trace-7002-build-attempt-2"} {
+			bt := traceNamed(t, set, trace)
+			var paths []string
+			for _, f := range bt.Content.Files {
+				paths = append(paths, f.Path)
+			}
+			want := []string{".github/actions/setup/action.yml", ".github/actions/setup/setup.sh", ".github/scripts/build.sh", ".github/workflows/ci.yaml"}
+			if bt.Status != TraceBound || bt.Content.Status != ContentProven || !slices.Equal(paths, want) {
+				t.Fatalf("%s is %s (%s) with the files %v, want %v", trace, bt.Status, bt.Reason, paths, want)
+			}
+		}
+	})
+	t.Run("the local action's own script changed at one head refuses that trace", func(t *testing.T) {
+		set := prepared(t, treeRepository{a: tree(workflow, "setup\n"), b: tree(workflow, "setup --fast\n"), final: tree(workflow, "setup\n")})
+		if bt := traceNamed(t, set, "trace-7002-build-attempt-2"); bt.Status != TraceRefused || !strings.Contains(bt.Reason, ".github/actions/setup/setup.sh") {
+			t.Fatalf("the merge group's trace is %s (%s)", bt.Status, bt.Reason)
+		}
+	})
+	t.Run("an invocation no literal path names leaves the content unproved, named", func(t *testing.T) {
+		dynamic := strings.Replace(workflow, "bash .github/scripts/build.sh --all", `bash "$BUILD_SCRIPT"`, 1)
+		set := prepared(t, treeRepository{a: tree(dynamic, "setup\n"), b: tree(dynamic, "setup\n"), final: tree(dynamic, "setup\n")})
+		if bt := traceNamed(t, set, "trace-7001-build"); bt.Status != TraceIncomplete || !strings.Contains(bt.Reason, `"$BUILD_SCRIPT"`) {
+			t.Fatalf("the pull request's trace is %s (%s)", bt.Status, bt.Reason)
+		}
+	})
+}
+
+// treeRepository is a clone of the trees given, each a revision's files by path, that answers
+// blobs, contents and directory listings and holds no other commit.
+type treeRepository map[string]map[string]string
+
+var errNoHistory = errors.New("the tree clone holds no history")
+
+func (g treeRepository) Blob(revision, path string) (string, bool, error) {
+	content, held := g[revision][path]
+	if !held {
+		return "", false, nil
+	}
+	return raw.BlobSHA([]byte(content)), true, nil
+}
+
+func (g treeRepository) Contents(blob string) ([]byte, error) {
+	for _, files := range g {
+		for _, content := range files {
+			if raw.BlobSHA([]byte(content)) == blob {
+				return []byte(content), nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no blob %s", blob)
+}
+
+func (g treeRepository) ListTree(revision, dir string) (map[string]string, bool, error) {
+	files, held := g[revision]
+	if !held {
+		return nil, false, nil
+	}
+	out := map[string]string{}
+	for path, content := range files {
+		if name, inside := strings.CutPrefix(path, dir); inside && !strings.Contains(name, "/") {
+			out[path] = raw.BlobSHA([]byte(content))
+		}
+	}
+	return out, true, nil
+}
+
+func (g treeRepository) HasCommit(commit string) (bool, error) {
+	_, held := g[commit]
+	return held, nil
+}
+func (g treeRepository) Parents(string) ([]string, error) { return nil, errNoHistory }
+func (g treeRepository) OnFirstParents(string, string) (bool, error) {
+	return false, errNoHistory
+}
+func (g treeRepository) MergeBase(string, string) (string, bool, error) {
+	return "", false, errNoHistory
+}
+func (g treeRepository) MergeTree(string, string) (string, bool, error) {
+	return "", false, errNoHistory
+}
+func (g treeRepository) Tree(string) (string, error)                   { return "", errNoHistory }
+func (g treeRepository) ChangedPaths(string, string) ([]string, error) { return nil, errNoHistory }
+func (g treeRepository) FirstParents(string, string, time.Time) ([]string, error) {
+	return nil, errNoHistory
+}
+func (g treeRepository) CommitTree(string, []string, string, time.Time) (string, error) {
+	return "", errNoHistory
+}
+func (g treeRepository) ReverseApply(string, string, string, string, time.Time) (string, bool, error) {
+	return "", false, errNoHistory
 }

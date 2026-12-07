@@ -40,12 +40,28 @@ type WaitStep struct {
 // by the step's name at the job's revision (IntrinsicDuration).
 var WaitSteps = []WaitStep{
 	{Workflow: ".github/workflows/ci.yaml", Job: "ci-ok", Script: ".github/scripts/ci-ok-hold.sh",
-		Rule:         "queue_front_or_group_gone_or_age_limit",
+		Rule:         WaitRuleFront,
 		ControlledBy: "the simulated queue: the group reaching its front, the group leaving it, or the hold's age limit (CI_OK_HOLD_AGE_SECONDS, 10200 s)"},
 	{Workflow: ".github/workflows/large-pr-lanes.yaml", Job: "ci-ok", Script: ".github/scripts/large-pr-lanes.sh", Argument: "hold",
-		Rule:         "approval_verdict_at_poll_or_job_timeout",
+		Rule:         WaitRuleApproval,
 		ControlledBy: "the completion of the approval-time run's `approval / ci-ok` verdict, read every HOLD_POLL (60 s) from the step's start, or the job's timeout-minutes (180)"},
 }
+
+// The rules of WaitSteps: ci.yaml ci-ok's hold ends at the front of the queue, when its group
+// leaves it, or at its age limit; large-pr-lanes.yaml ci-ok's ends at the first read after the
+// approval-time verdict completed, or at the job's timeout.
+const (
+	WaitRuleFront    = "queue_front_or_group_gone_or_age_limit"
+	WaitRuleApproval = "approval_verdict_at_poll_or_job_timeout"
+)
+
+// The large pull request hold's reads (.github/scripts/large-pr-lanes.sh): it sleeps HOLD_POLL,
+// 60 s, between two reads, and each read is read_jobs' `gh api --paginate` of the run's jobs at
+// per_page=30 (lines 262-266).
+const (
+	LargePullRequestHoldPoll    = 60 * time.Second
+	LargePullRequestHoldPerPage = 30
+)
 
 // budgetWait is the shared reader's one wait for the API budget: gh-read.sh's gh_wait_reset, which
 // sleeps to a second past the reset only when a read finds the budget spent.

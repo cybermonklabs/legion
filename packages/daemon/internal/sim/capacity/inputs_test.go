@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -428,8 +429,8 @@ func checkWorkflowListings(t *testing.T, in Inputs) {
 	}
 }
 
-// TestTheReplayInputsDecodeStrictly holds the decoders of API contract v9's replay inputs (the trace
-// manifest, the background manifest in its confirmed v9 layout and the limit manifest) to the
+// TestTheReplayInputsDecodeStrictly holds the decoders of API-contract v18's replay inputs (the
+// trace manifest, the background manifest in its confirmed layout and the limit manifest) to the
 // fixtures of testdata/requests and to one changed member each.
 func TestTheReplayInputsDecodeStrictly(t *testing.T) {
 	t.Parallel()
@@ -514,7 +515,7 @@ func TestTheReplayInputsDecodeStrictly(t *testing.T) {
 			content[c.CallerID] = map[bool]string{true: strconv.FormatInt(n, 10), false: "unknown"}[known]
 		}
 		if want := map[string]string{"dispatch-webhook-canceller": "unknown", "bounded-zero": "0", "bounded-three": "3", "bounded-unknown": "unknown",
-			"arrival-copies": "unknown"}; !reflect.DeepEqual(content, want) {
+			"arrival-copies": "unknown", "fixed-poller": "unknown"}; !reflect.DeepEqual(content, want) {
 			t.Fatalf("content_creating_units read as %v, want %v", content, want)
 		}
 		zero, _ := m.Caller("bounded-zero")
@@ -528,6 +529,52 @@ func TestTheReplayInputsDecodeStrictly(t *testing.T) {
 		caller := func(doc map[string]any, i int) map[string]any { return member(doc, "callers", i) }
 		bound := func(doc map[string]any) map[string]any { return member(doc, "callers", 1, "bound") }
 		firstFile := func(doc map[string]any) map[string]any { return member(doc, "callers", 0, "evidence_ref", "files", 0) }
+		mapping := func(doc map[string]any, i int) map[string]any { return member(doc, "callers", i, "arrival_mapping") }
+
+		t.Run("a valid open_copy_per_hour mapping and a valid cancellation_policy mapping decode", func(t *testing.T) {
+			copies, policy := m.Callers[4].ArrivalMapping, m.Callers[0].ArrivalMapping
+			if copies == nil || copies.Problem != "" || copies.Unit != UnitOpenCopyPerHour || copies.WindowSeconds != 600 || copies.PerUnit != 2_000_000 ||
+				copies.ContentCreatingPerUnit == nil || *copies.ContentCreatingPerUnit != 0 || copies.ObservedUnits != 3600 || copies.ObservedResourceUnits != 2 {
+				t.Fatalf("the open_copy_per_hour mapping reads as %+v", copies)
+			}
+			if policy == nil || policy.Problem != "" || policy.Unit != UnitCancellationPolicy || policy.ContentCreatingPerUnit != nil {
+				t.Fatalf("the cancellation_policy mapping reads as %+v", policy)
+			}
+			if slices.ContainsFunc(m.Callers[1:4], func(c BackgroundCaller) bool { return c.ArrivalMapping != nil }) || m.Callers[5].ArrivalMapping != nil {
+				t.Fatal("a caller that is not arrival_driven reads with a mapping")
+			}
+		})
+		// Each malformed or missing mapping of an arrival_driven caller decodes, and at target load
+		// makes its budget incomplete, naming the caller and the fault.
+		for _, row := range []struct {
+			name, caller, says string
+			change             func(doc map[string]any)
+		}{
+			{"an arrival_driven caller with no arrival_mapping", "arrival-copies", "no arrival_mapping", func(doc map[string]any) { delete(caller(doc, 4), "arrival_mapping") }},
+			{"a per_unit of 1.5", "arrival-copies", "per_unit", func(doc map[string]any) { mapping(doc, 4)["per_unit"] = "1.5" }},
+			{"a window_seconds of 0", "arrival-copies", "window_seconds", func(doc map[string]any) { mapping(doc, 4)["window_seconds"] = json.Number("0") }},
+			{"a content_creating_per_unit above per_unit", "arrival-copies", "content_creating_per_unit", func(doc map[string]any) {
+				mapping(doc, 4)["content_creating_per_unit"] = "2.000001"
+			}},
+			{"a non-null per_unit under cancellation_policy", "dispatch-webhook-canceller", "per_unit", func(doc map[string]any) { mapping(doc, 0)["per_unit"] = "1.000000" }},
+		} {
+			t.Run("decodes, and its budget's target-load verdict is incomplete: "+row.name, func(t *testing.T) {
+				m, _, err := ReadBackgroundManifest(writeRequestFile(t, "background.json", mutated(t, data, row.change)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				in := targetLoad()
+				in.Background, in.ReaderInstallation, in.Population = m, readerCore.OwnerID, Population{Multiplicity: 1}
+				in.Background.Callers = append(slices.Clone(m.Callers), readerWindows()...)
+				in.Limits = limits(limitOf(budget, 12500, new(int64(80)), new(int64(500))))
+				b := budgetIn(t, accounted(t, in), budget)
+				if b.Verdict != VerdictIncomplete || !slices.ContainsFunc(b.MissingContributions, func(c MissingContribution) bool {
+					return c.Source == "background caller "+row.caller && strings.Contains(c.Reason, row.says)
+				}) {
+					t.Fatalf("the budget is %s, missing %+v; want incomplete naming %s and its %s", b.Verdict, b.MissingContributions, row.caller, row.says)
+				}
+			})
+		}
 
 		t.Run("an absent content_creating_units on a bounded caller is unknown, no refusal", func(t *testing.T) {
 			m, _, err := ReadBackgroundManifest(writeRequestFile(t, "background.json", mutated(t, data, func(doc map[string]any) {
@@ -562,8 +609,8 @@ func TestTheReplayInputsDecodeStrictly(t *testing.T) {
 			{"a bound.value of -1", func(doc map[string]any) { bound(doc)["value"] = json.Number("-1") }},
 			{"a bound.value of 1.5", func(doc map[string]any) { bound(doc)["value"] = json.Number("1.5") }},
 			{"a bound.interval whose end is before its start", func(doc map[string]any) { member(bound(doc), "interval")["end"] = "2026-11-23T07:00:00Z" }},
-			{"a bound on a fixed caller", func(doc map[string]any) { caller(doc, 0)["bound"] = caller(doc, 1)["bound"] }},
-			{"a non-null content_creating_units on a fixed caller", func(doc map[string]any) { caller(doc, 0)["content_creating_units"] = json.Number("0") }},
+			{"a bound on a fixed caller", func(doc map[string]any) { caller(doc, 5)["bound"] = caller(doc, 1)["bound"] }},
+			{"a non-null content_creating_units on a fixed caller", func(doc map[string]any) { caller(doc, 5)["content_creating_units"] = json.Number("0") }},
 			{"a content_creating_units of -1", func(doc map[string]any) { caller(doc, 2)["content_creating_units"] = json.Number("-1") }},
 			{"a content_creating_units of 1.5", func(doc map[string]any) { caller(doc, 2)["content_creating_units"] = json.Number("1.5") }},
 			{"a content_creating_units of bound.value + 1", func(doc map[string]any) { caller(doc, 2)["content_creating_units"] = json.Number("7") }},
@@ -572,7 +619,10 @@ func TestTheReplayInputsDecodeStrictly(t *testing.T) {
 			{"an evidence_ref digest that is not its files' own", func(doc map[string]any) {
 				member(doc, "callers", 0, "evidence_ref")["digest"] = "sha256:" + strings.Repeat("0", 64)
 			}},
-			{"an unknown member", func(doc map[string]any) { caller(doc, 4)["arrival_mapping"] = []any{} }},
+			{"an unknown member", func(doc map[string]any) { caller(doc, 4)["arrival_mappings"] = []any{} }},
+			{"a non-null arrival_mapping on a fixed caller", func(doc map[string]any) { caller(doc, 5)["arrival_mapping"] = caller(doc, 4)["arrival_mapping"] }},
+			{"an unknown member of an arrival_mapping", func(doc map[string]any) { mapping(doc, 4)["scale"] = json.Number("1") }},
+			{"a fixed caller with no arrival_mapping key", func(doc map[string]any) { delete(caller(doc, 5), "arrival_mapping") }},
 			{"a schema_version other than 1", func(doc map[string]any) { doc["schema_version"] = json.Number("2") }},
 			{"an unknown load_relation", func(doc map[string]any) { caller(doc, 4)["load_relation"] = "scaled" }},
 		} {

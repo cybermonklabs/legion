@@ -2,16 +2,18 @@ package capacity
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 )
 
-// The load relations of a background caller (API contract v9): fixed, played as observed whatever
-// the arrivals; arrival_driven, mapped to arrival copies; bounded, its target-load contribution a
-// bound over an interval; and unknown, which prevents a pass.
+// The load relations of a background caller (API-contract v18): fixed, played as observed whatever
+// the arrivals; arrival_driven, mapped to arrival copies by its arrival_mapping; bounded, its
+// target-load contribution a bound over an interval; and unknown, which prevents a pass.
 const (
 	RelationFixed         = "fixed"
 	RelationArrivalDriven = "arrival_driven"
@@ -37,7 +39,7 @@ var coverageStatuses = []string{CoverageStatusComplete, CoverageStatusPartial, C
 // themselves, which is no evidence from outside them.
 const observedEventsBasis = "observed_events"
 
-// BackgroundManifest is API contract v9's background manifest: each classified caller of a shared
+// BackgroundManifest is API-contract v18's background manifest: each classified caller of a shared
 // budget, with the digest of the evidence it was produced from and the producer's revision.
 type BackgroundManifest struct {
 	Callers          []BackgroundCaller `json:"callers"`
@@ -49,11 +51,13 @@ type BackgroundManifest struct {
 // BackgroundCaller is one caller: its id, the budget it is charged to (owner kind, owner id and
 // rate resource), how target load changes it, its evidence, its observed events, which times those
 // events record completely (absent or null, the whole period is unknown), its target-load bound
-// (present on a bounded caller alone) and, beside the bound, how many of the bound's units create
-// content: an integer from 0 to the bound's value on a bounded caller, null on any other, and null
+// (present on a bounded caller alone), beside the bound how many of the bound's units create
+// content (an integer from 0 to the bound's value on a bounded caller, null on any other, and null
 // or absent on a bounded caller where it is not known, which leaves that budget's content
-// comparison incomplete, never 0.
+// comparison incomplete, never 0), and its arrival_mapping, null on every caller that is not
+// arrival_driven (ArrivalMapping; nil on an arrival_driven caller whose mapping is absent).
 type BackgroundCaller struct {
+	ArrivalMapping       *ArrivalMapping     `json:"arrival_mapping,omitzero"`
 	Bound                *CallerBound        `json:"bound"`
 	BudgetOwnerID        string              `json:"budget_owner_id"`
 	BudgetOwnerKind      string              `json:"budget_owner_kind"`
@@ -109,26 +113,45 @@ type CoverageGap struct {
 	Start  time.Time `json:"start"`
 }
 
-// ReadBackgroundManifest reads API contract v9's background manifest strictly (readDocument) and
+// ReadBackgroundManifest reads API-contract v18's background manifest strictly (readDocument) and
 // answers it with its SHA-256. It refuses an unknown member (a content_creating_units nested in
-// bound among them), a missing or null member where a value is due, a schema_version other than 1,
-// and each rule validate holds. A bounded caller's null or absent content_creating_units is no
-// refusal, and neither is a coverage that is invalid, which reads as unknown (CoverageOver).
+// bound, and a member of an arrival_mapping its type table does not name, among them), a missing or
+// null member where a value is due, a schema_version other than 1, a caller that is not
+// arrival_driven and writes no arrival_mapping key, and each rule validate holds. A bounded
+// caller's null or absent content_creating_units is no refusal, and neither is a coverage that is
+// invalid, which reads as unknown (CoverageOver), nor an arrival_driven caller's absent or
+// malformed mapping, which leaves its budget's target-load verdict incomplete.
 func ReadBackgroundManifest(path string) (BackgroundManifest, string, error) {
-	var m BackgroundManifest
-	digest, err := readDocument("background manifest", path, &m)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return BackgroundManifest{}, "", err
+		return BackgroundManifest{}, "", fmt.Errorf("background manifest: read %s: %w", path, err)
+	}
+	var m BackgroundManifest
+	if err := decodeDocument(data, &m); err != nil {
+		return BackgroundManifest{}, "", fmt.Errorf("background manifest: read %s: %w", path, err)
+	}
+	var written struct {
+		Callers []map[string]json.RawMessage `json:"callers"`
+	}
+	if err := json.Unmarshal(data, &written); err != nil {
+		return BackgroundManifest{}, "", fmt.Errorf("background manifest: read %s: %w", path, err)
+	}
+	for i, members := range written.Callers {
+		if _, held := members["arrival_mapping"]; !held && m.Callers[i].LoadRelation != RelationArrivalDriven {
+			return BackgroundManifest{}, "", fmt.Errorf("background manifest %s: caller %s is %s and writes no arrival_mapping, which every caller but an arrival_driven one writes as null",
+				path, m.Callers[i].CallerID, m.Callers[i].LoadRelation)
+		}
 	}
 	if err := m.validate(); err != nil {
 		return BackgroundManifest{}, "", fmt.Errorf("background manifest %s: %w", path, err)
 	}
-	return m, digest, nil
+	return m, digestOf(data), nil
 }
 
 // validate holds a background manifest to its schema version, source digest and producer, and each
 // caller to its id, named once, its budget, its relation, its evidence, its events, the shape of its
-// coverage intervals and the bound and content count its relation allows.
+// coverage intervals, the bound and content count its relation allows, and an arrival_mapping on
+// an arrival_driven caller alone.
 func (m BackgroundManifest) validate() error {
 	if m.SchemaVersion != TraceInputVersion {
 		return fmt.Errorf("schema_version %d, want %d", m.SchemaVersion, TraceInputVersion)
@@ -152,7 +175,7 @@ func (m BackgroundManifest) validate() error {
 func (c BackgroundCaller) validate() error {
 	switch {
 	case !slices.Contains(budgetOwnerKinds, c.BudgetOwnerKind) || c.BudgetOwnerID == "":
-		return fmt.Errorf("budget owner %q %q is not one of API contract v9's", c.BudgetOwnerKind, c.BudgetOwnerID)
+		return fmt.Errorf("budget owner %q %q is not one of API-contract v18's", c.BudgetOwnerKind, c.BudgetOwnerID)
 	case c.RateResource != nil && *c.RateResource == "":
 		return errors.New("rate_resource is empty, where none is null")
 	case !slices.Contains(loadRelations, c.LoadRelation):
@@ -171,6 +194,8 @@ func (c BackgroundCaller) validate() error {
 		return fmt.Errorf("it is %s, and carries a bound, which only a bounded caller does", c.LoadRelation)
 	case !bounded && c.ContentCreatingUnits != nil:
 		return fmt.Errorf("it is %s, and carries content_creating_units %d, which only a bounded caller does", c.LoadRelation, *c.ContentCreatingUnits)
+	case c.LoadRelation != RelationArrivalDriven && c.ArrivalMapping != nil:
+		return fmt.Errorf("it is %s, and carries an arrival_mapping, which only an arrival_driven caller does", c.LoadRelation)
 	}
 	if b := c.Bound; b != nil {
 		switch {
@@ -194,7 +219,7 @@ func (c BackgroundCaller) validate() error {
 		case ev.RequestCount < 1:
 			return fmt.Errorf("observed event %d counts %d requests", i, ev.RequestCount)
 		case !slices.Contains(chargeClasses, ev.ChargeClass):
-			return fmt.Errorf("observed event %d's charge_class %q is not one of API contract v9's", i, ev.ChargeClass)
+			return fmt.Errorf("observed event %d's charge_class %q is not one of API-contract v18's", i, ev.ChargeClass)
 		case negative(ev.ChargedUnits) || negative(ev.ChargeUpperBound):
 			return fmt.Errorf("observed event %d has a charge below zero", i)
 		}
@@ -401,7 +426,7 @@ func minInstant(a, b time.Time) time.Time {
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
-// LimitManifest is API contract v9's resource-limit manifest: each shared budget's authoritative
+// LimitManifest is API-contract v18's resource-limit manifest: each shared budget's authoritative
 // limits, with the digest of the evidence it was produced from and the producer's revision.
 type LimitManifest struct {
 	Budgets          []LimitBudget `json:"budgets"`
@@ -441,7 +466,7 @@ func (b LimitBudget) Budget() BudgetKey {
 	return k
 }
 
-// ReadLimitManifest reads API contract v9's resource-limit manifest strictly (readDocument) and
+// ReadLimitManifest reads API-contract v18's resource-limit manifest strictly (readDocument) and
 // answers it with its SHA-256: an unknown member, a missing member, a null where a value is due, a
 // schema_version other than 1, a budget named twice, a limit below zero, a reset observation out of
 // UTC or a malformed evidence_ref refuse it.
@@ -469,7 +494,7 @@ func (m LimitManifest) validate() error {
 		k := b.Budget()
 		switch {
 		case !slices.Contains(budgetOwnerKinds, b.BudgetOwnerKind) || b.BudgetOwnerID == "" || b.RateResource != nil && *b.RateResource == "":
-			return fmt.Errorf("budget %s is no budget of API contract v9's", k)
+			return fmt.Errorf("budget %s is no budget of API-contract v18's", k)
 		case seen[k]:
 			return fmt.Errorf("budget %s is listed twice", k)
 		case negative(b.PrimaryHourlyLimit) || negative(b.ContentMinuteLimit) || negative(b.ContentHourLimit):

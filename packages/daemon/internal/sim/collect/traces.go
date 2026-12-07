@@ -66,10 +66,11 @@ func readTraceManifests(cfg Config) (tracedRuns, error) {
 // readTraced reads each run the trace manifests name, once whatever the attempts its traces name:
 // the run (GET /repos/{owner}/{repo}/actions/runs/{run_id}), which keeps its physical head and its
 // attempt, into raw.TracedRunsDir, and every page of its jobs of every attempt with their steps
-// (filter=all), into raw.TracedJobsDir. Those are its only reads: a trace manifest enables no other
-// capacity read, of its repositories or of any other. A repository whose owner no token is given
-// for is named among the inputs the window lacks. A collection with no output directory (GitWants)
-// reads none of them.
+// (filter=all), into raw.TracedJobsDir, unless the collection's capacity reads listed that run's
+// jobs already with that same route, whose listing it takes and reads no second time. Those are
+// its only reads: a trace manifest enables no other capacity read, of its repositories or of any
+// other. A repository whose owner no token is given for is named among the inputs the window
+// lacks. A collection with no output directory (GitWants) reads none of them.
 func (c *collection) readTraced(ctx context.Context) error {
 	if c.out == "" {
 		return nil
@@ -122,33 +123,15 @@ func (c *collection) readTracedRun(ctx context.Context, r *repoReads, id int64, 
 			return err
 		}
 	}
-	first := paged(c.repository(r.name).JoinPath("actions", "runs", run, "jobs"))
-	q := first.Query()
-	q.Set("filter", "all")
-	first.RawQuery = q.Encode()
-	pages, err := c.capacityPages(ctx, r, capacityPath(r.name, raw.TracedJobsDir, run+".jsonl"), first)
-	if err != nil {
+	jobs, listed := c.capacityJobsOf(r.name, id)
+	if listed {
+		fmt.Fprintf(c.stderr(), "collect: %s: traced run %d's jobs are the capacity listing's, read once\n", r.name, id)
+	} else if jobs, err = c.readTracedJobs(ctx, r, id); err != nil {
 		return err
 	}
-	total, seen, read := -1, map[int64]bool{}, map[int]bool{}
-	for _, page := range pages {
-		count, jobs, err := raw.ParseJobs(page)
-		if err != nil {
-			return err
-		}
-		if total >= 0 && count != total {
-			return fmt.Errorf("collect: job page totals disagree for traced run %d", id)
-		}
-		total = count
-		for _, job := range jobs {
-			if job.RunID != id || seen[job.ID] {
-				return fmt.Errorf("collect: job %d is repeated or belongs to another run than traced run %d", job.ID, id)
-			}
-			seen[job.ID], read[job.Attempt] = true, true
-		}
-	}
-	if len(seen) != total {
-		return fmt.Errorf("collect: traced run %d returned %d of %d jobs", id, len(seen), total)
+	read := map[int]bool{}
+	for _, job := range jobs {
+		read[job.Attempt] = true
 	}
 	slices.Sort(attempts)
 	for _, attempt := range attempts {
@@ -157,4 +140,55 @@ func (c *collection) readTracedRun(ctx context.Context, r *repoReads, id int64, 
 		}
 	}
 	return nil
+}
+
+// readTracedJobs reads every page of the traced run's jobs of every attempt, with their steps.
+func (c *collection) readTracedJobs(ctx context.Context, r *repoReads, id int64) ([]raw.Job, error) {
+	run := strconv.FormatInt(id, 10)
+	first := paged(c.repository(r.name).JoinPath("actions", "runs", run, "jobs"))
+	q := first.Query()
+	q.Set("filter", "all")
+	first.RawQuery = q.Encode()
+	pages, err := c.capacityPages(ctx, r, capacityPath(r.name, raw.TracedJobsDir, run+".jsonl"), first)
+	if err != nil {
+		return nil, err
+	}
+	total, seen := -1, map[int64]bool{}
+	var out []raw.Job
+	for _, page := range pages {
+		count, jobs, err := raw.ParseJobs(page)
+		if err != nil {
+			return nil, err
+		}
+		if total >= 0 && count != total {
+			return nil, fmt.Errorf("collect: job page totals disagree for traced run %d", id)
+		}
+		total = count
+		for _, job := range jobs {
+			if job.RunID != id || seen[job.ID] {
+				return nil, fmt.Errorf("collect: job %d is repeated or belongs to another run than traced run %d", job.ID, id)
+			}
+			seen[job.ID] = true
+		}
+		out = append(out, jobs...)
+	}
+	if len(seen) != total {
+		return nil, fmt.Errorf("collect: traced run %d returned %d of %d jobs", id, len(seen), total)
+	}
+	return out, nil
+}
+
+// capacityJobsOf is the jobs of run id that this collection's capacity reads listed for the
+// repository (readCapacityJobs: the filter=all listing of every attempt with its steps, the one a
+// traced run takes), of a project repository or an occupancy-only one, and whether they listed it.
+func (c *collection) capacityJobsOf(repository string, id int64) ([]raw.Job, bool) {
+	for _, r := range append(slices.Clone(c.repos), c.occupancyReads...) {
+		if r.name != repository && c.canonicalRepo(r.name) != repository {
+			continue
+		}
+		if jobs, held := r.capacityJobs[id]; held {
+			return jobs, true
+		}
+	}
+	return nil, false
 }

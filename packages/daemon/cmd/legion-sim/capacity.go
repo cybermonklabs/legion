@@ -79,16 +79,33 @@ func newCapacityCommand(stdout io.Writer) *cobra.Command {
 			}
 			// Each project repository's runs are proven, their changed paths read and the simulated
 			// workloads prepared in its clone, before the input is bound, so the workflow files a
-			// proof reads are among the input's sources.
+			// proof reads are among the input's sources; each run a trace manifest named is proven
+			// too, in a repository read for traces alone as much as in a project repository, and the
+			// files each job of a traced run reads are read at the run's execution revision, its
+			// proven workflow revision and the final head, which a trace's step keys and a candidate
+			// trace's content proof read.
 			prepared := map[string]*selection.Facts{}
 			readAt := time.Now().UTC().Truncate(time.Second)
 			for repo, dir := range gitDirs {
 				r := facts.Repositories[repo]
-				if r == nil || r.Coverage == nil || r.Coverage.OccupancyOnly {
+				if r == nil {
 					continue
 				}
-				f := selection.PrepareFacts(repo, r, collect.NewSelectionGit(cmd.Context(), dir), input, r.Coverage.CandidateRevision, readAt)
+				git, final := collect.NewSelectionGit(cmd.Context(), dir), ""
+				if r.Coverage != nil {
+					final = r.Coverage.CandidateRevision
+				}
+				var f selection.Facts
+				switch {
+				case r.Coverage != nil && !r.Coverage.OccupancyOnly:
+					f = selection.PrepareFacts(repo, r, git, input, final, readAt)
+				case len(r.TracedRuns) > 0:
+					f = selection.TracedFacts(repo, r, git, readAt)
+				default:
+					continue
+				}
 				prepared[repo] = &f
+				capacity.PrepareTraceContent(repo, r, git, &f, final, readAt)
 			}
 			in, err := capacity.BuildInputs(facts, w, windowDigest)
 			if err != nil {
@@ -202,8 +219,8 @@ func newPoliciesCommand(stdout io.Writer) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&capacityInput, "capacity-input", "", "the capacity input that capacity inputs wrote")
 	cmd.Flags().StringVar(&workload, "workload", "", "historical, or the candidate's final head commit")
-	cmd.Flags().StringVar(&background, "background", "", "API contract v9's background manifest, read strictly, whose digest each policy names (optional)")
-	cmd.Flags().StringVar(&canceller, "canceller-caller", "", "the caller id of the background manifest whose per-call records are the webhook canceller's calls (optional)")
+	cmd.Flags().StringVar(&background, "background", "", "API-contract v18's background manifest, read strictly, whose digest each policy names (optional)")
+	cmd.Flags().StringVar(&canceller, "canceller-caller", "", "the caller id of the background manifest whose per-call records give the webhook canceller's request times (optional)")
 	cmd.Flags().StringVar(&traces, "traces", "", "a trace manifest whose cancel-started job's trace gives the started act's call times (optional)")
 	cmd.Flags().StringVar(&bindings, "trace-bindings", "", "the trace bindings file written beside --traces")
 	cmd.Flags().StringVar(&commit, "commit", "", "the commit of the simulator, read from the build where it is not given")
@@ -227,7 +244,7 @@ func readTraceSet(in capacity.Inputs, traces, bindings, workload string) (capaci
 }
 
 // newSourcesCommand is `legion-sim capacity sources --window <file> --capacity-input <file> --manifest
-// <file> [--commit <sha>] --out <file>`: it writes API contract v9's event-source manifest of a
+// <file> [--commit <sha>] --out <file>`: it writes API-contract v18's event-source manifest of a
 // replay span (capacity.BuildEventSources) from the window, the capacity input built from it and the
 // arrival manifest drawn over it, each read strictly, in canonical JSON, and prints the file's
 // SHA-256, the run header's event_source_manifest_digest, its status and each fact it lacks. It
@@ -237,7 +254,7 @@ func newSourcesCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sources",
 		Short: "write the event-source manifest of a window's recorded events under an arrival manifest, without network reads",
-		Long: "Write API contract v9's event-source manifest of a window: each recorded (workflow, event) class of the\n" +
+		Long: "Write API-contract v18's event-source manifest of a window: each recorded (workflow, event) class of the\n" +
 			"capacity input's runs in the window's reach, as one source for each way its runs are played, with its source\n" +
 			"kind, scaling rule, recorded count and run ids, and each queue settings change and jump of the window's record\n" +
 			"as a queue source. A selected pull request's events follow its copies at their offsets from its ready second;\n" +
@@ -478,15 +495,17 @@ const shownReasons = 20
 // --multiplicity <one|manifest> --workload <historical|sha> --seeds <list> --scenarios <list>
 // [--traces <file> --trace-bindings <file> --trace-reference <file> --background <file> --limits
 // <file> --request-input-out <file> [--recorded-observations <file> --recorded-observation-bindings
-// <file> --recorded-reference <file>]]`: it reads each input strictly and holds them to one another
-// (they name one window, one capacity input and one workload), selects each recorded event's runs
-// (selection.SelectRecorded; a repository whose prepared selection facts the input lacks has its
-// runs incomplete, named), runs the capacity run in memory once for each seed and scenario, each
-// with a job model of its own, and prints a short summary of each: its runs, its jobs, the peak
-// occupancy of each pool, and its verdict, incomplete with each reason where it is. With the request
-// inputs it binds each trace to its collected job, writes the request-input sidecar before the runs,
-// and places each project job instance's traced requests on the run's clock. It writes no stream
-// file and no report, and reads no network.
+// <file> --recorded-reference <file>] [--reader-report <file>]]`: it reads each input strictly and
+// holds them to one another (they name one window, one capacity input and one workload), selects
+// each recorded event's runs (selection.SelectRecorded; a repository whose prepared selection facts
+// the input lacks has its runs incomplete, named), runs the capacity run in memory once for each
+// seed and scenario, each with a job model of its own, and prints a short summary of each: its
+// runs, its jobs, the peak occupancy of each pool, and its verdict, incomplete with each reason
+// where it is. With the request inputs it binds each trace to its collected job, writes the
+// request-input sidecar before the runs, at target load checks the reader App's windows and writes
+// the reader report where one is asked for, places each project job instance's traced requests on
+// the run's clock, and prints each budget's API accounting (capacity.Account). It writes no stream
+// file, and reads no network.
 func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 	var f capacityRunFlags
 	cmd := &cobra.Command{
@@ -500,11 +519,16 @@ func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 			"a job model of its own. The run reads the window's own issues under the simulator's defaults for a run\n" +
 			"that touches no issue: the daemon's admission rule `main` and the priority rule `rank`, with GitHub's merge\n" +
 			"queue, `github-queue`. It prints each run's runs, jobs, peak occupancy of each pool and verdict, with\n" +
-			"each reason a result is incomplete; it writes no stream file and no report. With --traces and the\n" +
-			"request inputs given with it, each trace is bound to the collected job its bindings file names, the\n" +
-			"request-input sidecar is written before the runs, and each project job instance's traced requests are\n" +
-			"placed on the run's clock: at the collected start plus each offset in recorded_schedule mode, at the\n" +
-			"instance's simulated start plus each offset otherwise, none after a cancelled instance's effective stop.",
+			"each reason a result is incomplete; it writes no stream file. With --traces and the request inputs given\n" +
+			"with it, each trace is bound to the collected job its bindings file names, the request-input sidecar is\n" +
+			"written before the runs, and each project job instance's traced requests are placed on the run's clock: at\n" +
+			"the collected start plus each offset in recorded_schedule mode; otherwise an intrinsic request on the\n" +
+			"instance's own clock and a state-driven one at the modeled wait or check post that makes it; none after a\n" +
+			"cancelled instance's effective stop. Each budget's accounting follows: its counts, its busiest rolling hour\n" +
+			"and reset windows against its primary limit, its content peaks, each missing contribution and its verdict\n" +
+			"under the API budget's 80% criterion. Background callers play by their load relation at target load\n" +
+			"(candidate under --multiplicity manifest) and as observed otherwise; a target-load run checks the reader\n" +
+			"App's windows and, with --reader-report, writes the reader report before the runs.",
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error { return f.run(stdout) },
 	}
@@ -591,7 +615,9 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "mode: %s\nworkload: %s\nmultiplicity: %s, %d arrivals\nspan: %s to %s\nrules: %s, %s, %s\n", mode, f.workload, f.multiplicity,
 		len(inputs.arrivals), inputs.w.From.UTC().Format(time.RFC3339), inputs.w.End().UTC().Format(time.RFC3339), capacityAdmission, capacityMerge, capacityPriority)
-	inputs.requests.printHeader(stdout, word, f.workload)
+	if err := inputs.requests.printHeader(stdout, f.workload); err != nil {
+		return err
+	}
 	for _, seed := range seeds {
 		for _, scenario := range scenarios {
 			report, err := inputs.runOnce(seed, scenario)
@@ -599,7 +625,7 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 				return err
 			}
 			printCapacityRun(stdout, seed, scenario, report, inputs.gaps)
-			if err := inputs.requests.printRun(stdout, word, report); err != nil {
+			if err := inputs.requests.printRun(stdout, report, inputs.gaps); err != nil {
 				return err
 			}
 		}
@@ -673,10 +699,12 @@ func (f capacityRunFlags) read(mode sim.CapacityMode) (capacityRunInputs, error)
 		return out, err
 	}
 	out.w, out.in, out.sources, out.doc, out.runner, out.cancellation = w, in, sources, doc, runner, cancellation
-	if out.requests, err = f.requests.read(string(mode), f.workload, in, cancellation); err != nil {
+	out.arrivals = jobs.ArrivalsOf(m, out.multiplicity)
+	run := requestRun{mode: string(mode), target: capacity.TargetLoad(string(mode), out.multiplicity), from: w.From, end: w.End(), cohortFrom: m.CohortFrom,
+		cohortEnd: m.CohortEnd, arrivals: out.arrivals}
+	if out.requests, err = f.requests.read(run, f.workload, in, cancellation); err != nil {
 		return out, err
 	}
-	out.arrivals = jobs.ArrivalsOf(m, out.multiplicity)
 	out.gaps = gaps
 	for _, gap := range sources.Gaps() {
 		out.gaps = append(out.gaps, "event sources: "+gap.Repository+" "+gap.Subject+": "+gap.Reason)

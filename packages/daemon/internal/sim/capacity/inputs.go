@@ -135,9 +135,11 @@ func BuildInputs(facts raw.CapacityFacts, w window.Window, windowDigest string) 
 			return Inputs{}, fmt.Errorf("capacity inputs: null repository %s", repo)
 		}
 		// A run a trace manifest names is read with its jobs of every attempt, whatever else
-		// the collection read of its repository.
+		// the collection read of its repository: in a listing of its own, or, for a run the
+		// capacity reads already listed, in theirs, which the collection reads once.
 		for _, run := range r.TracedRuns {
-			if _, read := r.TracedJobs[run.ID]; !read {
+			_, traced := r.TracedJobs[run.ID]
+			if _, listed := r.Jobs[run.ID]; !traced && !listed {
 				gap(repo, fmt.Sprintf("traced run %d jobs", run.ID), "not collected")
 			}
 		}

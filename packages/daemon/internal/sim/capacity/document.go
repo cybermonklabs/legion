@@ -55,14 +55,24 @@ func readDocument(what, path string, v any) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: read %s: %w", what, path, err)
 	}
+	if err := decodeDocument(data, v); err != nil {
+		return "", fmt.Errorf("%s: read %s: %w", what, path, err)
+	}
+	return digestOf(data), nil
+}
+
+// decodeDocument is readDocument's decoding of data into v.
+func decodeDocument(data []byte, v any) error {
 	if err := jsonv2.Unmarshal(data, v, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return "", fmt.Errorf("%s: read %s: %w", what, path, err)
+		return err
 	}
-	if err := requireMembers("", data, reflect.TypeOf(v).Elem()); err != nil {
-		return "", fmt.Errorf("%s: read %s: %w", what, path, err)
-	}
+	return requireMembers("", data, reflect.TypeOf(v).Elem())
+}
+
+// digestOf is the lower-case hex SHA-256 of a document's bytes.
+func digestOf(data []byte) string {
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
+	return hex.EncodeToString(sum[:])
 }
 
 var jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
@@ -72,8 +82,8 @@ var jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
 // json leaves such a field at its zero value, so a reader that took it would read a missing
 // seed as seed 0 and a missing list as an empty one. Only a pointer field may be null: that
 // null is the document's explicit unknown. A member whose tag carries omitzero may be absent,
-// which is what a writer makes of its nil value: a document that reads absent as unknown, as API
-// contract v9 reads a missing selection_rule, declares it so. A type that decodes itself
+// which is what a writer makes of its nil value: a document that reads absent as unknown, as
+// API-contract v18 reads a missing selection_rule, declares it so. A type that decodes itself
 // (time.Time, Seed) is held by its own decoding.
 func requireMembers(at string, data []byte, t reflect.Type) error {
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {

@@ -673,6 +673,7 @@ func (c *collection) readOccupancy(ctx context.Context) error {
 			return err
 		}
 		c.occupancy = append(c.occupancy, raw.OccupancyRepository{Repository: name, From: c.reach, End: c.end})
+		c.occupancyReads = append(c.occupancyReads, r)
 	}
 	return nil
 }

@@ -52,12 +52,9 @@ type EarlyPost struct {
 
 // The early post of the recorded workflows: the composite action every job of ci.yaml but
 // `changes` and the exempt ones, and the job of each workflow ci.yaml calls, runs as its last step
-// (.github/actions/ci-ok-report/action.yml), which posts a failing ci-ok on a merge-group run of the
-// group at the front of the queue.
-const (
-	earlyPostAction  = "./.github/actions/ci-ok-report"
-	earlyPostContext = "ci-ok"
-)
+// (capacity.CheckPostAction), which posts a failing ci-ok on a merge-group run of the group at the
+// front of the queue.
+const earlyPostContext = "ci-ok"
 
 // PlanRun is the run sel gives for event, in the concurrency group sel evaluated, each of its jobs
 // with the early post and the wait step its definition holds: workflows holds the parsed file of
@@ -74,7 +71,7 @@ func PlanRun(sel selection.Selection, status, event string, sourceRun int64, wor
 		}
 		def := w.Job(key)
 		planned := Job{JobSelection: job}
-		if n := len(def.Steps); n > 0 && def.Steps[n-1].Uses == earlyPostAction {
+		if n := len(def.Steps); n > 0 && def.Steps[n-1].Uses == capacity.CheckPostAction {
 			planned.EarlyPost = &EarlyPost{Context: earlyPostContext, Step: def.Steps[n-1].Name}
 		}
 		for _, step := range capacity.WaitSteps {

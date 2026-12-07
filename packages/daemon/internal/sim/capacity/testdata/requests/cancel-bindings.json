@@ -8,6 +8,16 @@
       "job_name": "cancel-started",
       "job_started_at_source": "inventory",
       "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        },
+        {
+          "request_seq": 2,
+          "step_key": "__run"
+        }
+      ],
       "run_attempt_started_at": null,
       "run_attempt_started_at_source": null,
       "timing": {

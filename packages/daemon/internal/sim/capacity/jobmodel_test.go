@@ -730,7 +730,8 @@ func TestTheLargePullRequestHoldIsAStateWait(t *testing.T) {
 // 08:00, which holds its slot from there to its recorded end. The bound and the order are read
 // back from the run's own records, apart from the model, in the order the run made them: each job
 // that became ready, and each start and end of a slot. A job that takes a slot is the first, by
-// ready moment and identity, of the jobs ready then.
+// ready moment and identity, of the jobs ready then. As every target-load fixture does, the week
+// carries the reader App's reading and result windows, which its cohort week holds.
 func TestOccupancyNeverPassesThePool(t *testing.T) {
 	t.Parallel()
 	const slots, days, multiplicity = 6, 7, 8
@@ -817,6 +818,27 @@ func TestOccupancyNeverPassesThePool(t *testing.T) {
 	carried := jmOne(t, got, sim.EventJobStarted, "", "carried in", "08:00")
 	if ended := jmOne(t, got, sim.EventJobEnded, "", "carried in", "08:30"); ended.Job.Slot != carried.Job.Slot || !carried.Job.ReadyAt.Equal(jmAt(t, "07:30")) {
 		t.Fatalf("the job running at the run's start held %+v to %+v", *carried.Job, *ended.Job)
+	}
+	// The week plays the target multiplicity, so it carries both of the reader App's caller kinds: a
+	// reading window of each day from 03:00 to 04:00 and a result window from 03:30 to 04:00, under
+	// the reader installation, each creating no content, inside the cohort week [day 1, day 8).
+	var readers []capacity.BackgroundCaller
+	for d := 1; d <= days; d++ {
+		for _, w := range []struct {
+			prefix, from string
+			value        int64
+		}{{capacity.ReaderReadingPrefix, "03:00", 500}, {capacity.ReaderResultsPrefix, "03:30", 50}} {
+			start := jmAt(t, fmt.Sprintf("%d/%s", d, w.from))
+			readers = append(readers, capacity.BackgroundCaller{BudgetOwnerID: "100000001", BudgetOwnerKind: "app_installation",
+				CallerID: w.prefix + start.Format(time.RFC3339), ContentCreatingUnits: new(int64(0)), LoadRelation: capacity.RelationBounded,
+				ObservedEvents: []capacity.ObservedEvent{}, RateResource: new("core"),
+				Bound: &capacity.CallerBound{Interval: capacity.BoundInterval{Start: start, End: jmAt(t, fmt.Sprintf("%d/04:00", d))}, Justification: "the reading's schedule",
+					Value: w.value}})
+		}
+	}
+	windows, err := capacity.ReaderWindows(capacity.BackgroundManifest{Callers: readers}, jmAt(t, "1/00:00"), jmAt(t, "8/00:00"), "100000001")
+	if err != nil || len(windows) != 2*days {
+		t.Fatalf("the fixture week's reader windows are %+v (%v)", windows, err)
 	}
 }
 

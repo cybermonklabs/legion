@@ -1,6 +1,25 @@
 {
   "callers": [
     {
+      "arrival_mapping": {
+        "basis": "the replay's cancellation policy plays this caller's calls, and names it with capacity policies --canceller-caller",
+        "content_creating_per_unit": null,
+        "evidence_ref": {
+          "digest": "sha256:b9f7b32457be92db6d91f36146eb0b08b21370dfeea977b314b41315dec3e49c",
+          "files": [
+            {
+              "artifact": "acme/webhook-cancel-calls",
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "version": "3"
+            }
+          ]
+        },
+        "observed_resource_units": null,
+        "observed_units": null,
+        "per_unit": null,
+        "unit": "cancellation_policy",
+        "window_seconds": null
+      },
       "bound": null,
       "budget_owner_id": "177587268",
       "budget_owner_kind": "app_installation",
@@ -16,7 +35,7 @@
           }
         ]
       },
-      "load_relation": "fixed",
+      "load_relation": "arrival_driven",
       "observation_coverage": [
         {
           "basis": "per_call_log",
@@ -49,6 +68,7 @@
       "rate_resource": "core"
     },
     {
+      "arrival_mapping": null,
       "bound": {
         "interval": {
           "end": "2026-11-23T10:00:00Z",
@@ -76,6 +96,7 @@
       "rate_resource": "core"
     },
     {
+      "arrival_mapping": null,
       "bound": {
         "interval": {
           "end": "2026-11-23T10:00:00Z",
@@ -104,6 +125,7 @@
       "rate_resource": "core"
     },
     {
+      "arrival_mapping": null,
       "bound": {
         "interval": {
           "end": "2026-11-23T12:00:00Z",
@@ -123,6 +145,25 @@
       "rate_resource": "core"
     },
     {
+      "arrival_mapping": {
+        "basis": "the busiest run of 7 observation windows of 600 s holds 2 units over 1 source-hour",
+        "content_creating_per_unit": "0.000000",
+        "evidence_ref": {
+          "digest": "sha256:25bb10eb59e894b8727eaf4c2aa0b389d9513c4d734dda824dc75724074c0d8f",
+          "files": [
+            {
+              "artifact": "acme/bounded-callers",
+              "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "version": "1"
+            }
+          ]
+        },
+        "observed_resource_units": 2,
+        "observed_units": 3600,
+        "per_unit": "2.000000",
+        "unit": "open_copy_per_hour",
+        "window_seconds": 600
+      },
       "bound": null,
       "budget_owner_id": "177587268",
       "budget_owner_kind": "app_installation",
@@ -141,6 +182,28 @@
           "request_count": 2
         }
       ],
+      "rate_resource": "core"
+    },
+    {
+      "arrival_mapping": null,
+      "bound": null,
+      "budget_owner_id": "acme/widgets",
+      "budget_owner_kind": "actions_repository",
+      "caller_id": "fixed-poller",
+      "content_creating_units": null,
+      "evidence_ref": {
+        "digest": "sha256:25bb10eb59e894b8727eaf4c2aa0b389d9513c4d734dda824dc75724074c0d8f",
+        "files": [
+          {
+            "artifact": "acme/bounded-callers",
+            "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": "1"
+          }
+        ]
+      },
+      "load_relation": "fixed",
+      "observation_coverage": [],
+      "observed_events": [],
       "rate_resource": "core"
     }
   ],

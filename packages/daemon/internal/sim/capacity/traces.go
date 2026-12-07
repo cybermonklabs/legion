@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
-// The request inputs of a capacity run are API contract v9's derived serialization shapes, read
+// The request inputs of a capacity run are API-contract v18's derived serialization shapes, read
 // here, each by a strict decoder of its own (readDocument): the trace manifest, whose jobs and
 // requests are one source job's traced requests at signed nanosecond offsets from that job's
 // inventory start; the trace bindings file the export writes beside it, which binds each trace to
@@ -22,18 +22,18 @@ import (
 // (`--recorded-observations`). Every null stays unknown: a nullable member is a pointer, never
 // read as 0 or false.
 
-// TraceInputVersion is the schema_version of every replay input document of API contract v9.
+// TraceInputVersion is the schema_version of every replay input document of API-contract v18.
 const TraceInputVersion = 1
 
 // The selection rules of a trace: source_job, the trace serves its own source job and, as a
 // template, the instances of the same job at the same workload; unbounded, its contribution has no
-// usable origin. A missing, null or unsupported rule reads as unbounded, as API contract v9 says.
+// usable origin. A missing, null or unsupported rule reads as unbounded, as API-contract v18 says.
 const (
 	SelectionSourceJob = "source_job"
 	SelectionUnbounded = "unbounded"
 )
 
-// The budget owner kinds and charge classes of API contract v9's observation table.
+// The budget owner kinds and charge classes of API-contract v18's observation table.
 var (
 	budgetOwnerKinds = []string{"actions_repository", "anonymous_egress", "app_installation", "unknown"}
 	chargeClasses    = []string{"charged_graphql", "charged_rest", "free", "unknown"}
@@ -47,7 +47,7 @@ const (
 	ChargeUnknown        = "unknown"
 )
 
-// TraceManifest is API contract v9's trace manifest: its jobs, each one source job's traced
+// TraceManifest is API-contract v18's trace manifest: its jobs, each one source job's traced
 // requests, with the digest of the observations it was derived from and the producer's revision.
 type TraceManifest struct {
 	Jobs             []TraceJob `json:"jobs"`
@@ -105,7 +105,7 @@ type TraceRequest struct {
 func (j TraceJob) Rule() (string, string) {
 	switch {
 	case j.SelectionRule == nil:
-		return SelectionUnbounded, "the trace names no selection_rule, which API contract v9 reads as unbounded"
+		return SelectionUnbounded, "the trace names no selection_rule, which API-contract v18 reads as unbounded"
 	case *j.SelectionRule == SelectionSourceJob:
 		return SelectionSourceJob, ""
 	case *j.SelectionRule == SelectionUnbounded:
@@ -197,15 +197,15 @@ func (r TraceRequest) validate() error {
 	case r.RequestSeq < 1:
 		return errors.New("request_seq is not a positive sequence")
 	case r.RequestCount != 1:
-		return fmt.Errorf("request_count %d, and API contract v9 makes it exactly 1", r.RequestCount)
+		return fmt.Errorf("request_count %d, and API-contract v18 makes it exactly 1", r.RequestCount)
 	case r.APIHost == "" || r.Route == "" || r.Method == "" || strings.ToUpper(r.Method) != r.Method:
 		return errors.New("no api_host, no route, or no upper-case method")
 	case !slices.Contains(budgetOwnerKinds, r.BudgetOwnerKind) || r.BudgetOwnerID == "":
-		return fmt.Errorf("budget owner %q %q is not one of API contract v9's", r.BudgetOwnerKind, r.BudgetOwnerID)
+		return fmt.Errorf("budget owner %q %q is not one of API-contract v18's", r.BudgetOwnerKind, r.BudgetOwnerID)
 	case r.RateResource != nil && *r.RateResource == "":
 		return errors.New("rate_resource is empty, where GitHub supplying none is null")
 	case !slices.Contains(chargeClasses, r.ChargeClass):
-		return fmt.Errorf("charge_class %q is not one of API contract v9's", r.ChargeClass)
+		return fmt.Errorf("charge_class %q is not one of API-contract v18's", r.ChargeClass)
 	case negative(r.ChargedUnits) || negative(r.ChargeUpperBound) || negative(r.GraphQLCost):
 		return errors.New("a charge below zero")
 	case r.ChargeBasis != nil && *r.ChargeBasis == "":
@@ -256,7 +256,8 @@ type ReaderIdentity struct {
 // TraceBinding binds one trace to its inventory job: GitHub's numeric job id, its rendered name and
 // its start at the inventory's one-second precision (each null unless the join is unambiguous), the
 // source of the job's and its run attempt's starts, the join, the reading's coverage of the job
-// (complete, or its own reason), the job's clock anchor, and its timing as the reading derived it.
+// (complete, or its own reason), the job's clock anchor, the step each request was sent from, and
+// its timing as the reading derived it.
 type TraceBinding struct {
 	ClockAnchor               *ClockAnchor  `json:"clock_anchor"`
 	Coverage                  string        `json:"coverage"`
@@ -265,13 +266,31 @@ type TraceBinding struct {
 	Join                      string        `json:"join"`
 	JobName                   *string       `json:"job_name"`
 	JobStartedAtSource        *string       `json:"job_started_at_source"`
+	RequestSteps              []RequestStep `json:"request_steps"`
 	RunAttemptStartedAt       *time.Time    `json:"run_attempt_started_at"`
 	RunAttemptStartedAtSource *string       `json:"run_attempt_started_at_source"`
 	Timing                    BindingTiming `json:"timing"`
 	TraceID                   string        `json:"trace_id"`
 }
 
-// ClockAnchor is a job's one shared clock anchor (API contract v9's clock_anchor): W, M and O, the
+// RequestStep is the step one request of the trace was sent from, as the recorder's normalized
+// observation names it: its step_key, the sending step's GITHUB_ACTION, null where the
+// observation names none.
+type RequestStep struct {
+	RequestSeq int64   `json:"request_seq"`
+	StepKey    *string `json:"step_key"`
+}
+
+// stepKeyOf is the step_key the binding records for the request with seq.
+func (b TraceBinding) stepKeyOf(seq int64) *string {
+	i := slices.IndexFunc(b.RequestSteps, func(s RequestStep) bool { return s.RequestSeq == seq })
+	if i < 0 {
+		return nil
+	}
+	return b.RequestSteps[i].StepKey
+}
+
+// ClockAnchor is a job's one shared clock anchor (API-contract v18's clock_anchor): W, M and O, the
 // UTC source with its resolution, and the sampling gap, each INT64 a decimal string.
 type ClockAnchor struct {
 	MonoNS             string `json:"mono_ns"`
@@ -294,9 +313,10 @@ type BindingTiming struct {
 // ReadTraceBindings reads the bindings file path holds strictly (readDocument), paired with the
 // trace manifest m whose SHA-256 is manifestDigest, and answers it with its own SHA-256. It refuses
 // an unknown member, a schema_version other than 1, a trace_manifest_digest that is not
-// manifestDigest, a trace missing from either file or listed twice, and a source_job trace whose
-// binding is not unambiguous, whose coverage is not complete or whose timing is not complete. An
-// ambiguous or unjoined binding of an unbounded trace is accepted: its contribution is incomplete.
+// manifestDigest, a trace missing from either file or listed twice, a source_job trace whose
+// binding is not unambiguous, whose coverage is not complete or whose timing is not complete, and
+// request_steps that do not name each request of the trace once in request_seq order. An ambiguous
+// or unjoined binding of an unbounded trace is accepted: its contribution is incomplete.
 func ReadTraceBindings(path string, m TraceManifest, manifestDigest string) (TraceBindings, string, error) {
 	var b TraceBindings
 	digest, err := readDocument("trace bindings", path, &b)
@@ -321,8 +341,13 @@ func (b TraceBindings) validate(m TraceManifest, manifestDigest string) error {
 		return errors.New("its reader_identity names no App or no installation id")
 	}
 	rules := map[string]string{}
+	requests := map[string][]int64{}
 	for _, job := range m.Jobs {
 		rules[job.TraceID], _ = job.Rule()
+		for _, r := range job.Requests {
+			requests[job.TraceID] = append(requests[job.TraceID], r.RequestSeq)
+		}
+		slices.Sort(requests[job.TraceID])
 	}
 	bound := map[string]bool{}
 	for _, binding := range b.Jobs {
@@ -335,6 +360,9 @@ func (b TraceBindings) validate(m TraceManifest, manifestDigest string) error {
 		}
 		bound[binding.TraceID] = true
 		if err := binding.validate(); err != nil {
+			return fmt.Errorf("trace %s: %w", binding.TraceID, err)
+		}
+		if err := binding.validateSteps(requests[binding.TraceID]); err != nil {
 			return fmt.Errorf("trace %s: %w", binding.TraceID, err)
 		}
 		if rule != SelectionSourceJob {
@@ -401,7 +429,33 @@ func (b TraceBinding) validate() error {
 	return nil
 }
 
-// decimalInt64 is the INT64 a canonical decimal string spells, as API contract v9 writes one: no
+// validateSteps holds the binding's request_steps to the trace's requests, whose sequences are
+// seqs in ascending order: one entry for each request, in request_seq order, none for a request
+// the trace does not hold, and a step_key that says something where it is not null.
+func (b TraceBinding) validateSteps(seqs []int64) error {
+	for i, step := range b.RequestSteps {
+		switch {
+		case !slices.Contains(seqs, step.RequestSeq):
+			return fmt.Errorf("request_steps names request %d, which the trace does not hold", step.RequestSeq)
+		case i > 0 && step.RequestSeq == b.RequestSteps[i-1].RequestSeq:
+			return fmt.Errorf("request_steps names request %d twice", step.RequestSeq)
+		case i > 0 && step.RequestSeq < b.RequestSteps[i-1].RequestSeq:
+			return fmt.Errorf("request_steps lists request %d after request %d, out of request_seq order", step.RequestSeq, b.RequestSteps[i-1].RequestSeq)
+		case step.StepKey != nil && *step.StepKey == "":
+			return fmt.Errorf("request %d's step_key is empty, where none is null", step.RequestSeq)
+		}
+	}
+	if len(b.RequestSteps) != len(seqs) {
+		for _, seq := range seqs {
+			if !slices.ContainsFunc(b.RequestSteps, func(s RequestStep) bool { return s.RequestSeq == seq }) {
+				return fmt.Errorf("request_steps omits request %d of the trace", seq)
+			}
+		}
+	}
+	return nil
+}
+
+// decimalInt64 is the INT64 a canonical decimal string spells, as API-contract v18 writes one: no
 // sign but a leading minus, no leading zero.
 func decimalInt64(s string) (int64, bool) {
 	n, err := strconv.ParseInt(s, 10, 64)

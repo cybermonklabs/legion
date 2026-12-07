@@ -129,7 +129,7 @@ type Config struct {
 	// a collection made before there were capacity facts, writes no capacity file of a
 	// repository its inputs name and holds no pull request population at all.
 	CensusRepository string
-	// TraceManifests is each trace manifest (API contract v9's trace-manifest shape, a replay
+	// TraceManifests is each trace manifest (API-contract v18's trace-manifest shape, a replay
 	// template file or a recorded-observation file) whose source runs the collection reads: each
 	// distinct run its traces name, once, with every page of its jobs of every attempt and their
 	// steps (readTraced). ReadTraceManifest reads each with the strict decoder `capacity run`
@@ -408,6 +408,9 @@ type collection struct {
 	// traced is each run the trace manifests name (Config.TraceManifests), read before any
 	// request (readTraceManifests).
 	traced tracedRuns
+	// occupancyReads is each occupancy-only repository's reads (readOccupancy), whose jobs
+	// listings a traced run of it reuses, as a project repository's in repos.
+	occupancyReads []*repoReads
 }
 
 // in is the directory this collection reads what a collection of this window left in: its own

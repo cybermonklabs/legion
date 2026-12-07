@@ -15,6 +15,20 @@
       "job_name": "build",
       "job_started_at_source": "inventory",
       "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        },
+        {
+          "request_seq": 2,
+          "step_key": null
+        },
+        {
+          "request_seq": 3,
+          "step_key": "__run"
+        }
+      ],
       "run_attempt_started_at": "2026-11-23T09:59:40Z",
       "run_attempt_started_at_source": "inventory",
       "timing": {
@@ -36,6 +50,12 @@
       "job_name": "build (ubuntu-24.04)",
       "job_started_at_source": "inventory",
       "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        }
+      ],
       "run_attempt_started_at": null,
       "run_attempt_started_at_source": null,
       "timing": {
@@ -56,6 +76,12 @@
       "job_name": null,
       "job_started_at_source": null,
       "join": "ambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": null
+        }
+      ],
       "run_attempt_started_at": null,
       "run_attempt_started_at_source": null,
       "timing": {

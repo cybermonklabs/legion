@@ -192,7 +192,7 @@ func legionQueueSource(event string) string {
 // ⌈10/4⌉ = 3. The window changes main's settings at 10:10, and #7166's stay, from 10:05 to 10:08,
 // left ahead of #7477's, which entered at 09:50 and left at 10:20: one jump; #6862's, from 10:12
 // to 10:30, left after it, and #7477's entered before the span. A source, a run, a settings change
-// or a jump left out fails, and so do a schedule whose crons are dropped, a member v9 does not name
+// or a jump left out fails, and so do a schedule whose crons are dropped, a member v18 does not name
 // and an evidence_ref whose digest is not its files'.
 func TestTheEventSourceManifestAccountsForEveryRecordedClass(t *testing.T) {
 	f := sourcesFixture(t)
@@ -311,7 +311,7 @@ func TestTheEventSourceManifestAccountsForEveryRecordedClass(t *testing.T) {
 		}
 	})
 
-	t.Run("each evidence_ref is v9's, its digest over the canonical JSON of its files", func(t *testing.T) {
+	t.Run("each evidence_ref is v18's, its digest over the canonical JSON of its files", func(t *testing.T) {
 		src := sourceOf(t, s, legionSource("dispatch-browser-nightly.yaml", "schedule", SourceSchedule, ScaleOnceAtRecordedTime))
 		canonical := fmt.Sprintf(`[{"artifact":"arrival-manifest","digest":"sha256:%s","version":"1"},`+
 			`{"artifact":"capacity-input","digest":"sha256:%s","version":"1"},{"artifact":"window","digest":"sha256:%s","version":"3"}]`,
@@ -380,7 +380,7 @@ func TestTheEventSourceManifestAccountsForEveryRecordedClass(t *testing.T) {
 		}
 	})
 
-	t.Run("the reader refuses dropped crons, a member v9 does not name and an evidence digest not its files'", func(t *testing.T) {
+	t.Run("the reader refuses dropped crons, a member v18 does not name and an evidence digest not its files'", func(t *testing.T) {
 		data, err := os.ReadFile(expected)
 		if err != nil {
 			t.Fatal(err)

@@ -26,7 +26,7 @@ func traceSourcesOf(path string) (TraceSources, error) {
 	return TraceSources{Digest: digest, Runs: m.SourceRuns()}, nil
 }
 
-// traceJob is one trace of acme/repo-1 in API contract v9's trace-manifest shape: the job of the run
+// traceJob is one trace of acme/repo-1 in API-contract v18's trace-manifest shape: the job of the run
 // and attempt given, its selection rule as given ("" for none), with one request.
 func traceJob(id, uuid string, run, attempt int, rule string) string {
 	selection := ""
@@ -170,6 +170,53 @@ func TestACollectionReadsTheRunsATraceManifestNames(t *testing.T) {
 	if len(r.Runs) != 0 || len(r.Jobs) != 0 || r.Coverage != nil {
 		t.Fatalf("the traced runs became the window's own runs or capacity coverage: %d runs, %d listings, %+v", len(r.Runs), len(r.Jobs), r.Coverage)
 	}
+
+	// A census collection whose window holds run 9100, which a trace names too, lists that run's
+	// jobs once, for its capacity reads: the traced run takes that listing, reads it no second
+	// time and writes no traced-jobs file of it.
+	t.Run("a run the census reads list already has its jobs listing read once", func(t *testing.T) {
+		f := newFixture(t, filepath.Join(t.TempDir(), "raw"))
+		f.cfg.CensusRepository = "acme/repo-1"
+		f.cfg.TraceManifests = []string{traceManifestFile(t, `"schema_version":1,`,
+			traceJob("trace-9100", "11111111-2222-4333-8444-555555555555", 9100, 1, "source_job"))}
+		f.cfg.ReadTraceManifest = traceSourcesOf
+		f.capacityHandler = func(w http.ResponseWriter, r *http.Request) bool {
+			switch r.URL.Path {
+			case "/repos/acme/repo-1/actions/runs/9100":
+				fmt.Fprint(w, tracedRunJSON(9100, 1, strings.Repeat("9", 40)))
+			case "/repos/acme/repo-1/actions/runs/9100/jobs":
+				fmt.Fprintf(w, `{"total_count":2,"jobs":[%s,%s]}`, jobJSON(91001, 9100, 1), jobJSON(91002, 9100, 1))
+			default:
+				return false
+			}
+			return true
+		}
+		collected, err := Collect(context.Background(), f.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads := map[string]int{}
+		for _, request := range f.github.all() {
+			if strings.HasPrefix(request.path, "/repos/acme/repo-1/actions/runs/9100") {
+				reads[request.path]++
+			}
+		}
+		if want := map[string]int{"/repos/acme/repo-1/actions/runs/9100": 1, "/repos/acme/repo-1/actions/runs/9100/jobs": 1}; !maps.Equal(reads, want) {
+			t.Fatalf("run 9100's reads = %v, want %v", reads, want)
+		}
+		for name := range collected.Files {
+			if strings.Contains(name, "/"+raw.TracedJobsDir+"/") {
+				t.Errorf("the traced run's jobs were written again as %s", name)
+			}
+		}
+		facts, err := raw.ReadCapacity(f.cfg.Out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := facts.Repositories["acme/repo-1"]; len(r.TracedRuns) != 1 || len(r.Jobs[9100]) != 2 || r.TracedJobs[9100] != nil {
+			t.Fatalf("the census run's traced reads are %d runs, %d listed jobs and %d traced jobs", len(r.TracedRuns), len(r.Jobs[9100]), len(r.TracedJobs[9100]))
+		}
+	})
 }
 
 // TestACollectionRefusesAMalformedTraceManifest: a trace manifest with an unknown member, or a

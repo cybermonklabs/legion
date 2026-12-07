@@ -17,12 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// `legion-sim capacity sources` writes API contract v9's event-source manifest (EventSources): where
+// `legion-sim capacity sources` writes API-contract v18's event-source manifest (EventSources): where
 // each recorded event of the replayed span comes from, and how it scales when the arrival manifest's
-// copies replace the recorded ready pull requests. Its wire is v9's exactly: the document holds
+// copies replace the recorded ready pull requests. Its wire is v18's exactly: the document holds
 // schema_version, source_digest (the capacity input's SHA-256), producer_revision and sources, and a
 // source holds source_id, source_kind, event_name, workflow_paths, source_event_ids, scaling_rule,
-// rule_parameters, evidence_ref, recorded_count and coverage_complete. v9 leaves rule_parameters'
+// rule_parameters, evidence_ref, recorded_count and coverage_complete. v18 leaves rule_parameters'
 // shape open, so it carries the rest: the source's repository, the other inputs' digests and the
 // span, the rule's basis, an explicit bound, a selected pull request's offsets, a class's triggers,
 // what the candidate workload makes of the class, and each fact the source lacks. It is one JSON
@@ -33,11 +33,11 @@ import (
 // exit order shows is a queue source; a class the candidate adds is a source of no recorded run, and
 // a class no rule knows stays a source whose kind is unknown. No class silently disappears.
 
-// EventSourcesVersion is the event-source manifest's schema_version, API contract v9's for every
+// EventSourcesVersion is the event-source manifest's schema_version, API-contract v18's for every
 // replay input document.
 const EventSourcesVersion = 1
 
-// The source kinds of API contract v9's event-source manifest.
+// The source kinds of API-contract v18's event-source manifest.
 const (
 	SourceSelectedPR    = "selected_pr"
 	SourceOutsidePR     = "outside_pr"
@@ -49,7 +49,7 @@ const (
 	SourceCarryIn       = "carry_in"
 )
 
-// The scaling rules of API contract v9's event-source manifest.
+// The scaling rules of API-contract v18's event-source manifest.
 const (
 	ScaleArrivalCopy        = "arrival_copy"
 	ScaleOnceAtRecordedTime = "once_at_recorded_time"
@@ -203,7 +203,7 @@ func EventSourceRules(event string) (rules []SourceRule, callerClass bool, err e
 	return slices.Clone(rules), false, nil
 }
 
-// EventSources is API contract v9's event-source manifest: the SHA-256 of the capacity input its
+// EventSources is API-contract v18's event-source manifest: the SHA-256 of the capacity input its
 // sources were classified from (SourceDigest), the build's commit, and each source.
 type EventSources struct {
 	ProducerRevision string        `json:"producer_revision"`
@@ -212,7 +212,7 @@ type EventSources struct {
 	Sources          []EventSource `json:"sources"`
 }
 
-// EventSource is one source of API contract v9's sources array: the recorded events of one class
+// EventSource is one source of API-contract v18's sources array: the recorded events of one class
 // of one repository that are played by one rule, by their ids. A workflow class is one workflow
 // path and one event; a queue class is one of the queue events, of no workflow. SourceKind is null
 // for a class no rule knows. CoverageComplete says the record holds every event of the source over
@@ -230,7 +230,7 @@ type EventSource struct {
 	WorkflowPaths    []string       `json:"workflow_paths"`
 }
 
-// EvidenceRef is API contract v9's evidence_ref: the files the evidence is in, each an artifact at a
+// EvidenceRef is API-contract v18's evidence_ref: the files the evidence is in, each an artifact at a
 // fixed version with its sha256: digest, and Digest, sha256: over the RFC 8785 canonical JSON of the
 // files array.
 type EvidenceRef struct {
@@ -245,7 +245,7 @@ type EvidenceFile struct {
 	Version  string `json:"version"`
 }
 
-// RuleParameters is what a source's rule reads beside its events, the members API contract v9
+// RuleParameters is what a source's rule reads beside its events, the members API-contract v18
 // leaves to rule_parameters: the source's repository; the digests of the window and the arrival
 // manifest it was written with (the capacity input's is the document's source_digest) and the span
 // [SimulationFrom, SimulationEnd), the window's [from, to + after); the capacity modes it plays in;
@@ -271,7 +271,7 @@ type RuleParameters struct {
 	WindowDigest          string          `json:"window_digest"`
 }
 
-// SourceBound is an explicit conservative bound, in the shape of API contract v9's bounded
+// SourceBound is an explicit conservative bound, in the shape of API-contract v18's bounded
 // contribution: at most Value runs over Interval, never zero, with the justification of the bound
 // and how it is reckoned.
 type SourceBound struct {
@@ -399,7 +399,7 @@ func writeCanonicalString(b *strings.Builder, s string) {
 	b.WriteByte('"')
 }
 
-// validate holds an evidence_ref this build writes to v9's shape (check), with its files in artifact
+// validate holds an evidence_ref this build writes to v18's shape (check), with its files in artifact
 // order, each named once.
 func (e EvidenceRef) validate() error {
 	if !ascending(e.Files, func(a, b EvidenceFile) int { return strings.Compare(a.Artifact, b.Artifact) }) {
@@ -408,7 +408,7 @@ func (e EvidenceRef) validate() error {
 	return e.check()
 }
 
-// check holds an evidence_ref to v9's shape, as every reader of one does: one file or more, each an
+// check holds an evidence_ref to v18's shape, as every reader of one does: one file or more, each an
 // artifact at a fixed version with its sha256: digest, and a digest that is the RFC 8785 digest of
 // its files as they stand, computed again here. A file with no version, or a null one, never reaches
 // it: the strict decode refuses that member.
@@ -1057,7 +1057,7 @@ func compareCopies(a, b CopiedEvent) int {
 // validCron says whether cron is a cron string of GitHub's schedule: five fields.
 func validCron(cron string) bool { return len(strings.Fields(cron)) == 5 }
 
-// validate holds an event-source manifest to v9's shape: its schema_version, its source_digest and
+// validate holds an event-source manifest to v18's shape: its schema_version, its source_digest and
 // producer_revision, and its sources in id order, each named once and each valid; every source names
 // the same window, arrival manifest and span.
 func (s EventSources) validate() error {
@@ -1083,7 +1083,7 @@ func (s EventSources) validate() error {
 	return nil
 }
 
-// validate holds a source to v9's kinds and scaling rules, to one of its event's rules
+// validate holds a source to v18's kinds and scaling rules, to one of its event's rules
 // (EventSourceRules) or, for an event no rule knows, to no kind and a bound; to its events
 // (recorded_count of them, each once, in their order); to its rule's parameters (a selected pull
 // request's copies at their offsets, an explicit bound of one run or more and no fewer than its runs

@@ -15,15 +15,17 @@ import (
 )
 
 // Facts is what `legion-sim capacity inputs` prepares for selection with the clone, beside the
-// collected facts: each run's provenance, each run's changed paths, the simulated workloads, and
-// the listing of `.github/workflows/` at each proven workflow revision and at the final head, with
+// collected facts: each run's provenance, each run's changed paths, the simulated workloads, the
+// listing of `.github/workflows/` at each proven workflow revision and at the final head, and the
+// provenance of each run a trace manifest named that is no run of the window's own, with
 // workflow_input_digest, the SHA-256 of their canonical JSON. An input prepared before the listings
-// were read holds none, and its digest is unchanged.
+// or the traced runs' provenance were read holds none, and its digest is unchanged.
 type Facts struct {
 	Provenance          []Provenance        `json:"provenance"`
 	Paths               []RunPaths          `json:"paths"`
 	SimulatedWorkloads  map[string]Workload `json:"simulated_workloads"`
 	WorkflowListings    []WorkflowListing   `json:"workflow_listings,omitempty"`
+	TracedProvenance    []Provenance        `json:"traced_provenance,omitempty"`
 	WorkflowInputDigest string              `json:"workflow_input_digest"`
 }
 
@@ -142,69 +144,24 @@ func candidateEvaluator(rec Record, input *SelectionInput) func(run raw.Run, fil
 // proven revision's workflow and local calls, and the final head's workflows), read at readAt,
 // prepares the simulated workloads, and lists WorkflowsDir at each distinct exact workflow revision
 // and at the final head (WorkflowListing), which says which workflows, and so which cancelling acts'
-// jobs, each revision holds. Nothing missing is filled: it is named.
+// jobs, each revision holds. It proves each run a trace manifest named too (proveTraced). Nothing
+// missing is filled: it is named.
 func PrepareFacts(repository string, r *raw.CapacityRepository, git Repository, input *SelectionInput, finalHead string, readAt time.Time) Facts {
 	rec := RecordOf(repository, r, git, input)
 	facts := Facts{Provenance: []Provenance{}, Paths: []RunPaths{}}
-	held := map[string]bool{}
-	for _, file := range r.Sources {
-		held[file.Repository+"\x00"+file.Revision+"\x00"+file.Path] = true
-	}
-	addSource := func(revision, path string) {
-		key := repository + "\x00" + revision + "\x00" + path
-		if held[key] || git == nil {
-			return
-		}
-		held[key] = true
-		file := raw.SourceFile{Repository: repository, Revision: revision, Path: path, Source: "clone", ReadAt: readAt.UTC()}
-		blob, present, err := git.Blob(revision, path)
-		switch {
-		case err != nil:
-			file.Unavailable = err.Error()
-		case !present:
-			file.Unavailable = "absent"
-		default:
-			data, err := git.Contents(blob)
-			if err != nil {
-				file.Unavailable = err.Error()
-				break
-			}
-			content := string(data)
-			file.Content, file.BlobSHA = &content, blob
-		}
-		r.Sources = append(r.Sources, file)
-	}
-	addWorkflow := func(revision, path string) {
-		queue := []string{path}
-		seen := map[string]bool{}
-		for len(queue) > 0 {
-			next := queue[0]
-			queue = queue[1:]
-			if seen[next] {
-				continue
-			}
-			seen[next] = true
-			addSource(revision, next)
-			data, err := SourceFiles(r.Sources).Workflow(repository, next, revision)
-			if err != nil {
-				continue
-			}
-			if w, err := ParseWorkflow(next, data); err == nil {
-				queue = append(queue, w.CalledFiles()...)
-			}
-		}
-	}
+	reads := newSourceReads(repository, r, git, readAt)
 	for _, run := range r.Runs {
 		p := Prove(run, rec)
 		facts.Provenance = append(facts.Provenance, p)
 		if p.Status == Exact && p.WorkflowRevision != nil {
-			addWorkflow(p.WorkflowRevision.Commit, run.Path)
+			reads.workflow(p.WorkflowRevision.Commit, run.Path)
 		}
 		facts.Paths = append(facts.Paths, runPaths(repository, run, rec, p))
 	}
+	facts.TracedProvenance = reads.proveTraced(rec)
 	if finalHead != "" && git != nil {
 		for _, path := range workflowPaths(r.Sources, r.Workflows) {
-			addWorkflow(finalHead, path)
+			reads.workflow(finalHead, path)
 		}
 	}
 	facts.SimulatedWorkloads = PrepareWorkloads(facts.Provenance, finalHead, git)
@@ -224,6 +181,105 @@ func PrepareFacts(repository string, r *raw.CapacityRepository, git Repository, 
 	}
 	facts.WorkflowInputDigest, _ = facts.Digest()
 	return facts
+}
+
+// TracedFacts is the selection facts of a repository the collection read for a trace manifest
+// alone, with no capacity reads of its own: the provenance of each run the manifest named
+// (proveTraced), and nothing else.
+func TracedFacts(repository string, r *raw.CapacityRepository, git Repository, readAt time.Time) Facts {
+	facts := Facts{Provenance: []Provenance{}, Paths: []RunPaths{}, SimulatedWorkloads: map[string]Workload{}}
+	facts.TracedProvenance = newSourceReads(repository, r, git, readAt).proveTraced(RecordOf(repository, r, git, nil))
+	facts.WorkflowInputDigest, _ = facts.Digest()
+	return facts
+}
+
+// sourceReads adds what a selection or a trace reads of a clone to a repository's sources, each
+// file once, read at readAt.
+type sourceReads struct {
+	repository string
+	r          *raw.CapacityRepository
+	git        Repository
+	readAt     time.Time
+	held       map[string]bool
+}
+
+func newSourceReads(repository string, r *raw.CapacityRepository, git Repository, readAt time.Time) *sourceReads {
+	s := &sourceReads{repository: repository, r: r, git: git, readAt: readAt, held: map[string]bool{}}
+	for _, file := range r.Sources {
+		s.held[file.Repository+"\x00"+file.Revision+"\x00"+file.Path] = true
+	}
+	return s
+}
+
+func (s *sourceReads) source(revision, path string) {
+	key := s.repository + "\x00" + revision + "\x00" + path
+	if s.held[key] || s.git == nil {
+		return
+	}
+	s.held[key] = true
+	s.r.Sources = append(s.r.Sources, ReadSource(s.git, s.repository, revision, path, s.readAt))
+}
+
+// workflow adds the workflow at path of revision and each local workflow it calls, transitively.
+func (s *sourceReads) workflow(revision, path string) {
+	queue := []string{path}
+	seen := map[string]bool{}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		if seen[next] {
+			continue
+		}
+		seen[next] = true
+		s.source(revision, next)
+		data, err := SourceFiles(s.r.Sources).Workflow(s.repository, next, revision)
+		if err != nil {
+			continue
+		}
+		if w, err := ParseWorkflow(next, data); err == nil {
+			queue = append(queue, w.CalledFiles()...)
+		}
+	}
+}
+
+// proveTraced proves each run a trace manifest named that is not one of the repository's own runs
+// (raw.CapacityRepository.TracedRuns), as Prove proves a run, and adds its workflow and the local
+// workflows it calls at its proven revision to the sources: the revision against which a traced
+// job's step keys resolve. A run whose revision is not proven keeps its reason.
+func (s *sourceReads) proveTraced(rec Record) []Provenance {
+	var out []Provenance
+	for _, run := range s.r.TracedRuns {
+		if slices.ContainsFunc(s.r.Runs, func(own raw.Run) bool { return own.ID == run.ID }) {
+			continue
+		}
+		p := Prove(run, rec)
+		out = append(out, p)
+		if p.Status == Exact && p.WorkflowRevision != nil {
+			s.workflow(p.WorkflowRevision.Commit, run.Path)
+		}
+	}
+	return out
+}
+
+// ReadSource is the source file the clone holds of path at revision, read at readAt: its blob and
+// its content, or why it is unavailable ("absent" where the revision holds no such file).
+func ReadSource(git Repository, repository, revision, path string, readAt time.Time) raw.SourceFile {
+	file := raw.SourceFile{Repository: repository, Revision: revision, Path: path, Source: "clone", ReadAt: readAt.UTC()}
+	blob, present, err := git.Blob(revision, path)
+	switch {
+	case err != nil:
+		file.Unavailable = err.Error()
+	case !present:
+		file.Unavailable = "absent"
+	default:
+		data, err := git.Contents(blob)
+		if err != nil {
+			file.Unavailable = err.Error()
+			break
+		}
+		file.Content, file.BlobSHA = new(string(data)), blob
+	}
+	return file
 }
 
 // listWorkflows is the listing of WorkflowsDir in revision's tree, as the clone answers it, or why

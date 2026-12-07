@@ -113,7 +113,7 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 			"resumes it by the canonical name GitHub gives it, and reads the capacity facts of each repository it reads. "+
 			"With none, the collection makes no capacity read and discovers no pull requests")
 	set.StringArrayVar(&f.traces, "trace-manifest", nil,
-		"a trace manifest (API contract v9's derived jobs/requests shape: replay templates or recorded observations), read "+
+		"a trace manifest (API-contract v18's derived jobs/requests shape: replay templates or recorded observations), read "+
 			"strictly before any request, whose every source run is read once with its jobs of every attempt and their "+
 			"steps, and nothing else of its repository (repeatable)")
 	set.DurationVar(&f.tickInterval, "tick-interval", 0, "the deployment's controller wake interval")

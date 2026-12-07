@@ -14,13 +14,13 @@ const (
 	// ruleFront is ci.yaml ci-ok's hold, .github/scripts/ci-ok-hold.sh: a failing verdict of a
 	// merge-group run's first attempt waits until the group is the front of the queue, the group
 	// leaves it, or the group is holdAge old, counted from its run's creation.
-	ruleFront = "queue_front_or_group_gone_or_age_limit"
+	ruleFront = capacity.WaitRuleFront
 	// ruleApproval is large-pr-lanes.yaml ci-ok's `large-pr-lanes.sh hold`: it reads the run's jobs
 	// every approvalPoll from its step's start and ends at the first read after the approval-time
 	// verdict (approvalVerdict) completed, concluding as it did; after approvalEndedReads reads in a
 	// row with every job of the approval call ended and no verdict it fails; and the job's
 	// timeout-minutes (approvalTimeout) cut it off.
-	ruleApproval = "approval_verdict_at_poll_or_job_timeout"
+	ruleApproval = capacity.WaitRuleApproval
 )
 
 // The figures of the recorded workflows' holds.
@@ -28,7 +28,7 @@ const (
 	// holdAge is ci.yaml ci-ok's CI_OK_HOLD_AGE_SECONDS, 10200 s: 170 minutes.
 	holdAge = 10200 * time.Second
 	// approvalPoll is large-pr-lanes.sh's HOLD_POLL, 60 s.
-	approvalPoll = 60 * time.Second
+	approvalPoll = capacity.LargePullRequestHoldPoll
 	// approvalEndedReads is large-pr-lanes.sh's HOLD_ENDED_READS, 3.
 	approvalEndedReads = 3
 	// approvalTimeout is large-pr-lanes.yaml ci-ok's timeout-minutes, 180.

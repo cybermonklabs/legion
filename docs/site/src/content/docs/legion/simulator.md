@@ -318,7 +318,8 @@ What each flag of the window means:
   `raw.json` names each such repository with the reach its reads covered, and the capacity input keeps its runs and jobs and never takes it as a source of pull requests.
   It may be neither a repository of the window nor one that `--skip-repository` names, and its owner needs a token, as step 2 gives each owner.
 
-- `--trace-manifest <file>`, which may be given more than once, reads the source runs of a trace manifest (API contract v9's derived jobs/requests shape, replay templates or recorded observations): each distinct run its traces name, once (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`, which keeps its head and its attempt), and every page of its jobs of every attempt with their steps (`filter=all`), under `capacity/<owner>__<repo>/traced-runs/` and `traced-jobs/`, and nothing else of its repository.
+- `--trace-manifest <file>`, which may be given more than once, reads the source runs of a trace manifest (API-contract v18's derived jobs/requests shape, replay templates or recorded observations): each distinct run its traces name, once (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`, which keeps its head and its attempt), and every page of its jobs of every attempt with their steps (`filter=all`), under `capacity/<owner>__<repo>/traced-runs/` and `traced-jobs/`, and nothing else of its repository.
+  A run the collection's own capacity reads list already has its jobs read once, by that listing, and no `traced-jobs/` file of it is written.
   The manifest is read with the strict decoder `capacity run` reads it with before any request, so an unknown member or a `schema_version` other than 1 stops the collection there; a trace with no `selection_rule` is read like any other, and is unbounded.
   The capacity input keeps those runs and jobs apart from the window's own (`traced_runs`, `traced_jobs`), and a resume is held to each manifest's sha256.
 
@@ -559,6 +560,8 @@ The one input the window may name beside them is the `--removal-reasons` file of
 Give `--git-dir` for each repository the collection read for pull requests; a lone clone path with no `<owner>/<repo>=` is the clone of the one such repository.
 The command reads from that clone each workflow and `CODEOWNERS` file that the raw directory lacks.
 Where the collection recorded no candidate revision, the clone's `HEAD` is the candidate.
+For each run a trace manifest named (`--trace-manifest`), it reads what each job of the run reads, at the run's head commit and at the candidate revision: the run's workflow and each local workflow a job calls, each file of each `./` local action a step uses (a composite action's own steps' scripts and local actions among them), and each repository script a `run:` step invokes.
+What one of the two revisions names is read at both, and a file a revision does not hold is recorded as absent; a candidate trace's binding compares these blobs.
 
 The file names each fact it lacks in `missing`, with its repository, subject and reason, and puts no empty value in its place:
 
@@ -908,7 +911,7 @@ A capacity replay runs each job in a runner pool and stops each cancelled run as
 ```
 
 It sends no request.
-`--workload` is `historical` or the candidate's final head commit; `--background <file>` names API contract v9's background manifest, read strictly, whose digest each policy then names; `--canceller-caller <caller_id>` names the background manifest's caller whose per-call records are the webhook canceller's calls, and an id the manifest does not hold is refused; `--traces <file> --trace-bindings <file>` give the started act's request the force-cancel call's own time from the `cancel-started` job's trace (below); `--commit <sha>` names the build's commit where the build does not record it.
+`--workload` is `historical` or the candidate's final head commit; `--background <file>` names API-contract v18's background manifest, read strictly, whose digest each policy then names; `--canceller-caller <caller_id>` names the background manifest's caller whose per-call records give the webhook canceller's request times, and an id the manifest does not hold is refused; `--traces <file> --trace-bindings <file>` give the started act's request the force-cancel call's own time from the `cancel-started` job's trace (below); `--commit <sha>` names the build's commit where the build does not record it.
 It prints each file's sha256, `runner_policy_digest` and `cancellation_policy_digest`, then each policy's status and gaps and the span of the record it read.
 It writes neither file where either policy cannot be written.
 
@@ -943,14 +946,15 @@ A 409 is a call and no stop.
 `revisions` lists, for each workload revision, the acts it holds with the evidence, and each act whose presence the input cannot decide, with `listing_digest`, the sha256 of the revision's workflow listing it read (null where the input holds none).
 An act is held where the input holds its workflow at that revision with the act's job (as a source file, or as the bytes of the blob the listing names), where the listing holds `dequeued.yaml` or `merge-group-removed.yaml`, the workflows of the dequeued and removal acts alone, or where a run there ran the act's job; a listing that lacks the file says the act is not held.
 So a revision before #6266 holds the dequeued act, and one after it the removal act.
-The webhook canceller's calls, with no canceller caller of the background manifest named (`canceller_caller` null), are `bounded` by cybermonklabs/legion#7310's per-event bound (16 calls of a `checks_requested` event, 12 of a `destroyed` one), which is no record of calls, and its content-creating count is unknown; with one named they are `recorded`, that caller's per-call records.
+The webhook canceller's calls are `bounded` by cybermonklabs/legion#7310's per-event bound (16 calls of a `checks_requested` event, 12 of a `destroyed` one), whether or not a canceller caller of the background manifest is named, with the basis "v9 per-call records carry no per-cancel grouping": those records do not say which calls one cancel made, so they are no record of one cancel's calls, and the bound's content-creating count is unknown.
+With a caller named (`canceller_caller`), its per-call records give the canceller's request times and stay that caller's recorded-load observations.
 
 The fixtures under `packages/daemon/internal/sim/capacity/testdata/policies` are shape fixtures of 2026-12-06 and 2026-12-07, outside the scored week: their `CAPTURED.md` names each capture, and the policies written from them are no fit of that week's delays.
 
 ## Write the event-source manifest
 
 A capacity replay plays every recorded event of its span from a source: a copy of a ready pull request, the simulated queue, the calendar, a parent run, or the record itself.
-`capacity sources` writes where each event comes from, and how it scales when the arrival manifest's copies replace the recorded ready pull requests, as API contract v9's event-source manifest:
+`capacity sources` writes where each event comes from, and how it scales when the arrival manifest's copies replace the recorded ready pull requests, as API-contract v18's event-source manifest:
 
 ```sh
 "$TMPDIR/legion-sim" capacity sources --window w1.json.gz --capacity-input w1.capacity.json.gz \
@@ -962,12 +966,12 @@ It reads the window, the capacity input built from it and the arrival manifest d
 `--commit <sha>` names the build's commit where the build does not record it.
 It prints the file's sha256, the run header's `event_source_manifest_digest`, the count of sources, events and bounded sources, the span, the status, and each gap.
 
-The file is v9's wire and nothing more: one JSON object in canonical key order with `schema_version` 1, `source_digest` (the sha256 of the capacity input the sources were classified from), `producer_revision` and `sources`.
+The file is v18's wire and nothing more: one JSON object in canonical key order with `schema_version` 1, `source_digest` (the sha256 of the capacity input the sources were classified from), `producer_revision` and `sources`.
 Each source has `source_id`, `source_kind`, `event_name`, `workflow_paths`, `source_event_ids`, `scaling_rule`, `rule_parameters`, `evidence_ref`, `recorded_count` and `coverage_complete`, and its reader refuses any other member at any level.
-v9 leaves the shape of `rule_parameters` open, so it carries the rest: the source's `repository`, `window_digest` and `arrival_manifest_digest`, the span `simulation_from` and `simulation_end` (the window's `from` and its `to` plus its run-out), the capacity `modes` it plays in, the rule's `basis`, an explicit `bound`, `copies`, `triggers`, `queue_events`, the `candidate`'s change of the class, and each fact the source lacks in `incomplete`.
+v18 leaves the shape of `rule_parameters` open, so it carries the rest: the source's `repository`, `window_digest` and `arrival_manifest_digest`, the span `simulation_from` and `simulation_end` (the window's `from` and its `to` plus its run-out), the capacity `modes` it plays in, the rule's `basis`, an explicit `bound`, `copies`, `triggers`, `queue_events`, the `candidate`'s change of the class, and each fact the source lacks in `incomplete`.
 A source is `coverage_complete` exactly where `incomplete` is empty.
 
-Each `evidence_ref` is v9's: `files`, each an `artifact` at a fixed `version` with its `sha256:` `digest`, and `digest`, `sha256:` over the RFC 8785 canonical JSON of `files`.
+Each `evidence_ref` is v18's: `files`, each an `artifact` at a fixed `version` with its `sha256:` `digest`, and `digest`, `sha256:` over the RFC 8785 canonical JSON of `files`.
 None of the three inputs is a published artifact yet, so each is named by its kind (`capacity-input`, `arrival-manifest`, `window`), its own format version as a string, and its sha256: a workflow class's evidence is all three, and a queue source's the window.
 
 ### The sources
@@ -1017,7 +1021,7 @@ The fixtures under `packages/daemon/internal/sim/capacity/testdata/sources` are 
   --mode simulated_historical --multiplicity manifest --workload historical --seeds 1-10 --scenarios fitted,all_conflict,no_conflict
 ```
 
-It sends no request, and writes no stream file and no report.
+It sends no request, and writes no stream file.
 Each flag is required:
 
 - `--window`, `--capacity-input`, `--manifest`, `--sources`, `--selection-input`, `--runner-policy` and `--cancellation-policy` are the files the commands above write, each read as strictly as its own command writes it;
@@ -1034,11 +1038,41 @@ A capacity run touches no issue of the window, so the window's own issues run un
 For each run it prints its seed and scenario, the workflow runs created, the job instances started and the competing recorded jobs apart, the peak occupancy of each pool, and its verdict: `complete`, or `incomplete` with the count of its reasons and the first twenty of them, the inputs' own gaps first, and the count of the rest.
 No required-check course is read yet, so each simulated run is incomplete with `required_checks_not_collected`.
 
-The request inputs are optional and given together: `--traces`, `--trace-bindings` and `--trace-reference` (the replay templates, their bindings file and their raw reference file), `--background`, `--limits` and `--request-input-out`, with `--recorded-observations`, `--recorded-observation-bindings` and `--recorded-reference` as an independent comparison source.
+The request inputs are optional and given together: `--traces`, `--trace-bindings` and `--trace-reference` (the replay templates, their bindings file and their raw reference file), `--background`, `--limits` and `--request-input-out`, with `--recorded-observations`, `--recorded-observation-bindings` and `--recorded-reference` as an independent comparison source, and `--reader-report <file>`, which is optional.
 Each manifest is read strictly, and each trace is bound to the collected job its bindings file names by GitHub's numeric job id: a binding to another run, attempt or job, a start that is not the collected `started_at`, one recorder UUID on two jobs or one job under two traces is refused, and an ambiguous or missing join leaves that trace incomplete.
-In candidate mode each bound trace's workflow, the scripts its steps run and its local actions must have the final workload's blobs at the trace's own head: a different blob refuses that trace, an unknown one leaves it incomplete.
-The run writes the request-input sidecar before its runs and prints its sha256 as `request_input_digest`, with `traces_workload_head` (null in the two historical modes, the final commit in candidate mode); after each run it places each project job instance's traced requests on the run's clock, at the collected start plus each offset in `recorded_schedule` mode and at the instance's own start plus each offset otherwise, none after a cancelled instance's effective stop, and prints how many were placed and each instance whose contribution is incomplete.
-Without them it prints `api projection: not requested`.
+A binding's `request_steps` names the step each request was sent from, by its `step_key`, the sending step's `GITHUB_ACTION`, or `null`: an entry for each request of the trace, in `request_seq` order, and no other.
+The background manifest's `arrival_mapping` is read by API-contract v18's type table: a mapping on a caller that is not `arrival_driven`, a caller of another relation with no `arrival_mapping` key, and a member of a mapping the table does not name are refused; an `arrival_driven` caller's missing mapping, or one that lacks a member or breaks a type or range rule, is read, and leaves its budget's target-load verdict incomplete, naming the caller.
+In candidate mode the files each bound trace's job reads (step 8 of the collection reads them) must have the final workload's blobs at the trace's own head: a different blob refuses that trace, and an unknown one, or an invocation no literal path names, leaves it incomplete, named.
+The run writes the request-input sidecar before its runs and prints its sha256 as `request_input_digest`, with `traces_workload_head` (null in the two historical modes, the final commit in candidate mode).
+
+After each run it places each project job instance's traced requests on the run's clock and prints how many were placed and each instance whose contribution is incomplete:
+
+- in `recorded_schedule` mode each request starts at the collected start plus its offset;
+
+- in a simulated mode each request takes the part of the step that sent it: a `step_key` is resolved against the job's steps at the trace's proven workflow revision and against the inner steps of each local composite action a job step uses (a step's `id`, or `__run`, `__run_2` and so on for `run:` steps with none, and `__<owner>_<repo>` for a `uses:` step with none), and an inner step takes the part of the job step that uses its action, state-driven for the `ci-ok-hold.sh` step, a `ci-ok-report` post or the `large-pr-lanes.sh hold` step, and intrinsic for any other; a key whose candidates all give one part takes it, and where they give different parts the request takes a candidate's part where it lies inside that candidate's recorded interval and outside every other's, by more than a second from each end; a `null` key takes the part its time gives, inside one state-driven step's recorded interval or outside every one by more than a second from each end; any other request is timing-incomplete, named, and leaves its job's contribution incomplete;
+
+- an intrinsic request plays on the instance's own clock: its start plus the offset, less the recorded span of each wait step that ended before the request, plus the instance's modeled duration of that wait, and its response keeps its recorded gap; an instance that models a wait its source job skipped leaves the requests after it timing-incomplete;
+
+- a state-driven request is generated by the modeled wait or post that makes it, never at its recorded offset: ci-ok's hold makes its REST read at the modeled hold's start, the large pull request's hold replays at each modeled read the request group one traced read made, in turn, with the pages a longer listing takes beyond the traced ones bounded, and a check post makes its requests at each modeled early post;
+
+- no request plays after a cancelled instance's effective stop.
+
+Then it prints each budget's API accounting, each budget being an owner and a rate resource: its raw and free requests, charged REST units, GraphQL points, unknown requests and bounded units; its busiest rolling hour and its reset windows (the busiest hour where no reset was observed) against its lowest primary hourly limit, and its content-creating requests' busiest minute and hour against their limits, each with its share; the callers whose target-load count rests on a model, with the busiest hour and reset windows again without them; an installation's cancellation calls in its busiest hour; each contribution it lacks; and its verdict, `pass`, `fail` or `incomplete`, with its primary and content comparisons' own, the modeled callers included.
+A budget fails where its busiest hour or a reset window uses more than 80% of its primary limit, or a content peak passes its limit; a missing trace or contribution, an unknown charge or limit and an observation that is only a lower bound leave it incomplete, never a pass.
+Each gap of the run's own play leaves every budget incomplete, since work the run did not play makes requests it does not know.
+A background caller plays its observed events at recorded load, whatever its `load_relation`; one of unknown relation, and one whose observation coverage of the span is not complete, named with its gaps, leave its budget incomplete.
+At target load (`candidate` under `--multiplicity manifest`) a `fixed` caller plays its observed events, a `bounded` caller's bound is placed whole where it raises each peak most, its `content_creating_units` apart (null leaves the content comparison incomplete), and an `unknown` caller leaves its budget incomplete.
+An `arrival_driven` caller follows its `arrival_mapping` (API-contract v18): with `open_copy_per_hour`, each hour and each reset window takes `per_unit` × m × the sum, over the recorded sources, of the longest time in hours any one copy of the source is open within the hour widened by `window_seconds` on each side, m being the most copies the arrival manifest gives one source, and a copy open from its ready arrival (a carry-in copy from the span's start) to its terminal outcome or the span's end; the busiest hour is found exactly, over every breakpoint, and the count is kept as an exact fraction, never rounded down.
+Such a caller is listed among the budget's modeled callers, and the run prints its line as a model, not a measured bound, with API-contract v18's envelope: "each open copy makes calls at no more than per_unit per hour of its open time at every moment it is open, whatever its age, identity or lifetime".
+With `cancellation_policy` nothing is placed from the mapping, since the cancellation policy plays the caller; one the policy does not name, and an `arrival_driven` caller whose mapping is missing or malformed, leave its budget incomplete, named.
+The caller the cancellation policy names as the webhook canceller's is not played as background in a simulated mode: each webhook cancel the run makes takes #7310's per-event bound, 16 calls of a replacement's `checks_requested` and 12 of a removal's `destroyed`, bounded with the basis "v9 per-call records carry no per-cancel grouping" and placed whole inside the cancel's own call interval, from its request to its effective stop, where it raises each peak most; in `recorded_schedule` mode the caller's recorded calls play at their recorded times and the cancels add none.
+
+A target-load run reads the reader App's windows, the `reader-app/reading/` and `reader-app/results/` callers of the background manifest, before its runs, and refuses a run with none of either, a window under another installation than the others or than the bindings' reader identity, a caller id whose suffix is not its interval's start, and a window outside the cohort week.
+A traced request charged to the reader installation then counts only through a result window that covers it.
+`--reader-report` writes the windows' report: the placed reads of each prefix, the last completion, and each reader resource's busiest hour against its limit with its verdict.
+A recorded-load run plays no reader window and writes no reader report.
+
+Without the request inputs it prints `api projection: not requested`, and no API count, peak or verdict.
 
 ## Read a window's own measures
 

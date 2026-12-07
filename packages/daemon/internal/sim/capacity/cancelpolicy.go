@@ -69,11 +69,12 @@ var cancelActDefinitions = map[string]CancelActDefinition{
 	ActWebhook: {Name: ActWebhook,
 		Trigger: "GitHub's merge_group webhook reaches Dispatch: checks_requested for a group that replaces another, destroyed for a removed group",
 		Actor:   "Dispatch's merge-group webhook canceller (cybermonklabs/legion#7310), App installation 177587268",
-		RequestTimeSource: "its own per-call records, a caller of the background manifest (API contract v9); with no such caller, unknown, " +
+		RequestTimeSource: "its own per-call records, a caller of the background manifest (API-contract v18); with no such caller, unknown, " +
 			"and the replay cancels by the fallback act's measured timing, since the canceller keeps CI's acts as the fallback",
 		EffectiveStopSource: effectiveStop,
-		APICallSource:       "its own per-call records in the background manifest; with no such caller, the per-event bound of cybermonklabs/legion#7310",
-		Release:             ReleaseAtEffectiveEnd},
+		APICallSource: "the per-event bound of cybermonklabs/legion#7310, whether or not the background manifest holds the canceller's caller, since " +
+			WebhookCallsBasis + "; those records stay that caller's recorded-load observations",
+		Release: ReleaseAtEffectiveEnd},
 }
 
 // CancelActDefinitionOf is the definition of the act named name.
@@ -107,15 +108,19 @@ var webhookBound = CallBound{
 		"read 2026-12-07; it states no count of content-creating calls",
 }
 
+// WebhookCallsBasis is why the webhook canceller's calls are a per-event bound, marked bounded,
+// whether or not the background manifest holds its caller: the per-call records do not say which
+// calls one cancel made.
+const WebhookCallsBasis = "v9 per-call records carry no per-cancel grouping"
+
 // The states of a policy's parts.
 const (
 	TimingMeasured = "measured"
 	TimingUnknown  = "unknown"
 
-	CallsTraced   = "traced"
-	CallsBounded  = "bounded"
-	CallsRecorded = "recorded"
-	CallsNone     = "none"
+	CallsTraced  = "traced"
+	CallsBounded = "bounded"
+	CallsNone    = "none"
 
 	JoinJoined    = "joined"
 	JoinAmbiguous = "ambiguous"
@@ -143,9 +148,9 @@ const (
 // in. Decisions, accepted calls, refusals and stops are kept apart: an accepted call proves no
 // stop, a refused one (a 409 among them) is a call and no stop, and a run two acts' evidence names
 // is joined to neither. CancellerCaller is the background manifest's caller whose per-call records
-// are the webhook canceller's calls (`--canceller-caller`), null where none was named; the trace
-// digests are those of the trace manifest and its bindings file the started act's call times were
-// read from (`--traces`, `--trace-bindings`), null where none was read.
+// give the webhook canceller's request times (`--canceller-caller`), null where none was named;
+// the trace digests are those of the trace manifest and its bindings file the started act's call
+// times were read from (`--traces`, `--trace-bindings`), null where none was read.
 type CancellationPolicy struct {
 	Acts                []CancelActPolicy `json:"acts"`
 	Attempts            []CancelAttempt   `json:"attempts"`
@@ -167,9 +172,9 @@ type CancellationPolicy struct {
 }
 
 // PolicyInputs is what a cancellation policy reads beside the capacity input: the background
-// manifest with its digest (nil where none was given), the caller of it whose per-call records are
-// the webhook canceller's calls ("" for none), and the trace set the started act's call times come
-// from (nil for none).
+// manifest with its digest (nil where none was given), the caller of it whose per-call records
+// give the webhook canceller's request times ("" for none), and the trace set the started act's
+// call times come from (nil for none).
 type PolicyInputs struct {
 	Background       *BackgroundManifest
 	BackgroundDigest *string
@@ -320,9 +325,10 @@ type ActGap struct {
 // run's group with a newer run of that group created before the stop), and of it each job that ran
 // and concluded cancelled. The started act's request is the force-cancel call's own time where the
 // trace set holds the cancel-started job's bound source_job trace (TraceSet.CancelCallTime), and else
-// the start of its step. With no canceller caller named, the webhook canceller's calls are #7310's
-// bound; a caller named must be one the background manifest holds, and its per-call records are
-// then the canceller's calls.
+// the start of its step. The webhook canceller's calls are #7310's per-event bound, marked
+// bounded since v9 per-call records carry no per-cancel grouping, whether or not a canceller
+// caller is named; a caller named must be one the background manifest holds, and its per-call
+// records give the canceller's request times and stay that caller's recorded-load observations.
 func BuildCancellationPolicy(in Inputs, inputDigest string, extra PolicyInputs, workload, producer string) (CancellationPolicy, error) {
 	placement, err := placeWorkload(in, workload)
 	if err != nil {
@@ -378,16 +384,16 @@ func BuildCancellationPolicy(in Inputs, inputDigest string, extra PolicyInputs, 
 		case ActConcurrency:
 			ap.APICalls = CancelCalls{Source: d.APICallSource, Status: CallsNone}
 		case ActWebhook:
-			if p.CancellerCaller != nil {
-				ap.APICalls = CancelCalls{Source: "the per-call records of the background manifest's caller " + *p.CancellerCaller + ", which the background " +
-					"combination then skips; they are a complete record only where that caller's observation_coverage is complete, since a per-event bound is " +
-					"no record of calls", Status: CallsRecorded}
-				break
-			}
 			bound := webhookBound
 			bound.PerEvent = slices.Clone(webhookBound.PerEvent)
-			ap.APICalls = CancelCalls{Bound: &bound, Source: "no canceller caller of the background manifest was named (--canceller-caller), so its calls are " +
-				"the per-event bound of cybermonklabs/legion#7310, which is no record of calls", Status: CallsBounded}
+			source := WebhookCallsBasis + ", so they are the per-event bound of cybermonklabs/legion#7310, which is no record of calls"
+			if p.CancellerCaller != nil {
+				source += "; the per-call records of the background manifest's caller " + *p.CancellerCaller + " give its request times and stay that " +
+					"caller's recorded-load observations, which the background combination skips in a simulated mode"
+			} else {
+				source += "; no canceller caller of the background manifest was named (--canceller-caller)"
+			}
+			ap.APICalls = CancelCalls{Bound: &bound, Source: source, Status: CallsBounded}
 		default:
 			ap.APICalls = CancelCalls{Source: d.APICallSource, Status: CallsTraced}
 		}
@@ -1168,9 +1174,8 @@ func (p CancellationPolicy) validate() error {
 		return errors.New("cancellation policy: a trace manifest's digest without its bindings file's, or one that is no SHA-256")
 	}
 	for _, act := range p.Acts {
-		if recorded := act.APICalls.Status == CallsRecorded; recorded != (act.Act == ActWebhook && p.CancellerCaller != nil) {
-			return fmt.Errorf("cancellation policy: act %s's calls are %s; only the webhook canceller's are recorded, exactly where a canceller caller is named", act.Act,
-				act.APICalls.Status)
+		if bounded := act.APICalls.Status == CallsBounded; bounded != (act.Act == ActWebhook) {
+			return fmt.Errorf("cancellation policy: act %s's calls are %s; only the webhook canceller's are bounded, and always", act.Act, act.APICalls.Status)
 		}
 	}
 	if !validWorkload(p.Workload, p.WorkloadRevisions) {
@@ -1277,7 +1282,7 @@ func (a CancelActPolicy) validate() error {
 	}
 	c := a.APICalls
 	switch {
-	case c.Source == "" || !slices.Contains([]string{CallsTraced, CallsBounded, CallsRecorded, CallsNone}, c.Status):
+	case c.Source == "" || !slices.Contains([]string{CallsTraced, CallsBounded, CallsNone}, c.Status):
 		return fmt.Errorf("act %s's calls name no source or no known status", a.Act)
 	case (c.Status == CallsBounded) != (c.Bound != nil):
 		return fmt.Errorf("act %s's calls are %s, with a bound only where bounded", a.Act, c.Status)
