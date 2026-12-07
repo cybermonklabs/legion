@@ -19,8 +19,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -40,9 +38,6 @@ const (
 	landingPageDocument = "document"
 )
 
-// landingPageList is those four as a LANDING_INPUT refusal names them, in that order.
-var landingPageList = strings.Join([]string{landingPageIssue, landingPageBoard, landingPageInbox, landingPageDocument}, ", ")
-
 // The tabs of the issue page whose own reads a landing carries, by the ?tab= value that names
 // each, beside the parts every issue landing holds: the Plan and Verification tabs each draw a
 // document of their own, and the Conversation draws nothing until its asks and its handoffs have
@@ -54,42 +49,6 @@ const (
 	landingTabVerification = "verification"
 	landingTabConversation = "conversation"
 )
-
-// landingTabs are those three in the order a LANDING_INPUT refusal names them, and landingTabList
-// is that list joined for those refusals.
-var (
-	landingTabs    = []string{landingTabPlan, landingTabVerification, landingTabConversation}
-	landingTabList = strings.Join(landingTabs, ", ")
-)
-
-// landingServiceBound is how long the landing waits on a service outside the database - the Envoy
-// listener behind the agents, the subscribers and the route roster, the secrets broker behind the
-// credential requests, GitHub behind the issue's check results - before it leaves that service's
-// part null, or, for the roster, reads every route the landing shows as unknown.
-//
-// The dashboard draws nothing but its skeleton until the landing answers, so the bound is what one
-// silent service costs every cold page, and the roster's bound is paid once however many parts
-// show a route (startLandingRoster). A part left null costs far less: the page reads it from the
-// route it stands in for once it has drawn, and that read waits on the service under the client's
-// own window - envoy.CallWindow for the listener and cipher.CallTimeout for the broker, five
-// seconds each, and for the results read githubapp.RequestTimeout, twenty seconds, for each
-// comparison call it sends GitHub and ciReadDeadline, ten seconds, for all of its check-run
-// reads together - while it holds what that part draws and nothing else. A route read unknown is
-// what the route's own read answers for a listener silent past routeRosterTimeout, two seconds.
-// A listener that answers between one and two seconds is the case the bound trades away: the
-// landing seeds the route chips as unknown where the route's own read would have shown the
-// route, and the page shows them unknown until those keys go stale (the client's 30,000 ms
-// staleTime) and a later read of them answers. So the bound trades a late page against a late
-// or an unknown chip, and it is short. Read in line with the database parts, a listener and a
-// broker that accept a connection and never answer held the landing for the broker's window,
-// then the roster fetch's (routeRosterTimeout, two seconds), then the listener's window again
-// for the subscribers, and a GitHub that never answers held it for the results read's windows:
-// RequestTimeout on each comparison call and ciReadDeadline on its check-run reads. One second is
-// below routeRosterTimeout, so the landing's roster read never waits a roster fetch out. It is no
-// shorter because the bound must be one a healthy service does not meet: a part a healthy
-// service misses is null on every landing, which buys back the read the landing exists to save
-// and writes a warning about a service that was answering.
-const landingServiceBound = time.Second
 
 // landingResponse is the body GET /api/v1/landing answers: the viewer, the shell every page
 // draws, and the page the caller opened.

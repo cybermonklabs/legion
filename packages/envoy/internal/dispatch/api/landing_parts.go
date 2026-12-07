@@ -6,10 +6,10 @@
 // (landingDatabaseParts), which holds a landing to fewer of the shared pool's connections than a
 // cold page took that read the same parts from their routes. Beside each other they answer in
 // about the time of their slowest group. Each part reads on a goroutine and a connection mark of
-// its own (store.ForConcurrentRead), as the service parts below do: the request's own mark takes
-// one pooled connection at a time (store.ErrNestedAcquire, which register's mark enforces), so two
-// parts reading on it would refuse each other, where on a mark of its own each part takes one
-// connection and the pool still refuses it a second.
+// its own (store.ForConcurrentRead), as each service part does (landingServicePart): the
+// request's own mark takes one pooled connection at a time (store.ErrNestedAcquire, which
+// register's mark enforces), so two parts reading on it would refuse each other, where on a mark
+// of its own each part takes one connection and the pool still refuses it a second.
 //
 // A part that needs another part's answer starts once that answer is in: the issue's documents,
 // its documents' blocks, its coverage, its project's architecture sources and its decision changes
@@ -25,19 +25,6 @@
 // coverage, whose read registers its texts as it reads, reads over a reader of its own. The
 // landing waits for every part it started before it writes its answer, a cancelled request's
 // included, and again as it returns, a panic's included, so no part outlives the response.
-//
-// The parts a service outside the database answers run beside the database parts too, but
-// outside landingPartsAtOnce and under a bound of their own: the agents and the subscribers,
-// which the Envoy listener answers, the credential requests, which the secrets broker answers,
-// and the issue's check results, whose read reads GitHub. Each starts before the first database
-// part, on a goroutine and a connection mark of its own, and is left null when its service has
-// not answered within landingServiceBound (landingServicePart). Read in line with the rest, a
-// listener, a broker or GitHub that accepted the connection and never answered held the whole
-// landing for each client's own window in turn, and with it the first paint of every cold page.
-//
-// The listener answers the route roster too, which the agents and every database part that shows
-// a route read: the landing reads it once, under the same bound, for all of them
-// (startLandingRoster).
 package api
 
 import (

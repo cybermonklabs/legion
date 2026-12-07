@@ -58,7 +58,9 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 	owner := "/api/v1/issues/" + issue.Key
 	uploadDocument(t, handler, owner, "plan.md", ":::plan_task{#t1}\nThe landing reads the plan.\n:::\n")
 	uploadDocument(t, handler, owner, "verification.md", twoChecks)
-	choices := agentUploadDocument(t, handler, issue.Key, "choices.md", ":::decision{#c1}\nThe landing reads every document's blocks.\n:::\n")
+	// The agent writes choices.md: a `decision` block the agent writes is a decision a Change can
+	// be asked of (landingChangeDocumentIDs), which one a person writes is not.
+	choices := agentUploadAs(t, handler, issue.Key, "choices.md", ":::decision{#c1}\nThe landing reads every document's blocks.\n:::\n", nil)
 	createThreadComment(t, handler, issue.Key, map[string]any{
 		"body":   "Change this decision.",
 		"anchor": map[string]any{"artifact": choices.Artifact.Slug, "quote": "The landing reads every document's blocks."},
@@ -154,7 +156,7 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 		"issue.open_asks", "issue.messages", "issue.threads",
 		"issue.coverage", "issue.architecture_sources", "issue.document.text", "issue.document.blocks",
 		"issue.document.read", "issue.document_blocks.plan", "issue.document_blocks.verification",
-		"issue.decision_changes",
+		"issue.decision_changes." + choices.Artifact.ID,
 		"issue.thread_reads.comment", "issue.cited.issue", "issue.reference_targets",
 	} {
 		if names[name] != 1 {

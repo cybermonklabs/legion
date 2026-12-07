@@ -30,6 +30,18 @@ type landingRequest struct {
 	inbox inboxNarrowing
 }
 
+// landingPageList is the four pages of a landing (landing.go's page constants) as a LANDING_INPUT
+// refusal names them, in that order.
+var landingPageList = strings.Join([]string{landingPageIssue, landingPageBoard, landingPageInbox, landingPageDocument}, ", ")
+
+// landingTabs are the three tabs whose reads a landing carries (landing.go's tab constants) in
+// the order a LANDING_INPUT refusal names them, and landingTabList is that list joined for those
+// refusals.
+var (
+	landingTabs    = []string{landingTabPlan, landingTabVerification, landingTabConversation}
+	landingTabList = strings.Join(landingTabs, ", ")
+)
+
 // landingInboxNames are the query names of the Inbox's address and reading-column flag as a
 // landing carries them (landingQuery's Item to Column), which page=inbox alone takes.
 var landingInboxNames = []string{"item", "assignee", "agent", "section", "show", "word", "sort", "group", "filter", "fold", "column"}

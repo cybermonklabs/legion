@@ -94,7 +94,7 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	agentEdit(t, handler, issue.PrimaryArtifactID, 2, map[string]string{
 		"op": "insert", "after": "end", "markdown": "## Decisions\n\n:::decision{#d1}\n" + specChoice + "\n:::\n",
 	})
-	choices := agentUploadDocument(t, handler, issue.Key, "choices.md", ":::decision{#c1}\n"+choice+"\n:::\n")
+	choices := agentUploadAs(t, handler, issue.Key, "choices.md", ":::decision{#c1}\n"+choice+"\n:::\n", nil)
 	notes := uploadDocument(t, handler, owner, "notes.md", ":::decision{#n1}\nAlice decides the notes herself.\n:::\n")
 	createThreadComment(t, handler, issue.Key, map[string]any{
 		"body":   "Change this decision.",
@@ -493,21 +493,6 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		t.Errorf("GET %s: opened=%s opened_reads=%s, want both null without column=1",
 			noColumn, noColumnInbox["opened"], noColumnInbox["opened_reads"])
 	}
-}
-
-// agentUploadDocument uploads content as the issue's new document name through the agent's
-// session, as agentUploadAs does, and answers what the upload made: a `decision` block the agent
-// writes is a decision a Change can be asked of (landingChangeDocumentIDs), which one a person
-// writes is not.
-func agentUploadDocument(t *testing.T, handler http.Handler, issueKey, name, content string) uploadedArtifact {
-	t.Helper()
-	path := "/api/v1/issues/" + issueKey + "/artifacts"
-	response := sessionRequest(t, handler, http.MethodPost, path, map[string]any{
-		"name": name, "content": content, "actor": sessionActor(),
-		"precondition": uploadBaseNamed(t, handler, path, name),
-	})
-	requireAgentWrite(t, "the agent's "+name, response, http.StatusCreated)
-	return decodeBody[uploadedArtifact](t, response)
 }
 
 // landingCitedEntry is one entry of a landing's cited part as a test reads it: the key or the

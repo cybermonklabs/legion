@@ -318,16 +318,16 @@ type landingDecisionChangesPart struct {
 }
 
 // startLandingDecisionChanges starts the reads of the comments of each document a Change of one of
-// the issue's decisions can be anchored in (landingChangeDocumentIDs), each a part of its own, as
-// GET /api/v1/issues/{key}/comments?artifact=<id> reads them: every comment of the issue anchored
-// in that document, oldest first, read as everyReader (getLanding says why). An issue none of
-// whose decisions stands in such a document reads none.
+// the issue's decisions can be anchored in (landingChangeDocumentIDs), each a part of its own named
+// by that document's id, as GET /api/v1/issues/{key}/comments?artifact=<id> reads them: every
+// comment of the issue anchored in that document, oldest first, read as everyReader (getLanding
+// says why). An issue none of whose decisions stands in such a document reads none.
 func (s *server) startLandingDecisionChanges(parts *landingDatabaseParts, key string, decisions *issueDecisions) []landingDecisionChangesPart {
 	var started []landingDecisionChangesPart
 	for _, id := range landingChangeDocumentIDs(decisions) {
 		started = append(started, landingDecisionChangesPart{
 			artifactID: id,
-			comments: startLandingDatabasePart(parts, "issue.decision_changes", func(ctx context.Context) ([]model.Comment, error) {
+			comments: startLandingDatabasePart(parts, "issue.decision_changes."+id, func(ctx context.Context) ([]model.Comment, error) {
 				return s.loadOwnerComments(ctx, s.deps.Store.Pool, everyReader, issueOwner(key), id)
 			}),
 		})
@@ -346,7 +346,7 @@ func (s *server) startLandingDecisionChanges(parts *landingDatabaseParts, key st
 func landingChangeDocumentIDs(decisions *issueDecisions) []string {
 	var ids []string
 	for _, entry := range decisions.Entries {
-		if entry.Node.Kind == graphstore.KindAsk || entry.Kind == "person" || entry.Document == nil ||
+		if entry.Node.Kind == graphstore.KindAsk || entry.Document == nil ||
 			(entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindPerson) {
 			continue
 		}
