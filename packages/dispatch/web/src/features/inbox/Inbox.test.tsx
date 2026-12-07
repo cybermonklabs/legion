@@ -7127,8 +7127,8 @@ test("the reader's own answer takes its row off the list and selects the next on
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
   // The reader's ask counts, which the Inbox number adds up. The shell holds their reads on every
-  // page (`useInboxCount`, `app.tsx`) and the Inbox calls no count hook, so the row mounts that
-  // hold beside the Inbox (`shellCount`).
+  // page (`useInboxCount`, `app.tsx`) and the Inbox at this width holds no count read, so the row
+  // mounts that hold beside the Inbox (`shellCount`).
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
     served = [second];
@@ -7185,7 +7185,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const refusal = Promise.withResolvers<never>();
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => refusal.promise);
   // The reader's ask counts, whose reads the shell holds on every page (`useInboxCount`,
-  // `app.tsx`): the row mounts that hold beside the Inbox, which calls no count hook.
+  // `app.tsx`): the row mounts that hold beside the Inbox, which at this width holds no count read.
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const { unmount } = renderInbox("/", { shellCount: true });
 

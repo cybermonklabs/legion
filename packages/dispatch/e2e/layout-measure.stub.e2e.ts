@@ -672,8 +672,7 @@ const HOLD_MS = 1000;
 //
 // Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane's row budget is full (`laneBudget` in that test), so the width-change
-// regression below is this row's second phase rather than a row of its own.
+// given away), and the width-change regression below is this row's second phase.
 // SLOW(>=2s): a page held mid-reload, then its read held 1 s and the Inbox mark held 1 s, then
 // the layout loop loads and settles its control page at every original width.
 test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's, and a layout width change finishes a late child read before replacing its document @pr", async ({

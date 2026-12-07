@@ -459,11 +459,12 @@ func liveAnswer(t *testing.T, client *socketClient, sub string) {
 // stands - an events view, the list hub's mark intake (a view of a kind that takes marks) or the
 // delivery hub's event seed (a delivery view). A generation's start observes the safe horizon
 // (firstRelayCursor), and that observation persists event_horizon on the goroutine that runs it
-// (events.Horizon.writePersisted), before the generation runs. An events view starts the relay on
-// its subscribe's own path, before its first answer; the two hubs start it on goroutines of their
-// own, which no view's answer waits for, so their views answer before the write. The horizon
-// persists at most once a second and only above what it wrote, so a write that lands after its
-// window is in no later one: each window holds until this answers true.
+// (events.Horizon.writePersisted), before the generation runs; here the start's own read runs that
+// observation, since nothing else awaits the horizon while a window is open. An events view starts
+// the relay on its subscribe's own path, before its first answer; the two hubs start it on
+// goroutines of their own, which no view's answer waits for, so their views answer before the
+// write. The horizon persists at most once a second and only above what it wrote, so a write that
+// lands after its window is in no later one: each window holds until this answers true.
 func relaySettled(served *server) bool {
 	served.listHub.mu.Lock()
 	marking := served.listHub.marking > 0

@@ -105,7 +105,8 @@ function DrawerHostedInbox(): ReactNode {
 
 /** What the shell holds around every page for the Inbox number (`app.tsx`): its `useInboxCount`
  *  call, whose observer keeps the count reads active, so a write's settlement that invalidates
- *  them reads them again. The Inbox calls no count hook itself. */
+ *  them reads them again. At the width these rows draw, the Inbox holds none of them; only its
+ *  phone bar reads the number (`useDrawnInboxCount`). */
 function ShellInboxCount(): null {
   useInboxCount();
   return null;

@@ -616,9 +616,8 @@ test("a first live socket opening without a change makes no API request", async 
     await untilFeedStarts(sockets);
     // One second of real quiet. A read the open itself causes goes out in the same tick as the
     // `events_start` awaited above, so this window is many frames past it. The page's clock
-    // cannot stand in for it: a jump long enough to be worth making also fires the shell's own
-    // credential poll (15 s, `features/credentials/pending.ts`), a read on a cadence of its own
-    // that this row does not count.
+    // cannot stand in for it: a jump long enough to be worth making also fires the page's own
+    // timers, whose reads this row does not count.
     await page.waitForTimeout(1_000);
     expect(requestsAfterOpen).toEqual([]);
   } finally {
