@@ -2289,9 +2289,11 @@ type PullRequest struct {
 	// that merges it is the issue's merge. Like MergedIntoIssueBase it is decided when the merge is
 	// recorded, not from the rows recorded later: such a row stays its task's own pull request,
 	// whatever base a pull request of its branch that opens or reopens after it targets
-	// (pickOwnRow). It is false on every other row: one not merged, the merge of another pull
-	// request of the branch while the task's own stood open, and a merge recorded before the
-	// release that records it.
+	// (pickOwnRow). It is false on every other row: one not merged, a merge into another issue's
+	// branch, and the merge of another pull request of the branch while the task's own stood open.
+	// The migration that adds it (20261204192929) sets it on each merge the release before
+	// recorded, but a merge into another issue's branch: that release kept one row of a branch, its
+	// task's pull request, and took each such merge as its task's own.
 	MergedAsOwn bool
 }
 

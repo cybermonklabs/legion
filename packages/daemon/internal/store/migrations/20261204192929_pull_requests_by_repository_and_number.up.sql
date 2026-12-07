@@ -55,8 +55,15 @@
 -- another issue's branch (record.PullRequest.MergedAsOwn, which workflow's Engine.merged writes).
 -- It is decided when the merge is recorded, as merged_into_issue_base is, so such a row stays its
 -- task's own pull request whatever base a later pull request of its branch targets (record's
--- pickOwnRow). Every row this migration finds takes false, as a merge recorded before it, which
--- the record ranks by the rows of its branch alone (record's followsMerge).
+-- pickOwnRow). The release before decided the same of each merge it recorded, and this migration
+-- writes that decision down: 20261202072700 keyed pull_requests by the issue and the branch, so
+-- the one row of a branch was its task's pull request, recorded only on the issue's own branch or
+-- on a branch a task of its plan held (that release's pullRequestOpened), and that release's merge
+-- handler recorded a merge into another issue's branch as such (merged_into_issue_base,
+-- 20261203030000) and took every other merge as its task's own. So each row this migration finds
+-- merged, and not into another issue's branch, takes true. An open row, a row closed without a
+-- merge and a merge into another issue's branch take false, and so does each row the daemon
+-- writes later until its merge records otherwise.
 --
 -- pull_request_links is the daemon's copy of the links of each issue that Dispatch holds and that
 -- name a pull request (https://github.com/<owner>/<name>/pull/<number>), one row for each link,
@@ -106,8 +113,9 @@
 -- What the way back costs is the row of each linked pull request and of each other pull request on
 -- a task's branch, and what each remembered of its settled heads, each review decision, each
 -- record that a merge was its task's own and each link: the earlier release reads none of them,
--- the roll-forward's daemon reads each linked pull request again from the issue's links, and it
--- ranks each merge whose record went as a merge recorded before this release.
+-- the roll-forward's daemon reads each linked pull request again from the issue's links, and the
+-- roll-forward's run of this file marks again, as its task's own, each merged row it finds that
+-- did not merge into another issue's branch.
 --
 -- begin;
 -- delete from outbox where kind in ('pull_request_link_read', 'pull_request_branch_read');
@@ -173,6 +181,7 @@ create index pull_requests_open_on_base on pull_requests (lower(repo), base) whe
 create index pull_requests_issue on pull_requests (issue);
 alter table pull_requests add column review_decision jsonb;
 alter table pull_requests add column merged_as_own boolean not null default false;
+update pull_requests set merged_as_own = true where state = 'merged' and not merged_into_issue_base;
 
 alter table pull_request_settled_heads add constraint pull_request_settled_heads_pull_request_fkey
   foreign key (repo, number) references pull_requests (repo, number) on delete cascade on update cascade;
