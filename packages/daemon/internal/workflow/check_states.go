@@ -217,6 +217,19 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 	if pr != nil && pr.HeadSHA != "" && pr.HeadSHA != head {
 		movedTo = pr.HeadSHA
 	}
+	// Planted fault: a check that a CI job runs reads its state at the head of the pull request on
+	// record.
+	if movedTo != "" {
+		current, err := e.store.HeadStates(ctx, tx, issue.Key, repo, movedTo)
+		if err != nil {
+			return err
+		}
+		for check, state := range held.States {
+			if at, ok := current.States[check]; ok && state.CICase != "" {
+				held.States[check] = at
+			}
+		}
+	}
 	judgement, judged := judgeStates(held, e.cfg.TestingLeavesCI, movedTo)
 	switch {
 	case !judged:
