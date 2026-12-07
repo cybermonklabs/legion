@@ -9,13 +9,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // An idle release, and the close of a pod whose issue left the workflow, read the workspace through
-// the worker of the issue's open phase where that worker is live, and a decline tells that worker
-// (checkRole, which idleReleaseRows and leftPodCloseRows both read). At step that worker is the
-// role of the running step (the running steps the view reads with the issue,
+// the live claim that works the issue's open step, and a decline tells that claim (checkClaim, which
+// idleReleaseRows and leftPodCloseRows both read through checkOf). At step that claim is the one of
+// the role of the running step (the running steps the view reads with the issue,
 // workflow.IdleOpenSteps), which the phase alone does not name: phase.RoleFor answers none for
 // step. So an issue at step whose checker runs it has its workspace
 // read through the checker, and the checker is the role told that the release waits for its push,
@@ -47,8 +48,16 @@ func TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep(t *testing.T) {
 		} {
 			t.Run(w.name+"/"+c.name, func(t *testing.T) {
 				c.view.Issue, c.view.Tree, c.view.Generation, c.view.Root.Generation = "LEGION-1", "LEGION-1", 2, 1
+				c.view.Project = "legion"
 				decision := w.decision
-				decision.Roles = c.live
+				for _, role := range c.live {
+					token, err := claim.NewToken(c.view.Project, c.view.Issue, role)
+					if err != nil {
+						t.Fatal(err)
+					}
+					c.view.Claims = append(c.view.Claims, pods.IdleClaim{Token: token, Role: role, State: supervise.StateIdle})
+					decision.Claims = append(decision.Claims, store.ReleasedClaim{Token: token, Role: role})
+				}
 				mark, err := w.write(c.view, decision, time.Now())
 				if err != nil {
 					t.Fatalf("%s: %v", w.name, err)

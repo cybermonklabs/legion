@@ -48,13 +48,22 @@ func putWorkerClaimForProject(t *testing.T, pool *pgxpool.Pool, dispatchProject,
 	if err != nil {
 		t.Fatalf("claim token of the %s of %s: %v", role, key, err)
 	}
+	putWorkerClaimAs(t, pool, project, root, key, token, role, generation, state, by)
+	return token
+}
+
+// putWorkerClaimAs is putWorkerClaim of the claim token, a claim of role in project (already a
+// claim.ProjectToken): a numbered agent's claim beside the role's own among them.
+func putWorkerClaimAs(t *testing.T, pool *pgxpool.Pool, project, root, key string, token claim.Token, role claim.Role, generation uint64,
+	state supervise.ClaimState, by supervise.SuspendSource,
+) {
+	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		serving_generation, last_start_row, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
 		values ($1, $2, $3, $4, $5, $6, 'ses_worker', '/sessions/ses_worker.jsonl', $7, $6, 0, 0, 0, 0, 0, $8)`,
 		string(token), project, root, key, string(role), int64(generation), string(state), string(by)); err != nil {
-		t.Fatalf("record the %s %s claim of %s: %v", state, role, key, err)
+		t.Fatalf("record the %s %s claim %s of %s: %v", state, role, token, key, err)
 	}
-	return token
 }
 
 // putWorkerTask records the task the claim holds: the generation and phase it was given for, and

@@ -219,8 +219,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// The close spares the claims that still work the issue after it: the agent of the retro the
 	// close starts or keeps, the agent of a retro after an earlier close that is still open, and
 	// the claim of the worker on the checking role's step of a merged child whose close opens a
-	// production check or records a wait for one (Engine.workerClaim, the claim the check's close
-	// reaches). A spared retro agent holds the pod. The checking role's claim holds it while the
+	// production check or records a wait for one (stepWorker, which names no worker for a key with
+	// no claim). A spared retro agent holds the pod. The checking role's claim holds it while the
 	// child's check of this generation and merge is still to open or open, or while the check waits
 	// for its base to merge; a check that closed already, as one that closed while the child waited
 	// in verifying, closed the checking role's claim and deleted nothing of the pod, so the close
@@ -234,16 +234,26 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	}
 	podFree := len(spared) == 0
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
-		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		if path.carrier == nil || check == nil || check.Open() || !e.checkOfMerge(check, issue.Generation, carriedMerge(issue, *path.carrier)) {
-			podFree = false
-		}
-		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		checking, err := e.stepWorker(ctx, tx, issue, e.checkRole(), nil)
 		if err != nil {
 			return err
+		}
+		// Only a checking claim holds the pod: an issue whose key names no claim has no step
+		// worker (stepWorker), so nothing of it is spared and its pod is free.
+		if checking != "" {
+			if path.carrier == nil {
+				podFree = false
+			} else {
+				merge := carriedMerge(issue, *path.carrier)
+				hasCheck := slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
+					return e.checkStands(issue, check, merge)
+				})
+				podFree = podFree && hasCheck && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
+			}
 		}
 		spared = spareClaim(spared, checking)
 	}
@@ -502,30 +512,39 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 // the issue, or suspend the pod. The leave decides those. An issue whose generation did not
 // increase, such as a done child that a person parks and sets done again, keeps its check.
 func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
-	check, err := e.earlierRunsOpenCheck(ctx, tx, issue)
-	if err != nil || check == nil {
+	checks, err := e.earlierRunsOpenChecks(ctx, tx, issue)
+	if err != nil || len(checks) == 0 {
 		return err
 	}
-	message := "workflow: production check of a run that left with no merge closes as not run"
+	var pr *record.PullRequest
+	var path stackedCheckPath
 	if status == record.DoneStatus {
-		pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+		pr, err = e.store.MergePullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		if pr != nil && pr.State == record.PullRequestMerged && (pr.MergedIntoIssueBase || !e.checksMerge(*check, mergeOf(issue, *pr))) {
-			path, err := e.checkPathAtClose(ctx, tx, pr)
+		if pr != nil && pr.State == record.PullRequestMerged {
+			path, err = e.checkPathAtClose(ctx, tx, pr)
 			if err != nil {
 				return err
 			}
-			if path.carrier != nil && !e.checksMerge(*check, carriedMerge(issue, *path.carrier)) {
-				return nil
+		}
+	}
+	for _, check := range checks {
+		message := "workflow: production check of a run that left with no merge closes as not run"
+		if pr != nil && pr.State == record.PullRequestMerged && (pr.MergedIntoIssueBase || !e.checksMerge(check, mergeOf(issue, *pr))) {
+			if path.carrier != nil && !e.checksMerge(check, carriedMerge(issue, *path.carrier)) {
+				continue
 			}
 			message = "workflow: production check closes as not run because the new run's merge opens no check now"
 		}
+		e.logOnCommit(ctx, message, "issue", issue.Key, "mergeCommit", check.MergeSHA, "status", status,
+			"generation", issue.Generation, "openedGeneration", check.OpenedGeneration)
+		if err := e.markCheckClosed(ctx, tx, &check, record.CheckNotRun, ""); err != nil {
+			return err
+		}
 	}
-	e.logOnCommit(ctx, message, "issue", issue.Key,
-		"mergeCommit", check.MergeSHA, "status", status, "generation", issue.Generation, "openedGeneration", check.OpenedGeneration)
-	return e.markCheckClosed(ctx, tx, check, record.CheckNotRun, "")
+	return nil
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held

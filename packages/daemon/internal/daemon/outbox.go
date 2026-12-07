@@ -324,7 +324,7 @@ type outboxTrees interface {
 	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	IssueReleaseStop(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
-	ReleaseSuspendedClaim(ctx context.Context, project, issue string, role claim.Role, row int64) error
+	ReleaseSuspendedClaim(ctx context.Context, project, issue string, token claim.Token, row int64) error
 	CancelIssueRelease(ctx context.Context, project, issue string, woken store.ReleaseWokenRow, outOfWorkflow func(status string) bool,
 		paused store.ReleaseCancelPause) (store.ReleaseCancelled, error)
 	DeclineIssueRelease(ctx context.Context, project, issue string, decline store.IdleReleaseDecline, woken store.ReleaseWokenRow,
@@ -342,9 +342,9 @@ type outboxTrees interface {
 	ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error)
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
 	ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
-	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
-	OpenPodResume(ctx context.Context, project, issue string, role claim.Role) (id, pause int64, found bool, err error)
-	CancelPodBackstopsOf(ctx context.Context, project, issue string, role claim.Role) error
+	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
+	OpenPodResume(ctx context.Context, project, issue string, token claim.Token) (id, pause int64, found bool, err error)
+	CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error
 	ReleasedClaimsIn(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	ClaimStatesIn(ctx context.Context, project, issue string) (store.ClaimStates, error)
 	ArmPodBackstop(ctx context.Context, backstop store.PodWakeBackstop) error
@@ -1056,8 +1056,9 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // purpose, because this is computed before settle tests wait.ErrWaiting and a wait that let the
 // refusal through here would be finished rather than retried. A 404, and every other coded 4xx,
 // stay permanent and end the row. A step record and a plan record end on exactly the refusals
-// their routes make for good (recordRefused), so a credential answer retries. The router's 404 of a
-// Dispatch that has no route for a record's or the role holders' write never reaches this: execute
+// their routes make for good (recordRefused), so a credential answer retries. The router's
+// 404 of a Dispatch that has no route for a record's or the role holders' write (NOT_FOUND for an
+// /api/v1 path, NO_ROUTE for an /api/v2 one, both dispatch.NoRoute) never reaches this: execute
 // makes it a wait (waitsForTheRoute), which wraps nothing of it. For every other kind it is the
 // coded 404 it says. An issue's branch row ends on GitHub's refusal of its create or its move that
 // the same write meets again (ghbranch.PermanentRefusal), since it would otherwise retry for ever
@@ -1247,7 +1248,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.CheckLook:
 		return r.checkLook(ctx, row, value)
 	case record.CheckBound:
-		return r.checkBound(ctx, row)
+		return r.checkBound(ctx, row, value)
 	case record.RetroBound:
 		return r.retroBound(ctx, row, value)
 	case record.PhaseEnded:
@@ -1953,7 +1954,7 @@ func (r *outbox) publishRoleHolders(ctx context.Context, payload record.RoleHold
 	}
 	holders := make([]dispatch.RoleHolder, len(held))
 	for i, holder := range held {
-		holders[i] = dispatch.RoleHolder{Role: string(holder.Role), Session: holder.Session}
+		holders[i] = dispatch.RoleHolder{Role: string(holder.Role), Session: holder.Session, Claim: string(holder.Claim), WorksStep: holder.WorksStep}
 	}
 	if err := r.dispatch.PutRoleHolders(ctx, payload.Issue, holders); err != nil {
 		return fmt.Errorf("publish the role holders of %s: %w", payload.Issue, err)
@@ -2756,13 +2757,13 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 
 // phaseEnded publishes the message of a phase-ended row (record.PhaseEnded) to the Envoy topic of
 // the worker whose phase the admission pass ended when it moved a parent into awaiting_children
-// (workflow's StopForChildren), the claim of that role on the row's issue, and to nothing else. It
-// is no architect notice: it carries one sentence of the daemon's own rather than a Notice, waits
-// behind no other row of its issue (its own lane, record.LaneRoleMessage), and its recipient is the
-// role the workflow named rather than whichever architect owns the issue. The message stops nothing
-// it reaches: pi-envoy hands it to an Oh My Pi session at its next model turn and ends a running
-// wait, the Claude Code bridge puts it in that session's inbox, and the role's turn, jobs and
-// process run on.
+// (workflow's StopForChildren), the claim the row names, else that role's own token on the row's
+// issue (record.ClaimOrOwn), and to nothing else. It is no architect notice: it carries one
+// sentence of the daemon's own rather than a Notice, waits behind no other row of its issue (its
+// own lane, record.LaneRoleMessage), and its recipient is the role the workflow named rather than
+// whichever architect owns the issue. The message stops nothing it reaches: pi-envoy hands it to
+// an Oh My Pi session at its next model turn and ends a running wait, the Claude Code bridge puts
+// it in that session's inbox, and the role's turn, jobs and process run on.
 //
 // The row publishes with keep and names no source session, through the flow every kept role
 // message takes (publishKeptToRole, which says what each answer does to the row). A listener before
@@ -2793,9 +2794,9 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 	if r.notices == nil {
 		return errors.New("phase-ended executor has no Envoy publisher")
 	}
-	token, err := roleToken(r.project, row, payload.Role)
+	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
-		return err
+		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "from", payload.From, "to", payload.To}
 	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
@@ -2812,7 +2813,8 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 
 // retireStoppedTask runs a `retire_task` row (record.SuperviseRequest): the admission pass's move
 // of a parent into awaiting_children stopped the phase its worker was in (workflow's
-// StopForChildren), and the task that worker's claim holds for that phase goes
+// StopForChildren), and the task that worker's claim holds for that phase goes — the claim the row
+// names, else its role's own token (record.SuperviseRequest.ClaimOf)
 // (supervise.Machine.RetireStoppedTask), so no relaunch, fresh session or wake during the wait,
 // and no send after the return to that same phase, carries the stopped phase's work. It stops
 // nothing and starts no phase. The one prompt it can lead to is the claim's untold record of what
@@ -2843,12 +2845,14 @@ func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, pa
 // retireLookTask runs a `retire_look` row (record.SuperviseRequest): the workflow ended a look of
 // the issue's production check — a report of it, its bound, a hold its start met, a failed claim,
 // a close of the check, a re-entry or a re-admission of its issue (workflow's retireLook) — and the
-// task of that look goes from the claim of the check's role (supervise.Machine.RetireLookTask), in
-// whatever state that claim stands, suspended and failed included. It stops nothing and starts
-// nothing. The machine's look fence alone decides: the claim's pending task goes only when it is
-// that look's and its look no longer holds (record.LookHolds), a task a turn has taken is left to
-// that turn's end, and every other task stays where it is. A Reported row also counts the look
-// served by the claim and starts its prompt budgets again, whatever the claim holds.
+// task of that look goes from the claim the row names, else from the check role's own token
+// (record.SuperviseRequest.ClaimOf, supervise.Machine.RetireLookTask), in whatever state that
+// claim stands, suspended and failed included. It stops nothing and starts nothing. The
+// machine's look fence alone decides:
+// the claim's pending task goes only when it is that look's and its look no longer holds
+// (record.LookHolds), a task a turn has taken is left to that turn's end, and every other task
+// stays where it is. A Reported row also counts the look served by the claim and starts its prompt
+// budgets again, whatever the claim holds.
 //
 // A claim this daemon does not supervise holds no task to retire, and the row finishes. A task
 // on its way to the agent keeps the row (supervise.ErrTaskSending, a wait), which runs again once
@@ -2872,13 +2876,14 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 }
 
 // hookPrompt publishes the words of a hook-prompt row (record.HookPrompt) to the Envoy topic of
-// the role the deployment's hook named, the claim of that role on the row's issue, and to nothing
-// else. The row is the daemon's own facts of the firing — the hook, the move back and the counts —
-// and then the deployment's own words for the round that move back opened, unchanged
-// (record.HookPrompt.Message). It rides the role-message lane (record.LaneRoleMessage), so it
-// waits behind no other row of its issue and reaches the role while that round is the round the
-// role works. It stops nothing it reaches: the session takes it at its next model turn, and the
-// role's turn, jobs and process run on.
+// the role the deployment's hook named: the claim the row names (record.HookPrompt.Claim), which
+// the workflow read as the worker on that role's step, or, for a row that names none, the role's
+// own token (record.ClaimOrOwn); and to nothing else. The row is the daemon's own facts of the
+// firing — the hook, the move back and the counts — and then the deployment's own words for the
+// round that move back opened, unchanged (record.HookPrompt.Message). It rides the role-message
+// lane (record.LaneRoleMessage), so it waits behind no other row of its issue and reaches the role
+// while that round is the round the role works. It stops nothing it reaches: the session takes it
+// at its next model turn, and the role's turn, jobs and process run on.
 //
 // The row publishes with keep and names no source session, since the daemon is none, through the
 // flow every kept role message takes (publishKeptToRole, which says what each answer does
@@ -2913,15 +2918,15 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 	if r.notices == nil {
 		return errors.New("hook prompt executor has no Envoy publisher")
 	}
-	token, err := roleToken(r.project, row, payload.Role)
+	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
-		return err
+		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
 		what: "the hook prompt", subject: "the " + payload.Hook + " hook's prompt for " + row.Issue,
 		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
 		kept:   "outbox hook prompt finished: the listener keeps it for the role's next holder",
-		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "count", payload.Count},
+		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
 	})
 	if ended != nil {
 		return ended
@@ -2963,11 +2968,12 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 	return err
 }
 
-// updateAsk publishes an update round's ask (record.UpdateAsk) to the Envoy topic of the role the
-// row names, the claim of that role on the row's issue, and to nothing else. The text is the
-// sweep's, built for the round when it opened (supervise.UpdateTask), and it reaches a worker and
-// the issue's architect alike: every role whose process runs in the pod loses that process when
-// the round replaces the pod. It rides the role-message lane (record.LaneRoleMessage), so it
+// updateAsk publishes an update round's ask (record.UpdateAsk) to the Envoy topic of the claim the
+// round's sweep asked, the claim the row names, else the row's role's own token on its issue
+// (record.ClaimOrOwn), and to nothing else. The text is
+// the sweep's, built for the round when it opened (supervise.UpdateTask), and it reaches a worker
+// and the issue's architect alike: every role whose process runs in the pod loses that process
+// when the round replaces the pod. It rides the role-message lane (record.LaneRoleMessage), so it
 // waits behind no architect notice of its issue.
 //
 // It wakes nothing, where mergeQueueRemoval and mergeForwardMessage call wakeForDelivery first,
@@ -3023,9 +3029,9 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	if r.supervisor == nil {
 		return errors.New("update ask executor has no claim supervisor")
 	}
-	token, err := roleToken(r.project, row, payload.Role)
+	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
-		return err
+		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	machine, found := r.supervisor.Machine(token)
 	if current := r.supervisedClaim(token).UpdateRound; !found || current != payload.Round {
@@ -3070,17 +3076,30 @@ func (r *outbox) updateAskLeftRound(row record.OutboxRow, payload record.UpdateA
 		"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "current", current, "claim", string(token), "role", payload.Role)
 }
 
-// roleToken is the claim of role on the row's issue in project, whose Envoy topic a role message
-// of the row is published to (publishToRole and publishKeptToRole, under notify.RoleTopicPrefix).
-func roleToken(project string, row record.OutboxRow, role claim.Role) (claim.Token, error) {
-	token, err := claim.NewToken(project, row.Issue, role)
+// workerToken is the claim of the worker on role's step over issue's phases rows as the record
+// holds them at the call, read in a standalone read-only transaction (store.ReadOnly around
+// record.ReadWorkerClaim, the read the API makes for a claim named by its issue and role, its
+// workerToken). A step's agent can be the agent of a key, which works the step in the claim it
+// started on an earlier step of another role, so the role's own token would reach no agent or the
+// wrong one.
+//
+// Its one caller is mergeQueueRemoval, which reads it while a merge-queue removal row runs, with
+// that row's own issue (record.OutboxRow.Issue), for the merger's step, and delivers the row's
+// message to that claim's Envoy topic (deliverHeld, under notify.RoleTopicPrefix). phaseEnded,
+// hookPrompt and updateAsk publish to the claim their row names, else the role's own token, and
+// roleDecline names the claim its workspace check names, else the role's own token, in the role
+// message of a decline (record.ClaimOrOwn): none of them reads the record for it.
+func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
+	token, err := store.ReadOnly(ctx, r.pool, "read the claim that works its step", func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
+		return record.ReadWorkerClaim(ctx, r.records, tx, r.project, issue, role)
+	})
 	if err != nil {
-		return "", fmt.Errorf("the %s of %s: %w", role, row.Issue, err)
+		return "", fmt.Errorf("the %s of %s: %w", role, issue, err)
 	}
 	return token, nil
 }
 
-// publishToRole publishes message to topic, the Envoy topic of one role's claim
+// publishToRole publishes message to topic, the Envoy topic of one claim, the claim the row is for
 // (notify.RoleTopicPrefix and the claim's token), under the row's own key, so a retried row is one
 // delivery. It is updateAsk's publish, with keep: false; each kept role message publishes with
 // keep through publishKeptToRole, which also says how each executor that publishes to a role's
@@ -3556,7 +3575,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// fence of a first phase reads its move from the same row (firstPhaseStart). A start the fence
 	// does not read it for keeps the zero row.
 	var roleRow record.PhaseRow
-	retroStart := payload.RetroRun > 0 || payload.RetroWake
+	// A claim no start has run against, of an issue that no longer stands in the workflow, is
+	// retired here, before the fences below finish that start's retry and every later start of the
+	// issue without acting (retireUnstartedOfLeftIssue, which says why). A check start is fenced on
+	// its check instead, and starts its look in a lingering tree, and so is a retro's start on its
+	// retro, which starts the retro's agent after the close.
+	if payload.Op == "start" && workflowStart(payload) {
+		if _, err := r.retireUnstartedOfLeftIssue(ctx, row, issue.Key); err != nil {
+			return err
+		}
+	}
 	switch {
 	case payload.CheckLook > 0:
 		if check, err = r.checkLookHolds(ctx, row, payload, issue); err != nil || check == nil {
@@ -3625,7 +3653,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role); err != nil {
 				return err
 			}
-			if payload.Entry < roleRow.Entry {
+			if !entryHolds(payload.Entry, roleRow.Entry) {
 				r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
 					"phase", payload.Phase, "entry", payload.Entry, "current", roleRow.Entry, "role", payload.Role)
 				return nil
@@ -3642,12 +3670,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// moved phase took over while the row waited — the pause holds a wake's row for as long as
 		// it stands — is that path's to start again, not the wake's: the row finishes here, above
 		// StartedBy, so it records no start against the claim (decision 10 of dispatch://INFRA-3759).
-		// A wake of the retro after a close (retroStart: its agent's, or the tree root's architect
+		// A wake of the retro after a close (afterCloseStart: its agent's, or the tree root's architect
 		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
 		// linger suspended that claim, and the retro's open record, which fenced the row above, is
 		// what says it is wanted back.
-		if payload.WakeKind != "" && !retroStart && found {
-			if held := machine.Claim(); held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
+		if found {
+			held := machine.Claim()
+			if payload.WakeKind != "" && !afterCloseStart(payload) &&
+				held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
 				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
 					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
 				return nil
@@ -3671,10 +3701,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// status and not its root's, because a child carried into a tree of its own stands in the
 		// workflow while the tree it left lingers, and the tree is what the guard below reads. A
 		// production check's look is exempt — it is a start an issue out of the workflow
-		// still runs — which the enclosing payload.CheckLook == 0 gives it, and so are the starts
-		// of the retro after a close (retroStart), which runs after the close too: its record, which
+		// still runs — which the enclosing workflowStart(payload) gives it, and so are the starts
+		// of the retro after a close (afterCloseStart), which runs after the close too: its record, which
 		// fenced the row above, holds it to an issue out of the workflow.
-		if payload.CheckLook == 0 && !retroStart {
+		if workflowStart(payload) {
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
@@ -3710,7 +3740,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// check start is one start a lingering tree runs: a look of a closed issue's
 			// production check, which resumes the role that check records
 			// (record.ProductionCheck.Role) the linger suspended. The starts of a retro after a
-			// close are the other (retroStart): the retro's agent, and the root's architect a
+			// close are the other (afterCloseStart): the retro's agent, and the root's architect a
 			// finding of it wakes.
 			//
 			// One start waits on its backoff rather than finishing: the first start of a child's own
@@ -3734,6 +3764,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
+		if finished, err := r.startOnStepSuspension(ctx, row, issue, payload, machine, found); err != nil || finished {
+			return err
+		}
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRow, machine, found, token)
 		if err != nil || finished {
 			return err
@@ -3741,12 +3774,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start whose claim's slot or step's role the issue's live pod was built before waits on
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
 		// would replace it with the issue's disk, and only the pod's update round or its release may.
-		// The slot the claim runs in is read by the one rule of a start's slot (pods.StartSlot): the
-		// slot of the claim's agent (claim.Token.Slot), which need not be its step's role, since the
-		// slot of a second agent of one role (`implementer-2`) is a name no role has.
-		slot, err := pods.StartSlot(payload.Role, payload.Claim)
-		if err != nil {
-			return err
+		// The slot the claim runs in is the slot of its agent (claim.Token.Slot), which need not be its
+		// step's role, since the slot of a second agent of one role (`implementer-2`) is a name no role
+		// has. ClaimOf resolved the claim above, so a persisted row's token spells a slot.
+		slot, ok := token.Slot()
+		if !ok {
+			return fmt.Errorf("the claim %s of outbox row %d names no slot", token, row.ID)
 		}
 		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, payload.Role); err != nil {
 			return err
@@ -3824,8 +3857,35 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A retro's start in a tree past its linger reopens the tree's lifecycle first, once the
 		// linger's cleanup is confirmed, so the claim it resumes, relaunches or creates below binds
 		// the reopened epoch (reopenTreeForRetro).
-		if retroStart {
+		if afterCloseStart(payload) {
 			if err := r.reopenTreeForRetro(ctx, row, issue); err != nil {
+				return err
+			}
+		}
+		// The agent this start is a run of (startAgent): the one the decision that brings the claim
+		// back records at its admission (revive), and the one a running claim that records no agent of
+		// its session takes at the acknowledgement of the start's task (the rule Delivery.Agent owns).
+		var held supervise.Claim
+		if found {
+			held = machine.Claim()
+		}
+		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, held)
+		if err != nil {
+			return err
+		}
+		// The work this start brings its claim back for: the phase and run it was queued for, and
+		// the agent of its step (supervise.StartWork). A start that brings a role back and hands it
+		// nothing names its phase and run with that mark (supervise.StartWork.BringsBack): the
+		// machine holds it to the phase and run alone (record.BroughtBackHolds), as the fence above
+		// does (record.Issue.HoldsStart), so at the phase step the role it brings back, which ran
+		// another step, is judged too.
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, BringsBack: payload.BringsBack(), Agent: agent}
+		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
+		// its process stops where its session is another agent's, so the steps of one key, one
+		// claim, can follow one another across agents. The start then waits for that suspension to
+		// land before it brings the claim back for its own agent.
+		if found {
+			if err := r.prepareClaimForStep(ctx, machine, issue, payload, work); err != nil {
 				return err
 			}
 		}
@@ -3838,6 +3898,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}, "")
 			if err != nil {
 				return fmt.Errorf("create claim %s: %w", token, err)
+			}
+			// The create may race a leave or a linger, so the issue is read again now
+			// (retireUnstartedOfLeftIssue, which says why): the new claim, and any other no start
+			// has run against, is retired where the issue has left the workflow or its tree lingers.
+			// A check start is fenced by its check instead, and a retro's start by its retro.
+			if workflowStart(payload) {
+				left, err := r.retireUnstartedOfLeftIssue(ctx, row, issue.Key)
+				if err != nil {
+					return err
+				}
+				if left {
+					r.log.Info("outbox start of an issue that left the workflow while it stored its claim; the claim is retired and the start finished without acting",
+						"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token)
+					return nil
+				}
 			}
 		}
 		// The task this start gives the claim, nil for a start that carries none. It is built here,
@@ -3919,8 +3994,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
-				RetroRun: supervise.RetroRun(payload.RetroRun),
-				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
+				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
+				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
 				StartAt: startAt}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
@@ -3957,28 +4032,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		found := machine.Claim()
 		state := found.State
-		// A phase worker's start is one row that carries its task, so the claim is brought back
-		// and told its work here, in that order, and nothing of the start waits on another row.
-		// Whether the row waited for the issue's admission slot before the lane took it is
-		// settled by then (workflow.StartOrOwe); by here it is a start like any other.
-		//
-		// The phase and run this row was queued for travel with the request that brings the claim
-		// back (supervise.StartWork): the fences above read the issue in a transaction of their
-		// own, which the workflow's move of the issue does not wait on, so the machine judges the
-		// same rule again under its own lock before it starts a process, and a start the issue has
-		// left since starts no process for that phase or run (supervise.ErrStartLeft); a re-admission
-		// it carries is still taken below, which ends a hold of its failed launches. So
-		// does the agent of the start's step (startAgent): the decision that brings the claim back
-		// leaves the claim's session behind where it is another agent's, and records this one. A
-		// start that brings a role back and hands it nothing names its phase and run with that mark
-		// (supervise.StartWork.BringsBack): the machine holds it to the phase and run alone
-		// (record.BroughtBackHolds), as the fence above does (record.Issue.HoldsStart), so at the
-		// phase step the role it brings back, which ran another step, is judged too.
-		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, found)
-		if err != nil {
-			return err
-		}
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, BringsBack: payload.BringsBack(), Agent: agent}
 		// A start a person's re-admission produced names it (record.SuperviseRequest.Readmission),
 		// and every decision below that brings the claim back hands it on (readmissionOf): the claim
 		// takes it once, which starts the hour of its failed launches over for that re-admission
@@ -4197,7 +4250,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 			if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", token, row.ID),
-				intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Launch: machine.Claim().Generation, Paced: true}, r.handlers...); err != nil {
+				intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Claim: intake.NamedClaim(machine.Claim()), Launch: machine.Claim().Generation,
+					Paced: true}, r.handlers...); err != nil {
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
 		}
@@ -4249,11 +4303,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A linger, a park, a hand-over, a close and a stopped task all stop a claim through this
 		// one body, and each takes a released claim over: the machine re-stamps the suspension's
-		// source and this drops the backstop the release left that role, so no later backstop acts
-		// on a claim this suspension now owns. Another role's backstop stays: a worker waiting on a
-		// deploy has nothing else to bring it back. The decline of an idle release stays: the issue
-		// comes back.
-		r.takeOverRelease(ctx, row.Issue, payload.Role)
+		// source and this drops the backstop the release left for that claim, where it works the
+		// role's step (store.OwnsBackstop, the one rule of which backstop a cancel drops), so no
+		// later backstop acts on a claim this suspension now owns. A second claim of the role keeps
+		// the backstop, which is the step's worker's. The decline of an idle release stays: the
+		// issue comes back.
+		r.takeOverRelease(ctx, row.Issue, token)
 		return nil
 	case "release":
 		// One role stop of an idle pod's release. Its fence is the release's own mark and nothing
@@ -4295,7 +4350,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// to tell a claim this release suspended that something resumed since from one still in
 		// the pod (store.ReleaseSuspendedClaim). The row returns its error rather than swallowing
 		// it, so a retry suspends and records together.
-		return r.trees.ReleaseSuspendedClaim(ctx, r.project, row.Issue, payload.Role, row.ID)
+		return r.trees.ReleaseSuspendedClaim(ctx, r.project, row.Issue, token, row.ID)
 	case "issue_close":
 		// A child's close as done: the claim is closed as a tree close closes it, retired with its
 		// session kept, since the issue is finished and its next run, should a person set it todo
@@ -4384,21 +4439,86 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 }
 
 // claimsOfIssue is the machine of every claim of issue the daemon supervises, whatever its role
-// (one of Legion's six or a role the deployment defines), in token order, read from each claim's
-// view, which waits on no decision a claim has in flight and reads no store. A claim that can
-// still run a process is a supervised one, so this is every claim a start or a removal of the
-// issue's workspace waits on.
+// (one of Legion's six or a role the deployment defines), in token order (claimsOfIssueWhere). A
+// claim that can still run a process is a supervised one, so this is every claim a start or a
+// removal of the issue's workspace waits on.
 func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
+	return r.claimsOfIssueWhere(issue, func(supervise.Claim) bool { return true })
+}
+
+// claimsOfIssueWhere is the machine of each claim of issue the daemon supervises for which keeps
+// answers true, in token order, read from each claim as its machine last published it
+// (supervise.Machine.Published), which waits on no decision a claim has in flight, reads no store
+// and copies no claim. The claims are kept before they are sorted, so a sort orders only the
+// claims kept.
+func (r *outbox) claimsOfIssueWhere(issue string, keeps func(supervise.Claim) bool) []*supervise.Machine {
 	var machines []*supervise.Machine
 	for _, machine := range r.supervisor.supervised() {
-		if machine.View().Claim.Issue == issue {
+		if held := machine.Published(); held.Issue == issue && keeps(held) {
 			machines = append(machines, machine)
 		}
 	}
 	slices.SortFunc(machines, func(a, b *supervise.Machine) int {
-		return strings.Compare(string(a.View().Claim.Token), string(b.View().Claim.Token))
+		return strings.Compare(string(a.Published().Token), string(b.Published().Token))
 	})
 	return machines
+}
+
+// retireUnstartedOfLeftIssue retires each claim of issue that no start has run against since it
+// was stored (supervise.Claim.Unstarted), where issue no longer asks a claim no start has run
+// against to stand (store.StandsForUnstartedClaim). A leave or a linger closes the claims it reads
+// of the issue, so one that
+// read them before such a claim was stored names it in no close row, and the tree's cleanup would
+// wait for it; each is retired as a tree close retires a claim, but only while it is still unstarted,
+// judged under the machine's lock (supervise.RequestTreeClose.IfUnstarted), so a claim an operator's
+// spawn launched meanwhile is left alone, as is the claim the issue's open retro after a close holds
+// (record.OpenRetroOfIssue, RunRetro.Agent), which the retro's own start brings back. left is
+// whether the issue was read and stands no longer; an issue with no such claim is not read.
+func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.OutboxRow, issue string) (left bool, err error) {
+	unstarted := r.claimsOfIssueWhere(issue, supervise.Claim.Unstarted)
+	if len(unstarted) == 0 {
+		return false, nil
+	}
+	var stands bool
+	var retroAgent claim.Token
+	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow); err != nil {
+			return err
+		}
+		// A retro after a close holds its own agent's claim, which StandsForUnstartedClaim does not
+		// count: its agent is the one the retro's own start brings back, not a workflow start, so
+		// its token is left out of the retirement below (retro.Agent).
+		retro, err := r.records.OpenRetroOfIssue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if retro != nil {
+			retroAgent = retro.Agent
+		}
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("read %s again for the %d claims of it no start has run against: %w", issue, len(unstarted), err)
+	}
+	if stands {
+		return false, nil
+	}
+	for _, machine := range unstarted {
+		token := machine.Published().Token
+		if retroAgent != "" && token == retroAgent {
+			// The retro's own claim is left alone: an issue standing for nothing but its retro reads
+			// as left (StandsForUnstartedClaim), so retiring it here would make the retro's start
+			// relaunch it from Retired, which is waste, not loss.
+			continue
+		}
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token, IfUnstarted: true}); err != nil {
+			return false, fmt.Errorf("retire claim %s, stored after %s left the workflow: %w", token, issue, err)
+		}
+		r.log.Info("outbox start: a claim no start has run against, of an issue that has left the workflow, is retired", "row", row.ID,
+			"issue", issue, "claim", token)
+	}
+	return true, nil
 }
 
 // startAgent is the agent a start of the claim token of issue is a run of, the one value of it the
@@ -4527,14 +4647,13 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 	}); err != nil {
 		return "", false, fmt.Errorf("read the root of tree %s, which claim %s still runs in: %w", held.Tree, token, err)
 	}
-	err = machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon,
+	held, err = suspendClaim(ctx, machine, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon,
 		Deadline: carriedStopDeadline(oldRoot, r.now(), r.supervisor.deps.Timeouts.Stop),
 		Reason:   fmt.Sprintf("%s moved from tree %s to tree %s", issue.Key, held.Tree, issue.Tree)})
-	var refused *supervise.RefusedError
-	if err != nil && !errors.Is(err, supervise.ErrSuspendHeld) && !errors.As(err, &refused) {
-		return "", false, fmt.Errorf("suspend claim %s, still running in tree %s: %w", token, held.Tree, err)
+	if err != nil {
+		return "", false, err
 	}
-	if held = machine.Claim(); !held.RunsNothing() {
+	if !held.RunsNothing() {
 		return fmt.Sprintf("%s:%s in tree %s", token, held.State, held.Tree), false, nil
 	}
 	return "", true, nil
@@ -4542,10 +4661,14 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 
 // stopInLeftTree handles a suspend or tree close that names a tree its issue has left. It stops a
 // machine only while the claim still stands in payload.Tree, waits for a stored claim in that tree
-// until its machine is available, and otherwise finishes without acting. This row and a new-tree
-// start run on the issue's lifecycle lane, so the claim cannot be re-pointed between this check and
-// the suspension. A stop this call completes wakes the old tree's close rows; this row releases no
-// tree resources itself.
+// until its machine is available, and otherwise finishes without acting. The claim is the one the
+// row names, else its role's own token (record.SuperviseRequest.ClaimOf), which supervise reads
+// once and hands down: two claims of one issue can hold one role (record.WorkerClaim: a numbered
+// agent of it, `<role>-<n>`, beside the role's own claim) — and a row of the old tree's close
+// names each claim that is not its role's own (workflow's claimTargets).
+// This row and a new-tree start run on the issue's lifecycle lane, so the claim cannot be
+// re-pointed between this check and the suspension. A stop this call completes wakes the old
+// tree's close rows; this row releases no tree resources itself.
 func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
 	machine, found := r.supervisor.Machine(token)
 	if !found {
@@ -5270,20 +5393,28 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
-	return func(role claim.Role, run store.IssueRun, wake store.DroppedWake) (store.IdleReleaseRow, error) {
+	return func(token claim.Token, role claim.Role, run store.IssueRun, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		read := record.Issue{Key: issue, Tree: run.Tree, Generation: run.Generation, TreeGeneration: run.TreeGeneration}
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
 		if wake.RetroWake {
 			task = workflow.TakenOverWakeTask(wake.Kind, wake.Detail, wake.Task)
 		}
-		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: read.GenerationOf("start", role), Task: task,
-			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
+		// The resume names the holder's claim where it is not the role's own token, since a row
+		// naming none reads back as that token (record.SuperviseRequest.ClaimOf), and the keyed
+		// role runs read a row of a role's own claim only where it names none (record.RoleRuns,
+		// SuperviseClaimNamed).
+		named, err := record.SuperviseClaimNamed(r.project, issue, role, token)
+		if err != nil {
+			return store.IdleReleaseRow{}, fmt.Errorf("name the claim of %s's resume of %s: %w", issue, token, err)
+		}
+		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: read.GenerationOf("start", role), Task: task,
+			ReleaseResume: true, RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}
 		row, err := record.NewOutboxRow(issue, start, r.now())
 		if err != nil {
-			return store.IdleReleaseRow{}, fmt.Errorf("encode the resume of %s's %s: %w", issue, role, err)
+			return store.IdleReleaseRow{}, fmt.Errorf("encode the resume of %s's claim %s: %w", issue, token, err)
 		}
 		return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
 	}
@@ -6342,23 +6473,15 @@ func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.Super
 	return wait.Errorf("%s%s of %s on %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, start.Role, issue.Key, start.Branch, pod, runtime.ErrAwaitsPodUpdate)
 }
 
-// checkLookHolds is the production check a check start row still has a look to start in, nil for
-// none: its issue's production check is open, the one the row names (record.ProductionCheck.NamedBy),
-// at the look the row names, with that look open, the issue's work not running again
-// (record.RunsAgain: out of the workflow, or waiting in verifying for the checks of its goal), and
-// the row's look id the one the check holds for that look (record.ProductionCheck.CurrentLookID). A
-// check closed since (a report, its last look, a next change's start), a check a later merge
-// replaced, a look its bound or a hold ended, a later look's start, or an issue running again (a
-// root reopened inside its linger, or a done child set back to todo, since the row was queued: a
-// look would resume the check's own role and relaunch the Sandbox under the run; the look ends at
-// its own bound) leave the row nothing to start, and so does a row with no look id (an older
-// daemon queued it, and its task gives no id) or with an id that is not the look's own (the check
-// holds none for this look, or another start of the look took its place): it finishes without
-// acting, logged with why (record.WhyLookDoesNotHold, the reason record.LookHolds rejects it for).
-// The line names the look by its number, and never the id or the task (R3 of
-// dispatch://INFRA-3518).
+// checkLookHolds reads the check and look named by the start row. The issue must be out of the
+// workflow or in verifying. An unrecorded, different or closed check cannot start. Neither can a
+// wrong or ended look, nor a row with a missing or mismatched look ID (record.WhyLookDoesNotHold).
+// A rejected row finishes without acting. The log gives the look number and reason, never the ID
+// or task. A root reopened during linger or a child set back to todo is running again. The row must
+// not resume the checking role or relaunch its sandbox during that run. The look's own bound ends
+// it if it is still open (checkLook).
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, error) {
-	check, err := r.productionCheck(ctx, row.Issue)
+	check, err := r.productionCheck(ctx, row.Issue, payload.CheckOpenedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -6373,15 +6496,15 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 
 // retroHolds is whether a start of the retro Legion runs as a task of no phase (record.
 // SuperviseRequest.RetroRun) still has that retro to start: the run's record (record.RunRetro)
-// holds a retro open, opened after the close or beside the merge, its agent is the claim the row
-// starts, and the issue takes the retro's task (record.RetroTaskHolds). It fences the start of the
+// holds a retro open, opened after the close or beside the merge, its agent is agent, the claim
+// the row starts (the claim the row names, else the role's own, record.SuperviseRequest.ClaimOf),
+// and the issue takes the retro's task (record.RetroTaskHolds). It fences the start of the
 // retro's task, which the close or the move into merging queues, and the wake of the retro's agent
 // an idle release released, which carries the run too. A run with no record (an earlier run's row,
 // whose record the later run's replaced), a retro its report, its bound, a todo, the merger's
 // return or a next change's start ended, an issue that does not take the retro's task, or a start
-// of a role that is not the
-// retro's agent leave the row nothing to start, and it finishes without acting, logged with why,
-// as a check start whose look is gone does (checkLookHolds).
+// of a claim that is not the retro's agent leave the row nothing to start, and it finishes without
+// acting, logged with why, as a check start whose look is gone does (checkLookHolds).
 func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, agent claim.Token) (bool, error) {
 	retro, err := r.runRetro(ctx, row.Issue, payload.RetroRun)
 	if err != nil {
@@ -6404,7 +6527,7 @@ func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload r
 		return true, nil
 	}
 	r.log.Info("retro start finishes without acting", "row", row.ID, "issue", row.Issue, "run", payload.RetroRun, "role", payload.Role,
-		"wake", payload.WakeKind, "why", why)
+		"claim", agent, "wake", payload.WakeKind, "why", why)
 	return false, nil
 }
 
@@ -6507,9 +6630,8 @@ func (r *outbox) runRetro(ctx context.Context, issue string, run uint64) (*recor
 // finishes without acting. Its cause names the holder — `operator hold` or `controller hold` —
 // so the retry the look names says whose resume it waited on. The event is the
 // issue, the check (record.ProductionCheck.ID) and the look: the same look held twice is one
-// fact, and a later check's look 1 another than the replaced check's. The boot's new task of a
-// look that is open already (record.SuperviseRequest.LookReissue) never comes here: it waits for
-// the resume as a phase start does.
+// fact, and look 1 of another check is a different fact. A boot's reissued task for an
+// open look (record.SuperviseRequest.LookReissue) waits for the resume like a phase start.
 func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, check record.ProductionCheck,
 	holds supervise.SuspendSource) error {
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook,
@@ -6523,26 +6645,24 @@ func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payloa
 
 // checkLook is a look's bound coming due (record.CheckLook): the look it names ends as one nobody
 // reported (intake.CheckLookEnded, cause `look bound`), which the workflow applies only while the
-// check is open at that look with the look open, so a look reported in time changes nothing. The
-// check is read first: a row of no open check, or of a check a later merge replaced (NamedBy),
-// finishes without acting, and the event is the issue, the check read (record.ProductionCheck.ID)
-// and the look, so the row run again is a duplicate and a later check's look 1 is a fact of its
-// own rather than the replaced check's. A look that began before the end of the project's latest
-// pause has its bound counted from the time its role could take a turn again, and the row waits
+// named check and look are still open, so a look reported in time changes nothing. The
+// executor reads the named check first and finishes without acting if it is unknown or closed.
+// The event includes the issue, the check (record.ProductionCheck.ID), and the look. The same
+// row run again is a duplicate, while look 1 of another check is a different fact. A look
+// that began before the end of the project's latest pause counts its bound from the time
+// its role could take a turn again, and the row waits
 // until then (lookBoundAfterPause).
 func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload record.CheckLook) error {
-	check, err := r.productionCheck(ctx, row.Issue)
+	check, err := r.productionCheck(ctx, row.Issue, payload.OpenedAt)
 	if err != nil {
 		return err
 	}
 	var why string
 	switch {
 	case check == nil:
-		why = "the issue has no production check"
+		why = "the row names no recorded production check"
 	case !check.Open():
 		why = fmt.Sprintf("the check closed as %s", check.Outcome)
-	case !check.NamedBy(payload.OpenedAt):
-		why = fmt.Sprintf("the check it names was replaced by the one opened %s", check.OpenedAt.UTC().Format(time.RFC3339))
 	}
 	if why != "" {
 		r.log.Info("outbox check look bound finished without acting", "row", row.ID, "issue", row.Issue, "look", payload.Look, "why", why)
@@ -6567,10 +6687,13 @@ func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload re
 // role's claim is still coming up — queued, launch_uncertain, launching, shim_connected or
 // registered — from no earlier than now, since its ready is still ahead. A look that began after
 // the latest pause ended, or in a project no pause has ended, keeps the bound its row was due at.
-// The pause is read as admit's readStallFloor reads it (store.OpenOrLastPauseTx), with the role's
-// claim, in one read-only transaction. While the project is paused the row is held and does not
-// run, so a pause read open here began after the row was claimed, and the row ends the look as it
-// would have.
+// The pause is read as admit's readStallFloor reads it (store.OpenOrLastPauseTx), with the claim
+// of the look, in one read-only transaction: the claim the look's start reaches, the worker on the
+// check role's step (record.ReadWorkerClaim), since two claims of one issue can hold one role
+// (record.WorkerClaim: a numbered agent `<role>-<n>` of it beside the role's own claim), and the other's ready
+// says nothing of when the look's claim could take a turn. While the project is paused the row is
+// held and does not run, so a pause read open here began after the row was claimed, and the row
+// ends the look as it would have.
 func (r *outbox) lookBoundAfterPause(ctx context.Context, row record.OutboxRow, look int, check record.ProductionCheck) error {
 	if !check.LookOpen || check.Looks != look || check.LookWakeAt == nil {
 		return nil
@@ -6585,7 +6708,7 @@ func (r *outbox) lookBoundAfterPause(ctx context.Context, row record.OutboxRow, 
 			latest = store.Pause{}
 			return err
 		}
-		token, err := claim.NewToken(r.project, row.Issue, check.Role)
+		token, err := record.ReadWorkerClaim(ctx, r.records, tx, r.project, row.Issue, check.Role)
 		if err != nil {
 			return err
 		}
@@ -6638,21 +6761,20 @@ func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload re
 // an event of this row's own rather than the check's, since a bound the workflow defers — a look
 // open at the bound, an earlier check's bound — is queued again as a new row, whose apply must be
 // fresh rather than a duplicate of this one's.
-func (r *outbox) checkBound(ctx context.Context, row record.OutboxRow) error {
+func (r *outbox) checkBound(ctx context.Context, row record.OutboxRow, payload record.CheckBound) error {
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-bound:%s:%d", row.Issue, row.ID),
-		intake.CheckBound{Issue: row.Issue}, r.handlers...); err != nil {
+		intake.CheckBound{Issue: row.Issue, OpenedAt: payload.OpenedAt}, r.handlers...); err != nil {
 		return fmt.Errorf("apply the bound of %s's production check: %w", row.Issue, err)
 	}
 	return nil
 }
 
-// productionCheck is issue's production check as recorded, nil for none, read in a transaction of
-// its own just before the executor acts on a row.
-func (r *outbox) productionCheck(ctx context.Context, issue string) (*record.ProductionCheck, error) {
+// productionCheck reads the check named by the row just before the executor acts.
+func (r *outbox) productionCheck(ctx context.Context, issue string, openedAt time.Time) (*record.ProductionCheck, error) {
 	var check *record.ProductionCheck
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		check, err = r.records.ProductionCheck(ctx, tx, issue)
+		check, err = r.records.ProductionCheckAt(ctx, tx, issue, openedAt)
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("read the production check of %s: %w", issue, err)
@@ -6843,24 +6965,42 @@ func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at rec
 // mergedHeadFromGitHub reads the final head the issue's last pull request merged, for a next
 // change's start whose record carries none (supervise, rule 3): the head GitHub answers for the
 // merged pull request the snapshot names (issue.Merge.Number), read as the implement App as the
-// branch move reads (branchClient, github_reads' readPullRequest). It returns "" with no error
-// where the snapshot names no pull request, and the caller's start then waits (noStartMergedHead,
-// mergedHeadWait).
+// branch move reads (pullRequestOnGitHub). It returns "" with no error where the snapshot names no
+// pull request, and the caller's start then waits (noStartMergedHead, mergedHeadWait).
 func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (string, error) {
 	if issue.Merge.Number == 0 {
 		return "", nil
 	}
-	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
-	defer cancel()
-	github, _, err := r.branchClient(reading, issue)
+	pull, _, err := r.pullRequestOnGitHub(ctx, issue, issue.Merge.Number)
 	if err != nil {
 		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
 	}
-	var pull githubPullRequest
-	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", issue.Merge.Number), &pull); err != nil {
-		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
-	}
 	return pull.Head.SHA, nil
+}
+
+// pullRequestOnGitHub reads pull request number of issue's repository from GitHub
+// (GET /pulls/{number}), as the implement App on the repository GitHub holds the record's one
+// under now, as the branch move reads (branchClient, github_reads' readPullRequest), and answers
+// it with that repository. The token's mint and the call are bounded by branchRowTimeout, so a
+// GitHub that never answers holds the caller's lane no longer than a branch row's call, and an
+// outbox with no token manager answers an error rather than a read. The next change's start reads
+// the merged head with it (mergedHeadFromGitHub), and the close read the fields an incomplete
+// merge snapshot lacks (closeRead's completeSnapshotFromGitHub).
+func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, number int) (githubPullRequest, ghrepo.Repository, error) {
+	if r.tokens == nil {
+		return githubPullRequest{}, ghrepo.Repository{}, errors.New("the outbox has no GitHub App token manager")
+	}
+	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
+	github, repo, err := r.branchClient(reading, issue)
+	if err != nil {
+		return githubPullRequest{}, ghrepo.Repository{}, err
+	}
+	var pull githubPullRequest
+	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
+		return githubPullRequest{}, ghrepo.Repository{}, err
+	}
+	return pull, repo, nil
 }
 
 // noStartMergedHead tells the owning architect that the daemon starts no role of issue's next

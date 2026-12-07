@@ -71,9 +71,9 @@ func FromJSON(b []byte) (*Node, error) {
 }
 
 func (j *jsonNode) toNode() *Node {
-	n := &Node{Type: j.Type, Attrs: j.Attrs, Text: j.Text}
+	n := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
 	for _, m := range j.Marks {
-		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: m.Attrs})
+		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: decodeMarkAttrs(m.Type, m.Attrs, false)})
 	}
 	for _, c := range j.Content {
 		n.Children = append(n.Children, c.toNode())
@@ -178,7 +178,8 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"quoted-typed-block-list-ends", "quoted-unclosed-fence-at-the-document-end", "quotes-nested-100-deep",
 		"reply-quoting-a-block", "requirements-tasks-and-checks", "setext-underlines-after-delimiter-like-lines",
 		"softbreak", "strikethrough-run-lengths", "tab-indented-list-markers", "table-cell-pipes",
-		"table-header-rows-of-other-cell-counts", "table-then-setext-underline", "table", "tables-then-empty-items",
+		"table-header-only", "table-header-rows-of-other-cell-counts", "table-then-setext-underline", "table",
+		"tables-then-empty-items",
 		"task-markers", "tasks", "tight-quote-markers-with-a-tab-at-the-item-content",
 		"twice-quoted-item-callout-fence-ending-in-a-blank-line", "typed-block-definitions-before-a-lone-tag-line",
 		"typed-block-in-a-quote-ending-in-blank-lines", "typed-block-items-before-a-container",

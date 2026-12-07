@@ -140,7 +140,7 @@ func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, put func(*testing.T,
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
 	put(t, pool, member)
 	for _, role := range roles {
-		putClaimRow(t, pool, rmRoot, member, role, 1, "suspended")
+		putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
 	}
 	root := issue(t, pool, rmRoot)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -242,9 +242,9 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 // daemon, has both the implementer and the checker started (promoteMemberOfTasks). The member
 // stands in implementing, the phase of a's step, where no step of the checker runs.
 //
-// The fault it catches is a promotion that reads the roles of the deployment at the member's own
-// phase alone, so the checker, the owner of b's step, is among no role it brings back and is never
-// started (its control: promotedRoles reading the roles at record.StandsAt(member) alone).
+// The fault it catches is a promotion that reads the owners at the member's own phase alone, so
+// the checker, the owner of b's step, is never started (its control: workflow.PromotedOwners
+// reading the steps at record.StandsAt(member) alone).
 func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
