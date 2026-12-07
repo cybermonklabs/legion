@@ -12,6 +12,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
+import { abortOnReaderAct, claimUnacted } from "../../lib/reader-acts";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
@@ -361,10 +362,15 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     // grow (`useLandedPlaceHold`). The panel hears that request only once it is placed in
     // Details - on a fresh load, a commit or more after this one - so it is sent once Details
     // draws this history, which stands in the same panel; and a frame on, outside this effect,
-    // where the section's own synchronous open could not run.
+    // where the section's own synchronous open could not run. A reader who acts before then
+    // (`READER_ACTS`) - a key, or a press in another field and words typed there - has put the
+    // focus where they want it, so the request is not sent: the opener's own watch starts only
+    // with it, and would not see an act in these frames.
     if (opensCollaborators) {
+      const acted = abortOnReaderAct();
       requestAnimationFrame(() =>
-        onceInDetails(HISTORY, () => {
+        onceInDetails(HISTORY, acted, () => {
+          if (!claimUnacted(acted)) return;
           openDetailsAt("collaborators");
           holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
         })
@@ -400,7 +406,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       run: () => {
         navigate(buildIssuePath({ key: issue.key, kind: "activity" }));
         openDetails?.(true);
-        requestAnimationFrame(() => reachInDetails(HISTORY));
+        const acted = abortOnReaderAct();
+        requestAnimationFrame(() => reachInDetails(HISTORY, acted));
         holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
       },
     },
@@ -501,25 +508,32 @@ function AddressedHistoryTurn({
 /**
  * Runs `then` with what `selector` names inside Details, once Details has drawn it: a key or an
  * address opens Details, and what that opens is on the page a frame or two later. A part inside
- * a hidden element is not drawn, and a page that never draws it runs nothing.
+ * a hidden element is not drawn, and a page that never draws it runs nothing and ends the watch
+ * of the reader's acts the wait began with (`acted`); `then` claims that watch itself
+ * (`claimUnacted`).
  */
 function onceInDetails(
   selector: string,
+  acted: AbortController,
   then: (found: HTMLElement) => void,
   left = DRAWING_FRAMES
 ): void {
   const found = document.querySelector<HTMLElement>(`aside[${DETAILS_ATTRIBUTE}] ${selector}`);
   if (found === null || found.closest("[hidden]") !== null) {
-    if (left > 0) requestAnimationFrame(() => onceInDetails(selector, then, left - 1));
+    if (left > 0) requestAnimationFrame(() => onceInDetails(selector, acted, then, left - 1));
+    else acted.abort();
     return;
   }
   then(found);
 }
 
 /** Puts the focus on what `selector` names inside Details, once Details has drawn it; a page
- *  that never draws it leaves the focus where it was. */
-function reachInDetails(selector: string): void {
-  onceInDetails(selector, (found) => {
+ *  that never draws it leaves the focus where it was, and so does a reader who acts first
+ *  (`acted`, `READER_ACTS`) - a key, or a press in another field and words typed there - since
+ *  they have put the focus where they want it. */
+function reachInDetails(selector: string, acted: AbortController): void {
+  onceInDetails(selector, acted, (found) => {
+    if (!claimUnacted(acted)) return;
     found.focus({ preventScroll: true });
     placeInView(found, { block: "nearest" });
   });

@@ -14,6 +14,7 @@ export function ComposerForm({
   heldSend,
   late,
   outlined,
+  pillsHold,
   pressCapture,
   submit,
 }: {
@@ -27,6 +28,9 @@ export function ComposerForm({
   readonly heldSend: boolean;
   readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
   readonly outlined: boolean;
+  /** Called as a pointer goes down in the form, to hold the draft's pills through the press
+   *  (`pillsHold` in `MentionComposer`). */
+  readonly pillsHold: RefObject<(() => void) | undefined>;
   /** Keeps the press that submits the form, for the timed comment's mark (`usePressCapture`). */
   readonly pressCapture: Pick<
     ReturnType<typeof usePressCapture>,
@@ -48,6 +52,7 @@ export function ComposerForm({
         if (heldSend) ARM_ON_PRESS.onKeyDownCapture(event);
         pressCapture.onKeyDownCapture(event);
       }}
+      onPointerDownCapture={() => pillsHold.current?.()}
       onSubmit={submit}
       ref={formRef}
     >

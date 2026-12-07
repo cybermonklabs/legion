@@ -3160,6 +3160,42 @@ test("a reply sent to a turn of the history takes the focus to the reader's new 
   }
 });
 
+// The read that brings the reader's new turn answers after the landing is set, and the landing
+// waits for it. A reader who acts in that wait - a press in another field, and words typed there -
+// has put the focus where they want it, and a read that took the focus to their new turn would
+// leave the rest of their words there: the landing ends with the focus where they put it. Here the
+// read answers once the reader has typed, as a slow server answers it.
+test("a reader who moves to another field before their new turn is drawn in the history keeps the focus and the words typed there", async () => {
+  const { box, queryClient, restore, writer } = await drawLandingHistory();
+  const user = userEvent.setup();
+  const elsewhere = document.body.appendChild(document.createElement("input"));
+  elsewhere.setAttribute("aria-label", "Elsewhere");
+
+  try {
+    act(() => writer()?.land({ to: "newest", under: { id: "m-root", kind: "message" } }));
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    act(() => {
+      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+    });
+    await waitFor(() =>
+      expect(
+        box.querySelector('[data-history-item="m-mine"]'),
+        "the read did not draw the reader's new turn"
+      ).not.toBeNull()
+    );
+    expect(
+      document.activeElement,
+      "the read that drew the reader's new turn took the focus from the other field"
+    ).toBe(elsewhere);
+    expect(elsewhere.value).toBe("ab");
+    expect(writer()?.landing, "the landing outlived the read that drew its turn").toBeUndefined();
+  } finally {
+    elsewhere.remove();
+    restore();
+  }
+});
+
 // A landing under a row of the outline is the outline's (`HeldLanding.in`): the history ends
 // nothing of it and moves no focus for it, even as a read brings a new turn of the reader's into
 // a thread it holds.

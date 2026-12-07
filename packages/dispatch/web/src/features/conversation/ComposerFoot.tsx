@@ -10,6 +10,7 @@ export function ComposerFoot({
   footTone,
   hint,
   pills,
+  pillsHold,
   sendBusy,
   sendMark,
   submitReason,
@@ -22,6 +23,9 @@ export function ComposerFoot({
   /** The line under Send, whose id is `footId`: why it refuses, else how to send. */
   readonly hint: ReactNode;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
+  /** What the form calls as a press begins in it, which `DraftPills` fills (`pillsHold` in
+   *  `MentionComposer`). */
+  readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
   readonly sendBusy: string | undefined;
   /** The marks Send carries for a timed press (`RefusableButton.wordsMark`), else none. */
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
@@ -35,7 +39,7 @@ export function ComposerFoot({
           <p className={`text-xs ${footTone}`}>
             Paste or drop a picture to show it inline, or any other file to attach it.
           </p>
-          <DraftPills pills={pills} />
+          <DraftPills holdOn={pillsHold} pills={pills} />
         </>
       )}
       {children}

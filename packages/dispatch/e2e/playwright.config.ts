@@ -307,6 +307,10 @@ const visualProjects = [
     use: {
       ...devices["Desktop Chrome"],
       launchOptions: VISUAL_CAPTURE,
+      // Pins the zone every baseline was drawn in, so the day the page heads its events with
+      // is the day `e2e/visual-seed.ts` keeps the corpus on (e2e/README.md, "The Playwright
+      // configuration").
+      timezoneId: "UTC",
       viewport: { height: 800, width: 1280 },
     },
     workers: 1,
@@ -321,6 +325,7 @@ const visualProjects = [
       ...devices["iPhone 13"],
       browserName: "chromium" as const,
       launchOptions: VISUAL_CAPTURE,
+      timezoneId: "UTC",
     },
     workers: 1,
     retries: 0,
@@ -390,9 +395,18 @@ export default defineConfig({
     actionTimeout,
     baseURL: baseUrl,
     headless: true,
-    // Retains the first failed attempt's trace so flaky CI rows keep failure evidence instead of
-    // a passing retry's trace (e2e/README.md, "The Playwright configuration").
-    trace: "retain-on-first-failure",
+    // Retains the first failed attempt's trace, without screencast frames, DOM snapshots or
+    // the network, so flaky CI rows keep failure evidence (e2e/README.md, "The Playwright
+    // configuration").
+    trace: {
+      mode: "retain-on-first-failure",
+      screenshots: false,
+      snapshots: false,
+      sources: true,
+    },
+    // Keeps a picture of each page a failed row left open, the one view of the page the trace
+    // leaves out (e2e/README.md, "The Playwright configuration").
+    screenshot: "only-on-failure",
   },
   // Declares setup and teardown hooks on every run so the hooks themselves decide when to start
   // or skip stacks (e2e/README.md, "The Playwright configuration").

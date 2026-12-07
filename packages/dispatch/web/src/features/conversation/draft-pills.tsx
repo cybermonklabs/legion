@@ -1,5 +1,13 @@
 import type { ReferenceReading } from "@legion/contracts";
-import { type ReactNode, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { useSettled } from "../../hooks/useSettled";
 import {
@@ -145,6 +153,66 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
   }, [engine, issue, text, reading]);
 }
 
+/** The events a press ends at, each read on the window: its `pointerup`; its `pointercancel`,
+ *  which a press the browser cancels sends in place of a release, as a touch it turns into a
+ *  scroll does; and its `contextmenu`, since a menu that opens as the button goes down takes the
+ *  `pointerup` itself. */
+const PRESS_ENDS = ["pointerup", "pointercancel", "contextmenu"] as const;
+
+/**
+ * The draft's pills as the composer draws them (`drawn`), and what it calls as a pointer goes
+ * down in it (`holdThroughPress`). While a press that began in the composer is down, the pills
+ * stay as they were drawn when it began, and the pills read meanwhile (`useDraftPills`) are drawn
+ * once the press has ended and its click has run.
+ *
+ * The pills come once the typing has rested and the page's reads have answered, which can be
+ * while a press is down. The References section (`DraftPills`) stands above the upload's refusal
+ * and Send, so one drawn then moves every control under it, an upload's Retry and Send among
+ * them, from under the pointer: the pointer goes down on one control and comes up on another,
+ * and the click goes to neither.
+ *
+ * The press's end is read on the window in the capture phase (`PRESS_ENDS`), so it is read
+ * wherever the pointer comes up and whatever stops the event on its way. A mouse press's click
+ * is dispatched after its `pointerup` in the same task, so the pills are let go one task later,
+ * and the listeners go with them. A press that begins while the pills are held keeps them held
+ * until its own end. A press that sends the page none of those events keeps them held until the
+ * next one the window reads.
+ */
+function usePillsHeldThroughPress(pills: readonly ReferencePill[]): {
+  readonly drawn: readonly ReferencePill[];
+  readonly holdThroughPress: () => void;
+} {
+  const [held, setHeld] = useState<readonly ReferencePill[]>();
+  const drawn = held ?? pills;
+  // What stops following the press under way, drawing nothing: it takes the listeners off the
+  // window and drops the release that press's end has queued.
+  const stopFollowing = useRef<(() => void) | undefined>(undefined);
+  const holdThroughPress = () => {
+    // A press that begins while the pills are held takes the hold over, so a release the press
+    // before it queued does not let them go under this one.
+    stopFollowing.current?.();
+    setHeld(drawn);
+    let release: number | undefined;
+    const stop = () => {
+      window.clearTimeout(release);
+      for (const end of PRESS_ENDS) window.removeEventListener(end, ended, true);
+      stopFollowing.current = undefined;
+    };
+    const ended = () => {
+      release ??= window.setTimeout(() => {
+        stop();
+        setHeld(undefined);
+      }, 0);
+    };
+    for (const end of PRESS_ENDS) window.addEventListener(end, ended, true);
+    stopFollowing.current = stop;
+  };
+  // A References section that goes while its pills are held takes the listeners and the release
+  // with it.
+  useEffect(() => () => stopFollowing.current?.(), []);
+  return { drawn, holdThroughPress };
+}
+
 /** A pill drawn by the renderer's own portal content (`RefLink`) inside the pill's link, so it
  *  reads as the same reference reads in the stored record: the target's current name, a party's
  *  mention as `@` and that name, an author's own words as they are, and words with no link once
@@ -173,12 +241,27 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   );
 }
 
-/** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. */
-export function DraftPills({ pills }: { pills: readonly ReferencePill[] }): ReactNode {
-  if (pills.length === 0) return null;
+/** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. Holds
+ *  what is on screen through any press the composer starts (`holdOn`, `usePillsHeldThroughPress`),
+ *  so a press re-renders only this section and a box that draws no pills does nothing on a press. */
+export function DraftPills({
+  holdOn,
+  pills,
+}: {
+  holdOn: RefObject<(() => void) | undefined>;
+  pills: readonly ReferencePill[];
+}): ReactNode {
+  const { drawn, holdThroughPress } = usePillsHeldThroughPress(pills);
+  useLayoutEffect(() => {
+    holdOn.current = holdThroughPress;
+    return () => {
+      holdOn.current = undefined;
+    };
+  });
+  if (drawn.length === 0) return null;
   return (
     <section aria-label="References" className="flex flex-wrap gap-2">
-      {pills.map((pill) => (
+      {drawn.map((pill) => (
         <DraftReferencePill key={pill.reference} pill={pill} />
       ))}
     </section>

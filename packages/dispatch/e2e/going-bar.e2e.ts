@@ -2,6 +2,7 @@
  *  answer, and one writes in the live document editor */
 import { createIssue, createProject, createProjectDocument } from "./api";
 import { documentEditor, holdFirstRequest, placeCaret } from "./editor";
+import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -266,9 +267,9 @@ test("Tab narrows the chip to the block the cursor is in and Backspace widens it
     await openBar(page, [`${await modKey(page)}+k`]);
     await expect(scope(page)).toHaveText(/Design notes/);
 
-    // Tab and Backspace move the chip as keys of the box (`useBarScope`'s `handleKey`). The box
-    // takes the focus a frame after the bar opens, and a key pressed before that frame reaches
-    // the bar itself, which holds the focus until then (`useDialog`), so the row waits for the box.
+    // Tab and Backspace move the chip as keys of the box (`useBarScope`'s `handleKey`). The box is
+    // the field the bar names, which takes the focus as the bar opens (`useDialog`), and a key
+    // that reached anything else would move no chip, so the row reads that the box has it first.
     await expect(
       bar(page).getByRole("combobox", { name: "Search" }),
       "the bar's box took no focus"
@@ -348,8 +349,8 @@ test("the bar opened on a project page that has not settled survives that page's
     );
 
     await page.goto("/projects/CORE");
-    await page.locator("body").focus();
-    await openBar(page, ["/"]);
+    await pressOnceTheShellListens(page, "/");
+    await expect(bar(page)).toBeVisible();
     const box = page.getByRole("combobox", { name: "Search" });
     await expect(box).toBeVisible();
 

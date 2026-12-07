@@ -6,14 +6,10 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import {
-  COMPOSING,
-  KEY_CODE_229,
-  pressAsInputMethod,
-  pressInputMethodKey,
-} from "../../__tests__/input-method-keys";
+import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -352,14 +348,13 @@ test("Enter and Escape that end an IME composition in Safari, at keyCode 229, sa
 // Chromium and Firefox mark such a key `isComposing`; Safari sends it after the composition's end,
 // unmarked, with keyCode 229 (`inputMethodKey`). A plain key after it still ends the edit: Escape
 // puts the issue's title back and writes nothing, and Enter writes the title, once.
-test.each([
-  ["Enter", "isComposing"],
-  ["Enter", "keyCode 229"],
-  ["Escape", "isComposing"],
-  ["Escape", "keyCode 229"],
-] as const)(
+test.each(
+  (["Enter", "Escape"] as const).flatMap((key) =>
+    COMPOSITION_MARKS.map(([mark, marked]) => [key, mark, marked] as const)
+  )
+)(
   "an %s that ends a composition in the title's editor, marked by %s, leaves the editor open with its draft and writes nothing, and a plain one ends the edit",
-  async (key, mark) => {
+  async (key, _mark, marked) => {
     const client = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
@@ -373,7 +368,7 @@ test.each([
       const title = view.q.getByRole("textbox", { name: "Issue title" });
       await view.user.clear(title);
       await view.user.paste("Pin it from the header");
-      pressInputMethodKey(title, key, mark === "isComposing" ? COMPOSING : KEY_CODE_229);
+      pressInputMethodKey(title, key, marked);
       expect(title).toBeInTheDocument();
       expect(title).toHaveValue("Pin it from the header");
       expect(title).toHaveFocus();
