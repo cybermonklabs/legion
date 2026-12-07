@@ -472,9 +472,8 @@ function movesApprovalGate(event: DispatchEvent): boolean {
  *  yet, which the document's first version can fill. A row with no gate shows no approval. */
 function gateMayUse(artifactId: string) {
   return ({ approval_gate }: Pick<InboxRow, "approval_gate">): boolean =>
-    approval_gate?.some(
-      (line) => line.artifact_id == null || line.artifact_id === artifactId
-    ) === true;
+    approval_gate?.some((line) => line.artifact_id == null || line.artifact_id === artifactId) ===
+    true;
 }
 
 /** The Architecture page's tree of `project`, when it lists issue `key`: in a component's work
