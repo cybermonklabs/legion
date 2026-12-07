@@ -5,9 +5,9 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -214,6 +214,15 @@ func (p *deliveryRankProof) waitingDuringRead() {
 	p.checkHolderSlots(a, n1.Key, 1, g.Key)
 }
 
+// scopeExpiry is c-scope-expiry: an input of a project that A's credential does not see is no
+// hidden input of A's decision, so that decision does not expire and is not read again. A's daemon
+// holds a credential scoped to A, and A's root D blocks the P1 lender of the private project P.
+// The rank reads under row security, so the lender does not exist for A's read: A's decision sets
+// no hidden_inputs, its read set names no issue and no project of P, and D stays in P2 below E,
+// which precedes it on the board. A decision without hidden inputs has no 60-second expiry
+// (record.HiddenRankTTL), so until 75 s after A's read neither A's proxy nor B's, whose line has
+// visible inputs alone, sees another rank read, and legion state then still shows A's first
+// readAt with no unread reason.
 func (p *deliveryRankProof) scopeExpiry() {
 	board, credential := p.scopedRankBoard()
 	a, b := board.project("A", rankPriority, 1), board.project("B", rankPriority, 1)
@@ -252,16 +261,24 @@ func (p *deliveryRankProof) scopeExpiry() {
 	a.boot()
 	a.putHolder("Hidden line occupant")
 	a.todo(d, e)
-	initial := p.rankAt(aProxy, *a.line(rankPriority, d, e).Admission.Rank.ReadAt)
-	if !initial.HiddenInputs {
-		p.t.Fatal("A's initial decision does not set hidden_inputs")
+	initial := p.rankAt(aProxy, *a.line(rankPriority, e, d).Admission.Rank.ReadAt)
+	if initial.HiddenInputs {
+		p.t.Fatal("A's initial decision sets hidden_inputs for an input of a project its credential does not see")
 	}
-	p.note("A read hidden inputs at %s; B read only visible inputs at %s (%d requests)", initial.ReadAt, visibleAt, baseline)
+	for key := range initial.ReadSet.Issues {
+		if strings.HasPrefix(key, private.cfg.Project+"-") {
+			p.t.Fatalf("A's initial read set names %s, an issue of the private project %s: %+v", key, private.cfg.Project, initial.ReadSet)
+		}
+	}
+	if _, named := initial.ReadSet.Projects[private.cfg.Project]; named {
+		p.t.Fatalf("A's initial read set names the private project %s: %+v", private.cfg.Project, initial.ReadSet)
+	}
+	p.note("A read no hidden input at %s, and its read set names nothing of %s; B read only visible inputs at %s (%d requests)", initial.ReadAt, private.cfg.Project, visibleAt, baseline)
 
 	const earliest, latest = 55 * time.Second, 75 * time.Second
 	var next record.RankDecision
 	checked := 0
-	if !testwait.Holds(time.Until(initial.ReadAt.Add(latest)), 100*time.Millisecond, func() bool {
+	if testwait.Holds(time.Until(initial.ReadAt.Add(latest)), 100*time.Millisecond, func() bool {
 		if got := bReads.Load(); got != baseline {
 			p.t.Fatalf("the no-hidden decision was read again: B had %d rank requests, now %d", baseline, got)
 		}
@@ -276,26 +293,19 @@ func (p *deliveryRankProof) scopeExpiry() {
 		checked = len(exchanges)
 		return false
 	}) {
-		p.t.Fatalf("no read follows within 75 s of A's decision with hidden inputs at %s", initial.ReadAt)
+		p.t.Fatalf("A's decision with no hidden input, read at %s, was read again %s later, want no read within %s", initial.ReadAt, next.ReadAt.Sub(initial.ReadAt), latest)
 	}
-	refreshed := next.ReadAt
-	if delay := refreshed.Sub(initial.ReadAt); delay < earliest || delay > latest {
-		p.t.Fatalf("A read again after %s, want 55–75 s", delay)
-	}
-	if !next.HiddenInputs || !maps.Equal(initial.ReadSet.Issues, next.ReadSet.Issues) || !maps.Equal(initial.ReadSet.Projects, next.ReadSet.Projects) {
-		p.t.Fatalf("A's rank inputs changed between the two reads: before %+v, after %+v", initial.ReadSet, next.ReadSet)
-	}
-	a.wait("A to apply the expiry reread", func(s api.State) bool {
-		return rankCurrent(s, rankPriority, d.Key, e.Key) && s.Admission.Rank.ReadAt.Equal(refreshed)
+	a.wait("A to keep its first decision", func(s api.State) bool {
+		return rankCurrent(s, rankPriority, e.Key, d.Key) && s.Admission.Rank.ReadAt.Equal(initial.ReadAt)
 	})
 	rank := p.rankFromCLI(a)
-	if rank.ReadAt == nil || !rank.ReadAt.Equal(refreshed) || rank.Unread != nil {
-		p.t.Fatalf("legion state does not show A's later readAt %s: %+v", refreshed, rank)
+	if rank.ReadAt == nil || !rank.ReadAt.Equal(initial.ReadAt) || rank.Unread != nil {
+		p.t.Fatalf("legion state does not show A's first readAt %s with no unread reason: %+v", initial.ReadAt, rank)
 	}
 	if got := bReads.Load(); got != baseline {
 		p.t.Fatalf("the no-hidden decision was read again: B had %d rank requests, now %d", baseline, got)
 	}
-	p.note("legion state shows A's later readAt %s (%s after the previous read); B's proxy still counts %d reads", refreshed, refreshed.Sub(initial.ReadAt), baseline)
+	p.note("no rank read followed A's at %s on A's or B's proxy within %s, the %s to %s span in which a decision with hidden inputs is read again included; legion state still shows that readAt with no unread reason, and B's proxy still counts %d reads", initial.ReadAt, latest, earliest, latest, baseline)
 }
 
 func (p *deliveryRankProof) rankDecision(exchange rankExchange) record.RankDecision {
