@@ -83,9 +83,11 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # The checks end in under a minute in a pod; the rest is the install of the pinned tools, the
     # Apalache server's start and the Go test's build.
-    timeout-minutes: 10
+    # Set below the job's run time for a negative control: the job must fail on its timeout, and
+    # model-airlock, which this file's change runs too, must pass.
+    timeout-minutes: 1
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 1 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
