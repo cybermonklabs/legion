@@ -706,18 +706,13 @@ test("web: an older build's list refusals on an issue page, the Inbox and the De
     const sent: { route: WebSocketRoute; frame: LiveClientFrame }[] = [];
     const taken: { route: WebSocketRoute; frame: LiveServerFrame; text: string }[] = [];
     const refused = new Map<WebSocketRoute, Map<string, ListView>>();
-    const closes = new Map<
-      WebSocketRoute,
-      { by: "page" | "dispatch"; code: number | undefined }
-    >();
+    const closes = new Map<WebSocketRoute, { by: "page" | "dispatch"; code: number | undefined }>();
     let olderBuild = true;
     await page.routeWebSocket(isLiveSocketUrl, (route) => {
       const refusing = olderBuild;
       const views = new Map<string, ListView>();
       refused.set(route, views);
-      const server = routeToDispatch(route, sockets, (by, code) =>
-        closes.set(route, { by, code })
-      );
+      const server = routeToDispatch(route, sockets, (by, code) => closes.set(route, { by, code }));
       server.onMessage((message) => {
         const text = String(message);
         taken.push({ frame: JSON.parse(text) as LiveServerFrame, route, text });
@@ -745,9 +740,9 @@ test("web: an older build's list refusals on an issue page, the Inbox and the De
     const due = (socket: WebSocketRoute) => [...refusedOn(socket).values()].map(routeOf).sort();
     const listReads = (from: number) =>
       requests
-        .map((url, index) => ({ index, path: url.pathname }))
         .slice(from)
-        .filter(({ path }) => LIST_ROUTES.test(path));
+        .map((url) => url.pathname)
+        .filter((path) => LIST_ROUTES.test(path));
     const listSubscribes = (socket: WebSocketRoute, from = 0) =>
       sent
         .slice(from)
@@ -772,7 +767,7 @@ test("web: an older build's list refusals on an issue page, the Inbox and the De
         `${path}: each list view the older build refused reads its route`,
         opened,
         LOAD_MS,
-        () => ({ read: listReads(readsFrom).map(({ path }) => path), want: due(socket) }),
+        () => ({ read: listReads(readsFrom), want: due(socket) }),
         ({ read, want }) => want.length > 0 && [...read].sort().join() === want.join()
       );
       return { readsFrom, socket, socketsFrom };
@@ -789,12 +784,7 @@ test("web: an older build's list refusals on an issue page, the Inbox and the De
       expect(closes.get(socket), `${path}: the close of its socket`).toBeUndefined();
       expect(sockets.open.has(socket), `${path}: its socket is open`).toBe(true);
       // A list view an older build refused reads its route once, and no timer reads it again.
-      expect(
-        listReads(readsFrom)
-          .map(({ path }) => path)
-          .sort(),
-        `${path}: its list route reads`
-      ).toEqual(due(socket));
+      expect(listReads(readsFrom).sort(), `${path}: its list route reads`).toEqual(due(socket));
       expect(listReads(windowStart), `${path}: list route reads in the 60 s`).toEqual([]);
       expect(listSubscribes(socket).sort(), `${path}: the list subscribes on its socket`).toEqual(
         [...refusedOn(socket).keys()].sort()
