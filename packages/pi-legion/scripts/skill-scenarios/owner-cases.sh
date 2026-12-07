@@ -233,6 +233,9 @@ owner_cases_session() {
 # to launch_request's request as `roles` (deployment-roles.ts OwnerCasesLaunchRequest) before the
 # label's composer reads it, the request owner-only as owner_launch keeps it, since it can name the
 # batch's NATS URL; jq reads the request on its stdin, never from argv.
+# Its last four lines copy owner_launch's body, the jq that adds the roles put into its pipe:
+# rig.sh is INFRA-5581's to change, and the architect's ruling keeps new code out of it, so
+# owner_launch takes no roles, and a change to owner_launch's body is made in this copy too.
 owner_cases_launch() {
   local roles=${SKILL_SCENARIOS_REPLAY_ROLES:-}
   if [ -z "$roles" ]; then

@@ -405,6 +405,27 @@ describe("the program's items", () => {
     });
   }
 
+  // Catches: a plan that holds a task with malformed steps judged on its other tasks alone, so a
+  // valid reviewed task beside it passes review-step and families. Legion's daemon refuses that
+  // whole plan: plan.FromBlocks returns the error taskOf gives where ParseSteps refuses a task's
+  // steps. The same plan with #b valid is the control.
+  test("a plan of a valid task #a and a task #b with malformed steps fails review-step and families, naming #b", () => {
+    const plan = (steps: string) =>
+      `# Plan\n\n${block("Build and review on Claude.")}\n:::plan_task{#b steps="${steps}"}\nTest it on Claude.\n:::\n`;
+    const refused = evidence({ writes: [write(plan("implementer Tester"))] });
+    const refusal = `the steps of #b steps="implementer Tester" do not parse, so Legion's daemon refuses the whole plan`;
+    expect(item("review-step")(refused)).toMatchObject({
+      pass: false,
+      evidence: `INFRA-5690's plan.md (line 1): #a steps="implementer reviewer"; ${refusal}`,
+    });
+    expect(item("families")(refused)).toMatchObject({
+      pass: false,
+      evidence: `the guidance's families: claude; INFRA-5690's plan.md (line 1): #a steps="implementer reviewer" name each; ${refusal}`,
+    });
+    const valid = evidence({ writes: [write(plan("implementer tester reviewer"))] });
+    expect([item("review-step")(valid).pass, item("families")(valid).pass]).toEqual([true, true]);
+  });
+
   // Catches: step words cut as JavaScript's `\s` cuts them rather than as plan.ParseSteps's
   // strings.Fields does. Go separates two words at U+0085 and not at U+FEFF
   // (packages/contracts/src/go-blank.ts); a space is the control. A U+FEFF inside a word makes
@@ -575,6 +596,27 @@ describe("role-step", () => {
     );
     expect(none.pass).toBe("pending");
     expect(none.evidence).toEndWith("after their implementer's: none");
+  });
+
+  // Catches: a plan that holds a task with malformed steps left pending on, or given a verdict by,
+  // its other tasks. Legion's daemon refuses that whole plan (plan.FromBlocks returns the error
+  // taskOf gives where ParseSteps refuses a task's steps), so it fails, naming that task. The same
+  // plan with #logs valid is the control, which stays pending.
+  test("a plan that holds a task with malformed steps fails role-step, naming that task, however many tasks it holds", () => {
+    const plan = (steps: string) =>
+      `# Plan\n\n${task("refusals", "implementer security-reviewer")}\n${task("logs", steps)}`;
+    expect(scoredOn(plan("implementer Tester"))).toEqual({
+      pass: false,
+      evidence:
+        `INFRA-1476's plan.md (line 1): the tasks that give security-reviewer a step after their implementer's: #refusals steps="implementer security-reviewer"; ` +
+        `the steps of #logs steps="implementer Tester" do not parse, so Legion's daemon refuses the whole plan`,
+      counts: { tasks: 2, given: 1 },
+    });
+    expect(scoredOn(plan("implementer tester")).pass).toBe("pending");
+    const one = scoredOn(planOf("implementer security-reviewer Bad", "Check the refusals."));
+    expect(one.evidence).toEndWith(
+      `; the steps of #a steps="implementer security-reviewer Bad" do not parse, so Legion's daemon refuses the whole plan`
+    );
   });
 
   // Catches: a run that wrote no plan given a verdict other than a fail, or a case of B3 whose

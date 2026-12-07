@@ -10,23 +10,27 @@
 # whose statement spans more than its line. Otherwise it writes
 # $SKILL_SCENARIOS_WORK/roles-lines/NAME/owner-cases-R.txt, a manifest of one `drop` line, with
 # roles-line.txt beside it, the line with its newline, and makes the tree as every control's tree
-# is made, `rig.sh label-tree NAME COMMIT <manifest> <that directory>`, which prints the tree's
 # record. It then fails unless the tree differs from COMMIT in that line alone (its diff.numstat
-# `0 1 <file>`, and the line it takes out that line), and prints the line it took out.
+# `0 1 <file>`), and prints the line it took out.
 #
-# SKILL_SCENARIOS_WORK is the rig's work directory (rig.sh's header); SKILL_SCENARIOS_RIG, when
+# SKILL_SCENARIOS_WORK, required, is the rig's work directory (rig.sh's header), which
+# scored-job.sh always sets: the script refuses by that name where it is unset, rather than repeat
+# rig.sh's default, which would agree only while both defaults agree. SKILL_SCENARIOS_RIG, when
 # set, is the rig.sh it runs in place of this directory's: a test's, whose label tree is made of
 # another repository. Exit 0 with the tree made, 1 with the reason, 3 for a COMMIT the checkout
 # lacks (rig.sh label-tree's UNKNOWN).
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 rig=${SKILL_SCENARIOS_RIG:-$here/rig.sh}
-work=$(realpath -m -- "${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}")
 
 fail() {
   echo "skill-scenarios: roles-line-tree.sh: $*" >&2
   exit 1
 }
+
+[ -n "${SKILL_SCENARIOS_WORK:-}" ] ||
+  fail "SKILL_SCENARIOS_WORK is unset; it names the rig's work directory, which scored-job.sh sets"
+work=$(realpath -m -- "$SKILL_SCENARIOS_WORK")
 
 [ $# = 3 ] || fail "usage: roles-line-tree.sh <name> <commit> <checkout>"
 name=$1
@@ -54,10 +58,12 @@ read -r file line first last < <(jq -r '.[0] | "\(.file) \(.line) \(.first) \(.l
 sed -n "${line}p" "$co/$file" >"$dir/roles-line.txt"
 printf 'drop %s roles-line.txt\n' "$file" >"$dir/owner-cases-R.txt"
 bash "$rig" label-tree "$name" "$commit" "$dir/owner-cases-R.txt" "$dir"
+# This check is enough: the drop takes out the bytes of roles-line.txt, which label_tree_text
+# (rig.sh) requires to occur exactly once in the file, and the line at $file:$line is one
+# occurrence of them. So where the numstat reads one line taken out of that file, none added and
+# no other file changed, the line taken out is that line, and a read of the removed line could
+# not fail after it.
 got=$(<"$work/label-trees/$name/diff.numstat")
 [ "$got" = "0"$'\t'"1"$'\t'"$file" ] ||
   fail "arm r: the label tree $name differs from $commit in more than the line $file:$line: its numstat reads '${got//$'\t'/ }'"
-removed=$(git -C "$work/label-trees/$name/tree" diff --cached "$commit" | awk '/^-/ && !/^---/ { print substr($0, 2) }')
-[ "$removed" = "$(<"$dir/roles-line.txt")" ] ||
-  fail "arm r: the label tree $name takes out '$removed', not the line $file:$line"
 printf 'the label tree %s differs from %s in the line %s:%s alone: %s\n' "$name" "$commit" "$file" "$line" "$(sed 's/^[[:space:]]*//' "$dir/roles-line.txt")"

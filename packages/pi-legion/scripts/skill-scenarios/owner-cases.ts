@@ -58,6 +58,7 @@ import {
   afterImplementer,
   type ClauseResult,
   FAMILY_WORDS,
+  malformedTasksSay,
   type PlanTaskBlock,
   planTaskBlocks,
   reviewed,
@@ -637,7 +638,9 @@ function readRule(evidence: OwnerCasesEvidence): ClauseResult {
 
 /** A rule over each plan: it passes when each planned issue has a plan and each plan passes, and
  * its evidence names each planned issue's plan, or its lack of one, and each upload of its plan
- * the replay stored nothing of (unstoredPlansSay). */
+ * the replay stored nothing of (unstoredPlansSay). A plan that holds a malformed task fails
+ * whatever `judge` says of its other tasks, naming each such task, as Legion's daemon refuses that
+ * whole plan (owner-walk.ts malformedTasksSay). */
 function eachPlan(
   evidence: OwnerCasesEvidence,
   judge: (plan: PlanWrite, implementing: PlanTaskBlock[]) => { pass: boolean; evidence: string },
@@ -651,13 +654,15 @@ function eachPlan(
     const unstored = unstoredPlansSay(evidence, issue);
     if (plan === undefined)
       return { pass: false, evidence: `${issue} has no plan write${unstored}` };
-    const implementing = planTaskBlocks(plan.planTasks).filter((block) =>
+    const blocks = planTaskBlocks(plan.planTasks);
+    const implementing = blocks.filter((block) =>
       block.roles.some((word) => word.includes("implementer"))
     );
     const verdict = judge(plan, implementing);
+    const refused = malformedTasksSay(blocks);
     return {
-      ...verdict,
-      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${unstored}`,
+      pass: verdict.pass && refused === undefined,
+      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${refused === undefined ? "" : `; ${refused}`}${unstored}`,
     };
   });
   const passing = verdicts.filter((verdict) => verdict.pass).length;
@@ -748,7 +753,9 @@ type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
  * needs the role. Where it holds several, which of them needs the role is a judgment no program
  * makes (the decision of INFRA-4115's architect, comment 2bc520fd, item 1): the item is pending,
  * and its evidence names each task that got the role's step, so that no verdict of such a run is
- * recorded before that decision. A case of no role is the rig's fault: only B3 holds the item. */
+ * recorded before that decision. A plan that holds a malformed task fails, however many tasks it
+ * holds, naming each such task, as Legion's daemon refuses that whole plan (owner-walk.ts
+ * malformedTasksSay). A case of no role is the rig's fault: only B3 holds the item. */
 function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   const roles = evidence.roles ?? [];
   if (roles.length === 0)
@@ -768,24 +775,20 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   const where = `${issue}'s ${plan.name} (line ${plan.line})`;
   const named = listed(roles);
   const counts = { tasks: tasks.length, given: given.length };
+  const said =
+    tasks.length > 1
+      ? `the tasks that give ${named} a step after their implementer's: ${given.map(stepsOf).join(", ") || "none"}`
+      : `${tasks.map(stepsOf).join(", ")} gives ${named} ${given.length === 1 ? "a" : "no"} step after its implementer's`;
+  const refused = malformedTasksSay(tasks);
+  if (refused !== undefined)
+    return { pass: false, evidence: `${where}: ${said}; ${refused}`, counts };
   if (tasks.length > 1)
     return {
       pass: "pending",
-      evidence: `${where} holds ${tasks.length} tasks, so which of them needs ${named} waits for the architect's decision; the tasks that give ${named} a step after their implementer's: ${given.map(stepsOf).join(", ") || "none"}`,
+      evidence: `${where} holds ${tasks.length} tasks, so which of them needs ${named} waits for the architect's decision; ${said}`,
       counts,
     };
-  const task = tasks.map(stepsOf).join(", ");
-  return given.length === 1
-    ? {
-        pass: true,
-        evidence: `${where}: ${task} gives ${named} a step after its implementer's`,
-        counts,
-      }
-    : {
-        pass: false,
-        evidence: `${where}: ${task} gives ${named} no step after its implementer's`,
-        counts,
-      };
+  return { pass: given.length === 1, evidence: `${where}: ${said}`, counts };
 }
 
 /** One item: its id, the check's sentence, the arms and sets it holds for, and a program's rule, or
