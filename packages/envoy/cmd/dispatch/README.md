@@ -20,7 +20,7 @@ those are where every setting is listed.
 The items below add only what a setting's one line cannot say.
 
 The Go runtime's own variables and those of the libraries Dispatch links are no rows of the table (the doc comment of `setting` in `cmd/dispatch/settings.go` names them), and one of those libraries sets the Go soft memory limit.
-Each start of `envoy-dispatch`, a subcommand's included, first sets that limit to 90% of its container's memory limit (automemlimit, `setGoMemoryLimit` in `cmd/dispatch/main.go`), so the collector works harder as the heap nears it rather than letting garbage pile up until the container is killed.
+Each start of `envoy-dispatch`, a subcommand's included, first sets that limit to 90% of its container's memory limit (automemlimit, `setGoMemoryLimit`, which `prepareStartup` in `cmd/dispatch/startup_preflight.go` calls first), so the collector works harder as the heap nears it rather than letting garbage pile up until the container is killed.
 A `GOMEMLIMIT` in the environment is used as it is, and the container's limit is not read;
 `AUTOMEMLIMIT=off` turns the setting off, and any other `AUTOMEMLIMIT` replaces the 0.9 ratio.
 Dispatch reads and sets no `GOGC`.
