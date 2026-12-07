@@ -24,17 +24,18 @@
 // one server, emptied for each test exactly as a container is, it starts no container, and Main
 // removes nothing; one set without the other fails the test, since a half-named server is a
 // mistake rather than a reason to fall back to Docker. That server must be nats-server 2.15.3 or
-// later, as Image is: the reset reads each server's version from its /varz the first time a test
-// takes it, and fails the test naming the version it read when it is older or cannot be read
-// (refuseOlderServer). On either kind of server each test also
-// empties it again when it ends (leaveEmpty), so an external server, which outlives the test
-// binary, holds no stream of it for what runs there next. The reset holds that server for one test
-// of one test binary at a time, waits for every client connection to it to end, and deletes each
-// stream's consumers and empties the stream before it deletes it, so the server is the tests' alone
-// and the packages using it run one after another (go test -p 1). The leak check at the end of each
-// test depends on that rule too: with one binary on a server and one test holding it, every
-// connection it holds is this binary's, so one that appeared while a test held the server is that
-// test's own.
+// later, as Image is: the reset reads a server's version from its /varz when a test takes it and
+// fails the test naming the version it read when it is older or cannot be read, and the verdict of
+// that read stays on the server for every test that takes it after (refuseOlderServer). A read of
+// /varz that fails fails its test naming the error and leaves no verdict, so the next test that
+// takes the server reads /varz again. On either kind of server each test also empties it again
+// when it ends (leaveEmpty), so an external server, which outlives the test binary, holds no
+// stream of it for what runs there next. The reset holds that server for one test of one test
+// binary at a time, waits for every client connection to it to end, and deletes each stream's
+// consumers and empties the stream before it deletes it, so the server is the tests' alone and the
+// packages using it run one after another (go test -p 1). The leak check at the end of each test
+// depends on that rule too: with one binary on a server and one test holding it, every connection
+// it holds is this binary's, so one that appeared while a test held the server is that test's own.
 package testnats
 
 import (
@@ -55,6 +56,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // Image is the NATS server image the daemon's NATS tests use: ghcr.io/cybermonklabs/legion/ci, the
@@ -96,11 +98,12 @@ type server struct {
 	leftOpen   []Connection
 	leftOpenBy string
 
-	// versionRead reads the server's version from its /varz once, the first time a test's reset
-	// takes the server, and refused is the verdict it leaves there (refuseOlderServer): nil for a
-	// server the pool hands out. Only the test holding the server reads or writes either.
-	versionRead sync.Once
-	refused     error
+	// versionKnown is whether a test's reset has read the server's version from its /varz, and
+	// refused is the verdict that read left (refuseOlderServer): nil for a server the pool hands
+	// out. A read that failed sets neither, so the next test that takes the server reads again.
+	// Only the test holding the server reads or writes either.
+	versionKnown bool
+	refused      error
 }
 
 var (
@@ -163,9 +166,10 @@ func Main(m *testing.M) int {
 // test's streams, consumers or messages, and holds it for t until t ends. The pool is the external
 // server LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name when both are set (external),
 // and otherwise the package's containers, each started on first use. The reset first refuses a
-// server older than nats-server 2.15.3 (refuseOlderServer), and then waits for the server to report
-// no client connection: a previous test that published without waiting for acks leaves messages
-// the server still routes after the test ends, into a stream this test recreates.
+// server older than nats-server 2.15.3 and fails t on a read of its /varz that fails, which the
+// next test that takes the server tries again (refuseOlderServer), and then waits for the server
+// to report no client connection: a previous test that published without waiting for acks leaves
+// messages the server still routes after the test ends, into a stream this test recreates.
 // The reset then deletes each stream's consumers, purges it and deletes it, so a test creates its
 // own there and finds it empty with CreateStream, and a durable it creates there starts where its
 // own configuration says. A deleted stream's store can outlive the delete that answered; a purged
@@ -563,44 +567,61 @@ func connectionsAt(monitor string) ([]Connection, error) {
 // that comes before that cleanup has run can lose its stream's directory to it (CreateStream).
 const oldestServer = "2.15.3"
 
+// oldestRelease is oldestServer's major, minor and patch, read once with natsversion.Parse, which
+// versionRefusal compares each server's release with.
+var oldestRelease = func() [3]int {
+	major, minor, patch, _, _ := natsversion.Parse(oldestServer)
+	return [3]int{major, minor, patch}
+}()
+
 // refuseOlderServer fails t when s, the server t holds, is older than oldestServer or reports no
-// version that can be read, naming what it read (versionRefusal). It reads s's /varz once, the
-// first time a test takes s, and keeps the verdict on s for every test that takes s after it.
+// version that can be read, naming what it read (versionRefusal), and when s's /varz cannot be
+// read, naming the read's error. The verdict of the first read that answers with a /varz body stays
+// on s for every test that takes s after it. A read that failed leaves nothing on s, so the next
+// test that takes s reads /varz again.
 func refuseOlderServer(t testing.TB, s *server) {
 	t.Helper()
-	s.versionRead.Do(func() { s.refused = readVersionRefusal(s.monitor) })
+	if !s.versionKnown {
+		refused, err := readVersionRefusal(s.monitor)
+		if err != nil {
+			t.Fatalf("testnats: read the NATS server's version, which must be %s or later: %v", oldestServer, err)
+		}
+		s.versionKnown, s.refused = true, refused
+	}
 	if s.refused != nil {
 		t.Fatalf("testnats: %v", s.refused)
 	}
 }
 
 // readVersionRefusal reads the /varz of the server whose monitoring endpoint's base URL is monitor
-// and answers versionRefusal's verdict on it, or the error of a read that failed: a server whose
-// version cannot be read is not known to be oldestServer or later.
-func readVersionRefusal(monitor string) error {
+// and answers versionRefusal's verdict on its body as refused, nil for a server the pool hands out,
+// or, as err, the error of a read that failed, which gives no verdict: a server that answers no
+// /varz now can answer the next read.
+func readVersionRefusal(monitor string) (refused, err error) {
 	response, err := monitorClient.Get(monitor + "/varz")
 	if err != nil {
-		return fmt.Errorf("read the NATS server's version, which must be %s or later: %w", oldestServer, err)
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("read the NATS server's version, which must be %s or later: GET %s/varz answered %s", oldestServer, monitor, response.Status)
+		return nil, fmt.Errorf("GET %s/varz answered %s", monitor, response.Status)
 	}
 	varz, err := io.ReadAll(response.Body)
 	if err != nil {
-		return fmt.Errorf("read the NATS server's version, which must be %s or later: read %s/varz: %w", oldestServer, monitor, err)
+		return nil, fmt.Errorf("read %s/varz: %w", monitor, err)
 	}
-	if err := versionRefusal(varz); err != nil {
-		return fmt.Errorf("GET %s/varz: %w", monitor, err)
+	if refusal := versionRefusal(varz); refusal != nil {
+		return fmt.Errorf("GET %s/varz: %w", monitor, refusal), nil
 	}
-	return nil
+	return nil, nil
 }
 
 // versionRefusal answers nil for varz, a server's /varz body, when it reports nats-server
 // oldestServer or later, and an error naming the version it reports for any other: an older
 // release, a prerelease of oldestServer (2.15.3-RC.1), which comes before that release, and a body
 // with no version that can be read, since a server whose version is unknown is not known to start
-// no cleanup after a delete.
+// no cleanup after a delete. It reads the version with envoy's natsversion.Parse, as the daemon
+// reads a connection's server version.
 func versionRefusal(varz []byte) error {
 	var reported struct {
 		Version string `json:"version"`
@@ -608,37 +629,15 @@ func versionRefusal(varz []byte) error {
 	if err := json.Unmarshal(varz, &reported); err != nil {
 		return fmt.Errorf("decode the NATS server's version from its /varz: %w; the package's tests need nats-server %s or later", err, oldestServer)
 	}
-	release, prerelease, ok := releaseOf(reported.Version)
+	major, minor, patch, prerelease, ok := natsversion.Parse(reported.Version)
 	if !ok {
 		return fmt.Errorf("the NATS server reports version %q, which cannot be read; the package's tests need nats-server %s or later, whose stream delete starts no cleanup of the account's directories after it answers", reported.Version, oldestServer)
 	}
-	oldest, _, _ := releaseOf(oldestServer)
-	if order := slices.Compare(release[:], oldest[:]); order > 0 || (order == 0 && !prerelease) {
+	release := [3]int{major, minor, patch}
+	if order := slices.Compare(release[:], oldestRelease[:]); order > 0 || (order == 0 && !prerelease) {
 		return nil
 	}
 	return fmt.Errorf("the NATS server is nats-server %s, older than %s: its stream delete can start a cleanup of the account's directories after it answers, and a create that comes before that cleanup has run can lose its stream's directory (CreateStream says how); run the package's tests on nats-server %s or later", reported.Version, oldestServer, oldestServer)
-}
-
-// releaseOf reads major.minor.patch from version, a leading v dropped, and whether it is a
-// prerelease: a `-` after the patch's digits (-RC.1). Build metadata after a `+` is not a
-// prerelease. It reads a version as envoy's natsversion reads a connection's server version.
-func releaseOf(version string) (release [3]int, prerelease, ok bool) {
-	fields := strings.SplitN(strings.TrimPrefix(version, "v"), ".", 3)
-	if len(fields) != 3 {
-		return release, false, false
-	}
-	if end := strings.IndexFunc(fields[2], func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
-		prerelease = fields[2][end] == '-'
-		fields[2] = fields[2][:end]
-	}
-	for i, field := range fields {
-		n, err := strconv.Atoi(field)
-		if err != nil {
-			return release, false, false
-		}
-		release[i] = n
-	}
-	return release, prerelease, true
 }
 
 // JetStream returns a JetStream client of a server of the package's pool, as URL gives it to t.
